@@ -38,7 +38,7 @@ const graph = {
     },
     {
       '@type': 'Person', '@id': AUTHOR, name: 'Hridya Agrawal', url: 'https://www.hridya.tech',
-      sameAs: ['https://github.com/hridaya423', 'https://www.linkedin.com/in/hridya-agrawal-067236317/', 'https://x.com/AgrawalHridaya'],
+      sameAs: ['https://github.com/hridaya423', 'https://www.linkedin.com/in/hridya-agrawal-067236317/', 'https://x.com/hridyaagrawal'],
     },
     {
       '@type': 'WebPage', '@id': `${SITE}#webpage`, url: SITE, name: text(html.match(/<title>(.*?)<\/title>/)[1]),
