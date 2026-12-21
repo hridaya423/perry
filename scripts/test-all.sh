@@ -7,8 +7,10 @@ if [ "$(scutil --get LocalHostName 2>/dev/null)" != "Hridyas-mini" ] && [ -z "${
     echo "test-all: tests run on the Mac mini; use scripts/test-on-mini.sh" >&2
     exit 2
 fi
+# "packages" and "app" are independent halves that can run at the same time.
+LANE="${1:-all}"
 LOGS="build/evidence/tests"
-rm -rf "$LOGS"
+[ "$LANE" != all ] || rm -rf "$LOGS"
 mkdir -p "$LOGS"
 failed=()
 
@@ -24,6 +26,7 @@ run() {
     fi
 }
 
+if [ "$LANE" != app ]; then
 run agent-run-controls verification/agent-run-controls/check.sh
 run perf-self-test scripts/performance/self-test.sh
 # Keychain access fails over SSH (-25308), so off CI the PerryGuide bundle runs in the login session.
@@ -61,8 +64,11 @@ for pkg in PerryCore PerryBrain PerryGuide PerryOverlay PerryRuntimes; do
         run "$pkg" swift test --package-path "Packages/$pkg"
     fi
 done
+fi
+if [ "$LANE" != packages ]; then
 run PerryTests xcodebuild test -project Perry.xcodeproj -scheme Perry -configuration Debug \
     -derivedDataPath build/debug-p1 -destination 'platform=macOS,arch=arm64' -only-testing:PerryTests
+fi
 
 if [ "${#failed[@]}" -gt 0 ]; then
     echo "test-all: failed: ${failed[*]} (logs in $LOGS)" >&2

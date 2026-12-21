@@ -224,6 +224,11 @@ struct AppUndoCapture: Sendable {
         let app = appName(pid)
         switch action {
         case .click:
+            if control.role == "AXCheckBox", let before = control.value, ["0", "1"].contains(before),
+               let target = AXUndoControl.at(CGPoint(x: control.frame.midX, y: control.frame.midY), pid: pid),
+               target.role == control.role, target.label == control.label, target.isRestorable {
+                return AppActionEntry(appName: app, summary: name, change: .value(before: before, after: before == "0" ? "1" : "0", target: target))
+            }
             return AppActionEntry(appName: app, summary: "clicked \(name)", change: .irreversible)
         case .setValue(let text):
             let center = CGPoint(x: control.frame.midX, y: control.frame.midY)

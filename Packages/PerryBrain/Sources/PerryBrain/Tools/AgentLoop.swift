@@ -163,8 +163,9 @@ public actor AgentLoop {
                 let result = try await executeTool(prepared.call, context: context, allowedTools: availableNames,
                                                    deadline: deadline, epoch: steerCount, sink: sink)
                 guard !interrupted, !Task.isCancelled else { finish(.interrupted); return }
-                // A failed verification can follow a successful press. Never replay it through the model.
-                guard !result.isError else {
+                // A failed verification can follow a successful press. Never replay it through the model unless the user
+                // sent a correction, which is a new request made with the failure in view.
+                guard !result.isError || !steerQueue.isEmpty else {
                     finish(.failed("I couldn’t verify the action. Check the window before trying again."))
                     return
                 }
@@ -175,7 +176,7 @@ public actor AgentLoop {
                     return
                 }
                 messages.append(.assistant(text: "", toolCalls: [prepared.call]))
-                messages.append(.toolResult(callID: result.callID, content: result.content, isError: false))
+                messages.append(.toolResult(callID: result.callID, content: result.content, isError: result.isError))
             } catch let stopped as ToolExecutionStopped {
                 finish(stopped.reason)
                 return

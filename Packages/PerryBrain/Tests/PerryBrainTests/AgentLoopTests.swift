@@ -666,6 +666,27 @@ final class AgentLoopSteerTests: XCTestCase {
         ])
     }
 
+    func testSteerDuringAPreparedCallReplansWithItsFailureInView() async {
+        let provider = ScriptedProvider(responses: [[.textDelta("Done"), .done(.endTurn)]])
+        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        executor.body = { call in
+            await loop.steer("no, that one")
+            return .text(call.id, "stopped", isError: true)
+        }
+        let prepared = (call: ToolCall(id: "p", name: "ui.click", arguments: .object([:])), receipt: "Clicked A.")
+        var events: [AgentLoopEvent] = []
+        for await event in loop.run(system: "s", messages: [], context: context, prepared: prepared) { events.append(event) }
+
+        XCTAssertEqual(executor.callCount, 1)
+        XCTAssertEqual(events.last, .finished(.completed))
+        XCTAssertEqual(provider.requests.first?.messages, [
+            .assistant(text: "", toolCalls: [prepared.call]),
+            .toolResult(callID: "p", content: [.text("stopped")], isError: true),
+            .user([.text("no, that one")]),
+        ])
+    }
+
     func testSteerWaitingBeforeTheRunIsInTheFirstRequest() async {
         let provider = ScriptedProvider(responses: [[.textDelta("ok"), .done(.endTurn)]])
         let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: []), steers: ["use column C"])
