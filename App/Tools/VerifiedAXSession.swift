@@ -52,9 +52,11 @@ actor VerifiedAXSession {
         "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXLink", "AXSlider",
     ]
     private static let virtualizedRoles: Set<String> = ["AXList", "AXTable", "AXOutline", "AXBrowser"]
+    private static let rowSubroles: Set<String> = ["AXOutlineRow", "AXTableRow"]
     private static let menuRoles: Set<String> = ["AXMenu", "AXMenuItem", "AXMenuBarItem", "AXMenuBar"]
 
     private let spokenLabels: Bool
+    private let rows: Bool
     private let target: ScreenWindowTarget
     private let running: NSRunningApplication?
     private let app: AXUIElement
@@ -67,7 +69,8 @@ actor VerifiedAXSession {
     private var held: [String: Held] = [:]
     private var readWindow: (element: AXUIElement, frame: CGRect)?
 
-    init(target: ScreenWindowTarget, spokenLabels: Bool = false) {
+    init(target: ScreenWindowTarget, spokenLabels: Bool = false, rows: Bool = false) {
+        self.rows = rows
         self.spokenLabels = spokenLabels
         self.target = target
         running = NSRunningApplication(processIdentifier: target.processID)
@@ -126,7 +129,7 @@ actor VerifiedAXSession {
             let node = try depth == 0 ? root : Node(element, extra: smallContainers.contains(element) ? .children : .none)
             if node.hidden { continue }
             let role = node.role
-            if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels) {
+            if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: rows) {
                 found.append(Held(element: element, control: control))
             }
             let children = node.children
@@ -154,7 +157,7 @@ actor VerifiedAXSession {
         guard let appValues = AXQuery.batch(app, [kAXFrontmostAttribute, kAXFocusedWindowAttribute]),
               appValues[0] as? Bool == true, let window = AXQuery.element(appValues[1]) else { throw Failure.notFrontmost }
         let root = try Node(window, extra: smallContainers.contains(window) ? .children : .none)
-        guard root.title == target.title, let frame = root.frame,
+        guard (root.title ?? "") == target.title, let frame = root.frame,
               Self.near(frame, CGRect(x: target.x, y: target.y, width: target.width, height: target.height))
         else { throw Failure.windowChanged }
         return (window, frame, root)
@@ -182,10 +185,14 @@ actor VerifiedAXSession {
         let element = entry.element
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID,
-              let current = try Node(element, extra: .window(window)).reading(id: control.id, clip: frame),
+              let current = try Node(element, extra: .window(window)).reading(id: control.id, clip: frame, rows: rows),
               current == control, current.enabled else { throw Failure.controlChanged }
 
         switch action {
+        case .click where control.role == "AXRow":
+            var settable: DarwinBoolean = false
+            guard AXUIElementIsAttributeSettable(element, kAXSelectedAttribute as CFString, &settable) == .success,
+                  settable.boolValue else { throw Failure.unsupported }
         case .click:
             var names: CFArray?
             guard AXUIElementCopyActionNames(element, &names) == .success,
@@ -205,7 +212,9 @@ actor VerifiedAXSession {
         switch action {
         case .click:
             if try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
-            result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+            result = control.role == "AXRow"
+                ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+                : AXUIElementPerformAction(element, kAXPressAction as CFString)
         case .setValue(let text):
             result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
         }
@@ -230,7 +239,7 @@ actor VerifiedAXSession {
         AXUIElementSetMessagingTimeout(system, 0.05)
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
-              let hit, CFEqual(hit, element) else { return false }
+              let hit, Self.hits(hit, element) else { return false }
         guard !CGEventSource.buttonState(.combinedSessionState, button: .left),
               !CGEventSource.buttonState(.combinedSessionState, button: .right) else { throw Failure.controlChanged }
         try Self.check(deadline)
@@ -239,6 +248,19 @@ actor VerifiedAXSession {
         down.postToPid(target.processID)
         up.postToPid(target.processID)
         return true
+    }
+
+    /// A row's own cell or text answers the hit test, so a row also accepts its descendants.
+    private static func hits(_ hit: AXUIElement, _ element: AXUIElement) -> Bool {
+        if CFEqual(hit, element) { return true }
+        guard AXQuery.string(element, kAXRoleAttribute) == "AXRow" else { return false }
+        var current = hit
+        for _ in 0..<5 {
+            guard let parent = AXQuery.element(current, kAXParentAttribute) else { return false }
+            if CFEqual(parent, element) { return true }
+            current = parent
+        }
+        return false
     }
 
     private func verifiedWindow(recheck: Bool = true) throws -> (window: AXUIElement, frame: CGRect) {
@@ -256,7 +278,7 @@ actor VerifiedAXSession {
               let window = AXQuery.element(appValues[1]) else { throw Failure.notFrontmost }
         let names = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, "AXModal", kAXChildrenAttribute]
         guard let values = AXQuery.batch(window, names),
-              values[0] as? String == target.title,
+              (values[0] as? String ?? "") == target.title,
               let origin = LocalTalkObserver.axCGPoint(values[1]),
               let size = LocalTalkObserver.axCGSize(values[2]) else { throw Failure.windowChanged }
         let frame = CGRect(origin: origin, size: size)
@@ -341,12 +363,11 @@ actor VerifiedAXSession {
         return ClickScan(session: session, controls: controls, captured: .now)
     }
 
-    private static func foregroundSession(_ hint: ScreenTargetHint, id sessionID: UUID, spokenLabels: Bool) -> VerifiedAXSession? {
+    private static func foregroundSession(_ hint: ScreenTargetHint, id sessionID: UUID, spokenLabels: Bool, quick: Bool = false) -> VerifiedAXSession? {
         guard !Task.isCancelled, let bundle = hint.bundleID, let pid = hint.processID, let number = hint.windowID,
               let id = CGWindowID(exactly: number), NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == bundle,
               let front = frontWindow(through: id, expectedPID: pid), front.pid == pid, front.id == number,
-              let title = front.name ?? hint.windowTitle, !title.isEmpty,
-              hint.windowTitle == nil || hint.windowTitle == title,
+              let title = windowTitle(front, hint: hint, pid: pid, allowUntitled: quick),
               !TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundle, title: title)) else { return nil }
         let bounds = front.bounds
         let target = ScreenWindowTarget(
@@ -354,7 +375,19 @@ actor VerifiedAXSession {
             title: title, x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height,
             zIndex: nil, isOnScreen: true, isOnCurrentSpace: true
         )
-        return VerifiedAXSession(target: target, spokenLabels: spokenLabels)
+        return VerifiedAXSession(target: target, spokenLabels: spokenLabels, rows: quick)
+    }
+
+    /// Some apps, such as System Settings, give the window server no title. The later window checks still pin the
+    /// process, window number and frame.
+    private static func windowTitle(_ front: FrontWindow, hint: ScreenTargetHint, pid: pid_t, allowUntitled: Bool) -> String? {
+        let hinted = hint.windowTitle.flatMap { $0.isEmpty ? nil : $0 }
+        if let title = front.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? hinted { return hinted == nil || hinted == title ? title : nil }
+        guard allowUntitled else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        guard let window = AXQuery.element(app, kAXFocusedWindowAttribute) else { return nil }
+        return AXQuery.string(window, kAXTitleAttribute) ?? ""
     }
 
     @concurrent static func prepare(_ command: VerifiedPlanCompiler.Compiled, hint: ScreenTargetHint, runID: UUID, spokenLabels: Bool = false) async -> LocalPreparation? {
@@ -387,7 +420,7 @@ actor VerifiedAXSession {
     @concurrent static func open(
         _ hint: ScreenTargetHint, runID: UUID, budget: Duration
     ) async -> (session: VerifiedAXSession, window: ScreenWindowTarget, controls: [VerifiedControl])? {
-        guard let session = foregroundSession(hint, id: runID, spokenLabels: false) else {
+        guard let session = foregroundSession(hint, id: runID, spokenLabels: false, quick: true) else {
             PerfMark.write("quick.window_unavailable", runID: runID)
             return nil
         }
@@ -505,19 +538,35 @@ actor VerifiedAXSession {
             return values[8] as? String
         }
 
-        func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false) -> VerifiedControl? {
-            guard !hidden, collectedRoles.contains(role), let frame, !frame.isEmpty, clip.intersects(frame),
-                  let label = label(), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
+        /// The first text in the row. Nil when the row holds its own control, which is collected separately.
+        private func rowLabel() -> String? {
+            var queue = AXQuery.elements(element, kAXChildrenAttribute), index = 0
+            while index < queue.count, index < 12 {
+                let child = queue[index]
+                index += 1
+                switch AXQuery.string(child, kAXRoleAttribute) {
+                case "AXStaticText", "AXTextField": return text(child, kAXValueAttribute)
+                case "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton": return nil
+                default: queue += AXQuery.elements(child, kAXChildrenAttribute)
+                }
+            }
+            return nil
+        }
+
+        func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false) -> VerifiedControl? {
+            let isRow = rows && role == "AXRow" && rowSubroles.contains(values[1] as? String ?? "")
+            guard !hidden, isRow || collectedRoles.contains(role), let frame, !frame.isEmpty, clip.intersects(frame),
+                  let label = isRow ? rowLabel() : label(), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
             let subrole = values[1] as? String ?? ""
             let plain = role == "AXTextField" && subrole.isEmpty
             let reported = role == "AXTextField" && !plain ? "AXTextField." + subrole : role
-            let toggles = role == "AXCheckBox" || role == "AXRadioButton"
+            let state = isRow ? kAXSelectedAttribute : role == "AXCheckBox" || role == "AXRadioButton" ? kAXValueAttribute : nil
             let wantsValue = valueLabels?.contains { $0 == label || (spokenLabels && $0.caseInsensitiveCompare(label) == .orderedSame) } ?? true
             return VerifiedControl(
                 id: id, role: reported, label: label,
                 value: !wantsValue ? nil : plain ? AXQuery.string(element, kAXValueAttribute)
-                    : toggles ? (AXQuery.raw(element, kAXValueAttribute) as? NSNumber)?.stringValue : nil,
-                enabled: (values[3] as? Bool) == true && clip.contains(frame), frame: frame)
+                    : state.flatMap { (AXQuery.raw(element, $0) as? NSNumber)?.stringValue },
+                enabled: (isRow || (values[3] as? Bool) == true) && clip.contains(frame), frame: frame)
         }
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import PerryBrain
 import XCTest
 @testable import Perry
@@ -19,28 +20,33 @@ final class QuickPickLiveTests: XCTestCase {
 
     func testChoicesInRealApps() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let path = environment["PERRY_QUICK_KEY_FILE"], let key = try? String(contentsOfFile: path, encoding: .utf8) else {
-            throw XCTSkip("Set PERRY_QUICK_KEY_FILE to run.")
-        }
+        guard environment["PERRY_QUICK_LIVE"] == "1" else { throw XCTSkip("Set PERRY_QUICK_LIVE=1 to run.") }
+        let key = environment["PERRY_QUICK_KEY_FILE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
         let preset = try XCTUnwrap(ProviderPreset.preset(id: environment["PERRY_QUICK_PRESET"] ?? "groq"))
         let model = environment["PERRY_QUICK_MODEL"] ?? "qwen/qwen3.8-27b"
-        let provider = preset.makeProvider(
+        let provider = try key.map { key in preset.makeProvider(
             id: ProviderID(rawValue: preset.id), displayName: preset.name, baseURL: try XCTUnwrap(preset.baseURL),
             key: key.trimmingCharacters(in: .whitespacesAndNewlines), models: .init(fast: model, deep: model),
             capabilities: [.streaming], transport: URLSessionLineStreaming()
-        )
-        await provider.warm()
+        ) }
+        await provider?.warm()
         func ms(_ start: ContinuousClock.Instant) -> Int { Int(start.duration(to: .now) / .milliseconds(1)) }
         var asked = 0
         for app in cases {
             guard let hint = await front(app.bundle) else { print("QUICK", app.bundle, "no window"); continue }
-            let start = ContinuousClock.now
-            guard let view = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(2)) else {
-                print("QUICK", app.bundle, "unreadable after", ms(start)); continue
+            var last: (session: VerifiedAXSession, window: ScreenWindowTarget, controls: [VerifiedControl])?
+            var reads: [String] = []
+            for _ in 0..<5 {
+                let start = ContinuousClock.now
+                last = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(2))
+                reads.append("\(last == nil ? "failed " : "")\(ms(start))")
+                try await Task.sleep(for: .milliseconds(150))
             }
-            let read = ms(start)
+            print("QUICKTREE", app.bundle, "title", hint.windowTitle == nil ? "nil" : "set", tree(hint))
+            guard let view = last else { print("QUICK", app.bundle, "unreadable", reads); continue }
             let controls = QuickPick.pressable(view.controls)
-            print("QUICKAPP", app.bundle, "read_ms", read, "all", view.controls.count, "pressable", controls.count, controls.prefix(40).map(\.label))
+            print("QUICKAPP", app.bundle, "read_ms", reads, "all", view.controls.count, "pressable", controls.count, controls.prefix(40).map(\.label))
+            guard let provider else { continue }
             for (goal, wanted) in app.goals {
                 let named = QuickPick.named(goal, in: controls)
                 let begin = ContinuousClock.now
@@ -57,6 +63,37 @@ final class QuickPickLiveTests: XCTestCase {
                 print("QUICKPICK", app.bundle, "goal", goal, "->", label ?? "\(String(describing: answer))", right ? "RIGHT" : label == nil ? "DECLINED" : "WRONG", named == nil ? "model" : "named", ms(begin))
             }
         }
+    }
+
+    /// Role counts and total nodes, so a refused window can be explained without printing its contents.
+    private func tree(_ hint: ScreenTargetHint) -> String {
+        guard let pid = hint.processID else { return "" }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let window = AXQuery.element(app, kAXFocusedWindowAttribute) else { return "no focused window" }
+        var counts: [String: Int] = [:], queue = [(window, 0)], index = 0, deepest = 0, rows: [String] = []
+        while index < queue.count, index < 4000 {
+            let (element, depth) = queue[index]
+            index += 1
+            deepest = max(deepest, depth)
+            counts[AXQuery.string(element, kAXRoleAttribute) ?? "none", default: 0] += 1
+            if AXQuery.string(element, kAXRoleAttribute) == "AXRow", rows.count < 6 {
+                var settable: DarwinBoolean = false
+                AXUIElementIsAttributeSettable(element, kAXSelectedAttribute as CFString, &settable)
+                var names: CFArray?
+                AXUIElementCopyActionNames(element, &names)
+                rows.append("[sub \(AXQuery.string(element, kAXSubroleAttribute) ?? "-") settable \(settable.boolValue) actions \(names as? [String] ?? []) \(outline(element, 0))]")
+            }
+            let visible = AXQuery.elements(element, kAXVisibleChildrenAttribute)
+            queue += (visible.isEmpty ? AXQuery.elements(element, kAXChildrenAttribute) : visible).map { ($0, depth + 1) }
+        }
+        return "nodes \(index) depth \(deepest) \(counts.sorted { $0.value > $1.value }.map { "\($0.key)=\($0.value)" }) \(rows)"
+    }
+
+    private func outline(_ element: AXUIElement, _ depth: Int) -> String {
+        guard depth < 4 else { return "" }
+        let text = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].map { (AXQuery.string(element, $0)?.count).map(String.init) ?? "-" }.joined(separator: "/")
+        return "\(AXQuery.string(element, kAXRoleAttribute) ?? "none")(\(text)){" + AXQuery.elements(element, kAXChildrenAttribute).map { outline($0, depth + 1) }.joined(separator: ",") + "}"
     }
 
     private func front(_ bundle: String) async -> ScreenTargetHint? {
