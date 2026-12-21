@@ -236,6 +236,7 @@ final class AppSubsystems {
                     self.guideCoordinator.startGuiding(goal: input.request.text, threadID: id, targetHint: spatial.target, full: full, waitingInput: input.request)
                 },
                 warm: { [unowned self] in
+                    if let quick = self.brain.quickProvider() { Task { await quick.warm() } }
                     guard let decision = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), !Task.isCancelled else { return }
                     await decision.provider.warm()
                 },
@@ -442,6 +443,7 @@ final class AppSubsystems {
         provider: { [unowned app = app] requirement in
             try await self.brain.route(requirement).provider
         },
+        quickProvider: { self.brain.quickProvider() },
         host: self.toolHost, threads: self.homeThreadStore, consent: self.toolConsent,
         perrys: self.perryStore,
         workers: self.workers, workerLease: self.foregroundWorkerLease,

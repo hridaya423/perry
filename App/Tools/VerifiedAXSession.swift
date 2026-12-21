@@ -9,6 +9,8 @@ actor VerifiedAXSession {
         case notFrontmost, windowChanged, ambiguousWindow, modalPresent
         case truncated, timedOut, staleControl, controlChanged, unsupported, rejected, cancelled
 
+        static let leftWindow: [Self] = [.notFrontmost, .windowChanged, .ambiguousWindow, .modalPresent]
+
         var errorDescription: String? {
             switch self {
             case .notFrontmost: "The app's window is not in front."
@@ -169,7 +171,7 @@ actor VerifiedAXSession {
 
         switch action {
         case .click:
-            guard control.role == "AXButton" else { throw Failure.unsupported }
+            guard VerifiedPlan.pressableRoles.contains(control.role) else { throw Failure.unsupported }
             if readMark == nil { readMark = changes.arm(pid: target.processID) }
         case .setValue(let text):
             guard control.role == "AXTextField", Self.isPlainText(text) else { throw Failure.unsupported }
@@ -382,6 +384,21 @@ actor VerifiedAXSession {
         return LocalPreparation(window: session.target, session: session, callID: command.call.id, values: values)
     }
 
+    @concurrent static func open(
+        _ hint: ScreenTargetHint, runID: UUID, budget: Duration
+    ) async -> (session: VerifiedAXSession, window: ScreenWindowTarget, controls: [VerifiedControl])? {
+        guard let session = foregroundSession(hint, id: runID, spokenLabels: false) else {
+            PerfMark.write("quick.window_unavailable", runID: runID)
+            return nil
+        }
+        do {
+            return (session, session.target, try await session.read(valueLabels: [], budget: budget, watchForClick: true))
+        } catch {
+            if let failure = error as? Failure { PerfMark.write("quick.read_failed.\(failure)", runID: runID) }
+            return nil
+        }
+    }
+
     static func isFrontWindow(pid: pid_t, windowID: Int64) -> Bool {
         guard let id = CGWindowID(exactly: windowID), let front = frontWindow(through: id, expectedPID: pid) else { return false }
         return front.id == windowID && front.pid == pid
@@ -494,9 +511,12 @@ actor VerifiedAXSession {
             let subrole = values[1] as? String ?? ""
             let plain = role == "AXTextField" && subrole.isEmpty
             let reported = role == "AXTextField" && !plain ? "AXTextField." + subrole : role
+            let toggles = role == "AXCheckBox" || role == "AXRadioButton"
+            let wantsValue = valueLabels?.contains { $0 == label || (spokenLabels && $0.caseInsensitiveCompare(label) == .orderedSame) } ?? true
             return VerifiedControl(
                 id: id, role: reported, label: label,
-                value: plain && (valueLabels?.contains { $0 == label || (spokenLabels && $0.caseInsensitiveCompare(label) == .orderedSame) } ?? true) ? AXQuery.string(element, kAXValueAttribute) : nil,
+                value: !wantsValue ? nil : plain ? AXQuery.string(element, kAXValueAttribute)
+                    : toggles ? (AXQuery.raw(element, kAXValueAttribute) as? NSNumber)?.stringValue : nil,
                 enabled: (values[3] as? Bool) == true && clip.contains(frame), frame: frame)
         }
     }

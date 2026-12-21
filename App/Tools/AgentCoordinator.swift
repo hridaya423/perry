@@ -102,6 +102,7 @@ final class AgentCoordinator: ObservableObject {
     @Published private(set) var runningThreads: Set<UUID> = []
 
     private let provider: (RouteRequirement) async throws -> any ModelProvider
+    private let quickProvider: () -> (any ModelProvider)?
     private let workers: ScreenWorkerService
     private let workerLease: ForegroundWorkerLease
     private let host: PerryToolHost
@@ -121,6 +122,7 @@ final class AgentCoordinator: ObservableObject {
 
     init(
         provider: @escaping (RouteRequirement) async throws -> any ModelProvider,
+        quickProvider: @escaping () -> (any ModelProvider)? = { nil },
         host: PerryToolHost,
         threads: ThreadStore,
         consent: ToolConsentStore,
@@ -135,6 +137,7 @@ final class AgentCoordinator: ObservableObject {
         self.workers = workers
         self.workerLease = workerLease
         self.provider = provider
+        self.quickProvider = quickProvider
         self.host = host
         self.threads = threads
         self.consent = consent
@@ -521,7 +524,14 @@ final class AgentCoordinator: ObservableObject {
         let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : speechCommand
         let speechPreparation = selected.capabilities.isSuperset(of: [.tools, .vision]) ? await preparingSpeech?.value : nil
         if kind.isDoTask, command == nil { Task { await selected.warm() } }
-        if let spatial, let spatialIndex, speechPreparation == nil {
+        var quick: QuickPick.Choice?
+        if command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported, QuickPick.eligible(goal),
+           canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
+            || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
+            quick = await QuickPick.choose(goal, hint: target, runID: runID, provider: quickProvider())
+            try Task.checkCancellation()
+        }
+        if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
             if selected.capabilities.contains(.vision) {
                 if let fitting { spatialImage = await fitting.value }
                 else { spatialImage = await Self.fitWindow(spatial.observation) }
@@ -557,7 +567,7 @@ final class AgentCoordinator: ObservableObject {
             }
             contextParts.append(block)
         }
-        if let spatial, let spatialIndex, speechPreparation == nil {
+        if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
             let context = TalkPrompt.context(
                 index: spatialIndex,
                 bindings: spatial.bindings, skill: spatial.skill
@@ -640,7 +650,11 @@ final class AgentCoordinator: ObservableObject {
                 if foregroundDoTask, let command, let target, !self.steeredThreads.contains(threadID), !self.pausedThreads.contains(threadID) {
                     local = await VerifiedAXSession.prepare(command, hint: target, runID: runID)
                 }
-                if let command, let local, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
+                if let quick, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
+                    self.observations.store(.init(index: ElementIndex(elements: []), window: quick.preparation.window, localPlan: quick.preparation), runID: runID)
+                    preparedCall = (quick.call, quick.receipt)
+                    observed = true
+                } else if let command, let local, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
                     self.observations.store(.init(index: ElementIndex(elements: []), window: local.window, localPlan: local), runID: runID)
                     preparedCall = (command.call, command.receipt)
                     observed = true
@@ -708,6 +722,11 @@ final class AgentCoordinator: ObservableObject {
             }
             return await VerifiedAXSession.prepare(command, hint: target, runID: runID, spokenLabels: true)
         }
+    }
+
+    private func quickPickIsEligible(_ spatial: SpatialContext, thread: PerryThread, threadID: UUID) -> Bool {
+        spatial.allowsSpeechPlan && spatial.bindings.allSatisfy(\.isWindowLevel)
+            && speechPlanIsEligible(spatial, thread: thread, threadID: threadID)
     }
 
     func speechPlanIsEligible(_ spatial: SpatialContext, thread: PerryThread, threadID: UUID) -> Bool {

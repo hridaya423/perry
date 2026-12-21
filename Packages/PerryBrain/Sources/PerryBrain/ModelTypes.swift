@@ -98,6 +98,8 @@ public struct ModelRequest: Sendable {
     public var tier: ModelTier
     public var maxOutputTokens: Int
     public var conversationKey: String?
+    /// Asks the service not to think first, where the model family supports it.
+    public var minimalReasoning: Bool
 
     public init(
         system: String = "",
@@ -105,7 +107,8 @@ public struct ModelRequest: Sendable {
         tools: [ToolSpec] = [],
         tier: ModelTier = .fast,
         maxOutputTokens: Int = 4096,
-        conversationKey: String? = nil
+        conversationKey: String? = nil,
+        minimalReasoning: Bool = false
     ) {
         self.system = system
         self.messages = messages
@@ -113,6 +116,7 @@ public struct ModelRequest: Sendable {
         self.tier = tier
         self.maxOutputTokens = maxOutputTokens
         self.conversationKey = conversationKey
+        self.minimalReasoning = minimalReasoning
     }
 }
 

@@ -25,6 +25,12 @@ struct OpenAIChatWire: WireFormat {
             "stream_options": .object(["include_usage": .bool(true)]),
             "max_tokens": .number(Double(request.maxOutputTokens)),
         ]
+        if request.minimalReasoning {
+            body["temperature"] = .number(0)
+            let name = model.lowercased()
+            if name.contains("qwen") { body["reasoning_effort"] = .string("none") }
+            else if name.contains("gpt-oss") { body["reasoning_effort"] = .string("low") }
+        }
         if !request.tools.isEmpty {
             body["tools"] = .array(request.tools.map { tool in
                 .object([

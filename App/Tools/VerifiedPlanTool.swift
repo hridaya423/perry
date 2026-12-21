@@ -49,6 +49,9 @@ struct VerifiedPlanTool: ToolExecutor {
             return .text(call.id, "The prepared request changed. Observe again.", isError: true)
         }
         let plan = try VerifiedPlan(wire: call.arguments).boundForExecution(to: local?.values ?? [:])
+        guard !plan.isQuickPress || local != nil else {
+            return .text(call.id, "Unknown step. Use set, click or wait.", isError: true)
+        }
         return try await worker.withWorker(runID: runID, resources: targetResources(target.bundleID)) { _ in
             guard store.consumeWindow(target, runID: runID) else {
                 return .text(call.id, "The observation changed. Observe again.", isError: true)

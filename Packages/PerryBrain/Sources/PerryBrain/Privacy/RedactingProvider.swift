@@ -114,3 +114,9 @@ extension RouteDecision {
         return RouteDecision(provider: RedactingProvider(base: provider, vaults: vaults), explanation: explanation)
     }
 }
+
+public extension ModelProvider {
+    func hidingPersonalDetails(with vaults: RedactionVaults) -> any ModelProvider {
+        RedactingProvider(base: self, vaults: vaults)
+    }
+}

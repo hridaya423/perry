@@ -130,6 +130,7 @@ final class BrainController: ObservableObject {
     var acpAgentAvailable: Bool { acpAgent?.executable() != nil }
 
     var redactionVaults: RedactionVaults?
+    private var cachedQuick: (profile: ModelProfile, provider: any ModelProvider)?
 
     var hasSavedChoice: Bool { defaults.string(forKey: PerryPreferences.$modelChoice.key) != nil }
 
@@ -208,6 +209,7 @@ final class BrainController: ObservableObject {
         }
         profiles.removeAll { $0.id == profile.id }
         profileStore.save(profiles)
+        if quickProfileID == nil { cachedQuick = nil }
         profileChecks[profile.id] = nil
         if activeProfileID == profile.id {
             profileStore.activeID = profiles.first?.id
@@ -441,6 +443,34 @@ final class BrainController: ObservableObject {
         activeExplanation = decision.explanation
         guard defaults.bool(forKey: PerryPreferences.$hidePersonalDetails.key), let redactionVaults else { return decision }
         return decision.hidingPersonalDetails(with: redactionVaults)
+    }
+
+    var quickProfileID: String? {
+        get { defaults.string(forKey: PerryPreferences.$quickModelProfile.key).flatMap { id in profiles.contains { $0.id == id } ? id : nil } }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: PerryPreferences.$quickModelProfile.key)
+            cachedQuick = nil
+        }
+    }
+
+    /// Nil unless the user chose a service for quick clicks. Button names never go to a service picked by default.
+    func quickProvider() -> (any ModelProvider)? {
+        guard acceptsSetup, let id = quickProfileID, let profile = profiles.first(where: { $0.id == id }) else { return nil }
+        let provider: any ModelProvider
+        if let cachedQuick, cachedQuick.profile == profile {
+            provider = cachedQuick.provider
+        } else {
+            let key = (try? readCredential(profile.keyAccount))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !profile.preset.keyRequired || key?.isEmpty == false else { return nil }
+            provider = profile.preset.makeProvider(
+                id: profile.providerID, displayName: profile.displayName, baseURL: profile.baseURL, key: key,
+                models: profile.models, capabilities: [.streaming], transport: transport
+            )
+            cachedQuick = (profile, provider)
+        }
+        guard defaults.bool(forKey: PerryPreferences.$hidePersonalDetails.key), let redactionVaults else { return provider }
+        return provider.hidingPersonalDetails(with: redactionVaults)
     }
 
     func completeOnDevice(_ prompt: String) async throws -> String {

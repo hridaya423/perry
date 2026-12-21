@@ -15,6 +15,10 @@ struct VerifiedControl: Sendable, Equatable {
         label == target || (spoken && label.caseInsensitiveCompare(target) == .orderedSame)
     }
 
+    fileprivate func looksLike(_ other: Self) -> Bool {
+        role == other.role && label == other.label && value == other.value && enabled == other.enabled && frame == other.frame
+    }
+
     fileprivate var isVisible: Bool {
         !frame.isNull && !frame.isInfinite
             && frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite && frame.size.height.isFinite
@@ -34,7 +38,7 @@ struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, L
         case invalidPlan, sensitiveTarget
         case labelMissing, labelAmbiguous, wrongRole, disabled
         case valueMismatch, readbackMismatch, alreadyHoldsValue
-        case expectationAlreadyPresent, expectationNotReached
+        case expectationAlreadyPresent, expectationNotReached, nothingChanged
         case planTimedOut, readFailed, actionFailed
     }
 
@@ -66,6 +70,7 @@ struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, L
         case .alreadyHoldsValue: "the field already holds the requested value"
         case .expectationAlreadyPresent: "the expected label was already visible before the click"
         case .expectationNotReached: "the expected label did not appear after the click"
+        case .nothingChanged: "nothing visible changed after the press"
         case .planTimedOut: "the plan ran out of time"
         case .readFailed: "the screen could not be read"
         case .actionFailed: "the action failed"
@@ -80,6 +85,7 @@ struct VerifiedPlan: Sendable {
         var now: @Sendable () -> Duration
         var sleep: @Sendable (Duration) async throws -> Void
         var evidenceTimeout: Duration = .seconds(4)
+        var pressTimeout: Duration = .milliseconds(1500)
         var totalTimeout: Duration = .seconds(45)
         var initialPoll: Duration = .milliseconds(25)
         var maxPoll: Duration = .milliseconds(400)
@@ -91,6 +97,9 @@ struct VerifiedPlan: Sendable {
     }
 
     static let maxSteps = 12
+    static let pressableRoles: Set<String> = [
+        "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+    ]
     static let maxLabelBytes = 400
     static let maxValueBytes = 4000
 
@@ -99,11 +108,17 @@ struct VerifiedPlan: Sendable {
         case setValue(label: String, value: String, expectedValue: String?)
         case click(label: String, expectLabel: String)
         case wait(label: String)
+        /// Only Perry's own quick pick may use this. The proof is any visible change, not a named one.
+        case press(label: String, role: String)
     }
 
     private struct Abort: Error {
         let reason: VerifiedPlanError.Reason
-        init(_ reason: VerifiedPlanError.Reason) { self.reason = reason }
+        var leftWindow = false
+        init(_ reason: VerifiedPlanError.Reason, leftWindow: Bool = false) {
+            self.reason = reason
+            self.leftWindow = leftWindow
+        }
     }
 
     private enum Poll<T> {
@@ -119,6 +134,10 @@ struct VerifiedPlan: Sendable {
               (1...Self.maxSteps).contains(rows.count) else { throw Self.invalid(nil, "expected 1 to 12 steps") }
         steps = try rows.enumerated().map { try Self.parse($1, index: $0) }
         self.timing = timing
+    }
+
+    var isQuickPress: Bool {
+        steps.contains { if case .press = $0 { true } else { false } }
     }
 
     /// Only Perry's local compiler may omit an old value. Keep the actual values out of the tool transcript.
@@ -182,6 +201,10 @@ struct VerifiedPlan: Sendable {
             let expect = try text(2, label: true)
             guard expect != label else { throw invalid(index, "expected a new label") }
             return .click(label: label, expectLabel: expect)
+        case ("press", 3):
+            let role = try text(2, label: true)
+            guard pressableRoles.contains(role) else { throw invalid(index, "unknown control kind") }
+            return .press(label: label, role: role)
         default:
             throw invalid(index, "unknown action or wrong argument count")
         }
@@ -210,6 +233,7 @@ struct VerifiedPlan: Sendable {
             // Waits share the same evidence. Only the last write and the next mutation can need field values.
             var valueLabels = Set<String>()
             if acted, case .setValue(let label, _, _) = steps[index] { valueLabels.insert(label) }
+            if case .press(let label, _) = steps[index] { valueLabels.insert(label) }
             let start = acted ? index + 1 : index
             for step in steps[start...] {
                 if case .wait = step { continue }
@@ -220,7 +244,7 @@ struct VerifiedPlan: Sendable {
                 throw error
             } catch {
                 try Task.checkCancellation()
-                throw Abort(.readFailed)
+                throw Abort(.readFailed, leftWindow: VerifiedAXSession.Failure.leftWindow.contains { $0 == error as? VerifiedAXSession.Failure })
             }
         }
 
@@ -237,8 +261,8 @@ struct VerifiedPlan: Sendable {
             }
         }
 
-        func poll<T>(afterPress: Bool = false, _ evaluate: ([VerifiedControl]) throws -> Poll<T>) async throws -> T {
-            let deadline = min(timing.now() + timing.evidenceTimeout, planDeadline)
+        func poll<T>(afterPress: Bool = false, within limit: Duration? = nil, _ evaluate: ([VerifiedControl]) throws -> Poll<T>) async throws -> T {
+            let deadline = min(timing.now() + (limit ?? timing.evidenceTimeout), planDeadline)
             var delay = afterPress ? min(.milliseconds(1), timing.initialPoll) : timing.initialPoll
             while true {
                 try Task.checkCancellation()
@@ -305,6 +329,25 @@ struct VerifiedPlan: Sendable {
                         let matches = visible(expectLabel, in: controls)
                         guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
                         return matches.isEmpty ? .pending(.expectationNotReached) : .done(())
+                    }
+                case .press(let label, let role):
+                    var before: [VerifiedControl] = []
+                    let control = try await poll { controls -> Poll<VerifiedControl> in
+                        let matches = controls.filter { $0.isVisible && $0.label == label && $0.role == role }
+                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                        guard let control = matches.first else { throw Abort(.labelMissing) }
+                        guard control.enabled else { throw Abort(.disabled) }
+                        before = controls
+                        return .done(control)
+                    }
+                    try await act(.click, control)
+                    do {
+                        try await poll(afterPress: true, within: timing.pressTimeout) { controls -> Poll<Void> in
+                            controls.elementsEqual(before) { $0.looksLike($1) } ? .pending(.nothingChanged) : .done(())
+                        }
+                    } catch let abort as Abort where abort.leftWindow {
+                        // A dialog, menu, new window or app switch is the change.
+                        evidence = nil
                     }
                 case .wait(let label):
                     try await poll { controls -> Poll<Void> in

@@ -13,6 +13,7 @@ struct BrainSettingsPage: View {
     var body: some View {
         SettingsScroll {
             BrainChoiceSection(brain: controller.subsystems.brain, local: controller.subsystems.localBrain, catalog: controller.subsystems.runtimes)
+            QuickClicksSection(brain: controller.subsystems.brain)
             SettingsCard(title: "Coding agents", footer: setup.records.contains(where: { $0.status == setup.summary }) ? nil : setup.summary) {
                 ForEach(setup.records) { runtime in
                     HStack(alignment: .firstTextBaseline, spacing: PerryTheme.Spacing.inline) {
