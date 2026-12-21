@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Young Serif"; src: url(young-serif-400-normal.woff2); }
+  @font-face { font-family: "Bricolage Grotesque"; src: url(bricolage-grotesque-200_800-normal.woff2); font-weight: 200 800; }
+  html, body { margin: 0; background: #0c0d0e; }
+  canvas { display: block; }
+</style>
+<canvas id="c"></canvas>
+<script type="module">
+import { drawPerry } from './perry.js';
+import { NIGHT, IVORY, SAGE, SERIF, SANS, roundRect } from './util.js';
+
+const W = 1600, H = 900, DPR = 2;
+const c = document.getElementById('c');
+c.width = W * DPR; c.height = H * DPR; c.style.width = W + 'px'; c.style.height = H + 'px';
+const ctx = c.getContext('2d');
+ctx.scale(DPR, DPR);
+
+const TASKS = [
+  ['Rename', 8.1, 24.6],
+  ['Folder', 18.8, 28.7],
+  ['PDF facts', 6.1, 8.5],
+  ['Web table', 4.1, 8.5],
+  ['TextEdit', 13.0, 32.8],
+];
+const PERRY = TASKS.reduce((s, t) => s + t[1], 0);
+const CLICKY = TASKS.reduce((s, t) => s + t[2], 0);
+
+await document.fonts.load(`400 80px ${SERIF}`);
+await document.fonts.load(`600 40px ${SANS}`);
+await document.fonts.load(`500 20px ${SANS}`);
+
+const g = ctx.createRadialGradient(W / 2, H * 0.42, 80, W / 2, H * 0.5, W * 0.75);
+g.addColorStop(0, '#16181a'); g.addColorStop(1, NIGHT);
+ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+const alpha = (a, f) => { ctx.globalAlpha = a; f(); ctx.globalAlpha = 1; };
+const text = (s, x, y, font, color, a = 1, align = 'left') =>
+  alpha(a, () => { ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.fillText(s, x, y); });
+
+const X0 = 150, X1 = 1450;
+const head = 'Twice as fast as HeyClicky.';
+ctx.font = `400 76px ${SERIF}`;
+const hw = ctx.measureText(head).width, hx = (W - hw) / 2;
+text(head, hx, 168, `400 76px ${SERIF}`, IVORY);
+const uw = ctx.measureText('Twice as fast').width;
+ctx.strokeStyle = SAGE; ctx.lineCap = 'round'; ctx.lineWidth = 4.2;
+ctx.beginPath(); ctx.moveTo(hx - 4, 194); ctx.bezierCurveTo(hx + uw * 0.3, 199, hx + uw * 0.7, 190, hx + uw + 8, 195); ctx.stroke();
+
+const pxOf = (s) => X0 + (s / CLICKY) * (X1 - X0);
+function lane(name, tasks, total, y, perry) {
+  const col = perry ? SAGE : IVORY;
+  text(name, X0, y - 34, `400 40px ${SERIF}`, col, perry ? 1 : 0.62);
+  ctx.font = `400 40px ${SERIF}`;
+  const nw = ctx.measureText(name).width;
+  for (let i = 0; i < 5; i++) alpha(perry ? 1 : 0.6, () => { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X0 + nw + 26 + i * 18, y - 46, 4, 0, Math.PI * 2); ctx.fill(); });
+  text(total.toFixed(1) + ' s', X1, y - 32, `600 42px ${SANS}`, col, perry ? 1 : 0.62, 'right');
+  alpha(0.13, () => { ctx.fillStyle = IVORY; ctx.fillRect(X0, y - 1, X1 - X0, 2); });
+  let s0 = 0;
+  tasks.forEach((d, i) => {
+    const a0 = pxOf(s0) + (i ? 3 : 0), a1 = pxOf(s0 + d) - 3; s0 += d;
+    alpha(perry ? 1 : 0.42, () => {
+      ctx.fillStyle = col;
+      if (perry) { ctx.shadowColor = 'rgba(156,203,182,0.55)'; ctx.shadowBlur = 18; }
+      roundRect(ctx, a0, y - 6, Math.max(2, a1 - a0), 12, 6); ctx.fill();
+      ctx.shadowBlur = 0;
+    });
+  });
+  return pxOf(total);
+}
+const pEnd = lane('Perry', TASKS.map(t => t[1]), PERRY, 340, true);
+const cEnd = lane('HeyClicky', TASKS.map(t => t[2]), CLICKY, 450, false);
+alpha(0.62, () => { ctx.fillStyle = IVORY; ctx.beginPath(); ctx.arc(cEnd, 450, 9, 0, Math.PI * 2); ctx.fill(); });
+drawPerry(ctx, { x: pEnd + 2, y: 328, size: 78, look: { x: 30, y: 180 }, mood: 'happy', rot: -0.12 });
+
+const TOP = 532;
+alpha(0.13, () => { ctx.fillStyle = IVORY; ctx.fillRect(X0, TOP, X1 - X0, 1); });
+const colW = (X1 - X0) / 5;
+TASKS.forEach(([name, p, h], i) => {
+  const cx = X0 + colW * i + 18;
+  text(name, cx, TOP + 54, `500 22px ${SANS}`, IVORY, 0.6);
+  text((h / p).toFixed(1) + 'x', cx, TOP + 118, `400 54px ${SERIF}`, SAGE);
+  text('faster', cx + ctx.measureText((h / p).toFixed(1) + 'x').width + 12, TOP + 118, `500 22px ${SANS}`, SAGE, 0.75);
+  ctx.font = `400 54px ${SERIF}`;
+  const bw = colW - 52, k = bw / 32.8;
+  [[p, SAGE, 1], [h, IVORY, 0.42]].forEach(([v, col, a], j) => {
+    const yy = TOP + 152 + j * 30;
+    alpha(a, () => { ctx.fillStyle = col; roundRect(ctx, cx, yy - 4, Math.max(6, v * k), 8, 4); ctx.fill(); });
+    text(v.toFixed(1) + ' s', cx + v * k + 10, yy + 7, `600 18px ${SANS}`, col, j ? 0.55 : 0.95);
+  });
+});
+
+text('Total time across five everyday Mac tasks. HeyClicky handed a sixth task, a web form, to a background job, so it is not counted.',
+  W / 2, 790, `500 18px ${SANS}`, IVORY, 0.45, 'center');
+text('Perry is free and open source.   github.com/hridaya423/perry', W / 2, 834, `600 20px ${SANS}`, IVORY, 0.8, 'center');
+
+const grain = new Image(); grain.src = 'grain.png';
+await grain.decode();
+ctx.globalAlpha = 0.05; ctx.globalCompositeOperation = 'overlay';
+ctx.fillStyle = ctx.createPattern(grain, 'repeat'); ctx.fillRect(0, 0, W, H);
+ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+document.title = 'ready';
+</script>
