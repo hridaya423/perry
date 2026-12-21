@@ -41,6 +41,27 @@ final class QuickPickLiveTests: XCTestCase {
         ]),
     ]
 
+    /// Phrases and apps the rules were not tuned on.
+    private let unseen: [Case] = [
+        .init(bundle: "com.apple.ActivityMonitor", shareable: ["CPU", "Memory", "Energy", "Disk", "Network", "Search", "Info", "Stop", "More"], goals: [
+            ("flip over to memory", ["Memory"]), ("I need the disk numbers", ["Disk"]), ("energy tab", ["Energy"]), ("back to CPU", ["CPU"]),
+        ]),
+        .init(bundle: "com.apple.systempreferences", goals: [
+            ("displays", ["Displays"]), ("I want to change the dock", ["Desktop & Dock"]), ("get me to notifications", ["Notifications"]),
+            ("change how Siri works", ["Siri"]), ("return to the previous page", ["Go Back"]), ("play some jazz", []),
+        ]),
+        .init(bundle: "com.apple.calculator", goals: [
+            ("divide by", ["Divide"]), ("nine", ["9"]), ("percent", ["Per cent"]), ("text my brother", []),
+        ]),
+        .init(bundle: "com.apple.AppStore", goals: [
+            ("go to arcade", ["Arcade"]), ("I'm looking for games to play", ["Play", "Games"]), ("updates please", ["Updates"]),
+        ]),
+        .init(bundle: "com.apple.Safari", url: "https://www.python.org/", goals: [
+            ("I'd like the documentation", ["Documentation", "Docs"]), ("go to the community section", ["Community"]),
+            ("head back", ["Go back", "Back"]),
+        ]),
+    ]
+
     private struct Blanking: ModelProvider {
         let base: any ModelProvider
         let shareable: Set<String>?
@@ -89,7 +110,7 @@ final class QuickPickLiveTests: XCTestCase {
         let names = (NSFullUserName().split(separator: " ").map(String.init) + [NSUserName()]).filter { $0.count > 2 }
         await base?.warm()
         let only = environment["PERRY_QUICK_ONLY"]
-        for app in cases where only.map(app.bundle.hasSuffix) ?? true {
+        for app in environment["PERRY_QUICK_SET"] == "unseen" ? unseen : cases where only.map(app.bundle.hasSuffix) ?? true {
             guard let hint = await front(app) else { print("QUICK", app.bundle, "no window"); continue }
             try await Task.sleep(for: .milliseconds(app.url == nil ? 900 : 3500))
             guard let base else {

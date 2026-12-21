@@ -56,7 +56,7 @@ actor VerifiedAXSession {
     private static let menuRoles: Set<String> = ["AXMenu", "AXMenuItem", "AXMenuBarItem", "AXMenuBar"]
 
     private let spokenLabels: Bool
-    private let rows: Bool
+    private let quick: Bool
     private let target: ScreenWindowTarget
     private let running: NSRunningApplication?
     private let app: AXUIElement
@@ -69,8 +69,8 @@ actor VerifiedAXSession {
     private var held: [String: Held] = [:]
     private var readWindow: (element: AXUIElement, frame: CGRect)?
 
-    init(target: ScreenWindowTarget, spokenLabels: Bool = false, rows: Bool = false) {
-        self.rows = rows
+    init(target: ScreenWindowTarget, spokenLabels: Bool = false, quick: Bool = false) {
+        self.quick = quick
         self.spokenLabels = spokenLabels
         self.target = target
         running = NSRunningApplication(processIdentifier: target.processID)
@@ -129,10 +129,10 @@ actor VerifiedAXSession {
             let node = try depth == 0 ? root : Node(element, extra: smallContainers.contains(element) ? .children : .none)
             if node.hidden { continue }
             let role = node.role
-            if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: rows) {
+            if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: quick) {
                 found.append(Held(element: element, control: control))
             }
-            let children = rows && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
+            let children = quick && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
                 ? AXQuery.elements(element, kAXVisibleRowsAttribute) : node.children
             if children.count <= 16 && node.needsAllChildren { nextSmall.insert(element) }
             if children.isEmpty { continue }
@@ -186,7 +186,7 @@ actor VerifiedAXSession {
         let element = entry.element
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID,
-              let current = try Node(element, extra: .window(window)).reading(id: control.id, clip: frame, rows: rows),
+              let current = try Node(element, extra: .window(window)).reading(id: control.id, clip: frame, rows: quick),
               current == control, current.enabled else { throw Failure.controlChanged }
 
         switch action {
@@ -219,7 +219,10 @@ actor VerifiedAXSession {
         case .setValue(let text):
             result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
         }
-        guard result == .success else { throw Failure.rejected }
+        if result != .success { PerfMark.markDynamic("plan.ax_error.\(result.rawValue)") }
+        // An app that replaces the button while handling the press can answer "cannot complete" after doing it.
+        // The plan's proof decides, and nothing is pressed twice.
+        guard result == .success || (action == .click && result == .cannotComplete) else { throw Failure.rejected }
     }
 
     // AXPress can hold its caller for 100 ms after AppKit has invoked the button handler.
@@ -290,7 +293,7 @@ actor VerifiedAXSession {
             throw Failure.ambiguousWindow
         }
         guard front.id == target.windowID, Self.near(frame, front.bounds) else { throw Failure.windowChanged }
-        if let name = front.name, !name.isEmpty, name != target.title { throw Failure.windowChanged }
+        if !quick, let name = front.name, !name.isEmpty, name != target.title { throw Failure.windowChanged }
 
         var matches = 0
         var containsFocused = false
@@ -369,24 +372,25 @@ actor VerifiedAXSession {
               let id = CGWindowID(exactly: number), NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == bundle,
               let front = frontWindow(through: id, expectedPID: pid), front.pid == pid, front.id == number,
               let title = windowTitle(front, hint: hint, pid: pid, quick: quick),
-              !TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundle, title: title)) else { return nil }
+              ![title, front.name ?? ""].contains(where: { TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundle, title: $0)) })
+        else { return nil }
         let bounds = front.bounds
         let target = ScreenWindowTarget(
             bundleID: bundle, processID: pid, windowID: number, connectionGeneration: 0, sessionID: sessionID.uuidString,
             title: title, x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height,
             zIndex: nil, isOnScreen: true, isOnCurrentSpace: true
         )
-        return VerifiedAXSession(target: target, spokenLabels: spokenLabels, rows: quick)
+        return VerifiedAXSession(target: target, spokenLabels: spokenLabels, quick: quick)
     }
 
-    /// Quick picks accept a window whose title changed since the request, or that never had one, as in System Settings.
-    /// The process, window number and frame are still pinned, and the current title is what the privacy check sees.
+    /// Quick picks use the title accessibility reports. The window server's copy is missing in System Settings, lags while
+    /// a page loads, and leaves out subtitles in apps such as Mail. The process, window number and frame stay pinned.
     private static func windowTitle(_ front: FrontWindow, hint: ScreenTargetHint, pid: pid_t, quick: Bool) -> String? {
-        let hinted = hint.windowTitle.flatMap { $0.isEmpty ? nil : $0 }
-        if let title = front.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? hinted {
-            return quick || hinted == nil || hinted == title ? title : nil
+        guard quick else {
+            guard let title = front.name ?? hint.windowTitle, !title.isEmpty,
+                  hint.windowTitle == nil || hint.windowTitle == title else { return nil }
+            return title
         }
-        guard quick else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
         guard let window = AXQuery.element(app, kAXFocusedWindowAttribute) else { return nil }
