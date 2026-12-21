@@ -78,6 +78,8 @@ final class TalkSession: ObservableObject {
         }
         var stop: (UUID) -> Void = { _ in }
         var clickOutput: (any TalkSpeechOutput)?
+        var hasSteerableTasks: () -> Bool = { false }
+        var steer: (String, SteerPointer) -> Bool = { _, _ in false }
         var speechDrain: (() async -> Void)?
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var silenceTimeout: TimeInterval = 20
@@ -342,6 +344,18 @@ final class TalkSession: ObservableObject {
                 return
             }
             try Task.checkCancellation()
+            if services.hasSteerableTasks() {
+                let captured = try? await captureTask?.value
+                try Task.checkCancellation()
+                let visible = captured.flatMap { (try? GuideTargetValidator.requireUnprotected($0)) != nil ? $0 : nil }
+                let pointer = SteerPointer.read(words: words, trace: trace, elements: visible?.observedElements ?? [],
+                                                window: SteerPointer.liveWindow)
+                if services.steer(transcript, pointer) {
+                    cancel()
+                    _ = sessionController.requestDismissal()
+                    return
+                }
+            }
             guard case .talking(let original) = sessionController.state else { throw CancellationError() }
             let hint = services.targetHint()
             let contextKey: TalkContextKey?

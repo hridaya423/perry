@@ -17,6 +17,7 @@ final class BackgroundTaskController: ObservableObject {
         var isErasureInProgress: () -> Bool = { false }
         var requestOnboarding: () -> Void = {}
         var statusCountsChanged: (_ total: Int, _ active: Int, _ awaitingApproval: Int) -> Void = { _, _, _ in }
+        var reportCorrection: (String) -> Void = { _ in }
     }
 
     private let workers: ScreenWorkerService
@@ -41,6 +42,9 @@ final class BackgroundTaskController: ObservableObject {
     private let controlScope = BackgroundTaskControlScope()
     private let launchGate = BackgroundTaskLaunchGate()
     private var messages: [TaskID: String] = [:]
+    private var places: [TaskID: SteerPlaces] = [:]
+    private var halting: Set<TaskID> = []
+    private var corrections: [TaskID: PendingCorrections] = [:]
 
     @Published private(set) var records: [TaskRecord] = []
     @Published private(set) var persistenceError: PersistenceError?
@@ -103,6 +107,44 @@ final class BackgroundTaskController: ObservableObject {
               let journal = record.workspaceJournal else { return [] }
         let engine = WorkspaceUndoEngine(workspace: workspace)
         return journal.completed.reversed().compactMap { engine.inverseDescription(for: $0.receipt) }
+    }
+
+    var steerCandidates: [SteerRouter.Candidate] {
+        records.compactMap { record in
+            let running = owned[record.id]?.run != nil && !record.isTerminal
+            guard running || places[record.id] != nil || !record.isTerminal else { return nil }
+            let state: SteerRouter.State
+            if record.isTerminal {
+                state = record.state == .completed ? .finished : .stopped
+            } else if halting.contains(record.id) || record.state == .paused {
+                state = .paused
+            } else if !running {
+                state = .queued
+            } else if case .executable = record.plan {
+                state = .fixedPlan
+            } else {
+                state = .running
+            }
+            return (places[record.id] ?? SteerPlaces()).candidate(id: record.id.rawValue, goal: record.goal, state: state)
+        }
+    }
+
+    /// Redirects a running agent task without pausing, stopping or restarting it.
+    @discardableResult
+    func steer(_ id: TaskID, instruction: String, context: String = "") -> Bool {
+        guard let record = records.first(where: { $0.id == id }), case .agent(let plan) = record.plan,
+              owned[id]?.run != nil, !record.isTerminal, record.state != .paused, !halting.contains(id),
+              controlScope.acceptsControls else {
+            hooks.reportCorrection("That task isn’t running any more, so I didn’t send “\(instruction)”.")
+            return false
+        }
+        let sent = PendingCorrections.message(instruction, context: context)
+        corrections[id, default: PendingCorrections()].add(sent: sent, said: instruction)
+        agentCoordinator.steer(sent, threadID: plan.threadID)
+        messages[id] = "Correction sent: \(instruction)"
+        hooks.setStatus("Redirecting “\(record.goal)”: \(instruction)")
+        refreshRecords()
+        return true
     }
 
     func isUndoing(_ id: TaskID) -> Bool {
@@ -276,6 +318,7 @@ final class BackgroundTaskController: ObservableObject {
         guard let record = records.first(where: { $0.id == id }) else { return }
         guard controlScope.acceptsControls else { return }
         launchGate.cancel(id)
+        halting.insert(id)
         if case .agent(let agentPlan) = record.plan {
             agentCoordinator.stop(threadID: agentPlan.threadID)
         }
@@ -399,6 +442,7 @@ final class BackgroundTaskController: ObservableObject {
             owned[id]?.setup?.cancel()
         }
         messages[id] = "Stopping"
+        halting.insert(id)
         _ = controlScope.start { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -527,6 +571,7 @@ final class BackgroundTaskController: ObservableObject {
             return false
         }
         messages[record.id] = message
+        halting.remove(record.id)
         setHandle(record.id, \.run, Task { @MainActor [weak self] in
             guard let self else { return }
             await body(self)
@@ -539,6 +584,10 @@ final class BackgroundTaskController: ObservableObject {
         if let lease { launchGate.release(lease) }
         setHandle(id, \.run, nil)
         await reloadRecords()
+        if let unread = corrections.removeValue(forKey: id)?.unread {
+            let goal = records.first { $0.id == id }?.goal ?? "A background task"
+            hooks.reportCorrection("“\(goal)” ended or paused before it read \(unread).")
+        }
         if advanceQueue { startQueuedTasks() }
     }
 
@@ -623,19 +672,23 @@ final class BackgroundTaskController: ObservableObject {
                 _ = try await controller.coordinator.beginAgentRun(id: record.id, expectedRevision: record.revision)
                 controller.refreshRecords()
                 var tally = AgentRunTally()
+                let runID = UUID()
                 let result = await controller.agentCoordinator.runToEnd(
                     threadID: agentPlan.threadID,
                     goal: record.goal,
-                    kind: .unattended(perryID: nil)
+                    kind: .unattended(perryID: nil),
+                    runID: runID
                 ) { event in
                     tally.record(event) { controller.agentCoordinator.toolIsReadOnly(named: $0) }
                     switch event {
                     case .toolCallStarted(let call):
                         controller.messages[record.id] = "Running \(call.name)"
                     case .toolCallFinished(let finished):
+                        controller.places[record.id, default: SteerPlaces()].add(controller.agentCoordinator.observedTarget(runID: runID))
                         if finished.isError { controller.messages[record.id] = "A tool call failed" }
                     case .note(let note):
-                        controller.messages[record.id] = note
+                        let applied = controller.corrections[record.id]?.applied(note: note) == true
+                        controller.messages[record.id] = applied ? "Applied your correction" : note
                     case .textDelta, .draw, .finished:
                         break
                     }
@@ -856,6 +909,9 @@ final class BackgroundTaskController: ObservableObject {
 
     func resetTasks() {
         owned.removeAll()
+        places.removeAll()
+        halting.removeAll()
+        corrections.removeAll()
         runningCount = 0
     }
 

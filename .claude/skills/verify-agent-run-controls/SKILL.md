@@ -5,13 +5,14 @@ description: Use when a change touches how a foreground "do it for me" task hand
 
 # Verify the agent run controls
 
-Perry promises that during a task you can pause or stop at any time, and that the report tells you what it did. This check models a foreground agent run (`ForegroundTaskController.executeAgentRun`) as the user, the main actor, the `AgentLoop` actor and the tool host interleaving in every order, and checks three rules:
+Perry promises that during a task you can pause or stop at any time, and that the report tells you what it did. This check models a foreground agent run (`ForegroundTaskController.executeAgentRun`) as the user, the main actor, the `AgentLoop` actor and the tool host interleaving in every order, and checks four rules:
 
 | Rule | Plain sentence | Harm if broken |
 |---|---|---|
 | `PauseReachesLoop` | Once the strip shows Paused and no pause or resume message is still in flight, the agent loop is paused. | Perry keeps clicking and typing while the user sees Paused. |
 | `ReportCountsEveryAction` | When the task reports, every tool that ran is in the step evidence. | The report says "I didn't change anything" after an action ran. |
 | `StopIsHonest` | If the user's Stop was accepted, the report says stopped, never completed. | The user is told a stopped task finished. |
+| `NoToolFromBeforeASteer` | Once the loop has a correction, no tool from an earlier model reply starts. | Perry does the thing the user just corrected. |
 
 ## Run
 
@@ -29,7 +30,7 @@ Read every result with the `/statechart` skill. It turns each violation into its
 
 It does if the diff changes any code in the Coverage table, or adds an `await` between two lines that the model treats as one step. The model treats these as atomic, because no `await` separates them in the code:
 
-- `AgentLoop.executeTool`: the `pauseRequested` check through `sink.yield(.toolCallStarted)`.
+- `AgentLoop.runTool`: the `pauseRequested` wait, the `steerCount == epoch` check and `sink.yield(.toolCallStarted)`.
 - `PerryToolHost.handle` for green and yellow tools: the `Task.isCancelled` check through the start of `executor.run`.
 - Each `SessionController` method. They are synchronous on the main actor.
 - `AgentCoordinator.pause/resume/stop`: reading `loops[threadID]` and creating the `Task` that delivers the message.
@@ -48,8 +49,11 @@ Once these are committed, re-read the table against that commit and record it he
 | `Init` (phase running, loop absent) | `ForegroundTaskController.executeAgentRun`: `setExecutionPhase(.running)`, then `activeRun = AgentRunHandle(...)`, before `coordinator.runToEnd` |
 | `CoordinatorCreatesLoop` | `AgentCoordinator.agentTurn`: `AgentLoop(..., paused: pausedThreads.contains(threadID))`, then `loops[threadID] = loop`, after `await provider(...)` and `await systemPrompt(...)` |
 | `TurnCancelledBeforeLoop` | `AgentCoordinator.execute`/`agentTurn`: `Task.checkCancellation()` before the loop exists |
-| `LoopReceivesMessage` | `AgentLoop.pause()` / `resume()`, delivered by `Task { await loop?.pause() }` in `AgentCoordinator.pause/resume` |
-| `LoopStartsTool` | `AgentLoop.executeTool`: `if pauseRequested` ... `sink.yield(.toolCallStarted(call))` |
+| `LoopReceivesMessage` | `AgentLoop.pause()` / `resume()` / `steer()`, delivered by a `Task` from `AgentCoordinator.pause/resume/steer`. A steer before the loop exists waits in `pendingSteers` and is in the first request |
+| `LoopModelReturns` | `AgentLoop.loop` reads tool calls from a model call; `epoch = steerCount` is taken before the call |
+| `LoopDropsSupersededCalls` | `runCalls` breaks or catches `Superseded` when `steerCount != epoch`; a superseded model call is cut and its calls discarded |
+| `UserSteers` | `ForegroundTaskController.steer` → `AgentRunHandle.steer` → `AgentCoordinator.steer`. It changes neither phase nor pause state |
+| `LoopStartsTool` | `AgentLoop.runTool`: `if pauseRequested` ... `guard steerCount == epoch` ... `sink.yield(.toolCallStarted(call))` |
 | `ToolRuns` / `ToolSkippedAfterCancel` | `PerryToolHost.handle`: `guard !Task.isCancelled else { return fail(.cancelled) }` before `executor.run`. A tool that ran yields `.toolCallFinished` with a non-error result |
 | `LoopFinishes` | `AgentLoop.loop` returns `finish(...)`. While paused it waits in `suspendUntilResumed` unless cancelled |
 | `MainRecordsStep` | `executeAgentRun`'s `onEvent`. `.toolCallStarted` records only while `.running`. A successful `.toolCallFinished` records with `finished: true`, accepted in any phase before finalization. Steps dedupe by call id, so the model counts only finished steps |
@@ -65,11 +69,11 @@ Move the commit above forward only after you have read the covered code at the n
 
 ## Scope and assumptions
 
-- Bounds: `MaxTools = 3` tool calls per run, at most 2 undelivered pause or resume messages (`MailboxBound`). One run, one thread.
+- Bounds: `MaxTools = 3` tool calls per run, one steer, 2 calls per model reply, at most 2 undelivered pause, resume or steer messages (`MailboxBound`). One run, one thread.
 - Stop cancels the loop task at once. In the code, `tasks[threadID]?.cancel()` reaches the loop through the `AsyncStream` cancellation handler (`continuation.onTermination`) and also through `AgentLoop.interrupt()`.
 - Pause and resume messages reach the loop in the order they were sent. Swift does not promise this for unstructured `Task`s, so a real reorder is a further risk the model does not cover.
 - One run per thread. A Pause that arrives after the run's task ended must not carry into the next run; `pause` checks `tasks[threadID]` for that, and the model does not cover it.
-- Not modeled: the routine path (`ForegroundTaskController+Routine.swift`, `SupervisorRunHandle`), approval cards (orange and red tools count as one pending step), take over and steer, budgets, the model provider, background tasks.
+- Not modeled: the routine path (`ForegroundTaskController+Routine.swift`, `SupervisorRunHandle`), approval cards (orange and red tools count as one pending step), take over, budgets, the model provider, background tasks.
 
 ## Findings
 

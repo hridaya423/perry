@@ -255,7 +255,11 @@ final class AppSubsystems {
                     return input
                 },
                 stop: { [unowned self] threadID in self.agentCoordinator.stop(threadID: threadID) },
-                clickOutput: self.talkOutput
+                clickOutput: self.talkOutput,
+                hasSteerableTasks: { [unowned self] in
+                    self.foreground.steerCandidate != nil || !self.backgroundTasks.steerCandidates.isEmpty
+                },
+                steer: { [unowned self] text, pointer in self.taskSteering.handle(text, pointer: pointer) }
             )
         )
         app.conversationVoiceObservation = session.$clickState.removeDuplicates().dropFirst()
@@ -330,7 +334,8 @@ final class AppSubsystems {
             wake: { [weak app = app] in app?.wake(cue: false) },
             sessionIsIdle: { [weak app = app] in app?.isIdle ?? false },
             wakeListeningChanged: { [unowned self] listening in self.notchStatus.setListeningForWake(listening) },
-            executingTaskID: { [weak app = app] in app?.executingTaskID }
+            executingTaskID: { [weak app = app] in app?.executingTaskID },
+            observeForSteering: { [unowned self] in try? await self.talkCapture.capture() }
         )
     )
 
@@ -623,6 +628,25 @@ final class AppSubsystems {
 
     lazy var backgroundTaskContextStore = BackgroundTaskContextStore(storageDirectory: self.storageDirectory)
 
+    lazy var taskSteering = TaskSteering(actions: TaskSteering.Actions(
+        candidates: { [unowned self] in
+            (self.foreground.steerCandidate.map { [$0] } ?? []) + self.backgroundTasks.steerCandidates
+        },
+        deliver: { [unowned self] id, instruction, context in
+            if id == ForegroundTaskController.steerID {
+                self.foreground.steer(instruction, context: context)
+            } else {
+                self.backgroundTasks.steer(TaskID(rawValue: id), instruction: instruction, context: context)
+            }
+        },
+        say: { [unowned self, weak app = app] message in
+            Task { @MainActor in
+                app?.sessionStatus = message
+                self.voice.speak(message)
+            }
+        }
+    ))
+
     lazy var backgroundTasks: BackgroundTaskController = {
         let hooks = BackgroundTaskController.Hooks(
             setStatus: { [weak app = app] status in app?.sessionStatus = status },
@@ -637,6 +661,10 @@ final class AppSubsystems {
                     backgroundCount: active,
                     awaitingApproval: awaiting
                 )
+            },
+            reportCorrection: { [weak app = app] message in
+                app?.sessionStatus = message
+                self.voice.speak(message)
             }
         )
         return BackgroundTaskController(
