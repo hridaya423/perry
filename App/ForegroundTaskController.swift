@@ -426,6 +426,7 @@ final class ForegroundTaskController: ObservableObject {
     }
 
     private static func toolStepSummary(_ call: ToolCall) -> String {
+        if call.name == AppUndoTool.name { return "Undoing my changes" }
         let label = call.arguments["label"]?.stringValue
             ?? call.arguments["path"]?.stringValue
             ?? call.arguments["bundleID"]?.stringValue

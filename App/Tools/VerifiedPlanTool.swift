@@ -1,5 +1,6 @@
 import Foundation
 import PerryBrain
+import PerryGuide
 
 struct VerifiedPlanTool: ToolExecutor {
     static let name = "ui.verifiedPlan"
@@ -70,7 +71,9 @@ struct VerifiedPlanTool: ToolExecutor {
             }, perform: { action, control in
                 try await context.checkContinuation()
                 PerfMark.write("plan.perform", runID: runID)
+                let undo = AppUndoCapture.planStep(action, control, pid: target.processID)
                 try await session.perform(action, control)
+                AppActionJournal.shared.record(undo, run: runID)
                 didDispatch?()
                 PerfMark.write("plan.dispatched", runID: runID)
                 if action == .click { try await session.waitForPostedClick() }
