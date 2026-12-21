@@ -666,7 +666,9 @@ final class AgentCoordinator: ObservableObject {
                     local = await VerifiedAXSession.prepare(command, hint: target, runID: runID)
                 }
                 if let quick, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
-                    self.observations.store(.init(index: ElementIndex(elements: []), window: quick.preparation.window, localPlan: quick.preparation), runID: runID)
+                    if let preparation = quick.preparation {
+                        self.observations.store(.init(index: ElementIndex(elements: []), window: preparation.window, localPlan: preparation), runID: runID)
+                    }
                     preparedCall = (quick.call, quick.receipt)
                     observed = true
                 } else if let command, let local, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {

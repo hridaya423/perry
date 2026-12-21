@@ -71,12 +71,22 @@ final class AppActionUndoTests: XCTestCase {
     }
 
     func testLeavesUserChangesAndOlderEditsOfTheSameControl() async {
-        let field = FakeControl("b")
+        let field = FakeControl("typed by the user")
         let report = await undo([entry("“Title”", field, "a", "b"), entry("“Title”", field, "b", "c")])
 
         XCTAssertEqual(field.writes, [])
         XCTAssertEqual(report.leftAlone, ["“Title” in Notes (changed since I edited it)"])
         XCTAssertTrue(report.settled.isEmpty)
+    }
+
+    func testAnEditTheUserAlreadyRevertedIsSettledWithoutAWrite() async {
+        let field = FakeControl("b")
+        let entries = [entry("“Title”", field, "a", "b"), entry("“Title”", field, "b", "c")]
+        let report = await undo(entries)
+
+        XCTAssertEqual(field.writes, [])
+        XCTAssertEqual(report.leftAlone, ["“Title” in Notes (already as it was)"])
+        XCTAssertEqual(report.settled, [entries[1].id])
     }
 
     func testNamesWhatIsGoneUnconfirmedOrIrreversible() async {

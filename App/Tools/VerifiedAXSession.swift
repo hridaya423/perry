@@ -132,7 +132,8 @@ actor VerifiedAXSession {
             if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: rows) {
                 found.append(Held(element: element, control: control))
             }
-            let children = node.children
+            let children = rows && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
+                ? AXQuery.elements(element, kAXVisibleRowsAttribute) : node.children
             if children.count <= 16 && node.needsAllChildren { nextSmall.insert(element) }
             if children.isEmpty { continue }
             guard depth < Self.maxDepth else { throw Failure.truncated }
@@ -367,7 +368,7 @@ actor VerifiedAXSession {
         guard !Task.isCancelled, let bundle = hint.bundleID, let pid = hint.processID, let number = hint.windowID,
               let id = CGWindowID(exactly: number), NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == bundle,
               let front = frontWindow(through: id, expectedPID: pid), front.pid == pid, front.id == number,
-              let title = windowTitle(front, hint: hint, pid: pid, allowUntitled: quick),
+              let title = windowTitle(front, hint: hint, pid: pid, quick: quick),
               !TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundle, title: title)) else { return nil }
         let bounds = front.bounds
         let target = ScreenWindowTarget(
@@ -378,12 +379,14 @@ actor VerifiedAXSession {
         return VerifiedAXSession(target: target, spokenLabels: spokenLabels, rows: quick)
     }
 
-    /// Some apps, such as System Settings, give the window server no title. The later window checks still pin the
-    /// process, window number and frame.
-    private static func windowTitle(_ front: FrontWindow, hint: ScreenTargetHint, pid: pid_t, allowUntitled: Bool) -> String? {
+    /// Quick picks accept a window whose title changed since the request, or that never had one, as in System Settings.
+    /// The process, window number and frame are still pinned, and the current title is what the privacy check sees.
+    private static func windowTitle(_ front: FrontWindow, hint: ScreenTargetHint, pid: pid_t, quick: Bool) -> String? {
         let hinted = hint.windowTitle.flatMap { $0.isEmpty ? nil : $0 }
-        if let title = front.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? hinted { return hinted == nil || hinted == title ? title : nil }
-        guard allowUntitled else { return nil }
+        if let title = front.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? hinted {
+            return quick || hinted == nil || hinted == title ? title : nil
+        }
+        guard quick else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
         guard let window = AXQuery.element(app, kAXFocusedWindowAttribute) else { return nil }

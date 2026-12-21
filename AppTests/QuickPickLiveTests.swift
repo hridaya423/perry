@@ -4,65 +4,165 @@ import PerryBrain
 import XCTest
 @testable import Perry
 
-/// Reads real apps and asks the fast brain which control it would press. Never presses anything.
+/// Runs ordinary commands against real apps on the test Mac: pick, press, prove. Every press here is harmless.
 @MainActor
 final class QuickPickLiveTests: XCTestCase {
-    private struct Case { let bundle: String; let goals: [(String, Set<String>)] }
+    private struct Case {
+        let bundle: String
+        var url: String?
+        /// Labels outside this list are blanked before anything leaves the Mac. Nil means the app shows nothing personal.
+        var shareable: Set<String>?
+        let goals: [(String, Set<String>)]
+    }
 
     private let cases: [Case] = [
-        .init(bundle: "com.apple.calculator", goals: [("add", ["Add"]), ("press seven", ["7"]), ("I want to divide", ["Divide"]), ("book me a table for two", [])]),
-        .init(bundle: "com.apple.systempreferences", goals: [("open the sound settings", ["Sound"]), ("take me to bluetooth", ["Bluetooth"]), ("order a pizza", [])]),
-        .init(bundle: "com.apple.iCal", goals: [("switch to the month view", ["Month"]), ("jump to today", ["Today"]), ("show the week", ["Week"])]),
-        .init(bundle: "com.apple.Notes", goals: [("start a new note", ["New Note"]), ("view my notes as a gallery", ["Gallery View", "Gallery"])]),
-        .init(bundle: "com.apple.finder", goals: [("use the column view", ["columns", "Column View", "as Columns"]), ("go back", ["Back"])]),
-        .init(bundle: "com.apple.Safari", goals: [("open a new tab", ["New Tab"]), ("open the sidebar", ["Sidebar", "Show Sidebar"])]),
+        .init(bundle: "com.apple.calculator", goals: [
+            ("start over", ["All Clear", "Clear"]), ("hit seven", ["7"]), ("times", ["Multiply"]),
+            ("put in a six", ["6"]), ("give me the answer", ["Equals"]), ("book me a table for two", []),
+        ]),
+        .init(bundle: "com.apple.systempreferences", goals: [
+            ("open the sound settings", ["Sound"]), ("take me to bluetooth", ["Bluetooth"]),
+            ("I want to change my wallpaper", ["Wallpaper"]), ("accessibility options please", ["Accessibility"]),
+            ("back to where I was", ["Back", "Go Back"]), ("order a pizza", []),
+        ]),
+        .init(bundle: "com.apple.finder", shareable: [
+            "Applications", "Downloads", "Documents", "Desktop", "Recents", "AirDrop", "Group", "Share", "Add Tags",
+            "Action", "Search", "icon view", "list view", "column view", "gallery view", "Back", "Forward",
+        ], goals: [
+            ("go to the applications folder", ["Applications"]), ("switch to a list", ["list view"]),
+            ("back to icons", ["icon view"]), ("take me to my downloads", ["Downloads"]),
+        ]),
+        .init(bundle: "com.apple.clock", goals: [
+            ("go to the stopwatch", ["Stopwatch"]), ("timers please", ["Timers", "Timer"]), ("my alarms", ["Alarms", "Alarm"]),
+            ("back to the world clock", ["World Clock"]),
+        ]),
+        .init(bundle: "com.apple.Safari", url: "https://www.apple.com/", goals: [
+            ("go to the iPhone page", ["iPhone"]), ("take me to support", ["Support"]), ("go back a page", ["Go back", "Back"]),
+        ]),
     ]
 
-    func testChoicesInRealApps() async throws {
+    private struct Blanking: ModelProvider {
+        let base: any ModelProvider
+        let shareable: Set<String>?
+        let names: [String]
+        let tabsArePrivate: Bool
+        var id: ProviderID { base.id }
+        var displayName: String { base.displayName }
+        var capabilities: ModelCapabilities { base.capabilities }
+        func warm() async { await base.warm() }
+
+        func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+            var request = request
+            request.messages = request.messages.map { message in
+                guard case .user(let parts) = message else { return message }
+                return .user(parts.map { part in
+                    guard case .text(let text) = part else { return part }
+                    return .text(text.components(separatedBy: "\n").map(blank).joined(separator: "\n"))
+                })
+            }
+            return base.stream(request)
+        }
+
+        private func blank(_ line: String) -> String {
+            guard let row = line.wholeMatch(of: #/(\d+ (?:button|link|checkbox|tab or option|menu|list row)) (.*)/#) else { return line }
+            let label = String(row.2)
+            let personal = names.contains { label.localizedCaseInsensitiveContains($0) } || label.contains("@") || label.contains("Apple Account")
+                || (tabsArePrivate && line.contains(" tab or option "))
+            return personal || shareable.map({ !$0.contains(label) }) == true ? "\(row.1) (private)" : line
+        }
+    }
+
+    private func ms(_ start: ContinuousClock.Instant) -> Int { Int(start.duration(to: .now) / .milliseconds(1)) }
+
+    func testOrdinaryCommandsInRealApps() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["PERRY_QUICK_LIVE"] == "1" else { throw XCTSkip("Set PERRY_QUICK_LIVE=1 to run.") }
         let key = environment["PERRY_QUICK_KEY_FILE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
         let preset = try XCTUnwrap(ProviderPreset.preset(id: environment["PERRY_QUICK_PRESET"] ?? "groq"))
         let model = environment["PERRY_QUICK_MODEL"] ?? "qwen/qwen3.8-27b"
-        let provider = try key.map { key in preset.makeProvider(
+        let gap = Double(environment["PERRY_QUICK_GAP"] ?? "0") ?? 0
+        let base = try key.map { key in preset.makeProvider(
             id: ProviderID(rawValue: preset.id), displayName: preset.name, baseURL: try XCTUnwrap(preset.baseURL),
             key: key.trimmingCharacters(in: .whitespacesAndNewlines), models: .init(fast: model, deep: model),
             capabilities: [.streaming], transport: URLSessionLineStreaming()
         ) }
-        await provider?.warm()
-        func ms(_ start: ContinuousClock.Instant) -> Int { Int(start.duration(to: .now) / .milliseconds(1)) }
-        var asked = 0
-        for app in cases {
-            guard let hint = await front(app.bundle) else { print("QUICK", app.bundle, "no window"); continue }
-            var last: (session: VerifiedAXSession, window: ScreenWindowTarget, controls: [VerifiedControl])?
-            var reads: [String] = []
-            for _ in 0..<5 {
+        let names = (NSFullUserName().split(separator: " ").map(String.init) + [NSUserName()]).filter { $0.count > 2 }
+        await base?.warm()
+        let only = environment["PERRY_QUICK_ONLY"]
+        for app in cases where only.map(app.bundle.hasSuffix) ?? true {
+            guard let hint = await front(app) else { print("QUICK", app.bundle, "no window"); continue }
+            try await Task.sleep(for: .milliseconds(app.url == nil ? 900 : 3500))
+            guard let base else {
                 let start = ContinuousClock.now
-                last = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(2))
-                reads.append("\(last == nil ? "failed " : "")\(ms(start))")
-                try await Task.sleep(for: .milliseconds(150))
-            }
-            print("QUICKTREE", app.bundle, "title", hint.windowTitle == nil ? "nil" : "set", tree(hint))
-            guard let view = last else { print("QUICK", app.bundle, "unreadable", reads); continue }
-            let controls = QuickPick.pressable(view.controls)
-            print("QUICKAPP", app.bundle, "read_ms", reads, "all", view.controls.count, "pressable", controls.count, controls.prefix(40).map(\.label))
-            guard let provider else { continue }
-            for (goal, wanted) in app.goals {
-                let named = QuickPick.named(goal, in: controls)
-                let begin = ContinuousClock.now
-                var answer = named.map(QuickPick.Answer.control)
-                if answer == nil {
-                    if asked > 0 { try await Task.sleep(for: .seconds(Double(environment["PERRY_QUICK_GAP"] ?? "0") ?? 0)) }
-                    asked += 1
-                    let sent = ContinuousClock.now
-                    answer = await QuickPick.ask(provider, goal: goal, controls: controls)
-                    print("QUICKASK ms", ms(sent))
+                let view = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(2))
+                let labels = view.map { QuickPick.pressable($0.controls) }?.map { control in
+                    let shown = app.shareable?.contains(control.label) ?? !names.contains { control.label.localizedCaseInsensitiveContains($0) }
+                    return "\(control.role.dropFirst(2)):\(shown ? control.label : "(private)")"
                 }
-                let label: String? = if case .control(let index) = answer { controls[index].label } else { nil }
-                let right = label.map(wanted.contains) ?? wanted.isEmpty
-                print("QUICKPICK", app.bundle, "goal", goal, "->", label ?? "\(String(describing: answer))", right ? "RIGHT" : label == nil ? "DECLINED" : "WRONG", named == nil ? "model" : "named", ms(begin))
+                print("QUICKREAD", app.bundle, ms(start), labels ?? ["unreadable"])
+                if view == nil { print("QUICKTREE", tree(hint)) }
+                continue
+            }
+            let provider = Blanking(base: base, shareable: app.shareable, names: names, tabsArePrivate: app.url != nil)
+            for (goal, wanted) in app.goals {
+                try await Task.sleep(for: .seconds(gap))
+                guard let hint = current(app.bundle) else { print("QUICKRUN", app.bundle, "|", goal, "| no window"); continue }
+                let start = ContinuousClock.now
+                let runID = UUID()
+                guard QuickPick.eligible(goal), let choice = await QuickPick.choose(goal, hint: hint, runID: runID, provider: provider) else {
+                    print("QUICKRUN", app.bundle, "|", goal, "|", wanted.isEmpty ? "RIGHT" : "DECLINED", "|", ms(start)); continue
+                }
+                let chosen = ms(start)
+                let label = choice.receipt.replacing(#/^(Clicked|Selected) |\.$/#, with: "")
+                guard wanted.contains(label) else {
+                    print("QUICKRUN", app.bundle, "|", goal, "| WRONG", label, "|", chosen); continue
+                }
+                guard let session = choice.preparation?.session else { continue }
+                do {
+                    _ = try await VerifiedPlan(wire: choice.call.arguments).run(
+                        read: { try await session.read(valueLabels: $0) },
+                        perform: { action, control in
+                            do { try await session.perform(action, control) } catch { print("QUICKFAIL", error); throw error }
+                            try await session.waitForPostedClick()
+                        },
+                        wake: { try await session.waitForChange(within: $0) }
+                    )
+                    print("QUICKRUN", app.bundle, "|", goal, "| RIGHT", label, "| chosen", chosen, "| proven", ms(start))
+                } catch {
+                    print("QUICKRUN", app.bundle, "|", goal, "| UNPROVEN", label, "| chosen", chosen, "| failed", ms(start), error)
+                }
+                try await Task.sleep(for: .milliseconds(900))
             }
         }
+    }
+
+    private func current(_ bundle: String) -> ScreenTargetHint? {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first, app.isActive else { return nil }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        guard let window = list.first(where: {
+            $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier
+        }), let id = window[kCGWindowNumber as String] as? Int64 else { return nil }
+        let title = window[kCGWindowName as String] as? String
+        return ScreenTargetHint(bundleID: bundle, processID: app.processIdentifier, windowID: id, windowTitle: title?.isEmpty == false ? title : nil)
+    }
+
+    private func front(_ app: Case) async -> ScreenTargetHint? {
+        let workspace = NSWorkspace.shared
+        guard let location = workspace.urlForApplication(withBundleIdentifier: app.bundle) else { return nil }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        if let url = app.url.flatMap(URL.init(string:)) {
+            _ = try? await workspace.open([url], withApplicationAt: location, configuration: configuration)
+        } else if app.bundle == "com.apple.finder" {
+            workspace.open(URL(filePath: "/Applications"))
+        } else {
+            _ = try? await workspace.openApplication(at: location, configuration: configuration)
+        }
+        for _ in 0..<50 {
+            try? await Task.sleep(for: .milliseconds(100))
+            if let hint = current(app.bundle) { return hint }
+        }
+        return nil
     }
 
     /// Role counts and total nodes, so a refused window can be explained without printing its contents.
@@ -94,21 +194,5 @@ final class QuickPickLiveTests: XCTestCase {
         guard depth < 4 else { return "" }
         let text = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].map { (AXQuery.string(element, $0)?.count).map(String.init) ?? "-" }.joined(separator: "/")
         return "\(AXQuery.string(element, kAXRoleAttribute) ?? "none")(\(text)){" + AXQuery.elements(element, kAXChildrenAttribute).map { outline($0, depth + 1) }.joined(separator: ",") + "}"
-    }
-
-    private func front(_ bundle: String) async -> ScreenTargetHint? {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return nil }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        guard let app = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration) else { return nil }
-        for _ in 0..<40 {
-            try? await Task.sleep(for: .milliseconds(100))
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-            guard let window = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier }),
-                  let id = window[kCGWindowNumber as String] as? Int64, app.isActive else { continue }
-            let title = window[kCGWindowName as String] as? String
-            return ScreenTargetHint(bundleID: bundle, processID: app.processIdentifier, windowID: id, windowTitle: title?.isEmpty == false ? title : nil)
-        }
-        return nil
     }
 }

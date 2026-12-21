@@ -2,11 +2,12 @@ import AppKit
 import PerryBrain
 
 struct AppTools {
+    static let launchName = "app.launch"
     var executors: [any ToolExecutor] { [LaunchTool()] }
 
     private struct LaunchTool: ToolExecutor {
         let spec = ToolSpec(
-            name: "app.launch",
+            name: AppTools.launchName,
             description: "Launch or activate an app by name or bundle identifier.",
             inputSchema: .object([
                 "type": .string("object"),

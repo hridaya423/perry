@@ -29,6 +29,37 @@ final class QuickPickTests: XCTestCase {
         XCTAssertNil(QuickPick.named("answer everyone", in: controls))
     }
 
+    func testNamedControlHearsOrdinaryPhrasing() {
+        let controls = [control("Sound"), control("Accessibility"), control("Alarms", role: "AXRadioButton"), control("iPhone", role: "AXLink"),
+                        control("iPhone menu"), control("Downloads", role: "AXRow")]
+        for (goal, index) in [("open the sound settings", 0), ("accessibility options please", 1), ("my alarms", 2), ("go to the iPhone page", 3),
+                              ("open the iPhone menu", 4), ("take me to my downloads", 5), ("Downloads.", 5)] {
+            XCTAssertEqual(QuickPick.named(goal, in: controls), index, goal)
+        }
+        XCTAssertNil(QuickPick.named("I want to change the sound", in: controls))
+    }
+
+    func testOpeningAnInstalledAppLaunchesIt() {
+        let apps = ["Safari", "Google Chrome", "Notes", "Final Cut Pro", "Logic Pro"].map { URL(filePath: "/Applications/\($0).app") }
+        XCTAssertEqual(QuickPick.appToLaunch("Open Safari, please", installed: apps), apps[0])
+        XCTAssertEqual(QuickPick.appToLaunch("launch chrome", installed: apps), apps[1])
+        XCTAssertEqual(QuickPick.appToLaunch("switch to the Notes app", installed: apps), apps[2])
+        for goal in ["open pro", "open the note from Priya", "open Safari settings", "notes"] {
+            XCTAssertNil(QuickPick.appToLaunch(goal, installed: apps), goal)
+        }
+    }
+
+    func testASelectableControlMustEndUpSelected() async throws {
+        let off = control("Alarms", role: "AXRadioButton", value: "0"), other = control("Tick")
+        let screen = Screen([.success([off]), .success([off, other])])
+        do { _ = try await run(screen, label: "Alarms", role: "AXRadioButton"); XCTFail("an unrelated change is not proof") } catch let error as VerifiedPlanError {
+            XCTAssertEqual(error.reason, .nothingChanged)
+        }
+        let chosen = Screen([.success([off]), .success([off]), .success([control("Alarms", role: "AXRadioButton", value: "1")])])
+        let steps = try await run(chosen, label: "Alarms", role: "AXRadioButton")
+        XCTAssertEqual(steps, 1)
+    }
+
     func testAnswerMustBeExactlyOneListedNumber() {
         XCTAssertEqual(QuickPick.answer(" 2.\n", count: 3), .control(2))
         XCTAssertEqual(QuickPick.answer("none", count: 3), .none)

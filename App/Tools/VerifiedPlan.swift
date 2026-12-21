@@ -343,7 +343,12 @@ struct VerifiedPlan: Sendable {
                     try await act(.click, control)
                     do {
                         try await poll(afterPress: true, within: timing.pressTimeout) { controls -> Poll<Void> in
-                            controls.elementsEqual(before) { $0.looksLike($1) } ? .pending(.nothingChanged) : .done(())
+                            // A selectable control proves itself: it must end up selected, or a checkbox must flip.
+                            if let was = control.value, let now = controls.first(where: { $0.label == label && $0.role == role })?.value {
+                                let landed = role == "AXCheckBox" ? now != was : now == "1"
+                                return landed ? .done(()) : .pending(.nothingChanged)
+                            }
+                            return controls.elementsEqual(before) { $0.looksLike($1) } ? .pending(.nothingChanged) : .done(())
                         }
                     } catch let abort as Abort where abort.leftWindow {
                         // A dialog, menu, new window or app switch is the change.

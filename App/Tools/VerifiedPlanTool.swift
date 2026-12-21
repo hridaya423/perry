@@ -72,7 +72,10 @@ struct VerifiedPlanTool: ToolExecutor {
                 try await context.checkContinuation()
                 PerfMark.write("plan.perform", runID: runID)
                 let undo = AppUndoCapture.planStep(action, control, pid: target.processID)
-                try await session.perform(action, control)
+                do { try await session.perform(action, control) } catch {
+                    PerfMark.write("plan.perform_failed.\(error as? VerifiedAXSession.Failure ?? .cancelled)", runID: runID)
+                    throw error
+                }
                 AppActionJournal.shared.record(undo, run: runID)
                 didDispatch?()
                 PerfMark.write("plan.dispatched", runID: runID)

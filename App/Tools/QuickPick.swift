@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import PerryBrain
 
 /// Chooses the one on-screen control that does a short request, without the full agent.
@@ -7,7 +7,8 @@ enum QuickPick {
     struct Choice: Sendable {
         let call: ToolCall
         let receipt: String
-        let preparation: VerifiedAXSession.LocalPreparation
+        /// Nil for an app launch, which needs no window.
+        let preparation: VerifiedAXSession.LocalPreparation?
     }
 
     enum Answer: Equatable {
@@ -42,7 +43,7 @@ enum QuickPick {
     static func spokenGoal(_ goal: String) -> String {
         let lowered = goal.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".!")))
-        return lowered.replacing(courtesy, with: "")
+        return lowered.replacing(courtesy, with: "").replacing(#/,? please$/#, with: "")
     }
 
     /// The word lists below are English, so a risky word in another language would slip past them.
@@ -65,12 +66,32 @@ enum QuickPick {
 
     /// The user named a control outright, so no model is needed.
     static func named(_ goal: String, in controls: [VerifiedControl]) -> Int? {
-        guard let match = spokenGoal(goal).wholeMatch(
-            of: #/(?:click|tap|press|hit|open|select|choose|go to)(?: on)?(?: the)? (.+?)(?: (?:button|tab|link|checkbox|menu))?/#
-        ) else { return nil }
+        let said = spokenGoal(goal)
+            .replacing(#/^(?:(?:click|tap|press|hit|open|select|choose|pick)(?: on)?|(?:go|switch|jump)(?: back)? to|(?:take|bring) me(?: back)? to|back to) /#, with: "")
+            .replacing(#/^(?:the|my) /#, with: "")
+        let bare = said.replacing(#/ (?:button|tab|link|checkbox|menu|page|folder|settings|options|section|pane|panel|screen|view)$/#, with: "")
+        for wanted in [said, bare].map(PreparedText.key) {
+            let found = controls.indices.filter { PreparedText.key(controls[$0].label) == wanted }
+            if !found.isEmpty { return found.count == 1 ? found[0] : nil }
+        }
+        return nil
+    }
+
+    /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
+    static func appToLaunch(_ goal: String, installed: [URL]) -> URL? {
+        guard let match = spokenGoal(goal).wholeMatch(of: #/(?:open|launch|start|switch to|bring up)(?: up)?(?: the)? (.+?)(?: app)?/#) else { return nil }
         let wanted = PreparedText.key(String(match.1))
-        let found = controls.indices.filter { PreparedText.key(controls[$0].label) == wanted }
-        return found.count == 1 ? found[0] : nil
+        func name(_ url: URL) -> String { PreparedText.key(url.deletingPathExtension().lastPathComponent) }
+        if let exact = installed.first(where: { name($0) == wanted }) { return exact }
+        let ending = installed.filter { name($0).hasSuffix(" " + wanted) }
+        return ending.count == 1 ? ending[0] : nil
+    }
+
+    static func installedApps() -> [URL] {
+        ["/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"].flatMap { folder in
+            ((try? FileManager.default.contentsOfDirectory(at: URL(filePath: folder), includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension == "app" }
+        }
     }
 
     static func prompt(_ goal: String, controls: [VerifiedControl]) -> String {
@@ -138,6 +159,13 @@ enum QuickPick {
         _ goal: String, hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?
     ) async -> Choice? {
         PerfMark.write("quick.begin", runID: runID)
+        if let app = appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier {
+            PerfMark.write("quick.app", runID: runID)
+            return Choice(
+                call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["bundleID": .string(bundleID)])),
+                receipt: "Opened \(app.deletingPathExtension().lastPathComponent).", preparation: nil
+            )
+        }
         guard let view = await VerifiedAXSession.open(hint, runID: runID, budget: readLimit) else { return nil }
         PerfMark.write("quick.controls", runID: runID)
         let controls = pressable(view.controls)
