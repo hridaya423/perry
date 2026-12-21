@@ -5,6 +5,42 @@ import PerryRuntimes
 @testable import Perry
 
 final class RemoteIntegrationClientTests: XCTestCase {
+    func testSharedRefreshAndNoRevivalOfRemovedAccounts() async throws {
+        let definition = try XCTUnwrap(RemoteIntegrationDefinition.catalog.first { $0.id == "linear" })
+        let store = OAuthCredentialStore(backend: RecordingCredentialBackend())
+        let stale = StoredOAuthCredential(
+            token: OAuthToken(accessToken: "old", refreshToken: "refresh", tokenType: "Bearer", expiresAt: .distantPast),
+            clientID: "client", clientSecret: nil
+        )
+        try await store.save(stale, for: definition)
+        let names = await store.connectedNames()
+        XCTAssertEqual(names, [definition.displayName])
+        let capture = RequestCapture()
+        let client = RemoteIntegrationClient(transport: { request in
+            await capture.append(request)
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url == definition.tokenURL {
+                try await Task.sleep(for: .milliseconds(30))
+                return (Data(#"{"access_token":"fresh","token_type":"Bearer","expires_in":3600}"#.utf8), response)
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh")
+            return (Data(#"{"data":{"viewer":{"name":"Perry"}}}"#.utf8), response)
+        }, credentialStore: store)
+        async let first = client.testConnection(definition: definition)
+        async let second = client.testConnection(definition: definition)
+        _ = try await (first, second)
+        let requests = await capture.all()
+        XCTAssertEqual(requests.filter { $0.url == definition.tokenURL }.count, 1)
+        try await store.delete(for: definition)
+        do {
+            try await store.replace(stale, with: stale, for: definition)
+            XCTFail("A late refresh must not restore a disconnected account")
+        } catch RemoteIntegrationError.authenticationRequired {}
+        let remaining = await store.connectedNames()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     func testDeniedCapabilityDoesNotReachTransport() async throws {
         let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "slack" }!
         let capture = RequestCapture()

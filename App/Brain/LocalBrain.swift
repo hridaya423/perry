@@ -135,8 +135,8 @@ final class LocalBrain: ObservableObject {
     }
 
     var provider: LocalEngineProvider? {
-        guard engine != nil, let rung = installed else { return nil }
-        return LocalEngineProvider(rung: rung) { [weak self] in
+        guard let engine, let rung = installed else { return nil }
+        return LocalEngineProvider(rung: rung, engine: engine) { [weak self] in
             guard let self else { throw LocalBrainError.noEngine }
             return try await self.endpoint()
         }
@@ -148,9 +148,18 @@ final class LocalBrain: ObservableObject {
             let endpoint = try await self.endpoint()
             return ClickGrounder.Endpoint(baseURL: endpoint.baseURL, apiKey: endpoint.apiKey)
         })
-        return { description, screenshot, windowSize, accepts in
-            try await grounder.locate(description, screenshot: screenshot, windowSize: windowSize, accepts: accepts)
+        return { [weak self] description, screenshot, windowSize, candidates, accepts in
+            let locate = { @Sendable in try await grounder.locate(description, screenshot: screenshot, windowSize: windowSize, accepts: accepts, candidates: candidates) }
+            guard let engine = await self?.engine else { return try await locate() }
+            return try await engine.withUse(locate)
         }
+    }
+
+    /// Starts the chosen model for a session the user has begun, so the first grounding or reply finds it running.
+    /// It shares any start already in flight and never reloads a server that is up.
+    func prewarm() {
+        guard let engine, engine.endpoint == nil, installed != nil else { return }
+        Task { [weak self] in _ = try? await self?.endpoint() }
     }
 
     func startWatchingMemoryPressure() {
@@ -161,8 +170,15 @@ final class LocalBrain: ObservableObject {
     }
 
     func memoryPressure(_ level: MemoryPressureMonitor.Level) {
-        guard level != .normal else { return }
-        engine?.memoryPressure()
+        switch level {
+        case .normal:
+            engine?.pressureRelieved()
+        case .warning:
+            guard Budget(rawValue: PerryPreferences.localMemoryBudget) != .keepMainReady else { return }
+            engine?.memoryPressure(.warning)
+        case .critical:
+            engine?.memoryPressure(.critical)
+        }
     }
 
     func setUp(_ rung: ModelRung) async {

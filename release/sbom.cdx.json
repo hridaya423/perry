@@ -36,60 +36,6 @@
       "version": "2.9.4"
     },
     {
-      "bom-ref": "runtime:agent-desktop",
-      "externalReferences": [
-        {
-          "type": "distribution",
-          "url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.0.2/agent-desktop-v1.0.2-aarch64-apple-darwin.tar.gz"
-        },
-        {
-          "type": "license",
-          "url": "https://github.com/vercel-labs/agent-desktop/blob/a47ed664e0db00d1d4df364eb3fe8a5599882f3c/LICENSE"
-        },
-        {
-          "type": "vcs",
-          "url": "https://github.com/vercel-labs/agent-desktop"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0"
-          }
-        }
-      ],
-      "name": "agent-desktop",
-      "properties": [
-        {
-          "name": "perry:runtime-target",
-          "value": "aarch64-apple-darwin"
-        },
-        {
-          "name": "perry:release-tag",
-          "value": "v1.0.2"
-        },
-        {
-          "name": "perry:source-revision",
-          "value": "a47ed664e0db00d1d4df364eb3fe8a5599882f3c"
-        },
-        {
-          "name": "perry:archive-sha256",
-          "value": "7bee385196d7b478de80cf05ca4304aaa38f0eba593b3406ad3c247c1773be19"
-        },
-        {
-          "name": "perry:binary-sha256",
-          "value": "bf0a3c9256512f2f57288d37ccd17d7f03665fccc53c2f74011a49b98e61ba59"
-        },
-        {
-          "name": "perry:helper-sha256",
-          "value": "522829116cb006b5770c6a82b361f466a4775f794d6af4083e75231a2d6bb551"
-        }
-      ],
-      "scope": "required",
-      "type": "application",
-      "version": "1.0.2"
-    },
-    {
       "bom-ref": "runtime:codex",
       "externalReferences": [
         {
@@ -137,11 +83,11 @@
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz"
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-arm64.tar.gz"
         },
         {
           "type": "license",
-          "url": "https://github.com/trycua/cua/blob/85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19/LICENSE"
+          "url": "https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/LICENSE"
         },
         {
           "type": "vcs",
@@ -163,19 +109,19 @@
         },
         {
           "name": "perry:source-revision",
-          "value": "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19"
+          "value": "9daf84643781286443a1fcb949c0e76abfa9bd75"
         },
         {
           "name": "perry:archive-sha256",
-          "value": "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72"
+          "value": "cee062a47806f6b38ede6dba5847e2f6060712675478a26e67ef3a2c9abc0a8e"
         },
         {
           "name": "perry:archive-binary-sha256",
-          "value": "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f"
+          "value": "c0565d754cd82dd94b931af09a2d2adcb8b0de50d01cd93bccc4a3c871caaaea"
         },
         {
           "name": "perry:binary-sha256",
-          "value": "6320105f0df8174175f75b68e59523fece754b83e62936ee9fbdead98fe15d9c"
+          "value": "f3d416dab17750b43988ba49762bf195ba1a1d3026195d1bae00452f24347b07"
         },
         {
           "name": "perry:signing-identifier",
@@ -188,7 +134,7 @@
       ],
       "scope": "required",
       "type": "application",
-      "version": "0.38.0"
+      "version": "0.82.1"
     },
     {
       "bom-ref": "swift:perrycore@unspecified",
@@ -302,7 +248,6 @@
     {
       "dependsOn": [
         "framework:sparkle",
-        "runtime:agent-desktop",
         "runtime:codex",
         "runtime:cua-driver",
         "swift:perrycore@unspecified",
@@ -351,10 +296,6 @@
       {
         "name": "perry:cua-driver-lock",
         "value": "scripts/cua-driver.lock"
-      },
-      {
-        "name": "perry:agent-desktop-lock",
-        "value": "scripts/agent-desktop.lock"
       },
       {
         "name": "perry:sparkle-lock",

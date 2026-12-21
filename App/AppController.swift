@@ -135,6 +135,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PerfMark.mark("launch.delegate_begin")
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.setActivationPolicy(.accessory)
         NotchPresentation.shared.onPresent = { [weak self] priority in self?.showPanel(activate: priority == .approval || priority == .routine) }
@@ -144,6 +145,9 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
 #if DEBUG
         if debugHandleEarlyLaunchSurface() { return }
 #endif
+        subsystems.brain.warmSelectedCodex()
+        installHotkey()
+        if hotkey != nil { PerfMark.mark("launch.hotkey_installed") }
         if let support = subsystems.storageDirectory {
             do {
                 try FileManager.default.createDirectory(at: support.appendingPathComponent("workspace", isDirectory: true), withIntermediateDirectories: true)
@@ -163,7 +167,6 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             }
         )
         ensureSupportDirectory()
-        installHotkey()
         subsystems.voice.startInputListeners()
         subsystems.modifierHoldMonitor.interceptHold = { [weak self] in self?.subsystems.shortcutCheck.intercept() ?? false }
         subsystems.modifierHoldMonitor.start()
@@ -189,12 +192,6 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             Task { @MainActor in self?.subsystems.overlayState.dismissMarks(at: point) }
         }
         subsystems.notchPresence.start()
-        subsystems.perryScheduler?.start()
-        subsystems.suggestionController.start()
-        if let dir = subsystems.storageDirectory, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            subsystems.mcp.startAfterLaunch(directory: dir)
-            subsystems.customConnectors.connectAll()
-        }
         if PerryPreferences.speechEngine.isEmpty, VoiceController.naturalVoices().isEmpty {
             PerryPreferences.speechEngine = SpeechEngineChoice.kokoro.rawValue
         }
@@ -209,20 +206,24 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         DictationController.warmPermissionCache()
         subsystems.talkSpeechInput.warmUp()
         subsystems.realtimeTalkVoice()?.warmUp()
-        Task { [brain = subsystems.brain] in
-            guard let decision = try? await brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)) else { return }
-            await decision.provider.warm()
+        if subsystems.brain.modelChoice != .chatGPT {
+            Task { [brain = subsystems.brain] in
+                guard let decision = try? await brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)) else { return }
+                await decision.provider.warm()
+            }
         }
         subsystems.voice.refreshWakeWordListener()
-        Task { @MainActor [weak self] in
-            await self?.subsystems.backgroundTasks.recoverInterruptedAndStartQueued()
-        }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let health = await subsystems.workers.health()
-            if !health.ready {
-                sessionStatus = health.summary
+        Task(priority: .utility) { @MainActor [weak self] in
+            guard let self, !maintenance.isUnderMaintenance else { return }
+            subsystems.perryScheduler?.start()
+            subsystems.suggestionController.start()
+            if let dir = subsystems.storageDirectory, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                subsystems.mcp.startAfterLaunch(directory: dir)
+                subsystems.customConnectors.connectAll()
             }
+        }
+        Task(priority: .utility) { @MainActor [weak self] in
+            await self?.subsystems.backgroundTasks.recoverInterruptedAndStartQueued()
         }
         NotificationCenter.default.addObserver(
             self,
@@ -290,6 +291,8 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         transcriptPreview = ""
         subsystems.spatial.clearSelection()
         subsystems.probe.pinInvocationTarget()
+        if subsystems.brain.modelChoice == .local { subsystems.localBrain.prewarm() }
+        subsystems.brain.warmSelectedCodex()
         PerfMark.mark("wake.pinned")
         subsystems.overlayState.voiceState = .idle
         subsystems.overlayState.taskBubbleText = nil

@@ -24,6 +24,9 @@ final class TalkClickToTalkTests: XCTestCase {
             if let startError { throw startError }
         }
 
+        private(set) var prepareCalls = 0
+
+        func prepare() { prepareCalls += 1 }
         func finish() { finishCalls += 1 }
         func cancel() { cancelCalls += 1 }
     }
@@ -76,6 +79,7 @@ final class TalkClickToTalkTests: XCTestCase {
         probe: Probe,
         permission: @escaping () async -> Bool = { true },
         silenceTimeout: TimeInterval = 0.2,
+        warm: @escaping () async -> Void = {},
         events: @escaping (AsyncStream<AgentLoopEvent>.Continuation) -> Void = { continuation in
             continuation.yield(.finished(.completed))
             continuation.finish()
@@ -104,6 +108,7 @@ final class TalkClickToTalkTests: XCTestCase {
                         completion: nil
                     )
                 },
+                warm: warm,
                 requestPermission: permission,
                 makeClickInput: { onTranscript, onPartial, onLevel, onFailure in
                     let input = FakeInput()
@@ -450,4 +455,149 @@ final class TalkClickToTalkTests: XCTestCase {
         XCTAssertEqual(probe.spoken, ["Working."])
         XCTAssertEqual(completions, 0)
     }
+
+    @MainActor
+    private final class WarmProbe {
+        var started = 0
+        var cancelled = 0
+    }
+
+    func testAClearEndPreparesLocallyAndNewSpeechCancelsItWithoutRunningAnything() async {
+        let probe = Probe()
+        let warmed = WarmProbe()
+        let session = makeSession(probe: probe, silenceTimeout: 30, warm: {
+            warmed.started += 1
+            do { try await Task.sleep(for: .seconds(30)) } catch { warmed.cancelled += 1 }
+        })
+        session.startClick()
+        await waitUntil { session.clickState == .listening }
+        let input = probe.inputs[0]
+        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
+        await hear(input, probe: probe, seconds: 0.8, rms: 0.05)
+        input.onPartial("Open my calendar please.")
+        await waitUntil { session.transcript == "Open my calendar please." }
+        XCTAssertFalse(session.isEndPending)
+
+        await hear(input, probe: probe, seconds: 0.32, rms: 0.001)
+        await waitUntil { session.isEndPending }
+        await waitUntil { warmed.started == 1 }
+        XCTAssertEqual(input.finishCalls, 0, "pending is not a commit")
+        XCTAssertTrue(probe.runs.isEmpty, "a draft never reaches the tool host")
+
+        await hear(input, probe: probe, seconds: 0.2, rms: 0.05)
+        await waitUntil { !session.isEndPending }
+        await waitUntil { warmed.cancelled == 1 }
+        XCTAssertEqual(input.finishCalls, 0)
+        XCTAssertTrue(probe.runs.isEmpty)
+        session.cancelClick()
+    }
+
+    func testAnUnfinishedSentenceNeverPreparesAnything() async {
+        let probe = Probe()
+        let warmed = WarmProbe()
+        let session = makeSession(probe: probe, silenceTimeout: 30, warm: { warmed.started += 1 })
+        session.startClick()
+        await waitUntil { session.clickState == .listening }
+        let input = probe.inputs[0]
+        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
+        await hear(input, probe: probe, seconds: 0.8, rms: 0.05)
+        input.onPartial("Open my calendar and")
+        await waitUntil { session.transcript == "Open my calendar and" }
+        await hear(input, probe: probe, seconds: 1.0, rms: 0.001)
+        XCTAssertFalse(session.isEndPending)
+        XCTAssertEqual(warmed.started, 0)
+        XCTAssertEqual(input.finishCalls, 0)
+        session.cancelClick()
+    }
+
+    func testCancelDropsPendingPreparation() async {
+        let probe = Probe()
+        let warmed = WarmProbe()
+        let session = makeSession(probe: probe, silenceTimeout: 30, warm: {
+            warmed.started += 1
+            do { try await Task.sleep(for: .seconds(30)) } catch { warmed.cancelled += 1 }
+        })
+        session.startClick()
+        await waitUntil { session.clickState == .listening }
+        let input = probe.inputs[0]
+        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
+        await hear(input, probe: probe, seconds: 0.8, rms: 0.05)
+        input.onPartial("Open my calendar please.")
+        await waitUntil { session.transcript == "Open my calendar please." }
+        await hear(input, probe: probe, seconds: 0.32, rms: 0.001)
+        await waitUntil { session.isEndPending }
+        session.cancelClick()
+        XCTAssertFalse(session.isEndPending)
+        await waitUntil { warmed.cancelled == 1 }
+        XCTAssertTrue(probe.runs.isEmpty)
+    }
+
+    func testSendNowWaitsForAudioSpokenJustBeforeIt() async {
+        let probe = Probe()
+        let session = makeSession(probe: probe, silenceTimeout: 30)
+        session.startClick()
+        await waitUntil { session.clickState == .listening }
+        let input = probe.inputs[0]
+        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
+        await hear(input, probe: probe, seconds: 0.6, rms: 0.05)
+        input.onPartial("Open my notes")
+        await waitUntil { session.transcript == "Open my notes" }
+
+        session.sendNow()
+
+        XCTAssertEqual(session.clickState, .thinking)
+        XCTAssertEqual(input.finishCalls, 0, "the last buffers are still on their way to the recognizer")
+        await waitUntil { input.finishCalls == 1 }
+        input.onTranscript("Open my notes")
+        await waitUntil { probe.runs == ["Open my notes"] }
+    }
+
+    func testSendNowAfterAQuietTailDoesNotWait() async {
+        let probe = Probe()
+        let session = makeSession(probe: probe, silenceTimeout: 30)
+        session.startClick()
+        await waitUntil { session.clickState == .listening }
+        let input = probe.inputs[0]
+        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
+        await hear(input, probe: probe, seconds: 0.6, rms: 0.05)
+        input.onPartial("Open my notes")
+        await waitUntil { session.transcript == "Open my notes" }
+        await hear(input, probe: probe, seconds: 0.3, rms: 0.001)
+
+        session.sendNow()
+
+        XCTAssertEqual(input.finishCalls, 1)
+    }
+
+    func testCancelDuringTheReleaseDrainNeverSubmits() async {
+        let probe = Probe()
+        let session = makeSession(probe: probe, silenceTimeout: 30)
+        session.startClick()
+        await waitUntil { session.clickState == .listening }
+        let input = probe.inputs[0]
+        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
+        await hear(input, probe: probe, seconds: 0.6, rms: 0.05)
+        input.onPartial("Open my notes")
+        await waitUntil { session.transcript == "Open my notes" }
+        session.sendNow()
+        session.cancelClick()
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(input.finishCalls, 0)
+        XCTAssertTrue(probe.runs.isEmpty)
+        XCTAssertEqual(session.clickState, .idle)
+    }
+
+    func testTheClickInputIsPreparedBeforePermissionResolves() async {
+        let probe = Probe()
+        var release: CheckedContinuation<Bool, Never>?
+        let session = makeSession(probe: probe, permission: { await withCheckedContinuation { release = $0 } })
+        session.startClick()
+        XCTAssertEqual(probe.inputs.count, 1)
+        XCTAssertEqual(probe.inputs[0].prepareCalls, 1)
+        XCTAssertEqual(probe.inputs[0].startCalls, 0, "preparing never starts capture")
+        await waitUntil { release != nil }
+        session.cancelClick()
+        release?.resume(returning: false)
+    }
+
 }

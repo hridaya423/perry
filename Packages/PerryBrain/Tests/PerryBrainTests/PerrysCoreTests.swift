@@ -14,6 +14,16 @@ final class PerryStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    func testDirectLookupRejectsAnotherRecordUnderExpectedName() async throws {
+        let a = try await store.create(job: "first")
+        let b = try await store.create(job: "second")
+        let found = await store.perry(id: a.id)
+        XCTAssertEqual(found?.job, a.job)
+        try JSONEncoder().encode(b).write(to: dir.appendingPathComponent("\(a.id.uuidString).json"))
+        let mismatched = await store.perry(id: a.id)
+        XCTAssertNil(mismatched)
+    }
+
     func testCreateListUpdateRemove() async throws {
         let perry = try await store.create(job: "clean my desktop every morning")
         XCTAssertEqual(perry.name, "Tidy Desk")
@@ -29,6 +39,22 @@ final class PerryStoreTests: XCTestCase {
         try await store.remove(id: perry.id)
         let remaining = await store.list()
         XCTAssertEqual(remaining.count, 0)
+    }
+
+    func testLateRunCannotUndoAnEditOrRecreateADeletedRoutine() async throws {
+        var scheduled = try await store.create(job: "Check mail")
+        scheduled.schedule = .init(kind: .interval(120))
+        try await store.update(scheduled)
+        var edited = scheduled
+        edited.schedule?.paused = true
+        try await store.update(edited)
+        try await store.recordRun(of: scheduled, succeeded: true, ranAt: Date())
+        let saved = await store.perry(id: scheduled.id)
+        XCTAssertEqual(saved, edited)
+        try await store.remove(id: scheduled.id)
+        try await store.recordRun(of: edited, succeeded: false, ranAt: Date())
+        let deleted = await store.perry(id: scheduled.id)
+        XCTAssertNil(deleted)
     }
 
     func testPerryMemoryFile() async throws {
@@ -78,6 +104,22 @@ final class RoutineDecisionsTests: XCTestCase {
         let s = RoutineSchedule(kind: .daily(hour: 9, minute: 0))
         XCTAssertTrue(RoutineDecisions.shouldRun(s, now: day(9, 30), isAwake: true, hasNetwork: true))
         XCTAssertFalse(RoutineDecisions.shouldRun(s, now: day(8, 0), isAwake: true, hasNetwork: true))
+    }
+
+    func testNextWakeSkipsSpentAndPausedSchedules() {
+        let now = day(11)
+        var daily = RoutineSchedule(kind: .daily(hour: 9, minute: 0))
+        XCTAssertEqual(RoutineDecisions.nextRun(daily, now: now), day(9))
+        daily.lastRun = now
+        XCTAssertEqual(RoutineDecisions.nextRun(daily, now: now), day(9, offset: 1))
+        daily.paused = true
+        XCTAssertNil(RoutineDecisions.nextRun(daily, now: now))
+        var once = RoutineSchedule(kind: .once(day(9)))
+        once.lastRun = now
+        XCTAssertNil(RoutineDecisions.nextRun(once, now: now))
+        var interval = RoutineSchedule(kind: .interval(2700))
+        interval.lastRun = now
+        XCTAssertEqual(RoutineDecisions.nextRun(interval, now: now), now.addingTimeInterval(2700))
     }
 
     func testNoRunWhenAsleepOrOffline() {

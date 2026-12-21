@@ -13,7 +13,7 @@ final class VoiceKeyCapture: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
-    var onSaved: (VoiceService) -> Void = { _ in }
+    var onSaved: (VoiceService, [CloudVoiceOption]) -> Void = { _, _ in }
 
     private var watch: Timer?
     private var changeCount = 0
@@ -63,16 +63,32 @@ final class VoiceKeyCapture: ObservableObject {
         do {
             let voices = try await service.verify(key: key)
             try KeychainStore().save(key, account: service.keyAccount)
+            VoiceService.noteKeyChanged()
             if fromClipboard, NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) == key {
                 NSPasteboard.general.clearContents()
             }
-            if UserDefaults.standard.string(forKey: service.voicePreferenceKey) == nil, let first = service.preferredVoice(in: voices) {
-                UserDefaults.standard.set(first.id, forKey: service.voicePreferenceKey)
+            let selection = PerryPreferences.cloudVoice(for: service)
+            if selection.wrappedValue == nil, let first = service.preferredVoice(in: voices) {
+                selection.wrappedValue = first.id
             }
             state = .saved(service)
-            onSaved(service)
+            onSaved(service, voices)
         } catch {
-            state = .failed(error.localizedDescription)
+            state = .failed(service.voiceErrorMessage(error))
+        }
+    }
+}
+
+extension VoiceService {
+    func voiceErrorMessage(_ error: Error) -> String {
+        guard let network = error as? URLError else { return error.localizedDescription }
+        switch network.code {
+        case .notConnectedToInternet, .networkConnectionLost:
+            return "Check your internet connection and try again."
+        case .timedOut:
+            return "\(name) took too long to respond. Try again in a moment."
+        default:
+            return "Perry couldn’t reach \(name). Try again in a moment."
         }
     }
 }

@@ -30,6 +30,7 @@ public struct ToolContext: Sendable {
     public var redConfirmed: Bool
     public var approve: (@Sendable (ToolCall, ToolSpec) async -> ToolApproval)?
     public var unattended: Bool
+    public internal(set) var checkContinuation: @Sendable () async throws -> Void = { try Task.checkCancellation() }
 
     public init(
         surface: ToolSurface,
@@ -104,6 +105,16 @@ public final class PerryToolHost: Sendable {
         (executors.values.map(\.spec) + groups.withLock { $0.values.flatMap { $0.values.map(\.spec) } })
             .filter { $0.isOffered(on: surface) && ToolGate.allows($0.name, on: surface) }
             .sorted { $0.name < $1.name }
+    }
+
+    /// Browser reads can attach to a tab and replace the shared session for the run.
+    public func canRunWithoutConsentOrSideEffects(_ call: ToolCall, context: ToolContext) -> Bool {
+        guard let spec = executor(named: call.name)?.spec,
+              spec.readOnly, !spec.name.hasPrefix("browser."),
+              spec.tier == .green || spec.tier == .yellow,
+              spec.isOffered(on: context.surface),
+              ToolGate.allows(call.name, on: context.surface) else { return false }
+        return Self.validate(call.arguments, against: spec.inputSchema) == nil
     }
 
     public func handle(_ call: ToolCall, context: ToolContext) async -> ToolResult {

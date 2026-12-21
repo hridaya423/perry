@@ -188,6 +188,18 @@ def handle_request(message):
                     "tool": state["dynamicTools"][0]["name"], "arguments": {"city": "Paris"},
                 },
             })
+        elif scenario == "f":
+            names = {t["description"]: t["name"] for t in state["dynamicTools"]}
+            for request_id_, call_id, tool in [
+                (9101, "r1", "read"), (9102, "r2", "read"), (9103, "w1", "write"), (9104, "r3", "read"),
+            ]:
+                send({
+                    "id": request_id_, "method": "item/tool/call",
+                    "params": {
+                        "threadId": tid, "turnId": "turn_1", "callId": call_id,
+                        "tool": names[tool], "arguments": {},
+                    },
+                })
         elif scenario == "d":
             notify("item/agentMessage/delta", {
                 "threadId": tid, "turnId": "turn_1", "itemId": "it_1", "delta": "partial",
@@ -221,6 +233,14 @@ def main():
             return
         if "id" in message and "result" in message or "id" in message and "error" in message:
             log(message)
+            if SCENARIO == "f" and message.get("id") in (9101, 9102, 9103, 9104):
+                state["answered"] = state.get("answered", 0) + 1
+                if state["answered"] == 4:
+                    notify("turn/completed", {
+                        "threadId": state["turnThread"] or "thr_1",
+                        "turn": {"id": "turn_1", "status": "completed", "items": []},
+                    })
+                continue
             if message.get("id") == 9001 and SCENARIO == "c":
                 result = message.get("result", {})
                 items = result.get("contentItems", [])

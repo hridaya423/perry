@@ -114,8 +114,209 @@ private struct CrashingVoice: NeuralVoice {
     }
 }
 
+final class PCMChunkerTests: XCTestCase {
+    private func drain(_ pieces: [Data], minimum: (Int) -> Int) -> [Data] {
+        var chunker = PCMChunker()
+        var out: [Data] = []
+        for (index, piece) in pieces.enumerated() {
+            if let pcm = chunker.append(piece, minimum: minimum(index)) { out.append(pcm) }
+        }
+        if let tail = chunker.finish() { out.append(tail) }
+        return out
+    }
+
+    func testFirstBufferIsPlayableEarlierThanSteadyState() {
+        XCTAssertLessThan(PCMChunker.firstBytes, PCMChunker.steadyBytes)
+        XCTAssertEqual(PCMChunker.firstBytes % 2, 0)
+        var chunker = PCMChunker()
+        XCTAssertNil(chunker.append(Data(count: PCMChunker.firstBytes - 2), minimum: PCMChunker.firstBytes))
+        XCTAssertEqual(chunker.append(Data(count: 2), minimum: PCMChunker.firstBytes)?.count, PCMChunker.firstBytes)
+        XCTAssertNil(chunker.append(Data(count: PCMChunker.steadyBytes - 2), minimum: PCMChunker.steadyBytes))
+        XCTAssertEqual(chunker.append(Data(count: 2), minimum: PCMChunker.steadyBytes)?.count, PCMChunker.steadyBytes)
+    }
+
+    func testSplitDeliveryReassemblesTheSameSamplesInOrder() {
+        let source = Data((0..<20_001).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        for size in [1, 2, 3, 1_023, 4_799, 4_801, 20_001] {
+            let pieces = stride(from: 0, to: source.count, by: size).map { source[$0..<min($0 + size, source.count)] }.map(Data.init)
+            let out = drain(pieces) { $0 == 0 ? PCMChunker.firstBytes : PCMChunker.steadyBytes }
+            XCTAssertTrue(out.allSatisfy { $0.count % 2 == 0 && !$0.isEmpty }, "size \(size)")
+            XCTAssertEqual(out.reduce(Data(), +), source.prefix(20_000), "size \(size)")
+        }
+    }
+
+    func testAShortReplyStillFlushesOnFinish() {
+        XCTAssertEqual(drain([Data([1, 2, 3])]) { _ in PCMChunker.steadyBytes }, [Data([1, 2])])
+        XCTAssertEqual(drain([Data([1])]) { _ in PCMChunker.steadyBytes }, [])
+    }
+}
+
+@MainActor
+final class SpeechRouteKeyTests: XCTestCase {
+    private func defaults() -> UserDefaults {
+        let name = "perry.test.routekey.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: name)!
+        addTeardownBlock { suite.removePersistentDomain(forName: name) }
+        return suite
+    }
+
+    func testKeyChangesWhenLanguageVoiceRateEngineOrKeyChange() throws {
+        let suite = defaults()
+        let engine = SpeechEngineChoice.cloud(.openAI)
+        let base = VoiceController.speechRouteKey(for: "en", engine: engine, defaults: suite)
+        XCTAssertEqual(base, VoiceController.speechRouteKey(for: "en", engine: engine, defaults: suite))
+        XCTAssertNotEqual(base, VoiceController.speechRouteKey(for: "fr", engine: engine, defaults: suite))
+        XCTAssertNotEqual(base, VoiceController.speechRouteKey(for: "en", engine: .cloud(.elevenLabs), defaults: suite))
+        XCTAssertNotEqual(base, VoiceController.speechRouteKey(for: "en", engine: .system, defaults: suite))
+
+        suite.set("cedar", forKey: VoiceService.openAI.voicePreferenceKey)
+        XCTAssertNotEqual(base, VoiceController.speechRouteKey(for: "en", engine: engine, defaults: suite))
+
+        let withVoice = VoiceController.speechRouteKey(for: "en", engine: engine, defaults: suite)
+        suite.set(1.3, forKey: PerryPreferences.$speechRate.key)
+        XCTAssertNotEqual(withVoice, VoiceController.speechRouteKey(for: "en", engine: engine, defaults: suite))
+
+        let backend = FlakyCredentialBackend()
+        try backend.save("sk-proj-key", account: VoiceService.openAI.keyAccount)
+        let before = VoiceController.speechRouteKey(for: "en", engine: engine, defaults: suite)
+        try VoiceService.openAI.removeStoredKey(keychain: backend)
+        XCTAssertNotEqual(before, VoiceController.speechRouteKey(for: "en", engine: engine, defaults: suite))
+    }
+
+    func testSavingANewKeyInvalidatesTheWarmedVoice() {
+        let suite = defaults()
+        let before = VoiceController.speechRouteKey(for: "en", engine: .cloud(.cartesia), defaults: suite)
+        VoiceService.noteKeyChanged()
+        XCTAssertNotEqual(before, VoiceController.speechRouteKey(for: "en", engine: .cloud(.cartesia), defaults: suite))
+    }
+}
+
+final class PronunciationCacheTests: XCTestCase {
+    func testReadsOnceThenFollowsTheFileWhenItChanges() throws {
+        let directory = try directory()
+        let cache = PronunciationCache()
+        XCTAssertEqual(cache.entries(in: directory), [])
+        XCTAssertEqual(cache.entries(in: nil), [])
+
+        let store = PronunciationStore(directory: directory)
+        try store.set(Pronunciation(written: "Hridya", spoken: "Hree-dya"))
+        XCTAssertEqual(cache.entries(in: directory).map(\.written), ["Hridya"])
+
+        try store.set(Pronunciation(written: "Perry", spoken: "Perry"))
+        XCTAssertEqual(cache.entries(in: directory).map(\.written), ["Hridya", "Perry"])
+
+        try store.remove(written: "Hridya")
+        XCTAssertEqual(cache.entries(in: directory).map(\.written), ["Perry"])
+    }
+
+    func testAnotherDirectoryNeverReusesTheFirstOnesEntries() throws {
+        let first = try directory(), second = try directory()
+        try PronunciationStore(directory: first).set(Pronunciation(written: "Sam", spoken: "Sam"))
+        let cache = PronunciationCache()
+        XCTAssertEqual(cache.entries(in: first).map(\.written), ["Sam"])
+        XCTAssertEqual(cache.entries(in: second), [])
+    }
+}
+
+private final class CountingProtocol: URLProtocol {
+    nonisolated(unsafe) static var onRequest: ((URLRequest) -> Void)?
+
+    static func session() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CountingProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.onRequest?(request)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+final class CloudConnectionWarmTests: XCTestCase {
+    override func tearDown() {
+        CountingProtocol.onRequest = nil
+        super.tearDown()
+    }
+
+    func testWarmingSendsNoKeyOrTextAndIsThrottled() async throws {
+        let sent = expectation(description: "one warm request")
+        let lock = NSLock()
+        nonisolated(unsafe) var requests: [URLRequest] = []
+        CountingProtocol.onRequest = { request in
+            lock.withLock { requests.append(request) }
+            sent.fulfill()
+        }
+        let session = CountingProtocol.session()
+        let start = Date(timeIntervalSinceNow: 5_000_000)
+        VoiceService.cartesia.warmConnection(session: session, now: start)
+        VoiceService.cartesia.warmConnection(session: session, now: start.addingTimeInterval(5))
+        await fulfillment(of: [sent], timeout: 5)
+        try await Task.sleep(for: .milliseconds(200))
+        let first = lock.withLock { requests }
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(first.first?.httpMethod, "HEAD")
+        XCTAssertEqual(first.first?.url?.host, "api.cartesia.ai")
+        XCTAssertNil(first.first?.httpBody)
+        XCTAssertNil(first.first?.value(forHTTPHeaderField: "Authorization"))
+
+        let again = expectation(description: "warm again after the window")
+        CountingProtocol.onRequest = { _ in again.fulfill() }
+        VoiceService.cartesia.warmConnection(session: session, now: start.addingTimeInterval(30))
+        await fulfillment(of: [again], timeout: 5)
+    }
+
+    func testSpeechRequestsGiveUpOnAStalledFirstByte() {
+        for provider in [VoiceService.elevenLabs, .openAI, .cartesia] {
+            let request = provider.speechRequest(text: "Hi.", voiceID: "v", key: "k", previous: nil, speed: 1)
+            XCTAssertLessThanOrEqual(request.timeoutInterval, 20, provider.name)
+        }
+    }
+}
+
+private struct HangingVoice: NeuralVoice {
+    let abandoned: XCTestExpectation
+    var started: XCTestExpectation?
+    var spellsNumbers: Bool { false }
+    func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error> {
+        let abandoned = abandoned
+        started?.fulfill()
+        return AsyncThrowingStream { $0.onTermination = { _ in abandoned.fulfill() } }
+    }
+}
+
 @MainActor
 final class NeuralSpeechPlayerTests: XCTestCase {
+    func testStopAbandonsTheClauseBeingSynthesizedAndNeverStartsTheNext() async throws {
+        let player = NeuralSpeechPlayer()
+        let started = expectation(description: "first clause requested exactly once")
+        let abandoned = expectation(description: "first stream abandoned")
+        let voice = HangingVoice(abandoned: abandoned, started: started)
+        player.enqueue("One.", voice: voice, routeKey: "a")
+        player.enqueue("Two.", voice: voice, routeKey: "a")
+        XCTAssertNotNil(player.activeVoice(forRouteKey: "a"))
+        XCTAssertNil(player.activeVoice(forRouteKey: "b"), "a changed route must not reuse the voice already playing")
+        await fulfillment(of: [started], timeout: 5)
+        player.stop()
+        XCTAssertNil(player.activeVoice(forRouteKey: "a"))
+        await fulfillment(of: [abandoned], timeout: 5)
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
+    func testAnAbandonedKokoroRequestIsSkippedWithoutStartingTheHelper() async {
+        let skipped = expectation(description: "skipped")
+        KokoroHelper().synthesize(.init(text: "Hi.", voice: "af_heart", speed: 1), isCancelled: { true }) { result in
+            if case .failure(let error) = result, error is CancellationError { skipped.fulfill() }
+        }
+        await fulfillment(of: [skipped], timeout: 5)
+    }
+
     func testAFailedSentenceIsHandedBackToBeSpokenAnotherWay() async throws {
         let player = NeuralSpeechPlayer()
         let handed = expectation(description: "handed back")
@@ -146,5 +347,42 @@ final class NeuralSpeechPlayerTests: XCTestCase {
         player.stop()
         XCTAssertFalse(player.isSpeaking)
         try await Task.sleep(for: .seconds(1))
+    }
+}
+
+final class KokoroKeepAliveTests: XCTestCase {
+    func testAHelperStartedOnlyToWarmIdlesOutSooner() {
+        var keepAlive = KokoroKeepAlive()
+        XCTAssertEqual(keepAlive.extend(now: 100, spoke: false), KokoroKeepAlive.afterWarm)
+        XCTAssertLessThan(KokoroKeepAlive.afterWarm, KokoroKeepAlive.afterSpeech)
+        XCTAssertEqual(keepAlive.extend(now: 100, spoke: true), KokoroKeepAlive.afterSpeech)
+    }
+
+    func testAWarmRequestNeverShortensTheWindowEarnedBySpeaking() {
+        var keepAlive = KokoroKeepAlive()
+        _ = keepAlive.extend(now: 100, spoke: true)
+        let remaining = keepAlive.extend(now: 110, spoke: false)
+        XCTAssertEqual(remaining, KokoroKeepAlive.afterSpeech - 10)
+        XCTAssertEqual(keepAlive.deadline, 100 + KokoroKeepAlive.afterSpeech)
+    }
+
+    func testAWarmRequestPastTheDeadlineStartsAFreshShortWindow() {
+        var keepAlive = KokoroKeepAlive()
+        _ = keepAlive.extend(now: 0, spoke: true)
+        let later = KokoroKeepAlive.afterSpeech + 5
+        XCTAssertTrue(keepAlive.isExpired(now: later))
+        XCTAssertEqual(keepAlive.extend(now: later, spoke: false), KokoroKeepAlive.afterWarm)
+        XCTAssertFalse(keepAlive.isExpired(now: later))
+    }
+
+    func testExpiryIsExactAndAResetHelperHoldsNoWindow() {
+        var keepAlive = KokoroKeepAlive()
+        _ = keepAlive.extend(now: 50, spoke: false)
+        XCTAssertFalse(keepAlive.isExpired(now: 50 + KokoroKeepAlive.afterWarm - 0.001))
+        XCTAssertTrue(keepAlive.isExpired(now: 50 + KokoroKeepAlive.afterWarm))
+        _ = keepAlive.extend(now: 50, spoke: true)
+        keepAlive.reset()
+        XCTAssertTrue(keepAlive.isExpired(now: 0), "a helper that exited must not carry its old window into the next one")
+        XCTAssertEqual(keepAlive.extend(now: 0, spoke: false), KokoroKeepAlive.afterWarm)
     }
 }

@@ -42,6 +42,7 @@ public struct HTTPModelProvider: ModelProvider {
     private let models: BrainModelDefaults
     private let transport: any HTTPLineStreaming
     private let readContextWindow: @Sendable (ModelTier) async throws -> Int?
+    private let mark: @Sendable (String) -> Void
 
     public init(
         wire: ProviderPreset.Wire,
@@ -52,7 +53,8 @@ public struct HTTPModelProvider: ModelProvider {
         models: BrainModelDefaults,
         capabilities: ModelCapabilities = [.tools, .streaming],
         transport: any HTTPLineStreaming = URLSessionLineStreaming(),
-        contextWindow: @escaping @Sendable (ModelTier) async throws -> Int? = { _ in nil }
+        contextWindow: @escaping @Sendable (ModelTier) async throws -> Int? = { _ in nil },
+        mark: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         let format = wire.format
         self.wire = format
@@ -66,6 +68,7 @@ public struct HTTPModelProvider: ModelProvider {
         self.capabilities = resolved
         self.transport = transport
         self.readContextWindow = contextWindow
+        self.mark = mark
     }
 
     public func warm() async {
@@ -82,21 +85,46 @@ public struct HTTPModelProvider: ModelProvider {
     }
 
     private func run(_ request: ModelRequest, into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) async throws {
-        let (response, rawLines) = try await transport.lines(for: makeRequest(request))
+        let urlRequest = try makeRequest(request)
+        mark("http.request.send")
+        let (response, rawLines) = try await transport.lines(for: urlRequest)
+        mark("http.request.accepted")
         let lines = try await BrainHTTP.requireSuccess(response, lines: rawLines, provider: id)
 
         var parser = SSEParser()
         var decoder = wire.makeDecoder(provider: id)
+        var sawLine = false
+        var sawToken = false
+        var sawCall = false
+        func forward(_ events: [ModelEvent]) {
+            for event in events {
+                switch event {
+                case .textDelta where !sawToken:
+                    sawToken = true
+                    mark("http.first.token")
+                case .toolCall where !sawCall:
+                    sawCall = true
+                    mark("http.tool.arguments")
+                default: break
+                }
+                continuation.yield(event)
+            }
+        }
         for try await line in lines {
             try Task.checkCancellation()
+            if !sawLine {
+                sawLine = true
+                mark("http.first.byte")
+            }
             guard let event = parser.feed(line: line) else { continue }
-            for modelEvent in try decoder.consume(event) { continuation.yield(modelEvent) }
+            forward(try decoder.consume(event))
             if decoder.isComplete { break }
         }
         if !decoder.isComplete, let event = parser.finish() {
-            for modelEvent in try decoder.consume(event) { continuation.yield(modelEvent) }
+            forward(try decoder.consume(event))
         }
-        for modelEvent in try decoder.finish() { continuation.yield(modelEvent) }
+        forward(try decoder.finish())
+        mark("http.done")
     }
 
     func makeRequest(_ request: ModelRequest) throws -> URLRequest {

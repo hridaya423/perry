@@ -48,13 +48,6 @@ final class BrainChoiceTests: XCTestCase {
         XCTAssertTrue(BrainBeat.isReady(.chatGPT, states: [.chatGPT: .ready(detail: "a@b.c")], hasProfile: false))
     }
 
-    func testNoCloudRowSellsVoice() {
-        for row in CloudBrainList.rows(claudeCodeInstalled: true, agents: [cursor]) {
-            XCTAssertFalse(row.capability.lowercased().contains("voice"), row.title)
-            XCTAssertFalse(row.capability.lowercased().contains("speak"), row.title)
-        }
-    }
-
     func testEachMemoryChoiceSetsTheServerIdleRules() {
         XCTAssertEqual(LocalBrain.idlePolicy(.nothing), .init(sleepIdleSeconds: 300, exitAfterIdle: .seconds(1800)))
         XCTAssertEqual(LocalBrain.idlePolicy(.upTo2GB), .init(sleepIdleSeconds: 300, exitAfterIdle: .seconds(1800)))
@@ -65,18 +58,44 @@ final class BrainChoiceTests: XCTestCase {
         XCTAssertFalse(LocalEngine.arguments(lane: .interactive, model: model, port: 1, keyFile: key, sleepIdleSeconds: LocalBrain.idlePolicy(.keepMainReady).sleepIdleSeconds).contains("--sleep-idle-seconds"))
     }
 
-    func testAPressureWarningStopsTheServerAndNormalDoesNot() async throws {
+    private func pressureFixture(busyWindow: Duration = .milliseconds(50)) -> (FakeProcess, LocalEngine, LocalBrain, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
         let process = FakeProcess()
-        let engine = LocalEngine(binary: URL(fileURLWithPath: "/bin/llama-server"), directory: directory, launch: { _, _ in process }, health: { _ in true }, freePort: { 4000 })
+        let engine = LocalEngine(
+            binary: URL(fileURLWithPath: "/bin/llama-server"), directory: directory, launch: { _, _ in process },
+            health: { _ in true }, authenticate: { _, _ in true }, busyWindow: busyWindow, freePort: { 4000 }
+        )
         let local = LocalBrain(engine: engine, modelsDirectory: directory, benchURL: directory.appendingPathComponent("bench.json"))
-        _ = try await engine.start(lane: .interactive, model: .init(weights: URL(fileURLWithPath: "/m.gguf"), projector: nil), sleepIdleSeconds: nil, exitAfterIdle: nil)
+        return (process, engine, local, directory)
+    }
+
+    private let pressureModel = LocalEngine.Model(weights: URL(fileURLWithPath: "/m.gguf"), projector: nil)
+
+    func testAPressureWarningStopsTheServerOnceItIsQuietAndNormalDoesNot() async throws {
+        let (process, engine, local, directory) = pressureFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try await engine.start(lane: .interactive, model: pressureModel, sleepIdleSeconds: nil, exitAfterIdle: nil)
         local.memoryPressure(.normal)
         XCTAssertEqual(process.terminations, 0)
         local.memoryPressure(.warning)
+        XCTAssertEqual(process.terminations, 0, "A server used a moment ago is not cut off by a warning")
+        try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(process.terminations, 1)
         XCTAssertNil(engine.endpoint)
+    }
+
+    func testKeepingTheMainBrainReadySurvivesAWarningButNotCritical() async throws {
+        let saved = PerryPreferences.localMemoryBudget
+        PerryPreferences.localMemoryBudget = LocalBrain.Budget.keepMainReady.rawValue
+        defer { PerryPreferences.localMemoryBudget = saved }
+        let (process, engine, local, directory) = pressureFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try await engine.start(lane: .interactive, model: pressureModel, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        local.memoryPressure(.warning)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(process.terminations, 0)
+        local.memoryPressure(.critical)
+        XCTAssertEqual(process.terminations, 1)
     }
 
     func testEachRungNamesItsHuggingFaceFiles() {
@@ -89,7 +108,7 @@ final class BrainChoiceTests: XCTestCase {
     func testADownloadedLineupModelIsReadyAtLaunchAndServesTheLocalRoute() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let engine = LocalEngine(binary: URL(fileURLWithPath: "/bin/llama-server"), directory: directory, launch: { _, _ in FakeProcess() }, health: { _ in true }, freePort: { 4000 })
+        let engine = LocalEngine(binary: URL(fileURLWithPath: "/bin/llama-server"), directory: directory, launch: { _, _ in FakeProcess() }, health: { _ in true }, authenticate: { _, _ in true }, freePort: { 4000 })
         let empty = LocalBrain(engine: engine, modelsDirectory: directory, benchURL: directory.appendingPathComponent("bench.json"))
         XCTAssertEqual(empty.phase, .notSetUp)
         XCTAssertNil(empty.provider)

@@ -17,7 +17,7 @@ final class PerrySchedulerControllerTests: XCTestCase {
     }
 
     private func makeScheduler(
-        provider: PhaseNineProvider, busy: Bool = false
+        provider: PhaseNineProvider, busy: Bool = false, awake: Bool = true
     ) -> (PerrySchedulerController, PerryStore) {
         let store = PerryStore(directory: directory.appendingPathComponent("perrys"))
         let coordinator = AgentCoordinator(
@@ -26,7 +26,7 @@ final class PerrySchedulerControllerTests: XCTestCase {
             threads: ThreadStore(directory: directory.appendingPathComponent("threads")),
             consent: ToolConsentStore(directory: nil)
         )
-        return (PerrySchedulerController(store: store, coordinator: coordinator, isBusy: { busy }), store)
+        return (PerrySchedulerController(store: store, coordinator: coordinator, isBusy: { busy }, isAwake: { awake }), store)
     }
 
     func testTickRunsDuePerryOnItsThreadAndRecordsSuccess() async throws {
@@ -51,7 +51,7 @@ final class PerrySchedulerControllerTests: XCTestCase {
 
     func testTickSkipsWhenAsleepOfflineOrBusy() async throws {
         let provider = PhaseNineProvider()
-        let (scheduler, store) = makeScheduler(provider: provider)
+        let (scheduler, store) = makeScheduler(provider: provider, awake: false)
         scheduler.start()
         defer { scheduler.stop() }
         await scheduler.joinAll()

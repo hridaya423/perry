@@ -259,14 +259,14 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testScreenControlErasureRemovesAgentDesktopAndCuaState() async throws {
+    func testScreenControlErasureRemovesCuaStateAndLeftoversFromTheRetiredDriver() async throws {
         let supportDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("PerryScreenControlErasureTests")
             .appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: supportDirectory) }
-        let agentDesktop = supportDirectory.appendingPathComponent("AgentDesktop/sessions/worker", isDirectory: true)
+        let retiredDriver = supportDirectory.appendingPathComponent("AgentDesktop/sessions/worker", isDirectory: true)
         let cuaDriver = supportDirectory.appendingPathComponent("CuaDriver", isDirectory: true)
-        for directory in [agentDesktop, cuaDriver] {
+        for directory in [retiredDriver, cuaDriver] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try Data("state".utf8).write(to: directory.appendingPathComponent("state.json"))
         }

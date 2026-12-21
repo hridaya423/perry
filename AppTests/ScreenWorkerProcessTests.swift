@@ -7,81 +7,105 @@ import PerryRuntimes
 @testable import Perry
 
 final class ScreenWorkerProcessTests: XCTestCase {
-    private func makeFixture(sharedTarget: Bool = false, windowOrigin: (x: Int, y: Int) = (0, 0)) throws -> (ScreenWorkerService, URL) {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perry-workers-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let executable = directory.appendingPathComponent("agent-desktop")
-        let script = #"""
-        #!/bin/sh
-        set -eu
-        root=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-        printf '%s\n' "$$" > "$root/pid-$$"
-        command="$1"
-        session=""
-        previous=""
-        for argument in "$@"; do
-            if [ "$previous" = "--session" ]; then session="$argument"; fi
-            previous="$argument"
-        done
-        apppid=$(( $(printf '%s' "$session" | cksum | cut -d' ' -f1) % 50000 + 10000 ))
-        if [ -f "$root/stable-app" ]; then apppid=4242; fi
-        log="$root/requests-$apppid"
-        if [ "$command" = "permissions" ]; then log="$root/health.log"; fi
-        IFS=$(printf '\t')
-        printf '%s\n' "$*" >> "$log"
-        unset IFS
-        image=$(cat "$root/image.b64" 2>/dev/null || printf 'AQI=')
-        width=$(cat "$root/image-width" 2>/dev/null || printf '800')
-        ok() { printf '{"version":"2.5","ok":true,"command":"%s","data":%s}\n' "$command" "$1"; }
-        surface=""
-        case " $* " in *" --surface focused "*) surface=focused ;; esac
-        case "$command" in
-            list-windows) ok "[{\"id\":\"w-1\",\"title\":\"Fixture\",\"app_name\":\"Fixture\",\"pid\":$apppid,\"is_focused\":true,\"bounds\":{\"x\":\#(windowOrigin.x),\"y\":\#(windowOrigin.y),\"width\":800,\"height\":600}}]" ;;
-            snapshot) if [ "$surface" = focused ]; then ok '{"snapshot_id":"s1","complete":true,"tree":{"role":"window","name":"Fixture","children":[{"ref_id":"@s1:e3","role":"textfield","name":"Field","states":["focused"],"bounds":{"x":20,"y":90,"width":200,"height":24}}]}}'; elif [ -f "$root/finder" ]; then ok '{"snapshot_id":"s1","complete":true,"tree":{"role":"window","name":"Fixture","children":[{"ref_id":"@s1:e1","role":"button","name":"Save","available_actions":["Click"],"bounds":{"x":20,"y":20,"width":80,"height":24}},{"ref_id":"@s1:e2","role":"textfield","value":"draft-a.txt","available_actions":["ShowMenu","Confirm"],"bounds":{"x":20,"y":60,"width":80,"height":18}}]}}'; else ok '{"snapshot_id":"s1","complete":true,"tree":{"role":"window","name":"Fixture","children":[{"ref_id":"@s1:e1","role":"button","name":"Save","available_actions":["Click"],"bounds":{"x":20,"y":20,"width":80,"height":24}}]}}'; fi ;;
-            screenshot) ok "{\"format\":\"png\",\"width\":$width,\"height\":600,\"scale_factor\":$(( width / 800 )),\"data\":\"$image\"}" ;;
-            set-value) if [ -f "$root/die-on-set" ]; then rm "$root/die-on-set"; exit 1; fi; ok '{}' ;;
-            type) eval "text=\${$#}"; printf '%s' "$text" >> "$root/typed"; ok '{}' ;;
-            get) ok "{\"property\":\"value\",\"value\":\"$(cat "$root/typed" 2>/dev/null)\"}" ;;
-            *) ok '{}' ;;
-        esac
-        """#
-        try script.write(to: executable, atomically: true, encoding: .utf8)
-        if sharedTarget { try Data().write(to: directory.appendingPathComponent("shared-target")) }
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-        let finder = directory.appendingPathComponent("finder").path
-        let shared = directory.appendingPathComponent("shared-target").path
-        let service = ScreenWorkerService(configuration: AgentDesktopConfiguration(
-            executableURL: executable,
-            hostBundleID: "dev.perry.PerryTests",
-            stateDirectoryURL: directory.appendingPathComponent("state", isDirectory: true),
-            bundleIdentifier: { pid in
-                if FileManager.default.fileExists(atPath: finder) { return "com.apple.finder" }
-                return FileManager.default.fileExists(atPath: shared) ? "fixture.shared" : "fixture.\(pid)"
-            }
-        ))
-        addTeardownBlock {
-            try await service.shutdown()
-            guard FileManager.default.fileExists(atPath: directory.path) else { return }
-            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            for file in files where file.lastPathComponent.hasPrefix("pid-") {
-                let value = try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-                let pid = try XCTUnwrap(pid_t(value))
-                guard pid > 1, pid != getpid() else { throw ScreenDriverError.terminationUnconfirmed }
-                guard kill(pid, 0) == -1, errno == ESRCH else {
-                    throw ScreenDriverError.terminationUnconfirmed
-                }
-            }
-            try TestTempDirectory.remove(directory)
-        }
-        return (service, directory)
+    private func makeFixture(sharedTarget: Bool = false, windowOrigin: (x: Int, y: Int) = (0, 0)) throws -> (ScreenWorkerService, CuaFakeDriver) {
+        let driver = try CuaFakeDriver()
+        if sharedTarget { try driver.mark("shared-target") }
+        if windowOrigin != (0, 0) { try driver.mark("window-origin", contents: "\(windowOrigin.x) \(windowOrigin.y)\n") }
+        return (driver.install(in: self), driver)
     }
 
-    func testPointClicksAreScreenshotPixelsAndReachTheDriverAsScreenPoints() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true, windowOrigin: (100, 50))
+    func testPrewarmStartsOneDriverWithoutAnyToolCallAndTheCaptureReusesIt() async throws {
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        try await service.withWorker(scope: .foreground, resources: []) { worker in
+            await worker.prewarmDriver()
+            await worker.prewarmDriver()
+            XCTAssertEqual(driver.driverProcessIDs.count, 1)
+            XCTAssertTrue(driver.calls().isEmpty, "\(driver.calls())")
+            _ = try await worker.capture(target: ScreenTargetHint(bundleID: "fixture.shared"))
+        }
+        XCTAssertEqual(driver.driverProcessIDs.count, 1)
+        XCTAssertEqual(driver.calls(named: "check_permissions").count, 0)
+        XCTAssertEqual(driver.calls(named: "list_windows").count, 1)
+        XCTAssertEqual(driver.calls(named: "get_window_state").count, 1)
+    }
+
+    func testCaptureStartedBeforePrewarmFinishesStillUsesTheSingleDriver() async throws {
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        try await service.withWorker(scope: .foreground, resources: []) { worker in
+            async let captured = worker.capture(target: ScreenTargetHint(bundleID: "fixture.shared"))
+            async let warmed: Void = worker.prewarmDriver()
+            _ = try await captured
+            await warmed
+        }
+        XCTAssertEqual(driver.driverProcessIDs.count, 1)
+    }
+
+    func testCancelledPrewarmLeavesTheWorkerUsable() async throws {
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        try await service.withWorker(scope: .foreground, resources: []) { worker in
+            let warm = Task { await worker.prewarmDriver() }
+            warm.cancel()
+            await warm.value
+            _ = try await worker.capture(target: ScreenTargetHint(bundleID: "fixture.shared"))
+        }
+        XCTAssertEqual(driver.driverProcessIDs.count, 1)
+    }
+
+    func testPrewarmAfterTheWorkerRetiredStartsNothingAndWarmedDriverStops() async throws {
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        let retired = try await service.withWorker(scope: .foreground, resources: []) { worker in
+            await worker.prewarmDriver()
+            XCTAssertEqual(driver.driverProcessIDs.count, 1)
+            return worker
+        }
+        try driver.assertDriversStopped()
+        await retired.prewarmDriver()
+        XCTAssertEqual(driver.driverProcessIDs.count, 1)
+    }
+
+    func testExactButtonDescriptionUsesObservedTokenAndRejectsAmbiguity() async throws {
+        try XCTSkipUnless(PreparedAct.enabledInEnvironment)
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        let observations = AgentObservationStore()
+        let lease = ForegroundWorkerLease()
+        let host = PerryToolHost(executors:
+            ScreenTools(workers: service, lease: lease, observations: observations).executors
+            + UITools(workers: service, lease: lease, observations: observations).executors
+        )
+        let context = ToolContext(surface: .agent, runID: UUID())
+        try await service.withWorker(scope: .foreground, resources: []) { worker in
+            lease.set(worker, for: context.runID)
+            defer { lease.set(nil, for: context.runID) }
+            let observe = ToolCall(id: "read", name: "screen.observe", arguments: .object(["bundleID": .string("fixture.shared")]))
+            _ = await host.handle(observe, context: context)
+            var snapshot = try XCTUnwrap(observations.snapshot(runID: context.runID))
+            let save = try XCTUnwrap(snapshot.exactButton(named: "Save", bundleID: nil))
+            XCTAssertNil(snapshot.exactButton(named: "Save", bundleID: "other"))
+            XCTAssertNil(snapshot.exactButton(named: "save", bundleID: nil))
+            let candidates = snapshot.clickCandidates(bundleID: nil)
+            let candidate = try XCTUnwrap(candidates.first(where: { $0.label == "Save" }))
+            XCTAssertEqual(snapshot.index.element(for: candidate.id), save)
+            let bounds = try XCTUnwrap(snapshot.windowBoundsAX)
+            XCTAssertEqual(candidate.frame, save.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY))
+            XCTAssertTrue(snapshot.clickCandidates(bundleID: "other").isEmpty)
+            snapshot.treeComplete = false
+            XCTAssertTrue(snapshot.clickCandidates(bundleID: nil).isEmpty)
+            XCTAssertNil(snapshot.exactButton(named: "Save", bundleID: nil))
+            snapshot.treeComplete = true
+            snapshot.index = ElementIndex(elements: [save, save])
+            XCTAssertNil(snapshot.exactButton(named: "Save", bundleID: nil))
+            let click = ToolCall(id: "press", name: "ui.click", arguments: .object(["describe": .string("Save")]))
+            let result = await host.handle(click, context: context)
+            XCTAssertFalse(result.isError, "\(result)")
+        }
+        XCTAssertEqual(driver.calls(named: "click").map(\.elementToken), ["s1:1"])
+    }
+
+    func testPointClicksAreScreenshotPixelsAndReachTheDriverAsWindowPixels() async throws {
+        let (service, driver) = try makeFixture(sharedTarget: true, windowOrigin: (100, 50))
         let retina = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 1200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         try XCTUnwrap(retina.representation(using: .png, properties: [:])).base64EncodedString()
-            .write(to: directory.appendingPathComponent("image.b64"), atomically: true, encoding: .utf8)
-        try "1600".write(to: directory.appendingPathComponent("image-width"), atomically: true, encoding: .utf8)
+            .write(to: driver.directory.appendingPathComponent("image.b64"), atomically: true, encoding: .utf8)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -96,14 +120,14 @@ final class ScreenWorkerProcessTests: XCTestCase {
             let result = await host.handle(ToolCall(id: "click", name: "ui.click", arguments: .object(["x": .number(98), "y": .number(98)])), context: context)
             XCTAssertFalse(result.isError, "\(result)")
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        let click = try XCTUnwrap(Self.calls(requests, named: "mouse-click").last)
-        XCTAssertEqual(click[1], "--xy=150,100", requests)
+        let click = try XCTUnwrap(driver.calls(named: "click").last)
+        XCTAssertNil(click.elementToken)
+        XCTAssertEqual(try XCTUnwrap(click.x), 100, accuracy: 0.5, "\(click.arguments)")
+        XCTAssertEqual(try XCTUnwrap(click.y), 100, accuracy: 0.5, "\(click.arguments)")
     }
 
     func testTypeWithoutTargetGoesToTheFocusedField() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -120,17 +144,17 @@ final class ScreenWorkerProcessTests: XCTestCase {
             let result = await host.handle(ToolCall(id: "type", name: "ui.type", arguments: .object(["bundleID": .string("fixture.shared"), "text": .string("cedar-a.txt")])), context: context)
             XCTAssertFalse(result.isError, "\(result)")
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        let typed = try XCTUnwrap(Self.calls(requests, named: "type").last)
-        XCTAssertEqual(typed[1], "@s1:e3", "text goes only to the focused field")
-        XCTAssertEqual(Array(typed.suffix(2)), ["--", "cedar-a.txt"])
-        XCTAssertTrue(Self.calls(requests, named: "mouse-click").isEmpty, requests)
+        let typed = try XCTUnwrap(driver.calls(named: "type_text").last)
+        XCTAssertNil(typed.elementToken, "text goes only to the focused field")
+        XCTAssertNil(typed.x)
+        XCTAssertEqual(typed.text, "cedar-a.txt")
+        XCTAssertEqual(typed.arguments["delay_ms"] as? Int ?? 0, 0, "A positive delay disables batched input")
+        XCTAssertTrue(driver.calls(named: "click").isEmpty, "\(driver.calls())")
     }
 
     func testFieldsWithoutPressAreClickedByReferenceAndShowTheirValue() async throws {
-        let (service, directory) = try makeFixture()
-        try Data().write(to: directory.appendingPathComponent("finder"))
+        let (service, driver) = try makeFixture()
+        try driver.mark("finder")
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -150,14 +174,13 @@ final class ScreenWorkerProcessTests: XCTestCase {
             let button = await host.handle(ToolCall(id: "button", name: "ui.click", arguments: .object(["elementID": .string("v2e1")])), context: context)
             XCTAssertFalse(button.isError, "\(button)")
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        XCTAssertEqual(Self.calls(requests, named: "click").map { $0[1] }, ["@s1:e2", "@s1:e1"], requests)
-        XCTAssertTrue(Self.calls(requests, named: "mouse-click").isEmpty, requests)
+        let clicks = driver.calls(named: "click")
+        XCTAssertEqual(clicks.map(\.elementToken), ["s1:2", "s1:1"], "\(clicks.map(\.arguments))")
+        XCTAssertTrue(clicks.allSatisfy { $0.x == nil && $0.y == nil }, "\(clicks.map(\.arguments))")
     }
 
     func testSetValueReplacesTheWholeValueThroughTheDriver() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -172,18 +195,15 @@ final class ScreenWorkerProcessTests: XCTestCase {
             let set = await host.handle(ToolCall(id: "set", name: "ui.setValue", arguments: .object(["elementID": .string("e1"), "value": .string("cedar-a.txt")])), context: context)
             XCTAssertFalse(set.isError, "\(set)")
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        let set = try XCTUnwrap(Self.calls(requests, named: "set-value").last)
-        XCTAssertEqual(set[1], "@s1:e1")
-        XCTAssertEqual(Array(set.suffix(2)), ["--", "cedar-a.txt"])
-        XCTAssertFalse(set.contains("--headed"), requests)
+        let set = try XCTUnwrap(driver.calls(named: "set_value").last)
+        XCTAssertEqual(set.elementToken, "s1:1")
+        XCTAssertEqual(set.arguments["value"] as? String, "cedar-a.txt")
     }
 
     func testADroppedActionIsReportedAndTheRunCarriesOnWithARespawnedDriver() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
-        try Data().write(to: directory.appendingPathComponent("die-on-set"))
-        try Data().write(to: directory.appendingPathComponent("stable-app"))
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        try driver.mark("die-on-set")
+        try driver.mark("stable-app")
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -206,7 +226,7 @@ final class ScreenWorkerProcessTests: XCTestCase {
     }
 
     func testForegroundStepsRunOneAtATimeSoThePointerCanFollow() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -225,14 +245,13 @@ final class ScreenWorkerProcessTests: XCTestCase {
             let result = await host.handle(ToolCall(id: "steps", name: "ui.steps", arguments: .object(["steps": steps])), context: context)
             XCTAssertFalse(result.isError, "\(result)")
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        XCTAssertEqual(Self.calls(requests, named: "click").count, 1, requests)
-        XCTAssertEqual(Self.calls(requests, named: "press").first?[1], "return", requests)
+        XCTAssertEqual(driver.calls(named: "click").count, 1, "\(driver.calls())")
+        XCTAssertEqual(driver.calls(named: "press_key").first?.key, "return", "\(driver.calls())")
+        XCTAssertTrue(driver.calls(named: "run_steps").isEmpty, "an attended run sends each step on its own")
     }
 
     func testUnattendedStepsRunInOrder() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -254,13 +273,40 @@ final class ScreenWorkerProcessTests: XCTestCase {
             let unknown = await host.handle(ToolCall(id: "bad", name: "ui.steps", arguments: .object(["steps": .array([.object(["action": .string("click"), "elementID": .string("e99")])])])), context: context)
             XCTAssertTrue(unknown.isError)
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        let actions = Self.calls(requests).filter { ["click", "press", "type"].contains($0[0]) }
-        XCTAssertEqual(actions.map { $0[0] }, ["click", "press", "type"], requests)
-        XCTAssertEqual(actions[0][1], "@s1:e1")
-        XCTAssertEqual(actions[1][1], "return")
-        XCTAssertEqual(actions[2].last, "cedar")
+        XCTAssertEqual(driver.calls(named: "run_steps").first?.arguments["delay_ms"] as? Int, 300)
+        let batches = driver.calls(named: "run_steps")
+        XCTAssertEqual(batches.count, 1, "\(driver.calls())")
+        let steps = try XCTUnwrap(batches.first).steps
+        XCTAssertEqual(steps.compactMap { $0["tool"] as? String }, ["click", "press_key", "type_text"], "\(steps)")
+        XCTAssertEqual((steps[0]["args"] as? [String: Any])?["element_token"] as? String, "s1:1")
+        XCTAssertEqual((steps[1]["args"] as? [String: Any])?["key"] as? String, "return")
+        XCTAssertEqual((steps[2]["args"] as? [String: Any])?["text"] as? String, "cedar")
+    }
+
+    func testDirectFieldBatchOmitsFocusDelayOnlyForDistinctTokens() async throws {
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        try driver.mark("form")
+        let observations = AgentObservationStore()
+        let lease = ForegroundWorkerLease()
+        let host = PerryToolHost(executors:
+            ScreenTools(workers: service, lease: lease, observations: observations).executors
+            + UITools(workers: service, lease: lease, observations: observations).executors
+        )
+        let context = ToolContext(surface: .agent, runID: UUID(), unattended: true)
+        try await service.withWorker(scope: .foreground, resources: []) { worker in
+            lease.set(worker, for: context.runID)
+            defer { lease.set(nil, for: context.runID) }
+            let read = ToolCall(id: "read", name: "screen.observe", arguments: .object(["bundleID": .string("fixture.shared")]))
+            _ = await host.handle(read, context: context)
+            for ids in [["e1", "e2"], ["v2e2", "v2e2"]] {
+                let steps = ids.map { id in JSONValue.object([
+                    "action": .string("setValue"), "elementID": .string(id), "value": .string("fixture")
+                ]) }
+                let result = await host.handle(ToolCall(id: "fields", name: "ui.steps", arguments: .object(["steps": .array(steps)])), context: context)
+                XCTAssertFalse(result.isError, "\(result)")
+            }
+        }
+        XCTAssertEqual(driver.calls(named: "run_steps").compactMap { $0.arguments["delay_ms"] as? Int }, [0, 300])
     }
 
     func testMissedClickTargetKeepsTheWorkerAlive() async throws {
@@ -386,7 +432,7 @@ final class ScreenWorkerProcessTests: XCTestCase {
 
     @MainActor
     func testAgentRunKeepsObservationWorkerThroughActionAndRetiresIt() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
@@ -395,7 +441,7 @@ final class ScreenWorkerProcessTests: XCTestCase {
         )
         let coordinator = AgentCoordinator(
             provider: { _ in ObserveThenClickProvider(explicitTarget: false) }, host: host,
-            threads: ThreadStore(directory: directory.appendingPathComponent("threads")),
+            threads: ThreadStore(directory: driver.directory.appendingPathComponent("threads")),
             consent: ToolConsentStore(directory: nil), observations: observations,
             workers: service, workerLease: lease
         )
@@ -405,28 +451,21 @@ final class ScreenWorkerProcessTests: XCTestCase {
         }
         XCTAssertEqual(results.count, 2)
         XCTAssertTrue(results.allSatisfy { !$0.isError }, "\(results)")
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let logs = files.filter { $0.lastPathComponent.hasPrefix("requests-") }
-        XCTAssertEqual(logs.count, 1)
-        let requests = try logs.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        XCTAssertEqual(Self.calls(requests, named: "click").count, 1, requests)
-        for file in files where file.lastPathComponent.hasPrefix("pid-") {
-            let pid = try XCTUnwrap(Int32(try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-            XCTAssertEqual(kill(pid, 0), -1)
-            XCTAssertEqual(errno, ESRCH)
-        }
+        XCTAssertEqual(driver.requestLogs.count, 1)
+        XCTAssertEqual(driver.calls(named: "click").count, 1, "\(driver.calls())")
+        try driver.assertDriversStopped()
     }
 
     @MainActor
     func testStopRetiresRunWorkerAndPreservesDeliveredTextWithoutClicking() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
         let host = PerryToolHost(executors:
             ScreenTools(workers: service, lease: lease, observations: observations).executors
             + UITools(workers: service, lease: lease, observations: observations).executors
         )
-        let threads = ThreadStore(directory: directory.appendingPathComponent("threads"))
+        let threads = ThreadStore(directory: driver.directory.appendingPathComponent("threads"))
         let coordinator = AgentCoordinator(
             provider: { _ in ObserveThenClickProvider(pauseBeforeClick: true) }, host: host,
             threads: threads, consent: ToolConsentStore(directory: nil), observations: observations,
@@ -453,19 +492,12 @@ final class ScreenWorkerProcessTests: XCTestCase {
         XCTAssertEqual(saved?.turns.last?.outcome, .interrupted)
         XCTAssertNil(lease.worker(for: runID))
         XCTAssertNil(observations.snapshot(runID: runID))
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }
-            .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        XCTAssertTrue(Self.calls(requests, named: "click").isEmpty, requests)
-        for file in files where file.lastPathComponent.hasPrefix("pid-") {
-            let pid = try XCTUnwrap(Int32(try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-            XCTAssertEqual(kill(pid, 0), -1)
-            XCTAssertEqual(errno, ESRCH)
-        }
+        XCTAssertTrue(driver.calls(named: "click").isEmpty, "\(driver.calls())")
+        try driver.assertDriversStopped()
     }
 
     func testMCPSocketObservesClicksAndRetiresWorkerOnStop() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let socketDirectory = URL(fileURLWithPath: "/tmp/perry-mcp-\(UUID())")
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
@@ -491,18 +523,13 @@ final class ScreenWorkerProcessTests: XCTestCase {
         XCTAssertEqual(clicked["result"]?["isError"], .bool(false))
         await server.stop()
         XCTAssertTrue(client.isClosedByServer())
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        XCTAssertEqual(files.filter { $0.lastPathComponent.hasPrefix("requests-") }.count, 1)
-        for file in files where file.lastPathComponent.hasPrefix("pid-") {
-            let pid = try XCTUnwrap(Int32(try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-            XCTAssertEqual(kill(pid, 0), -1)
-            XCTAssertEqual(errno, ESRCH)
-        }
+        XCTAssertEqual(driver.requestLogs.count, 1)
+        try driver.assertDriversStopped()
     }
 
     func testMCPDisconnectAndServerStopCancelPendingWorkAndDropQueuedEffects() async throws {
         for disconnect in [true, false] {
-            let (service, directory) = try makeFixture(sharedTarget: true)
+            let (service, driver) = try makeFixture(sharedTarget: true)
             let socketDirectory = URL(fileURLWithPath: "/tmp/perry-mcp-\(UUID())")
             let entered = expectation(description: "Tool started")
             let cancelled = expectation(description: "Tool cancelled")
@@ -533,12 +560,7 @@ final class ScreenWorkerProcessTests: XCTestCase {
             await fulfillment(of: [cancelled], timeout: 5)
             await server.stop()
             XCTAssertEqual(waiting.effects, 0)
-            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            for file in files where file.lastPathComponent.hasPrefix("pid-") {
-                let pid = try XCTUnwrap(Int32(try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-                XCTAssertEqual(kill(pid, 0), -1)
-                XCTAssertEqual(errno, ESRCH)
-            }
+            try driver.assertDriversStopped()
         }
     }
 
@@ -569,15 +591,14 @@ final class ScreenWorkerProcessTests: XCTestCase {
     }
 
     func testObservationWithoutCapturedOrExplicitTargetDoesNotChooseAnotherWindow() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let host = PerryToolHost(executors: ScreenTools(workers: service, lease: nil, observations: AgentObservationStore()).executors)
         let result = await host.handle(
             ToolCall(id: "unscoped", name: "screen.observe", arguments: .object([:])),
             context: ToolContext(surface: .agent)
         )
         XCTAssertTrue(result.isError)
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        XCTAssertFalse(files.contains { $0.lastPathComponent.hasPrefix("requests-") })
+        XCTAssertTrue(driver.requestLogs.isEmpty)
     }
 
     func testFailedRetargetDiscardsPriorElementIndexAndDoesNotReturnToOldWindow() async throws {
@@ -604,7 +625,7 @@ final class ScreenWorkerProcessTests: XCTestCase {
     }
 
     func testCapturedWindowIDCannotFallBackToAnotherWindowInTheSameApp() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let context = ToolContext(surface: .agent)
         observations.setTarget(ScreenTargetHint(bundleID: "fixture.shared", windowID: 999), runID: context.runID)
@@ -613,14 +634,11 @@ final class ScreenWorkerProcessTests: XCTestCase {
         XCTAssertTrue(result.isError)
         let blankOverride = await host.handle(ToolCall(id: "blank", name: "screen.observe", arguments: .object(["windowTitle": .string(" ")])), context: context)
         XCTAssertTrue(blankOverride.isError)
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requests = try files.filter { $0.lastPathComponent.hasPrefix("requests-") }
-            .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        XCTAssertTrue(Self.calls(requests, named: "snapshot").isEmpty, requests)
+        XCTAssertTrue(driver.calls(named: "get_window_state").isEmpty, "\(driver.calls())")
     }
 
     func testGuideReaderCannotCaptureAfterItsWorkerScopeEnds() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let targetStore = ScreenGuideTargetStore()
         let reader = try await service.withWorker(scope: .guide, resources: []) { worker in
             let reader = ScreenGuideTreeReader(worker: worker, targetStore: targetStore)
@@ -628,12 +646,11 @@ final class ScreenWorkerProcessTests: XCTestCase {
             XCTAssertEqual(snapshot.appBundleID, "fixture.shared")
             XCTAssertEqual(snapshot.windowTitle, "Fixture")
             XCTAssertEqual(snapshot.elements.count, 1)
-            XCTAssertEqual(snapshot.elements.first?.stableID, "@s1:e1")
+            XCTAssertEqual(snapshot.elements.first?.stableID, "s1:1")
             XCTAssertEqual(snapshot.elements.first?.label, "Save")
             return reader
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let requestFile = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("requests-") })
+        let requestFile = try XCTUnwrap(driver.requestLogs.first)
         let requests = try Data(contentsOf: requestFile)
         do {
             _ = try await reader.observe()
@@ -642,12 +659,11 @@ final class ScreenWorkerProcessTests: XCTestCase {
             XCTAssertEqual(error, .retired)
         }
         XCTAssertEqual(try Data(contentsOf: requestFile), requests)
-        let remainingFiles = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        XCTAssertEqual(remainingFiles.filter { $0.lastPathComponent.hasPrefix("requests-") }.count, 1)
+        XCTAssertEqual(driver.requestLogs.count, 1)
     }
 
     func testThreeWorkersHaveIndependentRetirement() async throws {
-        let (service, directory) = try makeFixture()
+        let (service, driver) = try makeFixture()
         let captures = WorkerCaptures()
         let ready = expectation(description: "three workers captured")
         ready.expectedFulfillmentCount = 3
@@ -706,11 +722,11 @@ final class ScreenWorkerProcessTests: XCTestCase {
         guard await XCTWaiter.fulfillment(of: [stopped], timeout: 2) == .completed else {
             return XCTFail("Worker scopes did not acknowledge cancellation")
         }
-        try TestTempDirectory.remove(directory)
+        try TestTempDirectory.remove(driver.directory)
     }
 
     func testResourceConflictBlocksPixelsAndTextBeforeDispatch() async throws {
-        let (service, directory) = try makeFixture(sharedTarget: true)
+        let (service, driver) = try makeFixture(sharedTarget: true)
         let entered = expectation(description: "first worker captured")
         let stopped = expectation(description: "first worker stopped")
         let captures = WorkerCaptures()
@@ -743,16 +759,12 @@ final class ScreenWorkerProcessTests: XCTestCase {
         }
         let active = await captures.values
         let firstPID = try XCTUnwrap(active[0]?.pid)
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let rejectedLogs = files.filter {
-            $0.lastPathComponent.hasPrefix("requests-") && $0.lastPathComponent != "requests-\(firstPID)"
-        }
+        let rejectedLogs = driver.requestLogs.filter { $0.lastPathComponent != "requests-\(firstPID)" }
         XCTAssertEqual(rejectedLogs.count, 2)
         for file in rejectedLogs {
-            let requests = try String(contentsOf: file, encoding: .utf8)
-            XCTAssertFalse(Self.calls(requests, named: "list-windows").isEmpty, requests)
-            XCTAssertTrue(Self.calls(requests, named: "snapshot").isEmpty, requests)
-            XCTAssertTrue(Self.calls(requests, named: "type").isEmpty, requests)
+            XCTAssertFalse(driver.calls(named: "list_windows", in: file).isEmpty, "\(driver.calls(in: file))")
+            XCTAssertTrue(driver.calls(named: "get_window_state", in: file).isEmpty, "\(driver.calls(in: file))")
+            XCTAssertTrue(driver.calls(named: "type_text", in: file).isEmpty, "\(driver.calls(in: file))")
         }
         first.cancel()
         let stoppedResult = await XCTWaiter.fulfillment(of: [stopped], timeout: 2)
@@ -781,12 +793,6 @@ final class ScreenWorkerProcessTests: XCTestCase {
         let refused = try MCPFixtureClient(directory: socketDirectory, token: scope.token)
         defer { refused.close() }
         XCTAssertThrowsError(try refused.request(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#))
-    }
-
-    private static func calls(_ requests: String, named name: String? = nil) -> [[String]] {
-        requests.split(separator: "\n")
-            .map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
-            .filter { name == nil || $0.first == name }
     }
 
     func testAcpAgentCallsAPerryToolThroughTheEmbeddedHelper() async throws {

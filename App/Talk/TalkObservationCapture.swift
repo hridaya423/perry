@@ -22,6 +22,7 @@ final class TalkObservationCapture {
     func capture() async throws -> GuideObservation {
         PerfMark.mark("talk.capture_begin")
         let hint = targetHint()
+        CuaDriverConfiguration.warmAccessibility(of: hint.processID)
         await targetStore.set(hint)
         do {
             try Task.checkCancellation()

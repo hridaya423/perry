@@ -10,7 +10,17 @@ enum BrowserError: Error, Equatable, LocalizedError {
     case protectedPage
     case timedOut(String)
     case connectionLost
+    case deliveryUnknown(String)
+    case tabClosed
+    case interrupted(sent: Int, of: Int)
     case chrome(String)
+
+    var mayHaveApplied: Bool {
+        switch self {
+        case .timedOut, .deliveryUnknown: return true
+        default: return false
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -25,9 +35,17 @@ enum BrowserError: Error, Equatable, LocalizedError {
         case .protectedPage:
             return "I won’t look at or use a page that holds sensitive information."
         case .timedOut(let method):
-            return "The browser took too long to answer (\(method))."
+            return "The browser took too long to answer (\(method)). It may still have run, so look at the page before repeating it."
         case .connectionLost:
-            return "The connection to the browser closed. Try again."
+            return "The connection to the browser closed before the command was sent. Try again."
+        case .deliveryUnknown(let method):
+            return "The connection to the browser closed while “\(method)” was running, so it may or may not have happened. Look at the page before repeating it."
+        case .tabClosed:
+            return "The tab Perry was using is gone. Call browser.tabs, then browser.switch or browser.open."
+        case .interrupted(let sent, let total):
+            return sent == 0
+                ? "The page changed before the command was sent, so nothing was done. Look at the page again."
+                : "The page changed or the browser session ended after \(sent) of \(total) steps, so Perry stopped. The first \(sent) were sent. Look at the page before repeating them."
         case .chrome(let message):
             return message
         }
@@ -150,39 +168,137 @@ enum ChromeEndpoint {
     }
 }
 
+
+struct PageSnapshot: Equatable, Sendable {
+    let epoch: Int
+    let metadata: Int
+    let document: Int
+}
+
+struct PageExpectation: Sendable {
+    let session: String
+    let epoch: Int
+    var metadata: Int?
+    var document: Int?
+}
+
+enum PageDrift: Error, Equatable {
+    case metadata
+    case document
+    case gone
+}
+
+struct PipelineOutcome: Sendable {
+    var submitted = 0
+    var acknowledged = 0
+    var failure: Error?
+}
+
 actor ChromeDevTools {
     static let shared = ChromeDevTools()
+
+    struct Reply: Sendable {
+        fileprivate let stream: AsyncThrowingStream<JSONValue, Error>
+
+        func value() async throws -> JSONValue {
+            for try await value in stream { return value }
+            throw BrowserError.connectionLost
+        }
+    }
+
+    private struct Pending {
+        let method: String
+        let complete: @Sendable (Result<JSONValue, Error>) -> Void
+    }
+
+    private struct PageState {
+        let target: String
+        var metadata = 0
+        var document = 0
+        var detached = false
+    }
 
     private let discover: @Sendable () async throws -> URL
     private var socket: URLSessionWebSocketTask?
     private var nextID = 0
-    private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
+    private var pending: [Int: Pending] = [:]
     private var dialogs: [String: JSONValue] = [:]
     private var dragData: [String: JSONValue] = [:]
+    private var pages: [String: PageState] = [:]
+    private var knownInfo: [String: (title: String, url: String)] = [:]
+    private var epoch = 0
+    private var discovering = false
 
     init(discover: @escaping @Sendable () async throws -> URL = { try await ChromeEndpoint.discover() }) {
         self.discover = discover
     }
 
-    func send(_ method: String, _ params: [String: JSONValue] = [:], session: String? = nil, timeout: Duration = .seconds(15)) async throws -> JSONValue {
+    var isConnected: Bool { socket?.state == .running }
+
+    func send(
+        _ method: String,
+        _ params: [String: JSONValue] = [:],
+        session: String? = nil,
+        timeout: Duration = .seconds(15),
+        expecting: PageExpectation? = nil
+    ) async throws -> JSONValue {
         let socket = try await connected()
-        nextID += 1
-        let id = nextID
-        var message: [String: JSONValue] = ["id": .number(Double(id)), "method": .string(method), "params": .object(params)]
-        if let session { message["sessionId"] = .string(session) }
-        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(message)), as: UTF8.self)
-        let timer = Task { [weak self] in
-            try await Task.sleep(for: timeout)
-            await self?.fail(id, with: BrowserError.timedOut(method))
+        return try await submit(method, params, session: session, timeout: timeout, expecting: expecting, on: socket).value()
+    }
+
+    func pipeline(
+        _ commands: [BrowserCommand],
+        session: String,
+        expecting: PageExpectation,
+        window: Int = 16,
+        timeout: Duration = .seconds(15)
+    ) async -> PipelineOutcome {
+        var outcome = PipelineOutcome()
+        let socket: URLSessionWebSocketTask
+        do {
+            socket = try await connected()
+        } catch {
+            outcome.failure = error
+            return outcome
         }
-        defer { timer.cancel() }
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
-            socket.send(.string(text)) { error in
-                guard error != nil else { return }
-                Task { await self.fail(id, with: BrowserError.connectionLost) }
+        var inFlight: [Reply] = []
+        for command in commands {
+            if inFlight.count >= max(1, window) {
+                do {
+                    _ = try await inFlight.removeFirst().value()
+                    outcome.acknowledged += 1
+                } catch {
+                    outcome.failure = error
+                    return outcome
+                }
+            }
+            do {
+                inFlight.append(try submit(command.method, command.params, session: session, timeout: timeout, expecting: expecting, on: socket))
+                outcome.submitted += 1
+            } catch {
+                outcome.failure = error
+                for reply in inFlight {
+                    do {
+                        _ = try await reply.value()
+                        outcome.acknowledged += 1
+                    } catch {
+                        outcome.failure = error
+                        break
+                    }
+                }
+                return outcome
             }
         }
+        for reply in inFlight {
+            do {
+                _ = try await reply.value()
+                outcome.acknowledged += 1
+            } catch {
+                outcome.failure = error
+                return outcome
+            }
+        }
+        return outcome
     }
 
     func dialog(session: String) -> JSONValue? {
@@ -191,6 +307,24 @@ actor ChromeDevTools {
 
     func takeDragData(session: String) -> JSONValue? {
         dragData.removeValue(forKey: session)
+    }
+
+    func hasDragData(session: String) -> Bool {
+        dragData[session] != nil
+    }
+
+    func track(session: String, target: String) -> Int {
+        pages[session] = PageState(target: target)
+        return epoch
+    }
+
+    func isLive(session: String, epoch: Int) -> Bool {
+        self.epoch == epoch && pages[session].map { !$0.detached } == true
+    }
+
+    func snapshot(session: String) -> PageSnapshot? {
+        guard discovering, socket?.state == .running, let page = pages[session], !page.detached else { return nil }
+        return PageSnapshot(epoch: epoch, metadata: page.metadata, document: page.document)
     }
 
     private func disconnect() {
@@ -204,6 +338,8 @@ actor ChromeDevTools {
         let task = URLSession.shared.webSocketTask(with: url)
         task.maximumMessageSize = 64 * 1024 * 1024
         socket = task
+        epoch += 1
+        discovering = false
         task.resume()
         receive(on: task)
         do {
@@ -212,7 +348,53 @@ actor ChromeDevTools {
             if socket === task { disconnect() }
             throw error
         }
+        if socket === task, (try? await send("Target.setDiscoverTargets", ["discover": .bool(true)], timeout: .seconds(5))) != nil, socket === task {
+            discovering = true
+        }
         return task
+    }
+
+    private func submit(
+        _ method: String,
+        _ params: [String: JSONValue],
+        session: String?,
+        timeout: Duration,
+        expecting: PageExpectation?,
+        on socket: URLSessionWebSocketTask
+    ) throws -> Reply {
+        if let expecting { try verify(expecting) }
+        var message: [String: JSONValue] = ["method": .string(method), "params": .object(params)]
+        if let session { message["sessionId"] = .string(session) }
+        nextID += 1
+        let id = nextID
+        message["id"] = .number(Double(id))
+        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(message)), as: UTF8.self)
+        let (stream, continuation) = AsyncThrowingStream<JSONValue, Error>.makeStream()
+        let timer = Task { [weak self] in
+            try await Task.sleep(for: timeout)
+            await self?.fail(id, with: BrowserError.timedOut(method))
+        }
+        pending[id] = Pending(method: method) { result in
+            timer.cancel()
+            switch result {
+            case .success(let value):
+                continuation.yield(value)
+                continuation.finish()
+            case .failure(let error):
+                continuation.finish(throwing: error)
+            }
+        }
+        socket.send(.string(text)) { error in
+            guard error != nil else { return }
+            Task { await self.fail(id, with: BrowserError.connectionLost) }
+        }
+        return Reply(stream: stream)
+    }
+
+    private func verify(_ expectation: PageExpectation) throws {
+        guard epoch == expectation.epoch, let page = pages[expectation.session], !page.detached else { throw PageDrift.gone }
+        if let document = expectation.document, document != page.document { throw PageDrift.document }
+        if let metadata = expectation.metadata, metadata != page.metadata { throw PageDrift.metadata }
     }
 
     private func receive(on task: URLSessionWebSocketTask) {
@@ -238,35 +420,64 @@ actor ChromeDevTools {
         @unknown default: return
         }
         guard let value = try? JSONValue(parsing: data) else { return }
-        if let id = value["id"]?.doubleValue.map { Int($0) }, let continuation = pending.removeValue(forKey: id) {
+        if let id = value["id"]?.doubleValue.map({ Int($0) }), let waiting = pending.removeValue(forKey: id) {
             if let error = value["error"] {
-                continuation.resume(throwing: BrowserError.chrome(error["message"]?.stringValue ?? "Chrome refused the request."))
+                waiting.complete(.failure(BrowserError.chrome(error["message"]?.stringValue ?? "Chrome refused the request.")))
             } else {
-                continuation.resume(returning: value["result"] ?? .object([:]))
+                waiting.complete(.success(value["result"] ?? .object([:])))
             }
             return
         }
         guard let method = value["method"]?.stringValue else { return }
         let session = value["sessionId"]?.stringValue
+        let params = value["params"]
         switch method {
         case "Page.javascriptDialogOpening":
-            if let session { dialogs[session] = value["params"] }
+            if let session { dialogs[session] = params }
         case "Page.javascriptDialogClosed":
             if let session { dialogs.removeValue(forKey: session) }
         case "Input.dragIntercepted":
-            if let session { dragData[session] = value["params"]?["data"] }
+            if let session { dragData[session] = params?["data"] }
+        case "Page.frameNavigated":
+            if let session, params?["frame"]?["parentId"] == nil {
+                pages[session]?.document += 1
+                pages[session]?.metadata += 1
+            }
+        case "Page.navigatedWithinDocument":
+            if let session { pages[session]?.metadata += 1 }
+        case "Inspector.targetCrashed":
+            if let session { pages[session]?.detached = true }
+        case "Target.targetCreated":
+            if let info = params?["targetInfo"] { noteInfo(info, changed: false) }
+        case "Target.targetInfoChanged":
+            if let info = params?["targetInfo"] { noteInfo(info, changed: true) }
+        case "Target.targetDestroyed", "Target.targetCrashed":
+            if let target = params?["targetId"]?.stringValue {
+                knownInfo.removeValue(forKey: target)
+                for (session, page) in pages where page.target == target { pages[session]?.detached = true }
+            }
         case "Target.detachedFromTarget":
-            if let detached = value["params"]?["sessionId"]?.stringValue {
+            if let detached = params?["sessionId"]?.stringValue {
                 dialogs.removeValue(forKey: detached)
                 dragData.removeValue(forKey: detached)
+                pages[detached]?.detached = true
             }
         default:
             break
         }
     }
 
+    private func noteInfo(_ info: JSONValue, changed: Bool) {
+        guard let target = info["targetId"]?.stringValue else { return }
+        let title = info["title"]?.stringValue ?? ""
+        let url = info["url"]?.stringValue ?? ""
+        let previous = knownInfo.updateValue((title, url), forKey: target)
+        guard changed, previous?.title != title || previous?.url != url else { return }
+        for (session, page) in pages where page.target == target { pages[session]?.metadata += 1 }
+    }
+
     private func fail(_ id: Int, with error: Error) {
-        pending.removeValue(forKey: id)?.resume(throwing: error)
+        pending.removeValue(forKey: id)?.complete(.failure(error))
     }
 
     private func closed(_ task: URLSessionWebSocketTask) {
@@ -276,10 +487,13 @@ actor ChromeDevTools {
 
     private func drop() {
         socket = nil
+        discovering = false
         dialogs.removeAll()
         dragData.removeAll()
+        pages.removeAll()
+        knownInfo.removeAll()
         let waiting = pending
         pending.removeAll()
-        waiting.values.forEach { $0.resume(throwing: BrowserError.connectionLost) }
+        for entry in waiting.values { entry.complete(.failure(BrowserError.deliveryUnknown(entry.method))) }
     }
 }

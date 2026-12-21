@@ -9,6 +9,7 @@ private actor CountingTransport: RealtimeVoiceTransport {
     func connect() async throws {
         connects += 1
         try await Task.sleep(for: .seconds(30))
+        throw URLError(.timedOut)
     }
     func sendAudio(_ data: Data) async throws {}
     func finishInput(tag: RealtimeVoicePacketTag, request: RealtimeVoiceResponseRequest) async throws {}
@@ -157,6 +158,7 @@ final class RealtimeProviderTests: XCTestCase {
         )
         voice.session.meteredIdleTimeout = .milliseconds(100)
         let first = voice.session
+        defer { first.stop(); voice.session.stop() }
         _ = await voice.ensureListening()
         XCTAssertFalse(first.isShutDown)
         try await Task.sleep(for: .milliseconds(300))

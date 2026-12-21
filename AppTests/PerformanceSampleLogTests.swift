@@ -115,4 +115,94 @@ final class PerformanceSampleLogTests: XCTestCase {
         XCTAssertEqual(entry["started_by_role"] as? [String: Int], ["commit": 2])
         XCTAssertEqual(entry["finished_by_role"] as? [String: Int], ["commit": 1])
     }
+
+    func testMarkerJournalBuffersBeforeWritingOneOrderedBatch() throws {
+        let directory = try makeDirectory(named: "perry-marker-journal")
+        let destination = directory.appendingPathComponent("events.jsonl.markers.jsonl")
+        let date = Date(timeIntervalSince1970: 1_788_000_000.123)
+        let journal = PerformanceMarkerJournal(
+            destination: destination,
+            batchSize: 1024,
+            coalescingDelay: 600
+        )
+
+        journal.record(name: "guide.start", capturedAt: date)
+        journal.record(name: "guide.click", runID: UUID(), capturedAt: date)
+
+        XCTAssertEqual(journal.pendingCount, 2)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destination.path),
+            "recording a marker must not wait on the disk"
+        )
+
+        journal.flush()
+
+        XCTAssertEqual(journal.pendingCount, 0)
+        XCTAssertEqual(try markerNames(at: destination), ["guide.start", "guide.click"])
+    }
+
+    func testMarkerJournalWritesInsteadOfDroppingAtCapacity() throws {
+        let directory = try makeDirectory(named: "perry-marker-bounded")
+        let destination = directory.appendingPathComponent("events.jsonl.markers.jsonl")
+        let date = Date(timeIntervalSince1970: 1_788_000_000.123)
+        let journal = PerformanceMarkerJournal(
+            destination: destination,
+            capacity: 4,
+            batchSize: 64,
+            coalescingDelay: 600
+        )
+
+        for index in 0..<10 {
+            journal.record(name: "marker.\(index)", capturedAt: date)
+            XCTAssertLessThanOrEqual(journal.pendingCount, 4)
+        }
+
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: destination.path),
+            "a full buffer flushes synchronously rather than dropping required data"
+        )
+
+        journal.flush()
+
+        XCTAssertEqual(
+            try markerNames(at: destination),
+            (0..<10).map { "marker.\($0)" }
+        )
+    }
+
+    func testMarkerJournalFlushesABatchOnItsOwn() throws {
+        let directory = try makeDirectory(named: "perry-marker-delayed")
+        let destination = directory.appendingPathComponent("events.jsonl.markers.jsonl")
+        let journal = PerformanceMarkerJournal(
+            destination: destination,
+            batchSize: 1024,
+            coalescingDelay: 0.01
+        )
+
+        journal.record(name: "wake.pinned", capturedAt: Date(timeIntervalSince1970: 1_788_000_000))
+
+        let deadline = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: destination.path), Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+
+        XCTAssertEqual(try markerNames(at: destination), ["wake.pinned"])
+    }
+
+    private func makeDirectory(named name: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try TestTempDirectory.remove(directory)
+        }
+        return directory
+    }
+
+    private func markerNames(at url: URL) throws -> [String] {
+        try String(contentsOf: url, encoding: .utf8)
+            .split(separator: "\n")
+            .map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+            .compactMap { $0["name"] as? String }
+    }
 }

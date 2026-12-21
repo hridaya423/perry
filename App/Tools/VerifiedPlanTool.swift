@@ -1,0 +1,83 @@
+import Foundation
+import PerryBrain
+
+struct VerifiedPlanTool: ToolExecutor {
+    static let name = "ui.verifiedPlan"
+    static let enabled = ProcessInfo.processInfo.environment[PreparedAct.environmentKey].map { $0 == "1" } ?? true
+    let worker: ToolWorkerContext
+    var didDispatch: (@Sendable () -> Void)?
+
+    var spec: ToolSpec { Self.schema }
+
+    private static let schema: ToolSpec = {
+        let step = JSONValue.object([
+            "type": .string("array"), "items": .object(["type": .string("string")]),
+            "minItems": .number(2), "maxItems": .number(4)
+        ])
+        return ToolSpec(
+            name: Self.name,
+            description: """
+            After screen.observe, run known steps in one focused window. For a single action use the direct tool.
+            Each step is an array of strings. Use exact unique labels.
+            ["set","Field","old","new"] checks the old text, writes and verifies. Use "" for empty.
+            ["click","Button","New label"] requires the new label to appear. ["wait","Label"] waits for it.
+            No secrets, submissions, destructive actions or switching windows. On failure observe again before continuing.
+            """,
+            inputSchema: .object([
+                "type": .string("object"), "additionalProperties": .bool(false),
+                "properties": .object(["steps": .object([
+                    "type": .string("array"), "items": step, "minItems": .number(1), "maxItems": .number(12)
+                ])]),
+                "required": .array([.string("steps")])
+            ]),
+            tier: .yellow, surfaces: [.agent], requiredCapabilities: [.tools, .vision]
+        )
+    }()
+
+    func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+        guard Self.enabled, !context.unattended else {
+            return .text(call.id, "Verified plans require an enabled foreground session.", isError: true)
+        }
+        let store = worker.observations
+        let runID = context.runID
+        guard let snapshot = store.snapshot(runID: runID), !snapshot.liveDropped,
+              let target = snapshot.window, target.isOnScreen, target.isOnCurrentSpace else {
+            return .text(call.id, "Run screen.observe on the foreground window first.", isError: true)
+        }
+        let local = snapshot.localPlan
+        if let local, local.callID != call.id || local.window != target {
+            return .text(call.id, "The prepared request changed. Observe again.", isError: true)
+        }
+        let plan = try VerifiedPlan(wire: call.arguments).boundForExecution(to: local?.values ?? [:])
+        return try await worker.withWorker(runID: runID, resources: targetResources(target.bundleID)) { _ in
+            guard store.consumeWindow(target, runID: runID) else {
+                return .text(call.id, "The observation changed. Observe again.", isError: true)
+            }
+            let session = local?.session ?? VerifiedAXSession(target: target)
+            PerfMark.write("plan.begin", runID: runID)
+            defer { PerfMark.write("plan.end", runID: runID) }
+            let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, read: { valueLabels in
+                try await context.checkContinuation()
+                do {
+                    return try await session.read(valueLabels: valueLabels)
+                } catch let failure as VerifiedAXSession.Failure {
+                    PerfMark.write("plan.read_failed.\(failure)", runID: runID)
+                    throw failure
+                }
+            }, perform: { action, control in
+                try await context.checkContinuation()
+                PerfMark.write("plan.perform", runID: runID)
+                try await session.perform(action, control)
+                didDispatch?()
+                PerfMark.write("plan.dispatched", runID: runID)
+                if action == .click { try await session.waitForPostedClick() }
+            }, wake: { delay in
+                PerfMark.write("plan.pending", runID: runID)
+                try await session.waitForChange(within: delay)
+            })
+            try Task.checkCancellation()
+            PerfMark.write("plan.verified", runID: runID)
+            return .text(call.id, "Verified all \(count) steps in order. Observe again before using element IDs.")
+        }
+    }
+}

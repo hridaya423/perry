@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import os
 import Speech
 import PerryBrain
 import PerryCore
@@ -8,12 +9,83 @@ import PerryGuide
 import PerryOverlay
 import PerryRuntimes
 
+final class PronunciationCache: @unchecked Sendable {
+    private struct Stamp: Equatable {
+        let modified: Date?
+        let size: Int?
+    }
+
+    private let lock = NSLock()
+    private var directory: URL?
+    private var stamp: Stamp?
+    private var cached: [Pronunciation] = []
+
+    func entries(in directory: URL?) -> [Pronunciation] {
+        guard let directory else { return [] }
+        let attributes = try? FileManager.default.attributesOfItem(
+            atPath: directory.appendingPathComponent("pronunciations.json").path
+        )
+        let current = Stamp(
+            modified: attributes?[.modificationDate] as? Date,
+            size: (attributes?[.size] as? NSNumber)?.intValue
+        )
+        lock.lock()
+        defer { lock.unlock() }
+        if self.directory == directory, stamp == current { return cached }
+        cached = PronunciationStore(directory: directory).entries()
+        self.directory = directory
+        stamp = current
+        return cached
+    }
+}
+
 extension VoiceController {
+    private static let pronunciations = PronunciationCache()
+
+    private static var allVoicesCache: [AVSpeechSynthesisVoice]?
     private static var voiceCache: [String: AVSpeechSynthesisVoice?] = [:]
+    private static var catalogGeneration = 0
+    private static var catalogWarming = false
     private static let voiceCacheInvalidation: NSObjectProtocol = NotificationCenter.default.addObserver(
         forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification, object: nil, queue: .main
     ) { _ in
-        MainActor.assumeIsolated { voiceCache.removeAll() }
+        MainActor.assumeIsolated {
+            clearVoiceCaches()
+            warmVoiceCatalog()
+        }
+    }
+
+    static func clearVoiceCaches() {
+        catalogGeneration += 1
+        allVoicesCache = nil
+        voiceCache.removeAll()
+    }
+
+    static var voiceCatalogIsWarm: Bool { allVoicesCache != nil }
+
+    static func warmVoiceCatalog() {
+        _ = voiceCacheInvalidation
+        guard allVoicesCache == nil, !catalogWarming else { return }
+        catalogWarming = true
+        let generation = catalogGeneration
+        DispatchQueue.global(qos: .utility).async {
+            let voices = AVSpeechSynthesisVoice.speechVoices()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    catalogWarming = false
+                    guard generation == catalogGeneration else { return warmVoiceCatalog() }
+                    if allVoicesCache == nil { allVoicesCache = voices }
+                }
+            }
+        }
+    }
+
+    static func availableSpeechVoices() -> [AVSpeechSynthesisVoice] {
+        _ = voiceCacheInvalidation
+        if let cached = allVoicesCache { return cached }
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+        allVoicesCache = voices
+        return voices
     }
 
     static func speakingVoice(for languageIdentifier: String? = nil) -> AVSpeechSynthesisVoice? {
@@ -51,28 +123,28 @@ extension VoiceController {
             && !identifier.contains("speech.synthesis") && !identifier.contains("compact")
     }
 
-    static func naturalVoices(from voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices()) -> [AVSpeechSynthesisVoice] {
-        voices.filter(isNaturalVoice)
+    static func naturalVoices(from voices: [AVSpeechSynthesisVoice]? = nil) -> [AVSpeechSynthesisVoice] {
+        (voices ?? availableSpeechVoices()).filter(isNaturalVoice)
     }
 
     static func recommendedSpeechVoices(
-        from voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices(),
+        from voices: [AVSpeechSynthesisVoice]? = nil,
         languageCode: String = Locale.current.language.languageCode?.identifier ?? "en",
         limit: Int = 5
     ) -> [AVSpeechSynthesisVoice] {
         let region = Locale.current.region?.identifier
-        let natural = naturalVoices(from: voices).filter {
-            Locale(identifier: $0.language).language.languageCode?.identifier == languageCode
+        let candidates: [(voice: AVSpeechSynthesisVoice, isLocal: Bool)] = naturalVoices(from: voices).compactMap { voice in
+            let locale = Locale(identifier: voice.language)
+            guard locale.language.languageCode?.identifier == languageCode else { return nil }
+            return (voice, locale.region?.identifier == region)
         }
-        let ranked = natural.sorted { left, right in
-            if left.quality != right.quality { return left.quality.rawValue > right.quality.rawValue }
-            let leftLocal = Locale(identifier: left.language).region?.identifier == region
-            let rightLocal = Locale(identifier: right.language).region?.identifier == region
-            if leftLocal != rightLocal { return leftLocal }
-            return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
+        let ranked = candidates.sorted { left, right in
+            if left.voice.quality != right.voice.quality { return left.voice.quality.rawValue > right.voice.quality.rawValue }
+            if left.isLocal != right.isLocal { return left.isLocal }
+            return left.voice.name.localizedCaseInsensitiveCompare(right.voice.name) == .orderedAscending
         }
         var seenNames = Set<String>()
-        return Array(ranked.filter { seenNames.insert($0.name).inserted }.prefix(limit))
+        return Array(ranked.lazy.map(\.voice).filter { seenNames.insert($0.name).inserted }.prefix(limit))
     }
 
     enum SpeechRoute {
@@ -99,6 +171,20 @@ extension VoiceController {
             break
         }
         return speakingVoice(for: languageIdentifier).map(SpeechRoute.system) ?? .silent
+    }
+
+    static func speechRouteKey(for languageIdentifier: String?, engine: SpeechEngineChoice = .current,
+                               defaults: UserDefaults = .standard) -> String {
+        let voice: String? = switch engine {
+        case .cloud(let provider): defaults.string(forKey: provider.voicePreferenceKey)
+        case .kokoro: PerryPreferences.kokoroVoice
+        case .system: nil
+        }
+        return [
+            engine.rawValue, voice ?? "", languageIdentifier ?? "",
+            String(currentSpeechPreferences(defaults: defaults).rateMultiplier),
+            String(VoiceService.keyEpoch), String(KokoroHelper.shared.crashed),
+        ].joined(separator: "\u{1F}")
     }
 
     static func speechIsAudible() -> Bool {
@@ -130,7 +216,7 @@ extension VoiceController {
         return DictationPreferences(
             language: language,
             customWords: Array(dictionary.keys) + Array(dictionary.values)
-                + PronunciationStore(directory: supportDirectory()).entries().map(\.written),
+                + Self.pronunciations.entries(in: supportDirectory()).map(\.written),
             inputDeviceID: inputDeviceID
         )
     }
@@ -194,6 +280,7 @@ extension VoiceController {
     }
 
     func neuralSpeechFinished() {
+        SpeechCompletionSignal.shared.fire()
         if !dictation.isRunning { overlayState.voiceState = .idle }
         overlayState.expireTaskBubble(after: 1.5)
     }
@@ -212,17 +299,122 @@ extension VoiceController {
             return
         }
         if !isSpeaking { speechStream = SpeechText.Stream() }
-        play(cleaned, route: Self.speechRoute(for: lastDictationLanguageIdentifier), rate: preferences.rateMultiplier)
+        let routeKey = Self.speechRouteKey(for: lastDictationLanguageIdentifier)
+        let route = neuralSpeech.activeVoice(forRouteKey: routeKey).map(SpeechRoute.neural)
+            ?? Self.speechRoute(for: lastDictationLanguageIdentifier)
+        play(cleaned, route: route, rate: preferences.rateMultiplier, routeKey: routeKey)
+    }
+
+    func prewarmSpeech() {
+        guard Self.speechIsAudible() else { return }
+        let routeKey = Self.speechRouteKey(for: lastDictationLanguageIdentifier)
+        let route = neuralSpeech.activeVoice(forRouteKey: routeKey).map(SpeechRoute.neural)
+            ?? Self.speechRoute(for: lastDictationLanguageIdentifier)
+        switch route {
+        case .neural(let voice):
+            voice.prewarm()
+            neuralSpeech.prewarm(voice: voice, routeKey: routeKey)
+        case .system(let voice):
+            prewarmSystemVoice(voice, rate: Self.currentSpeechPreferences().rateMultiplier)
+        case .silent:
+            return
+        }
+    }
+
+    func prewarmSystemVoice(
+        _ voice: AVSpeechSynthesisVoice, rate: Double = 1,
+        onReady: (@Sendable () -> Void)? = nil
+    ) {
+        if isSpeaking || systemWarmth.isWarm(voiceID: voice.identifier) {
+            onReady?()
+            return
+        }
+
+        // A silent write on the playback synthesizer can interfere with queued speech and its delegate.
+        // Transfer the prepared instance only after its final buffer and only if playback is still idle.
+        let standby = AVSpeechSynthesizer()
+        warmingSynthesizer = standby
+        let voiceID = voice.identifier
+        systemWarmth.record(voiceID: voiceID)
+        let utterance = AVSpeechUtterance(string: "a")
+        utterance.voice = voice
+        utterance.rate = Self.speechRate(for: rate)
+        utterance.volume = 0
+        let token = ObjectIdentifier(standby)
+        standby.write(utterance) { [weak self] buffer in
+            guard (buffer as? AVAudioPCMBuffer)?.frameLength == 0 else { return }
+            Task { @MainActor [weak self] in
+                defer { onReady?() }
+                guard let self, let ready = self.warmingSynthesizer, ObjectIdentifier(ready) == token else { return }
+                self.warmingSynthesizer = nil
+                guard !self.isSpeaking else { return }
+                self.synthesizer.delegate = nil
+                self.synthesizer = ready
+                self.systemWarmth.record(voiceID: voiceID)
+                ready.delegate = self
+            }
+        }
+    }
+
+    nonisolated static let maxClauseCharacters = 180
+    nonisolated static let maxLeadingClauseCharacters = 90
+    nonisolated static let minLeadingClauseCharacters = 40
+
+    /// `leadingLimit` shortens only the opening chunk, because synthesis time grows with its length
+    /// and nothing is playing yet to cover the wait.
+    nonisolated static func neuralSpeechChunks(from text: String, leadingLimit: Int? = nil) -> [String] {
+        var chunker = SentenceChunker()
+        var chunks = chunker.feed(text)
+        if let rest = chunker.finish() {
+            chunks.append(rest)
+        }
+        var bounded = chunks.flatMap { boundedClauses($0, limit: maxClauseCharacters) }
+        if let leadingLimit, let first = bounded.first, let split = leadingClause(of: first, limit: leadingLimit) {
+            bounded.replaceSubrange(0..<1, with: [split.head, split.rest])
+        }
+        return bounded
+    }
+
+    nonisolated static func leadingClause(
+        of text: String,
+        limit: Int,
+        minimum: Int = minLeadingClauseCharacters
+    ) -> (head: String, rest: String)? {
+        guard limit > minimum, text.count > limit else { return nil }
+        let window = text.prefix(limit)
+        let tail = window[window.index(window.startIndex, offsetBy: minimum)...]
+        guard let cut = tail.lastIndex(where: \.isWhitespace) else { return nil }
+        let head = text[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
+        let rest = text[cut...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard head.count >= minimum, rest.count >= 12 else { return nil }
+        return (head, rest)
+    }
+
+    nonisolated static func boundedClauses(_ text: String, limit: Int) -> [String] {
+        var pieces: [String] = []
+        var rest = Substring(text)
+        precondition(limit > 0)
+        while let end = rest.index(rest.startIndex, offsetBy: limit, limitedBy: rest.endIndex), end != rest.endIndex {
+            let window = rest[..<end]
+            let cut = window.lastIndex { ",;:—".contains($0) }.map { window.index(after: $0) }
+                ?? window.lastIndex(where: \.isWhitespace)
+                ?? window.endIndex
+            let head = rest[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !head.isEmpty { pieces.append(head) }
+            rest = rest[cut...].drop(while: \.isWhitespace)
+        }
+        let tail = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { pieces.append(tail) }
+        return pieces
     }
 
     func speakAndWait(_ text: String, limit: Duration = .seconds(15)) async {
         speak(text)
-        let clock = ContinuousClock()
-        let deadline = clock.now + limit
-        let started = clock.now + .seconds(1)
-        while clock.now < deadline, isSpeaking || clock.now < started, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+        await waitUntilSpeechFinished(limit: limit)
+    }
+
+    func waitUntilSpeechFinished(limit: Duration = .seconds(15)) async {
+        await SpeechCompletionSignal.shared.wait(limit: limit) { !self.isSpeaking }
     }
 
     func speak(_ text: String, copiesReplyWhenMuted: Bool = false) {
@@ -260,10 +452,10 @@ extension VoiceController {
     }
 
     private func respelled(_ text: String) -> String {
-        PronunciationStore.respell(text, with: PronunciationStore(directory: supportDirectory()).entries())
+        PronunciationStore.respell(text, with: Self.pronunciations.entries(in: supportDirectory()))
     }
 
-    private func play(_ text: String, route: SpeechRoute, rate: Double) {
+    private func play(_ text: String, route: SpeechRoute, rate: Double, routeKey: String? = nil) {
         switch route {
         case .system(let voice):
             let spoken = respelled(speechStream.next(text))
@@ -274,7 +466,12 @@ extension VoiceController {
             let spoken = respelled(speechStream.next(text, spellNumbers: voice.spellsNumbers))
             guard !spoken.isEmpty else { return }
             overlayState.voiceState = .responding
-            neuralSpeech.enqueue(spoken, voice: voice)
+            // Cloud voices already stream. Splitting them would start a request per sentence.
+            let leadingLimit = neuralSpeech.isSpeaking ? nil : Self.maxLeadingClauseCharacters
+            let chunks = voice is KokoroVoice ? Self.neuralSpeechChunks(from: spoken, leadingLimit: leadingLimit) : [spoken]
+            for chunk in chunks {
+                neuralSpeech.enqueue(chunk, voice: voice, routeKey: routeKey)
+            }
         case .silent:
             overlayState.voiceState = .idle
             hooks.setStatus(KokoroInstaller.shared.downloading
@@ -352,13 +549,20 @@ extension VoiceController {
 
 extension VoiceController: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        Task { @MainActor in PerfMark.mark("talk.speak.audible") }
+        let voiceID = utterance.voice?.identifier
+        let token = ObjectIdentifier(synthesizer)
+        Task { @MainActor [weak self] in
+            PerfMark.mark("talk.speak.audible")
+            guard let self, let voiceID, ObjectIdentifier(self.synthesizer) == token else { return }
+            self.systemWarmth.record(voiceID: voiceID)
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
             guard let self else { return }
             PerfMark.mark("talk.speak.end")
+            if !self.synthesizer.isSpeaking { SpeechCompletionSignal.shared.fire() }
             if !self.dictation.isRunning {
                 self.overlayState.voiceState = .idle
             }
@@ -371,9 +575,28 @@ extension VoiceController: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            if !self.synthesizer.isSpeaking { SpeechCompletionSignal.shared.fire() }
             if !self.synthesizer.isSpeaking {
                 self.overlayState.expireTaskBubble(after: 1.5)
             }
         }
+    }
+}
+
+/// Remembers the one system voice Perry last prepared, so the many prewarm triggers around a turn load it once rather
+/// than once per trigger. A different voice replaces the entry, and the entry lapses so an idle system can reclaim it.
+struct SystemVoiceWarmth: Equatable {
+    static let cooldown: Duration = .seconds(60)
+    private(set) var voiceID: String?
+    private(set) var preparedAt: ContinuousClock.Instant?
+
+    func isWarm(voiceID: String, now: ContinuousClock.Instant = .now) -> Bool {
+        guard self.voiceID == voiceID, let preparedAt else { return false }
+        return preparedAt <= now && preparedAt.duration(to: now) < Self.cooldown
+    }
+
+    mutating func record(voiceID: String, now: ContinuousClock.Instant = .now) {
+        self.voiceID = voiceID
+        preparedAt = now
     }
 }

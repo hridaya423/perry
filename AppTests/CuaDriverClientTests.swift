@@ -11,7 +11,52 @@ private enum CuaTestError: Error {
     case timeout(String)
 }
 
+private final class NativeCaptureRecorder: @unchecked Sendable {
+    enum Behavior {
+        case image(NativeWindowImage?)
+        case fail(Error)
+        case stall
+    }
+
+    private let lock = NSLock()
+    private var recorded: [ScreenWindowTarget] = []
+    private let behavior: Behavior
+
+    init(behavior: Behavior) { self.behavior = behavior }
+    convenience init(image: NativeWindowImage?) { self.init(behavior: .image(image)) }
+    convenience init(error: ScreenDriverError) { self.init(behavior: .fail(error)) }
+
+    var targets: [ScreenWindowTarget] { lock.withLock { recorded } }
+
+    var capture: NativeWindowCapture {
+        { [self] target in
+            lock.withLock { recorded.append(target) }
+            switch behavior {
+            case .image(let image): return image
+            case .fail(let error): throw error
+            case .stall:
+                try await Task.sleep(for: .seconds(60))
+                return nil
+            }
+        }
+    }
+}
+
+private extension CuaDriverClient {
+    func captureModelWindow(target: ScreenTargetHint, sessionID: String) async throws -> ScreenCapturedWindow {
+        let window = try await resolveTarget(target, sessionID: sessionID)
+        return try await capture(resolvedTarget: window, sessionID: sessionID, purpose: .guide)
+    }
+}
+
 final class CuaDriverClientTests: XCTestCase {
+    func testNativeInputRoutingIsIndependentOfPreparedTools() {
+        let enabled = ProcessInfo.processInfo.environment["PERRY_NATIVE_INPUT"] != "0"
+        XCTAssertEqual(NativeDocumentInput.supports(.typeText(text: "hello", target: nil)), enabled)
+        XCTAssertEqual(NativeDocumentInput.supports(.hotkey(keys: ["cmd", "s"], target: nil)), enabled)
+        XCTAssertFalse(NativeDocumentInput.supports(.hotkey(keys: ["cmd", "w"], target: nil)))
+    }
+
     private let driverScript = #"""
     #!/bin/sh
     set -eu
@@ -71,10 +116,16 @@ final class CuaDriverClientTests: XCTestCase {
                         printf '%s\n' exiting > "$root/old-exited"
                         exit 0
                     fi
+                elif [ "$name" = "list_windows" ] && [ -f "$root/delay-session" ]; then
+                    ( while [ ! -f "$root/release-session" ] && [ -d "$root" ]; do sleep 0.01; done
+                      printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"windows":[{"bundle_id":"com.example.Editor","pid":4242,"window_id":1001,"title":"Draft","bounds":{"x":10,"y":10,"width":800,"height":600}}]},"content":[]}}\n' "$id" ) &
+                elif [ "$name" = "start_session" ] && [ -f "$root/delay-session" ]; then
+                    ( while [ ! -f "$root/release-session" ] && [ -d "$root" ]; do sleep 0.01; done
+                      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id" ) &
                 elif [ "$name" = "start_session" ] || [ "$name" = "end_session" ]; then
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id"
                 elif [ "$name" = "list_windows" ]; then
-                    printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"windows":[{"bundle_id":"com.example.Editor","pid":4242,"window_id":1001,"title":"Editor - Draft","bounds":{"x":10,"y":10,"width":800,"height":600},"z_index":20,"is_on_screen":true,"on_current_space":true},{"bundle_id":"com.example.Editor","pid":4242,"window_id":1002,"title":"Editor - Other","bounds":{"x":40,"y":40,"width":1200,"height":900},"z_index":10,"is_on_screen":true,"on_current_space":true}]},"content":[]}}\n' "$id" | { if [ -f "$root/finder" ]; then sed "s/com.example.Editor/com.apple.finder/g"; else cat; fi; }
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"windows":[{"bundle_id":"com.example.Editor","pid":4242,"window_id":1003,"layer":21,"title":"Helper","bounds":{"x":0,"y":0,"width":900,"height":700},"z_index":99},{"bundle_id":"com.example.Editor","pid":4242,"window_id":1001,"title":"Editor - Draft","bounds":{"x":10,"y":10,"width":800,"height":600},"z_index":20,"is_on_screen":true,"on_current_space":true},{"bundle_id":"com.example.Editor","pid":4242,"window_id":1002,"title":"Editor - Other","bounds":{"x":40,"y":40,"width":1200,"height":900},"z_index":10,"is_on_screen":true,"on_current_space":true}]},"content":[]}}\n' "$id" | { if [ -f "$root/finder" ]; then sed "s/com.example.Editor/com.apple.finder/g"; elif [ -f "$root/blocked-app" ]; then sed "s/com.example.Editor/com.bitwarden.desktop/g"; else cat; fi; }
                 elif [ "$name" = "get_window_state" ]; then
                     if [ -f "$root/large-image" ]; then
                         printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"image","mimeType":"image/png","data":"' "$id"
@@ -82,6 +133,8 @@ final class CuaDriverClientTests: XCTestCase {
                         printf '"}]}}\n'
                     elif [ -f "$root/snapshot-tokens" ]; then
                         printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"snapshot_id":"s0001","elements":[{"element_token":"s0001:4","role":"AXTextArea","label":"","frame":{"x":20,"y":20,"width":300,"height":200}}]},"content":[{"type":"image","mimeType":"image/png","data":"AQI="}]}}\n' "$id"
+                    elif [ -f "$root/truncated-tree" ]; then
+                        printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"snapshot_id":"snapshot-cut","truncated":true,"elements":[{"element_token":"s1","role":"AXButton","label":"Save","frame":{"x":20,"y":20,"width":80,"height":24}}]},"content":[{"type":"image","data":"AQI=","mimeType":"image/png"}]}}\n' "$id"
                     elif [ -f "$root/secure-fields" ]; then
                         printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"snapshot_id":"snapshot-secure","elements":[{"element_token":"pw","role":"AXSecureTextField","label":"Password","value":"bullets","frame":{"x":20,"y":60,"width":160,"height":24}},{"element_token":"note","role":"AXTextField","value":"draft text","frame":{"x":20,"y":90,"width":160,"height":24}}]},"content":[{"type":"image","data":"AQI=","mimeType":"image/png"}]}}\n' "$id"
                     else
@@ -185,6 +238,74 @@ final class CuaDriverClientTests: XCTestCase {
         XCTAssertLessThan(notificationIndex, checkIndex)
     }
 
+    func testPrewarmOnlyInitializesTheDriver() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+
+        await client.prewarm()
+        try await waitForRequest(containing: "\"method\":\"notifications")
+
+        XCTAssertEqual(startCount(), 1)
+        let lines = requestLines()
+        XCTAssertTrue(lines.contains { $0.contains("\"method\":\"initialize\"") })
+        XCTAssertTrue(lines.contains { $0.contains("\"method\":\"notifications") })
+        XCTAssertFalse(lines.contains { $0.contains("\"method\":\"tools") }, "prewarm sent \(lines)")
+    }
+
+    func testCaptureRacingPrewarmSharesOneDriverAndInitialization() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        try createMarker("delay-initialize")
+
+        let prewarm = Task { await client.prewarm() }
+        try await waitForRequest(containing: "\"method\":\"initialize\"")
+        let capture = Task {
+            try await client.capture(
+                target: ScreenTargetHint(bundleID: "com.example.Editor", windowTitle: "Editor - Draft"),
+                sessionID: "racing-prewarm"
+            )
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(requestLines().contains { $0.contains("\"method\":\"tools") }, "a tool call ran before initialization finished")
+        try createMarker("release-initialize")
+
+        await prewarm.value
+        let captured = try await capture.value
+        XCTAssertEqual(captured.target.windowID, 1001)
+        XCTAssertEqual(startCount(), 1)
+        let lines = requestLines()
+        XCTAssertEqual(lines.filter { $0.contains("\"method\":\"initialize\"") }.count, 1)
+        let notification = try XCTUnwrap(lines.firstIndex { $0.contains("\"method\":\"notifications") })
+        let firstTool = try XCTUnwrap(lines.firstIndex { $0.contains("\"method\":\"tools") })
+        XCTAssertLessThan(notification, firstTool)
+    }
+
+    func testCancelledPrewarmDoesNotPoisonTheNextCapture() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        try createMarker("delay-initialize")
+
+        let prewarm = Task { await client.prewarm() }
+        try await waitForRequest(containing: "\"method\":\"initialize\"")
+        prewarm.cancel()
+        try createMarker("release-initialize")
+        await prewarm.value
+
+        let captured = try await client.capture(
+            target: ScreenTargetHint(bundleID: "com.example.Editor", windowTitle: "Editor - Draft"),
+            sessionID: "after-cancelled-prewarm"
+        )
+        XCTAssertEqual(captured.target.windowID, 1001)
+        XCTAssertEqual(startCount(), 1)
+    }
+
+    func testPrewarmAfterRetirementStartsNothing() async throws {
+        let client = makeClient()
+        try await retireWithinDeadline(client)
+        await client.prewarm()
+        XCTAssertEqual(startCount(), 0)
+    }
+
     func testLargeCapturePreservesEveryByteAcrossPipeReads() async throws {
         let expected = Data((0..<1_048_576).map { UInt8(truncatingIfNeeded: ($0 * 31) ^ ($0 >> 8)) })
         try expected.base64EncodedString().write(
@@ -225,6 +346,13 @@ final class CuaDriverClientTests: XCTestCase {
         XCTAssertFalse(requestLines().contains { $0.contains("\"name\":\"get_window_state\"") })
     }
 
+    func testProcessLookupExcludesAccessoryWindows() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        let target = try await client.resolveTarget(ScreenTargetHint(processID: 4242), sessionID: "accessory")
+        XCTAssertEqual(target.windowID, 1001)
+    }
+
     func testResolveTargetDoesNotRequestWindowState() async throws {
         let client = makeClient()
         addTeardownBlock {
@@ -241,6 +369,80 @@ final class CuaDriverClientTests: XCTestCase {
         XCTAssertFalse(requestLines().contains { $0.contains("\"name\":\"get_window_state\"") })
     }
 
+    func testSessionHandshakeOverlapsWindowListing() async throws {
+        let client = makeClient()
+        try createMarker("delay-session")
+        addTeardownBlock {
+            try? self.createMarker("release-session")
+            await client.shutdown()
+        }
+
+        let resolving = Task {
+            try await client.resolveTarget(ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "overlap")
+        }
+        try await waitForRequest(containing: "\"name\":\"list_windows\"")
+        try await waitForRequest(containing: "\"name\":\"start_session\"")
+        try createMarker("release-session")
+
+        let target = try await resolving.value
+        XCTAssertEqual(target.windowID, 1001)
+        XCTAssertEqual(target.sessionID, "overlap")
+        let capture = try await client.capture(resolvedTarget: target, sessionID: "overlap")
+        XCTAssertEqual(capture.target, target)
+    }
+
+    func testUnlistedWindowStillFailsWhileTheSessionHandshakeOverlaps() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        do {
+            _ = try await client.resolveTarget(ScreenTargetHint(processID: 4242, windowID: 9999), sessionID: "missing-window")
+            XCTFail("a window the driver does not list must not resolve")
+        } catch {
+            XCTAssertEqual(error as? ScreenDriverError, .noTargetWindow)
+        }
+        let target = try await client.resolveTarget(ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "missing-window")
+        XCTAssertEqual(target.windowID, 1001)
+    }
+
+    func testLocalWindowReadServesEveryNamedAppAndNotOnlyPinnedWindows() {
+        let pinned = ScreenTargetHint(bundleID: "com.example.Editor", processID: 4242, windowID: 1001)
+        let loose = ScreenTargetHint(bundleID: "com.example.Editor", processID: 4242)
+        XCTAssertTrue(CuaDriverClient.wantsLocalWindow(pinned, forInsertion: false, nativeCapture: true))
+        XCTAssertTrue(CuaDriverClient.wantsLocalWindow(loose, forInsertion: false, nativeCapture: true))
+        XCTAssertTrue(CuaDriverClient.wantsLocalWindow(loose, forInsertion: true, nativeCapture: false))
+        XCTAssertFalse(CuaDriverClient.wantsLocalWindow(loose, forInsertion: false, nativeCapture: false))
+        XCTAssertFalse(CuaDriverClient.wantsLocalWindow(nil, forInsertion: true, nativeCapture: true))
+        XCTAssertFalse(CuaDriverClient.wantsLocalWindow(ScreenTargetHint(bundleID: "com.example.Editor"), forInsertion: true, nativeCapture: true))
+        XCTAssertFalse(CuaDriverClient.wantsLocalWindow(ScreenTargetHint(processID: 4242), forInsertion: true, nativeCapture: true))
+    }
+
+    func testLocalWindowFactsProveOnlyTheSameWindowInTheSamePlace() {
+        let facts = FocusedWindowFacts(
+            bundleID: "com.example.Editor", processID: 4242, windowID: 1001, title: "Draft",
+            frame: CGRect(x: 10, y: 20, width: 800, height: 600), zIndex: 3
+        )
+        func target(
+            bundle: String = "com.example.Editor", pid: Int32 = 4242, window: Int64 = 1001, title: String = "Draft",
+            x: Double = 10, width: Double = 800, zIndex: Int? = 9, onScreen: Bool = true, onSpace: Bool = true
+        ) -> ScreenWindowTarget {
+            ScreenWindowTarget(
+                bundleID: bundle, processID: pid, windowID: window, connectionGeneration: 4, sessionID: "s", title: title,
+                x: x, y: 20, width: width, height: 600, zIndex: zIndex, isOnScreen: onScreen, isOnCurrentSpace: onSpace
+            )
+        }
+        XCTAssertTrue(facts.proves(target()), "stacking order alone never invalidates a window")
+        XCTAssertTrue(facts.proves(target(bundle: "COM.EXAMPLE.EDITOR", x: 10.4)))
+        XCTAssertFalse(facts.proves(target(bundle: "com.example.Other")))
+        XCTAssertFalse(facts.proves(target(pid: 4243)))
+        XCTAssertFalse(facts.proves(target(window: 1002)))
+        XCTAssertFalse(facts.proves(target(title: "Draft 2")))
+        XCTAssertFalse(facts.proves(target(x: 12)))
+        XCTAssertFalse(facts.proves(target(width: 900)))
+        XCTAssertFalse(facts.proves(target(onScreen: false)))
+        XCTAssertFalse(facts.proves(target(onSpace: false)))
+        XCTAssertTrue(facts.proves(facts.target(generation: 1, sessionID: "other")))
+    }
+
     func testCaptureAsksForElementsBecauseTheDriverDefaultsToMarkdown() async throws {
         let client = makeClient()
         addTeardownBlock {
@@ -255,6 +457,229 @@ final class CuaDriverClientTests: XCTestCase {
         let stateRequests = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
         XCTAssertFalse(stateRequests.isEmpty)
         XCTAssertTrue(stateRequests.allSatisfy { $0.contains("\"tree_format\":\"elements\"") })
+    }
+
+    func testNativeWindowImageOverlapsAScreenshotFreeWindowState() async throws {
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7, 8, 9]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+
+        let capture = try await client.captureModelWindow(
+            target: ScreenTargetHint(processID: 4242, windowID: 1001),
+            sessionID: "native-capture"
+        )
+
+        XCTAssertEqual(capture.screenshotData, Data([7, 8, 9]))
+        XCTAssertEqual(capture.screenshotMIMEType, "image/jpeg")
+        XCTAssertEqual(capture.snapshotID, "snapshot-1")
+        XCTAssertEqual(capture.target.windowID, 1001)
+        XCTAssertEqual(capture.target.width, 800)
+        XCTAssertEqual(capture.target.height, 600)
+        XCTAssertEqual(recorder.targets.map(\.windowID), [1001])
+        XCTAssertEqual(recorder.targets.map(\.processID), [4242])
+        let stateRequests = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
+        XCTAssertEqual(stateRequests.count, 1)
+        XCTAssertTrue(stateRequests[0].contains("\"include_screenshot\":false"))
+        XCTAssertTrue(stateRequests[0].contains("\"tree_format\":\"elements\""))
+        let generation = await client.target(for: "native-capture")?.connectionGeneration
+        XCTAssertEqual(generation, capture.target.connectionGeneration)
+    }
+
+    func testDriverCaptureStaysUnchangedWithoutANativeCapturer() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+
+        let capture = try await client.captureModelWindow(
+            target: ScreenTargetHint(processID: 4242, windowID: 1001),
+            sessionID: "driver-capture"
+        )
+
+        XCTAssertEqual(capture.screenshotData, Data([1, 2]))
+        XCTAssertEqual(capture.screenshotMIMEType, "image/png")
+        let stateRequests = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
+        XCTAssertEqual(stateRequests.count, 1)
+        XCTAssertTrue(stateRequests[0].contains("\"include_screenshot\":true"))
+    }
+
+    func testNativeCaptureFallsBackToTheDriverScreenshotWhenTheWindowCannotBeCapturedAlone() async throws {
+        let recorder = NativeCaptureRecorder(image: nil)
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+
+        let capture = try await client.captureModelWindow(
+            target: ScreenTargetHint(processID: 4242, windowID: 1001),
+            sessionID: "native-unavailable"
+        )
+
+        XCTAssertEqual(recorder.targets.count, 1)
+        XCTAssertEqual(capture.screenshotData, Data([1, 2]))
+        XCTAssertEqual(capture.screenshotMIMEType, "image/png")
+        let flags = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
+            .map { $0.contains("\"include_screenshot\":true") }
+        XCTAssertEqual(flags, [false, true])
+        XCTAssertTrue(requestLines().last { $0.contains("get_window_state") }?.contains("\"include_accessibility_tree\":false") == true)
+    }
+
+    func testPreviewSkipsAccessibilityAndNeverPublishesAnActionSnapshot() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        let target = try await client.resolveTarget(ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "preview")
+        let preview = try await client.capture(resolvedTarget: target, sessionID: "preview", purpose: .preview)
+        XCTAssertNil(preview.snapshotID)
+        XCTAssertFalse(preview.screenshotData.isEmpty)
+        let reads = requestLines().filter { $0.contains("get_window_state") }
+        XCTAssertEqual(reads.count, 1)
+        let request = try XCTUnwrap(reads.first)
+        XCTAssertTrue(request.contains("\"include_accessibility_tree\":false"))
+        XCTAssertTrue(request.contains("\"display_only\":true"))
+    }
+
+    func testInteractiveCaptureKeepsDriverPixelFrameEvenWithNativeCaptureAvailable() async throws {
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+        let capture = try await client.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "pixel")
+        XCTAssertTrue(recorder.targets.isEmpty)
+        XCTAssertEqual(capture.screenshotData, Data([1, 2]))
+    }
+
+    func testNativeCaptureNeverKeepsAnImageOfAWindowWithSecureFields() async throws {
+        FileManager.default.createFile(atPath: testDirectory.appendingPathComponent("secure-fields").path, contents: Data())
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7, 8, 9]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+
+        let capture = try await client.captureModelWindow(
+            target: ScreenTargetHint(processID: 4242, windowID: 1001),
+            sessionID: "native-secure"
+        )
+
+        XCTAssertEqual(capture.screenshotData, Data([1, 2]))
+        XCTAssertEqual(capture.snapshotID, "snapshot-secure")
+        XCTAssertNil(capture.elementDetails["pw"]?.value)
+        let flags = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
+            .map { $0.contains("\"include_screenshot\":true") }
+        XCTAssertEqual(flags, [false, true])
+    }
+
+    func testFirstEvidenceBoundsAXWithoutLosingTheDriverFrameOrShorteningExplicitReads() async throws {
+        FileManager.default.createFile(atPath: testDirectory.appendingPathComponent("truncated-tree").path, contents: Data())
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        let target = try await client.resolveTarget(ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "first")
+        let first = try await client.capture(resolvedTarget: target, sessionID: "first", purpose: .firstEvidence)
+        XCTAssertFalse(first.treeComplete)
+        XCTAssertEqual(first.snapshotID, "snapshot-cut")
+        XCTAssertEqual(first.screenshotData, Data([1, 2]))
+        _ = try await client.capture(resolvedTarget: target, sessionID: "first")
+        let requests = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
+        let budgets = try requests.map { try JSONValue(parsing: Data($0.utf8))["params"]?["arguments"]?["timeout_ms"]?.doubleValue }
+        XCTAssertEqual(budgets, [100, 3000])
+    }
+
+    func testNativeCaptureNeverKeepsAnImageWhenTheTreeCannotProveNoSecureField() async throws {
+        FileManager.default.createFile(atPath: testDirectory.appendingPathComponent("truncated-tree").path, contents: Data())
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7, 8, 9]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+
+        let capture = try await client.captureModelWindow(
+            target: ScreenTargetHint(processID: 4242, windowID: 1001),
+            sessionID: "native-truncated"
+        )
+
+        XCTAssertEqual(capture.screenshotData, Data([1, 2]))
+        XCTAssertFalse(capture.treeComplete)
+        XCTAssertEqual(capture.snapshotID, "snapshot-cut")
+        XCTAssertEqual(requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }.count, 2)
+    }
+
+    func testNativeCaptureThatRefusesAProtectedWindowFailsTheCaptureWithoutAnImageOrState() async throws {
+        let recorder = NativeCaptureRecorder(error: .protectedTarget)
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+
+        do {
+            _ = try await client.captureModelWindow(
+                target: ScreenTargetHint(processID: 4242, windowID: 1001),
+                sessionID: "native-protected"
+            )
+            XCTFail("a protected window must not be captured")
+        } catch let error as ScreenDriverError {
+            XCTAssertEqual(error, .protectedTarget)
+        }
+
+        let remembered = await client.target(for: "native-protected")
+        XCTAssertNil(remembered)
+        XCTAssertEqual(requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }.count, 1)
+    }
+
+    func testTrustBlockedAppIsRefusedBeforeAnyNativeCapture() async throws {
+        FileManager.default.createFile(atPath: testDirectory.appendingPathComponent("blocked-app").path, contents: Data())
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+
+        do {
+            _ = try await client.captureModelWindow(
+                target: ScreenTargetHint(processID: 4242, windowID: 1001),
+                sessionID: "native-blocked"
+            )
+            XCTFail("a trust-blocked app must not be captured")
+        } catch let error as ScreenDriverError {
+            XCTAssertEqual(error, .protectedTarget)
+        }
+
+        XCTAssertTrue(recorder.targets.isEmpty)
+        XCTAssertFalse(requestLines().contains { $0.contains("\"name\":\"get_window_state\"") })
+    }
+
+    func testNativeCaptureFailureAndStallBothFallBackToTheDriverScreenshot() async throws {
+        struct Boom: Error {}
+        for (name, behavior) in [("native-throws", NativeCaptureRecorder.Behavior.fail(Boom())), ("native-stalls", .stall)] {
+            let recorder = NativeCaptureRecorder(behavior: behavior)
+            let client = makeClient(windowImageCapture: recorder.capture)
+            addTeardownBlock { await client.shutdown() }
+
+            let capture = try await client.captureModelWindow(target: ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: name)
+
+            XCTAssertEqual(capture.screenshotData, Data([1, 2]), name)
+            XCTAssertEqual(recorder.targets.count, 1, name)
+        }
+    }
+
+    func testNothingCapturesNativelyBeforeAnActualCaptureRequest() async throws {
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+
+        await client.prewarm()
+        let target = try await client.resolveTarget(ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "no-speculation")
+        XCTAssertTrue(recorder.targets.isEmpty)
+
+        let stateOnly = try await client.capture(resolvedTarget: target, sessionID: "no-speculation", purpose: .elements)
+        XCTAssertTrue(recorder.targets.isEmpty)
+        XCTAssertEqual(stateOnly.snapshotID, "snapshot-1")
+        let flags = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
+            .map { $0.contains("\"include_screenshot\":true") }
+        XCTAssertEqual(flags, [false])
+    }
+
+    func testNativeCaptureOfAStaleGenerationIsRejectedBeforeAnyRead() async throws {
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        addTeardownBlock { await client.shutdown() }
+        let target = try await client.resolveTarget(ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "native-stale")
+        await client.shutdown()
+
+        do {
+            _ = try await client.capture(resolvedTarget: target, sessionID: "native-stale", purpose: .guide)
+            XCTFail("a stale generation must not be captured")
+        } catch let error as ScreenDriverError {
+            XCTAssertEqual(error, .processExited)
+        }
+
+        XCTAssertTrue(recorder.targets.isEmpty)
     }
 
     func testCaptureSeparatesSecureAndUnknownFieldValues() async throws {
@@ -300,6 +725,125 @@ final class CuaDriverClientTests: XCTestCase {
         XCTAssertNil(capture.elementDetails["pw"]?.value)
         XCTAssertNil(try XCTUnwrap(capture.accessibilitySnapshotModel?.element(withStableID: "note")).value)
         XCTAssertTrue(capture.treeComplete)
+    }
+
+    func testSetValueIsRefusedForSecureFieldsSingleAndInABatchButTypingIsNot() async throws {
+        FileManager.default.createFile(atPath: testDirectory.appendingPathComponent("secure-fields").path, contents: Data())
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        let sessionID = "secure-set-value"
+        _ = try await client.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: sessionID)
+        let password = ComputerTarget.label("Password", point: nil)
+
+        for operation in [
+            ComputerAction.Operation.setValue(value: "hunter2", target: password),
+            .steps([.setValue(value: "hunter2", target: password)]),
+        ] {
+            do {
+                _ = try await client.execute(ComputerAction(stepID: "secure", operation: operation), sessionID: sessionID)
+                XCTFail("a password field must not take set_value: \(operation)")
+            } catch let error as ScreenDriverError {
+                XCTAssertEqual(error, CuaDriverClient.secureFieldNeedsTheUser)
+            }
+        }
+        let sent = requestLines()
+        XCTAssertFalse(sent.contains { $0.contains("\"name\":\"set_value\"") || $0.contains("\"name\":\"run_steps\"") })
+        XCTAssertFalse(sent.contains { $0.contains("hunter2") }, "the refused value must never reach the driver")
+
+        _ = try await client.execute(
+            ComputerAction(stepID: "typed", operation: .typeText(text: "typed", target: password)),
+            sessionID: sessionID
+        )
+        let typing = try XCTUnwrap(requestLines().last { $0.contains("\"name\":\"type_text\"") })
+        XCTAssertTrue(typing.contains("\"element_token\":\"pw\""), typing)
+    }
+
+    func testSetValueStillWorksOnOrdinaryFields() async throws {
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        let sessionID = "ordinary-set-value"
+        _ = try await client.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: sessionID)
+        _ = try await client.execute(
+            ComputerAction(stepID: "set", operation: .setValue(value: "42", target: .label("Save", point: nil))),
+            sessionID: sessionID
+        )
+        let set = try XCTUnwrap(requestLines().last { $0.contains("\"name\":\"set_value\"") })
+        XCTAssertTrue(set.contains("\"element_token\":\"s1\""), set)
+    }
+
+    func testSecureSubroleCountsAsSecureAndNeverExposesItsValue() throws {
+        let json = #"""
+        {"snapshot_id":"s9","elements":[
+          {"element_token":"s9:1","role":"AXTextField","subrole":"AXSecureTextField","label":"PIN","value":"1234"},
+          {"element_token":"s9:2","role":"AXSecureTextField","label":"Password","value":"hunter2"},
+          {"element_token":"s9:3","role":"AXTextField","subrole":"AXSearchField","label":"Search","value":"cats"}
+        ]}
+        """#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let state = try decoder.decode(CuaWindowState.self, from: Data(json.utf8))
+        XCTAssertEqual(state.info["s9:1"]?.isSecure, true)
+        XCTAssertEqual(state.info["s9:2"]?.isSecure, true)
+        XCTAssertEqual(state.info["s9:3"]?.isSecure, false)
+        XCTAssertNil(state.info["s9:1"]?.value)
+        XCTAssertNil(state.info["s9:2"]?.value)
+        XCTAssertEqual(state.info["s9:3"]?.value, "cats")
+        XCTAssertNil(state.details["s9:1"]?.value)
+        XCTAssertNil(state.details["s9:2"]?.value)
+        XCTAssertEqual(state.details["s9:3"]?.value, "cats")
+    }
+
+    @MainActor
+    func testFinderRenameIsScopedToTheObservedWindowAndNeverSearchesOthers() throws {
+        var scripts: [String] = []
+        let renamed = try CuaFinderRename.rename("a.txt", to: "b.txt", windowID: 77, windowTitle: "Docs \"Q3\"") {
+            scripts.append($0)
+            return "renamed"
+        }
+        XCTAssertTrue(renamed)
+        let script = try XCTUnwrap(scripts.first)
+        XCTAssertEqual(scripts.count, 1)
+        XCTAssertTrue(script.contains("every Finder window whose id is 77"))
+        XCTAssertFalse(script.contains("every Finder window)"), "no search across all windows")
+        XCTAssertTrue(script.contains("name of observed is not \"Docs \\\"Q3\\\"\""), script)
+        XCTAssertTrue(script.contains("exists item \"b.txt\" of folderItem then return \"collision\""))
+        XCTAssertTrue(script.contains("locked of item \"a.txt\""))
+    }
+
+    @MainActor
+    func testFinderRenameRefusesUnsafeNamesBeforeAskingFinder() {
+        let bad = ["", " ", "a/b", "a:b", "..", ".", "x\n", "pad ", String(repeating: "n", count: 256)]
+        for name in bad {
+            var asked = false
+            XCTAssertThrowsError(try CuaFinderRename.rename("a.txt", to: name, windowID: 1, windowTitle: "T") { _ in asked = true; return "renamed" }, name)
+            XCTAssertFalse(asked, name)
+        }
+        var asked = false
+        XCTAssertThrowsError(try CuaFinderRename.rename("../a", to: "b", windowID: 1, windowTitle: "T") { _ in asked = true; return "renamed" })
+        XCTAssertThrowsError(try CuaFinderRename.rename("a", to: "a", windowID: 1, windowTitle: "T") { _ in asked = true; return "renamed" })
+        XCTAssertFalse(asked)
+    }
+
+    @MainActor
+    func testFinderRenameOnlyFallsBackWhenNothingWasTouchedAndNeverRetries() throws {
+        XCTAssertFalse(try CuaFinderRename.rename("a", to: "b", windowID: 1, windowTitle: "T") { _ in "missing" })
+        for answer in ["locked", "collision", "uncertain", nil, "failed"] as [String?] {
+            var asked = 0
+            XCTAssertThrowsError(try CuaFinderRename.rename("a", to: "b", windowID: 1, windowTitle: "T") { _ in asked += 1; return answer }, "\(String(describing: answer))")
+            XCTAssertEqual(asked, 1, "an uncertain mutation must not be retried")
+        }
+        struct Boom: Error {}
+        var asked = 0
+        XCTAssertThrowsError(try CuaFinderRename.rename("a", to: "b", windowID: 1, windowTitle: "T") { _ in asked += 1; throw Boom() })
+        XCTAssertEqual(asked, 1)
+    }
+
+    func testFinderRenameNeedsAnEditableNonSecureNameField() {
+        XCTAssertTrue(CuaFinderRename.isEditableNameField(CuaElementInfo(role: "AXTextField", subrole: nil, value: "a")))
+        XCTAssertFalse(CuaFinderRename.isEditableNameField(CuaElementInfo(role: "AXTextField", subrole: "AXSearchField", value: "a")))
+        XCTAssertFalse(CuaFinderRename.isEditableNameField(CuaElementInfo(role: "AXTextField", subrole: "AXSecureTextField", value: nil)))
+        XCTAssertFalse(CuaFinderRename.isEditableNameField(CuaElementInfo(role: "AXSecureTextField", subrole: nil, value: nil)))
+        XCTAssertFalse(CuaFinderRename.isEditableNameField(CuaElementInfo(role: "AXStaticText", subrole: nil, value: "a")))
     }
 
     func testResolvedTargetRejectsMismatchedSession() async throws {
@@ -496,6 +1040,9 @@ final class CuaDriverClientTests: XCTestCase {
         )
 
         XCTAssertEqual(insertedTarget, target)
+        let lookups = requestLines().filter { $0.contains("\"name\":\"list_windows\"") }
+        XCTAssertEqual(lookups.count, 2)
+        XCTAssertTrue(lookups.allSatisfy { $0.contains("\"pid\":4242") })
         XCTAssertTrue(requestLines().contains { line in
             line.contains("\"name\":\"type_text\"")
                 && line.contains("\"text\":\"Perry verified this\"")
@@ -882,6 +1429,31 @@ final class CuaDriverClientTests: XCTestCase {
         let clicks = requestLines().filter { $0.contains("\"name\":\"click\"") }
         XCTAssertEqual(clicks.filter { $0.contains("\"delivery_mode\":\"background\"") }.count, 1)
         XCTAssertEqual(clicks.filter { $0.contains("\"delivery_mode\":\"foreground\"") }.count, 1)
+    }
+
+    func testPreparedSelectionNeverRetargetsAnOldTokenByLabel() async throws {
+        try Data().write(to: testDirectory.appendingPathComponent("snapshot-tokens"))
+        let client = makeClient()
+        addTeardownBlock { await client.shutdown() }
+        let session = "prepared-selection"
+        let target = try await client.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: session).target
+        let window = ExecutableAction.WindowIdentity(
+            bundleID: target.bundleID, processID: target.processID, windowID: UInt32(target.windowID),
+            connectionGeneration: target.connectionGeneration
+        )
+        let stale = ComputerTarget.element(id: "s0000:4", label: "Save", point: nil)
+        do {
+            _ = try await client.execute(ComputerAction(
+                stepID: "stale", operation: .click(stale), expectedWindow: window, requiresSnapshotToken: true
+            ), sessionID: session)
+            XCTFail("accepted an old snapshot")
+        } catch ScreenDriverError.staleTarget {}
+        XCTAssertFalse(requestLines().contains { $0.contains("\"name\":\"click\"") })
+        let fresh = ComputerTarget.element(id: "s0001:4", label: nil, point: nil)
+        _ = try await client.execute(ComputerAction(
+            stepID: "fresh", operation: .click(fresh), expectedWindow: window, requiresSnapshotToken: true
+        ), sessionID: session)
+        XCTAssertEqual(requestLines().filter { $0.contains("\"name\":\"click\"") }.count, 1)
     }
 
     func testCurrentSnapshotElementActsByTokenWithoutRequerying() async throws {
@@ -1395,14 +1967,19 @@ final class CuaDriverClientTests: XCTestCase {
         try await task.value
     }
 
-    private func makeClient(allowsRestart: Bool = true, hostBundleID: String = "dev.perry.PerryTests") -> CuaDriverClient {
+    private func makeClient(
+        allowsRestart: Bool = true,
+        hostBundleID: String = "dev.perry.PerryTests",
+        windowImageCapture: NativeWindowCapture? = nil
+    ) -> CuaDriverClient {
         CuaDriverClient(
             configuration: CuaDriverConfiguration(
                 executableURL: driverURL,
                 capabilityManifestURL: testDirectory.appendingPathComponent("capabilities.yaml"),
                 hostBundleID: hostBundleID
             ),
-            allowsRestart: allowsRestart
+            allowsRestart: allowsRestart,
+            windowImageCapture: windowImageCapture
         )
     }
 

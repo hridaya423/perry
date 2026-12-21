@@ -4,7 +4,7 @@ import PerryBrain
 import PerryCore
 import PerryRuntimes
 
-typealias LocateTarget = @Sendable (_ description: String, _ screenshot: Data, _ windowSize: CGSize, _ accepts: @escaping @Sendable (CGPoint) -> Bool) async throws -> ClickGrounder.Located
+typealias LocateTarget = @Sendable (_ description: String, _ screenshot: Data, _ windowSize: CGSize, _ candidates: [ClickGrounder.Candidate], _ accepts: @escaping @Sendable (CGPoint) -> Bool) async throws -> ClickGrounder.Located
 
 struct UITools {
     let workers: ScreenWorkerService
@@ -40,9 +40,48 @@ private enum UIClickKind: String {
     }
 }
 
-private enum UIRealInput: Sendable {
-    case click(UIClickKind)
-    case key(String, [String]?)
+enum PostActionSettle: Equatable {
+    case click
+    case key
+
+    static let quiet = Duration.milliseconds(40)
+    static let limit = Duration.milliseconds(400)
+
+    init?(_ operation: ComputerAction.Operation) {
+        switch operation {
+        case .click, .doubleClick, .rightClick: self = .click
+        case .pressKey, .hotkey: self = .key
+        case .steps(let operations):
+            guard let last = operations.last, let settle = Self(last) else { return nil }
+            self = settle
+        default:
+            return nil
+        }
+    }
+
+    var firstChange: Duration { self == .click ? .milliseconds(200) : .milliseconds(150) }
+}
+
+struct SettleWatch: Sendable {
+    let changes: AXAppChangeMonitor
+    let mark: Int
+    let policy: PostActionSettle
+
+    static func arm(_ operation: ComputerAction.Operation, pid: pid_t?) -> SettleWatch? {
+        guard let policy = PostActionSettle(operation), let pid else { return nil }
+        let changes = AXAppChangeMonitor()
+        guard let mark = changes.arm(pid: pid) else { return nil }
+        return SettleWatch(changes: changes, mark: mark, policy: policy)
+    }
+
+    func wait() async {
+        defer { changes.release() }
+        _ = await changes.settle(since: mark, firstChange: policy.firstChange, quiet: PostActionSettle.quiet, limit: PostActionSettle.limit)
+    }
+
+    func release() {
+        changes.release()
+    }
 }
 
 private struct UIPlan: Sendable {
@@ -50,10 +89,9 @@ private struct UIPlan: Sendable {
     var bundleID: String?
     var actuation: ComputerCoordinates?
     var actuationLabel: String?
-    var movesPointer = true
     var note: String?
-    var realInput: UIRealInput?
     var reportsWindow = true
+    var requiresSnapshotToken = false
 }
 
 private struct UIPlanRequest: Sendable {
@@ -173,8 +211,7 @@ private struct UIToolDefinition: Sendable {
                     bundleID: resolved?.bundleID,
                     actuation: resolved?.target.point,
                     actuationLabel: resolved?.target.label,
-                    note: resolved?.note,
-                    realInput: .key(key, modifiers)
+                    note: resolved?.note
                 ))
             }
         ),
@@ -226,7 +263,6 @@ private struct UIToolDefinition: Sendable {
                     ),
                     bundleID: arguments["bundleID"]?.stringValue,
                     actuation: to,
-                    movesPointer: false,
                     reportsWindow: false
                 ))
             }
@@ -240,14 +276,14 @@ private struct UIToolDefinition: Sendable {
             schema: objectSchema([:], target: true),
             headline: headline,
             plan: { request in
-                await resolveTarget(request).map { resolved in
+                await resolveTarget(request, exactButton: kind == .click).map { resolved in
                     UIPlan(
                         operation: kind.operation(windowPixels(resolved.target, request)),
                         bundleID: resolved.bundleID,
                         actuation: resolved.target.point,
                         actuationLabel: resolved.target.label,
                         note: resolved.note,
-                        realInput: .click(kind)
+                        requiresSnapshotToken: resolved.requiresSnapshotToken
                     )
                 }
             }
@@ -281,13 +317,14 @@ private struct ResolvedTarget {
     let target: ComputerTarget
     let bundleID: String?
     var note: String?
+    var requiresSnapshotToken = false
 }
 
 private func staleElement(_ elementID: String) -> ToolResolutionError {
     ToolResolutionError(message: "element \(elementID) is stale or unknown — run screen.observe again")
 }
 
-private func resolveTarget(_ request: UIPlanRequest) async -> Result<ResolvedTarget, ToolResolutionError> {
+private func resolveTarget(_ request: UIPlanRequest, exactButton: Bool = false) async -> Result<ResolvedTarget, ToolResolutionError> {
     let args = request.arguments
     let observations = request.observations
     if let elementID = args["elementID"]?.stringValue {
@@ -307,7 +344,14 @@ private func resolveTarget(_ request: UIPlanRequest) async -> Result<ResolvedTar
         ))
     }
     if let description = args["describe"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !description.isEmpty {
-        return await locateDescribed(description, request)
+        if exactButton, PreparedAct.enabledInEnvironment, args["label"] == nil,
+           let snapshot = observations.snapshot(runID: request.runID),
+           let button = snapshot.exactButton(named: description, bundleID: args["bundleID"]?.stringValue) {
+            let point = ComputerCoordinates(x: button.frame.midX, y: button.frame.midY)
+            return .success(ResolvedTarget(target: .element(id: button.id, label: button.label, point: point),
+                                           bundleID: snapshot.window?.bundleID, requiresSnapshotToken: true))
+        }
+        return await locateDescribed(description, request, click: exactButton)
     }
     if let label = args["label"]?.stringValue {
         return .success(ResolvedTarget(target: .label(label, point: nil), bundleID: args["bundleID"]?.stringValue))
@@ -315,7 +359,7 @@ private func resolveTarget(_ request: UIPlanRequest) async -> Result<ResolvedTar
     return .failure(ToolResolutionError(message: "needs elementID, x/y, or label"))
 }
 
-private func locateDescribed(_ description: String, _ request: UIPlanRequest) async -> Result<ResolvedTarget, ToolResolutionError> {
+private func locateDescribed(_ description: String, _ request: UIPlanRequest, click: Bool) async -> Result<ResolvedTarget, ToolResolutionError> {
     guard let locate = request.locate else {
         return .failure(ToolResolutionError(message: "describe needs this Mac's click model, which isn't downloaded. Use elementID or x/y instead."))
     }
@@ -336,11 +380,22 @@ private func locateDescribed(_ description: String, _ request: UIPlanRequest) as
         guard named.count == 1, let row = named.first else { return false }
         return abs(found.y - row.frame.midY) <= max(row.frame.height / 2, 8)
     }
+    let candidates = click && !PreparedText.isSensitive(description)
+        ? snapshot.clickCandidates(bundleID: request.arguments["bundleID"]?.stringValue) : []
     let located: ClickGrounder.Located
     do {
-        located = try await locate(description, screenshot, bounds.size, accepts)
+        located = try await locate(description, screenshot, bounds.size, candidates, accepts)
     } catch {
         return .failure(ToolResolutionError(message: "describe: \(error.localizedDescription)"))
+    }
+    if let id = located.candidateID {
+        guard candidates.contains(where: { $0.id == id }), let element = snapshot.index.element(for: id),
+              let current = request.observations.snapshot(runID: request.runID),
+              current.window == snapshot.window, !current.liveDropped, current.live == nil,
+              current.index.element(for: id) == element else { return .failure(staleElement(id)) }
+        let point = ComputerCoordinates(x: element.frame.midX, y: element.frame.midY)
+        return .success(ResolvedTarget(target: .element(id: element.id, label: element.label, point: point),
+                                       bundleID: snapshot.window?.bundleID, requiresSnapshotToken: true))
     }
     let found = CGPoint(x: bounds.minX + located.point.x, y: bounds.minY + located.point.y)
     let element = ClickGrounder.snapTarget(found, elements: elements, window: bounds)
@@ -372,19 +427,66 @@ private func screenPoint(_ x: Double, _ y: Double, _ request: UIPlanRequest) -> 
     return ComputerCoordinates(x: point.x, y: point.y)
 }
 
-private func bringForward(_ bundleID: String?, observations: AgentObservationStore, context: ToolContext) async {
-    guard !context.unattended else { return }
+@discardableResult
+func bringForward(_ bundleID: String?, observations: AgentObservationStore, context: ToolContext) async -> pid_t? {
+    guard !context.unattended else { return nil }
     let window = observations.snapshot(runID: context.runID)?.window
-    let raised = await MainActor.run { () -> Bool in
+    let target = await MainActor.run { () -> (app: NSRunningApplication, wasActive: Bool)? in
         let app = window.flatMap { NSRunningApplication(processIdentifier: $0.processID) }
             ?? bundleID.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
-        guard let app, app.bundleIdentifier != Bundle.main.bundleIdentifier else { return false }
+        guard let app, app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
         let wasActive = app.isActive
         if let window { raise(window, in: app.processIdentifier) }
         if !wasActive { app.activate() }
-        return !wasActive
+        return (app, wasActive)
     }
-    if raised { try? await Task.sleep(for: .milliseconds(300)) }
+    guard let target else { return nil }
+    if target.wasActive { return target.app.processIdentifier }
+    return await waitUntilActive(target.app, within: .milliseconds(300)) ? target.app.processIdentifier : nil
+}
+
+@discardableResult
+func waitUntilActive(_ app: NSRunningApplication, within timeout: Duration) async -> Bool {
+    let gate = ReadinessGate()
+    let observation = app.observe(\.isActive, options: [.initial, .new]) { app, _ in
+        if app.isActive { gate.open() }
+    }
+    let timer = Task {
+        try? await Task.sleep(for: timeout)
+        gate.open()
+    }
+    await withTaskCancellationHandler { await gate.wait() } onCancel: { gate.open() }
+    timer.cancel()
+    observation.invalidate()
+    return app.isActive
+}
+
+final class ReadinessGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+
+    func wait() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if isOpen {
+                lock.unlock()
+                cont.resume()
+            } else {
+                continuation = cont
+                lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        lock.lock()
+        isOpen = true
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume()
+    }
 }
 
 @MainActor
@@ -396,78 +498,37 @@ private func raise(_ window: ScreenWindowTarget, in pid: pid_t) {
     AXUIElementSetAttributeValue(match, kAXMainAttribute as CFString, kCFBooleanTrue)
 }
 
-@discardableResult
-private func showActuation(_ onActuation: (@Sendable (CGPoint, String?) -> Void)?, at point: CGPoint, label: String?, movesPointer: Bool = false) async -> Bool {
-    onActuation?(point, label)
-    let arrived = movesPointer && onActuation != nil ? await glidePointer(to: point) : false
-    guard onActuation != nil || movesPointer else { return false }
-    try? await Task.sleep(for: .milliseconds(movesPointer ? 120 : 350))
-    return arrived
+func observedWindow(_ bundleID: String?, observations: AgentObservationStore, runID: UUID) -> ExecutableAction.WindowIdentity? {
+    guard let window = observations.snapshot(runID: runID)?.window,
+          let windowID = UInt32(exactly: window.windowID),
+          bundleID == nil || bundleID?.caseInsensitiveCompare(window.bundleID) == .orderedSame else { return nil }
+    return ExecutableAction.WindowIdentity(
+        bundleID: window.bundleID, processID: window.processID, windowID: windowID, connectionGeneration: window.connectionGeneration
+    )
 }
 
-private func glidePointer(to target: CGPoint) async -> Bool {
-    guard var expected = CGEvent(source: nil)?.location else { return false }
-    let start = expected
-    let steps = 12
-    for step in 1...steps {
-        guard let now = CGEvent(source: nil)?.location, hypot(now.x - expected.x, now.y - expected.y) < 3 else { return false }
-        let progress = Double(step) / Double(steps)
-        let eased = progress * progress * (3 - 2 * progress)
-        expected = CGPoint(x: start.x + (target.x - start.x) * eased, y: start.y + (target.y - start.y) * eased)
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: expected, mouseButton: .left)?.post(tap: .cghidEventTap)
-        try? await Task.sleep(for: .milliseconds(20))
-    }
-    return true
+func requireFrontmost(_ targetPID: pid_t?) async throws {
+    guard let targetPID else { return }
+    let frontmost = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    guard frontmost == targetPID else { throw UIStepsError.targetNotFrontmost }
 }
 
-private func pointerClick(at point: CGPoint, kind: UIClickKind) async {
-    let right = kind == .rightClick
-    let button: CGMouseButton = right ? .right : .left
-    for click in 1...(kind == .doubleClick ? 2 : 1) {
-        for type: CGEventType in right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
-            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
-            event?.setIntegerValueField(.mouseEventClickState, value: Int64(click))
-            event?.post(tap: .cghidEventTap)
-        }
-        try? await Task.sleep(for: .milliseconds(60))
-    }
-    try? await Task.sleep(for: .milliseconds(400))
+private func windowChanged(_ name: String, step: Int? = nil) -> String {
+    "\(name)\(step.map { ": step \($0)" } ?? ""): the window changed since screen.observe, so I didn't act. Run screen.observe again."
 }
 
-private func keyboardPress(_ key: String, modifiers: [String]?) -> Bool {
-    let codes: [String: CGKeyCode] = [
-        "return": 36, "enter": 76, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
-        "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
-    ]
-    guard let code = codes[key.lowercased()] else { return false }
-    var flags: CGEventFlags = []
-    for modifier in modifiers ?? [] {
-        switch modifier.lowercased() {
-        case "cmd", "command": flags.insert(.maskCommand)
-        case "shift": flags.insert(.maskShift)
-        case "option", "alt": flags.insert(.maskAlternate)
-        case "control", "ctrl": flags.insert(.maskControl)
-        default: return false
-        }
-    }
-    for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-        event?.flags = flags
-        event?.post(tap: .cghidEventTap)
-    }
-    return true
-}
-
-private func targetResources(_ bundleID: String?) -> Set<BackgroundTaskResource> {
+func targetResources(_ bundleID: String?) -> Set<BackgroundTaskResource> {
     bundleID.map { [.application($0.lowercased())] } ?? []
 }
 
 private func verifiedResult(
     _ call: ToolCall, _ result: StepResult, worker: ScreenWorkerHandle,
-    observations: AgentObservationStore, runID: UUID, located: String? = nil
+    observations: AgentObservationStore, runID: UUID, located: String? = nil, settle: SettleWatch? = nil
 ) async -> ToolResult {
     let message = [located, result.message].compactMap { $0 }.joined(separator: "\n")
+    if result.success, !Task.isCancelled { await settle?.wait() }
     guard result.success,
+          !Task.isCancelled,
           let hint = try? observations.prepareCapture(runID: runID),
           let after = try? await observeWindow(worker: worker, hint: hint, observations: observations, runID: runID) else {
         return .text(call.id, message, isError: !result.success)
@@ -500,43 +561,89 @@ private struct UIToolExecutor: ToolExecutor {
         case .success(let built): plan = built
         case .failure(let error): return .text(call.id, "\(definition.name): \(error.message)", isError: true)
         }
-        let action = ComputerAction(stepID: call.id, operation: plan.operation)
-        await bringForward(plan.bundleID, observations: worker.observations, context: context)
+        worker.observations.shadow.ordinary(
+            PreparedOrdinary(plan.operation, label: plan.actuationLabel, at: plan.actuation), runID: context.runID
+        )
+        let engagedPID = await bringForward(plan.bundleID, observations: worker.observations, context: context)
+        let action = ComputerAction(
+            stepID: call.id, operation: plan.operation,
+            expectedWindow: observedWindow(plan.bundleID, observations: worker.observations, runID: context.runID),
+            requiresSnapshotToken: plan.requiresSnapshotToken
+        )
         let onActuation = onActuation
         let observations = worker.observations
+        let targetPID = await targetProcessID(plan.bundleID, observations: observations, runID: context.runID)
+        let live: LiveRoute?
+        switch liveState(plan.operation, observations: observations, runID: context.runID, holdsRunWorker: worker.holdsRunWorker(runID: context.runID)) {
+        case .legacy: live = nil
+        case .live(let route): live = route
+        case .needsObserve: return .text(call.id, liveNeedsObserve(definition.name), isError: true)
+        case .rejected(let reason): return .text(call.id, "\(definition.name): \(reason)", isError: true)
+        }
         return try await worker.withWorker(runID: context.runID, resources: targetResources(plan.bundleID)) { handle in
-            var arrived = false
-            if let point = plan.actuation {
-                arrived = await showActuation(
-                    onActuation, at: CGPoint(x: point.x, y: point.y), label: plan.actuationLabel,
-                    movesPointer: plan.movesPointer && !context.unattended
+            try Task.checkCancellation()
+            try await requireFrontmost(engagedPID)
+            if let live {
+                if let point = plan.actuation {
+                    onActuation?(CGPoint(x: point.x, y: point.y), plan.actuationLabel)
+                }
+                return try await LiveToolRoute.perform(
+                    callID: call.id, name: definition.name,
+                    message: [plan.note, plan.operation.defaultMessage].compactMap { $0 }.joined(separator: "\n"),
+                    actions: live.actions, settle: plan.reportsWindow ? LiveToolRoute.settle(for: plan.operation) : nil,
+                    token: live.token, handle: handle, observations: observations, runID: context.runID
                 )
             }
+            let settle = plan.reportsWindow ? SettleWatch.arm(plan.operation, pid: targetPID) : nil
+            if let point = plan.actuation {
+                onActuation?(CGPoint(x: point.x, y: point.y), plan.actuationLabel)
+            }
             let result: StepResult
-            if let handled = await performRealInput(plan, arrived: arrived, unattended: context.unattended, actuating: onActuation != nil) {
-                result = StepResult(stepID: call.id, success: true, message: handled)
-            } else {
+            do {
                 result = try await handle.execute(action)
+            } catch let error as ScreenDriverError where error == .targetMismatch {
+                settle?.release()
+                return .text(call.id, windowChanged(definition.name), isError: true)
             }
             guard plan.reportsWindow else { return .text(call.id, result.message, isError: !result.success) }
-            return await verifiedResult(call, result, worker: handle, observations: observations, runID: context.runID, located: plan.note)
+            return await verifiedResult(call, result, worker: handle, observations: observations, runID: context.runID, located: plan.note, settle: settle)
         }
     }
+}
 
-    private func performRealInput(_ plan: UIPlan, arrived: Bool, unattended: Bool, actuating: Bool) async -> String? {
-        switch plan.realInput {
-        case .click(let kind)?:
-            guard arrived, let point = plan.actuation else { return nil }
-            await pointerClick(at: CGPoint(x: point.x, y: point.y), kind: kind)
-            return "Clicked \(plan.actuationLabel ?? "the target") with the pointer."
-        case .key(let key, let modifiers)?:
-            guard !unattended, actuating, keyboardPress(key, modifiers: modifiers) else { return nil }
-            try? await Task.sleep(for: .milliseconds(150))
-            return "Pressed \(key)."
-        case nil:
-            return nil
-        }
+private struct LiveRoute {
+    let token: ScreenLiveViewToken
+    let actions: [ScreenLiveAction]
+}
+
+private enum LiveState {
+    case legacy
+    case live(LiveRoute)
+    case needsObserve
+    case rejected(String)
+}
+
+private func liveState(
+    _ operation: ComputerAction.Operation, observations: AgentObservationStore, runID: UUID, holdsRunWorker: Bool
+) -> LiveState {
+    guard let snapshot = observations.snapshot(runID: runID) else { return .legacy }
+    guard let token = snapshot.live else { return snapshot.liveDropped ? .needsObserve : .legacy }
+    guard holdsRunWorker, let size = snapshot.imageSize else {
+        observations.dropLiveView(runID: runID)
+        return .needsObserve
     }
+    do {
+        return .live(LiveRoute(token: token, actions: try LiveToolRoute.actions(for: operation, viewSize: size)))
+    } catch LiveToolRouteError.outsideView {
+        return .rejected("a point is outside the screenshot, so I sent nothing. Use x and y inside it.")
+    } catch {
+        observations.disableLive(runID: runID)
+        return .needsObserve
+    }
+}
+
+private func liveNeedsObserve(_ name: String) -> String {
+    "\(name): this view can't do that, and I sent nothing. Run screen.observe again, then retry."
 }
 
 private enum UIStepsError: LocalizedError {
@@ -562,6 +669,14 @@ private struct UIStepsExecutor: ToolExecutor {
     private struct PlannedStep {
         let operation: ComputerAction.Operation
         let target: ComputerTarget?
+
+        var guardsFocus: Bool {
+            switch operation {
+            case .click, .doubleClick, .rightClick: target?.point != nil
+            case .pressKey: true
+            default: false
+            }
+        }
     }
 
     var spec: ToolSpec {
@@ -610,63 +725,81 @@ private struct UIStepsExecutor: ToolExecutor {
             case .failure(let error): return .text(call.id, "ui.steps: step \(index + 1): \(error.message)", isError: true)
             }
         }
+        for step in planned {
+            worker.observations.shadow.ordinary(
+                PreparedOrdinary(step.operation, label: step.target?.label, at: step.target?.point), runID: context.runID
+            )
+        }
         let bundleID = call.arguments["bundleID"]?.stringValue ?? worker.observations.snapshot(runID: context.runID)?.window?.bundleID
         await bringForward(bundleID, observations: worker.observations, context: context)
         let observations = worker.observations
         let onActuation = onActuation
         let targetPID = await targetProcessID(bundleID, observations: observations, runID: context.runID)
-        return try await worker.withWorker(runID: context.runID, resources: targetResources(bundleID)) { handle in
+        let expectedWindow = observedWindow(call.arguments["bundleID"]?.stringValue, observations: observations, runID: context.runID)
+        let batch = ComputerAction.Operation.steps(planned.map(\.operation))
+        let live: LiveRoute?
+        switch liveState(batch, observations: observations, runID: context.runID, holdsRunWorker: worker.holdsRunWorker(runID: context.runID)) {
+        case .legacy: live = nil
+        case .live(let route): live = route
+        case .needsObserve: return .text(call.id, liveNeedsObserve(Self.name), isError: true)
+        case .rejected(let reason): return .text(call.id, "\(Self.name): \(reason)", isError: true)
+        }
+        if live != nil, onActuation != nil, !context.unattended, planned.filter(\.guardsFocus).count > 1 {
+            return .text(call.id, "ui.steps: this view checks focus after every click or key, which a live batch can't do, so I sent nothing. Use ui.click and ui.key one at a time, or put one click or key in the batch.", isError: true)
+        }
+        return try await worker.withWorker(runID: context.runID, resources: targetResources(bundleID)) { [planned] handle in
+            if let live {
+                try Task.checkCancellation()
+                if onActuation != nil, planned.contains(where: \.guardsFocus) { try await requireFrontmost(targetPID) }
+                for step in planned {
+                    if let point = step.target?.point { onActuation?(CGPoint(x: point.x, y: point.y), step.target?.label) }
+                }
+                return try await LiveToolRoute.perform(
+                    callID: call.id, name: Self.name, message: batch.defaultMessage,
+                    actions: live.actions, settle: LiveToolRoute.settle(for: batch),
+                    token: live.token, handle: handle, observations: observations, runID: context.runID
+                )
+            }
             guard !context.unattended else {
-                let result = try await handle.execute(ComputerAction(stepID: call.id, operation: .steps(planned.map(\.operation))))
-                return await verifiedResult(call, result, worker: handle, observations: observations, runID: context.runID)
+                let batch = ComputerAction.Operation.steps(planned.map(\.operation))
+                try Task.checkCancellation()
+                let settle = SettleWatch.arm(batch, pid: targetPID)
+                let result: StepResult
+                do {
+                    result = try await handle.execute(ComputerAction(stepID: call.id, operation: batch, expectedWindow: expectedWindow))
+                } catch let error as ScreenDriverError where error == .targetMismatch {
+                    settle?.release()
+                    return .text(call.id, windowChanged(Self.name), isError: true)
+                }
+                return await verifiedResult(call, result, worker: handle, observations: observations, runID: context.runID, settle: settle)
             }
             var last: StepResult?
+            var settle: SettleWatch?
             for (index, step) in planned.enumerated() {
                 try Task.checkCancellation()
-                var arrived = false
+                if onActuation != nil, step.guardsFocus { try await requireFrontmost(targetPID) }
+                if index == planned.count - 1 {
+                    settle = SettleWatch.arm(step.operation, pid: targetPID)
+                }
                 if let point = step.target?.point {
-                    arrived = await showActuation(onActuation, at: CGPoint(x: point.x, y: point.y), label: step.target?.label, movesPointer: true)
+                    onActuation?(CGPoint(x: point.x, y: point.y), step.target?.label)
                 }
-                if let handled = try await performWithPointer(step.operation, at: step.target?.point, arrived: arrived, targetPID: targetPID) {
-                    last = StepResult(stepID: "\(call.id)-\(index)", success: true, message: handled)
-                    continue
+                let result: StepResult
+                do {
+                    result = try await handle.execute(ComputerAction(stepID: "\(call.id)-\(index)", operation: step.operation, expectedWindow: expectedWindow))
+                } catch let error as ScreenDriverError where error == .targetMismatch {
+                    settle?.release()
+                    return .text(call.id, windowChanged(Self.name, step: index + 1), isError: true)
                 }
-                let result = try await handle.execute(ComputerAction(stepID: "\(call.id)-\(index)", operation: step.operation))
-                guard result.success else { return .text(call.id, "ui.steps: step \(index + 1): \(result.message)", isError: true) }
+                guard result.success else {
+                    settle?.release()
+                    return .text(call.id, "ui.steps: step \(index + 1): \(result.message)", isError: true)
+                }
                 last = result
             }
             guard let last else { return .text(call.id, "ui.steps: needs 1 to 20 steps", isError: true) }
-            return await verifiedResult(call, last, worker: handle, observations: observations, runID: context.runID)
+            return await verifiedResult(call, last, worker: handle, observations: observations, runID: context.runID, settle: settle)
         }
-    }
-
-    private func performWithPointer(_ operation: ComputerAction.Operation, at point: ComputerCoordinates?, arrived: Bool, targetPID: pid_t?) async throws -> String? {
-        switch operation {
-        case .click, .doubleClick, .rightClick:
-            guard arrived, let point else { return nil }
-            try await requireFrontmost(targetPID)
-            let kind: UIClickKind = switch operation {
-            case .doubleClick: .doubleClick
-            case .rightClick: .rightClick
-            default: .click
-            }
-            await pointerClick(at: CGPoint(x: point.x, y: point.y), kind: kind)
-            return "Clicked with the pointer."
-        case .pressKey(let key, let modifiers, _):
-            guard onActuation != nil else { return nil }
-            try await requireFrontmost(targetPID)
-            guard keyboardPress(key, modifiers: modifiers) else { return nil }
-            try? await Task.sleep(for: .milliseconds(150))
-            return "Pressed \(key)."
-        default:
-            return nil
-        }
-    }
-
-    private func requireFrontmost(_ targetPID: pid_t?) async throws {
-        guard let targetPID else { return }
-        let frontmost = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier }
-        guard frontmost == targetPID else { throw UIStepsError.targetNotFrontmost }
     }
 
     private func plannedStep(_ request: UIPlanRequest) async -> Result<PlannedStep, ToolResolutionError> {

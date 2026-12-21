@@ -4,6 +4,7 @@ import Foundation
 import PerryBrain
 import PerryCore
 import PerryRuntimes
+import ScreenCaptureKit
 
 private struct DriverArguments: Encodable {
     var pid: Int32?
@@ -15,7 +16,6 @@ private struct DriverArguments: Encodable {
     var y: Double?
     var text: String?
     var value: String?
-    var delayMs: Int?
     var direction: String?
     var amount: Int?
     var by: String?
@@ -30,6 +30,8 @@ private struct DriverArguments: Encodable {
     var steps: Int?
     var onScreenOnly: Bool?
     var includeScreenshot: Bool?
+    var includeAccessibilityTree: Bool?
+    var displayOnly: Bool?
     var query: String?
     var maxElements: Int?
     var timeoutMs: Int?
@@ -83,11 +85,56 @@ private struct CuaOwnedProcess {
     }
 }
 
+/// Rings when an owned driver process exits, so teardown waits on the exit instead of polling for it.
+final class CuaExitBell: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rings: UInt64 = 0
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    var count: UInt64 { lock.withLock { rings } }
+
+    func ring() {
+        let woken = lock.withLock { () -> [UUID: CheckedContinuation<Void, Never>] in
+            rings &+= 1
+            defer { waiters = [:] }
+            return waiters
+        }
+        for waiter in woken.values { waiter.resume() }
+    }
+
+    /// Returns once the bell has rung since `seen`, or after `limit` as a fallback for a missed ring.
+    func wait(after seen: UInt64, limit: Duration) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.nextRing(after: seen) }
+            group.addTask { try? await Task.sleep(for: limit) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func nextRing(after seen: UInt64) async {
+        let token = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                let resumeNow = lock.withLock { () -> Bool in
+                    if rings != seen || Task.isCancelled { return true }
+                    waiters[token] = waiter
+                    return false
+                }
+                if resumeNow { waiter.resume() }
+            }
+        } onCancel: {
+            lock.withLock { waiters.removeValue(forKey: token) }?.resume()
+        }
+    }
+}
+
 private struct CuaSessionState: Sendable {
     let generation: UInt64
     let target: ScreenWindowTarget
     let snapshotID: String?
     let elementLabels: [String: String]
+    var elementInfo: [String: CuaElementInfo] = [:]
 }
 
 private struct CuaConnection {
@@ -100,6 +147,139 @@ private struct CuaConnection {
     var initialization: Task<Void, Error>?
 }
 
+enum WindowCapturePurpose: Sendable {
+    /// Cua must own the screenshot frame for later coordinate actions and verification.
+    case interactive
+    /// Keep the driver's coordinate frame but bound AX traversal on the automatic first look.
+    case firstEvidence
+    case guide
+    case preview
+    case elements
+}
+
+struct NativeWindowImage: Sendable, Equatable {
+    let data: Data
+    let mimeType: String
+}
+
+/// Returns nil whenever the window cannot be captured on its own, so the driver captures it instead.
+typealias NativeWindowCapture = @Sendable (ScreenWindowTarget) async throws -> NativeWindowImage?
+
+private enum NativeWindowScreenshot {
+    static let enabled = ProcessInfo.processInfo.environment["PERRY_NATIVE_CAPTURE"] != "0"
+    static let timeout = Duration.milliseconds(250)
+    static let sizeTolerance = 1.5
+    static let jpegQuality: CGFloat = 0.9
+
+    /// One window, no desktop fallback. The window's metadata is checked again here because the target
+    /// came from an earlier listing. Asks for no permission it does not already hold.
+    static func capture(_ target: ScreenWindowTarget) async throws -> NativeWindowImage? {
+        guard !Task.isCancelled, CGWindowID(exactly: target.windowID) != nil,
+              CGPreflightScreenCaptureAccess(), target.isOnScreen, target.isOnCurrentSpace,
+              isShareable(target),
+              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let window = content.windows.first(where: { $0.windowID == CGWindowID(truncatingIfNeeded: target.windowID) }),
+              window.isOnScreen,
+              let app = window.owningApplication, app.processID == target.processID,
+              app.bundleIdentifier.caseInsensitiveCompare(target.bundleID) == .orderedSame,
+              abs(window.frame.minX - target.x) <= sizeTolerance,
+              abs(window.frame.minY - target.y) <= sizeTolerance,
+              abs(window.frame.width - target.width) <= sizeTolerance,
+              abs(window.frame.height - target.height) <= sizeTolerance else { return nil }
+        if let title = window.title,
+           TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: title)) {
+            throw ScreenDriverError.protectedTarget
+        }
+        try Task.checkCancellation()
+        guard window.title == target.title else { return nil }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let scale = Double(filter.pointPixelScale)
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int((window.frame.width * scale).rounded())
+        configuration.height = Int((window.frame.height * scale).rounded())
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        guard configuration.width > 0, configuration.height > 0,
+              let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
+              !Task.isCancelled, image.width == configuration.width, image.height == configuration.height,
+              isShareable(target),
+              let data = ModelImage.jpeg(image, quality: jpegQuality) else { return nil }
+        return NativeWindowImage(data: data, mimeType: "image/jpeg")
+    }
+
+    /// Windows that opt out of sharing are never read natively.
+    private static func isShareable(_ target: ScreenWindowTarget) -> Bool {
+        guard let id = CGWindowID(exactly: target.windowID),
+              let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int64 == target.windowID }),
+              row[kCGWindowOwnerPID as String] as? Int32 == target.processID,
+              row[kCGWindowIsOnscreen as String] as? Bool == true,
+              let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds),
+              abs(frame.minX - target.x) <= sizeTolerance, abs(frame.minY - target.y) <= sizeTolerance,
+              abs(frame.width - target.width) <= sizeTolerance, abs(frame.height - target.height) <= sizeTolerance,
+              let sharing = row[kCGWindowSharingState as String] as? Int else { return false }
+        return sharing != Int(CGWindowSharingType.none.rawValue)
+    }
+
+    /// Bounded so a stuck capture costs the driver path no more than the timeout.
+    static func race(_ capture: @escaping NativeWindowCapture, target: ScreenWindowTarget) async throws -> NativeWindowImage? {
+        let (outcomes, continuation) = AsyncStream.makeStream(of: Result<NativeWindowImage?, Error>.self)
+        let job = Task {
+            do {
+                continuation.yield(.success(try await capture(target)))
+            } catch let error as ScreenDriverError where error == .protectedTarget {
+                continuation.yield(.failure(error))
+            } catch {
+                continuation.yield(.success(nil))
+            }
+        }
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            continuation.yield(.success(nil))
+        }
+        defer {
+            job.cancel()
+            timer.cancel()
+            continuation.finish()
+        }
+        return try await withTaskCancellationHandler {
+            for await outcome in outcomes { return try outcome.get() }
+            return nil
+        } onCancel: {
+            continuation.finish()
+        }
+    }
+}
+
+/// What the window server and Accessibility say about an app's focused window, read without the driver.
+struct FocusedWindowFacts: Sendable {
+    static let frameTolerance = 0.5
+
+    let bundleID: String
+    let processID: pid_t
+    let windowID: Int64
+    let title: String
+    let frame: CGRect
+    let zIndex: Int
+
+    func target(generation: UInt64, sessionID: String) -> ScreenWindowTarget {
+        ScreenWindowTarget(bundleID: bundleID, processID: processID, windowID: windowID, connectionGeneration: generation,
+                           sessionID: sessionID, title: title, x: frame.minX, y: frame.minY, width: frame.width,
+                           height: frame.height, zIndex: zIndex, isOnScreen: true, isOnCurrentSpace: true)
+    }
+
+    /// True when `target` is this exact window, in the same place, still showing on the current space.
+    /// Stacking order is ignored: it moves whenever any other window does and never changes what is clicked.
+    func proves(_ target: ScreenWindowTarget) -> Bool {
+        bundleID.caseInsensitiveCompare(target.bundleID) == .orderedSame
+            && processID == target.processID && windowID == target.windowID && title == target.title
+            && target.isOnScreen && target.isOnCurrentSpace
+            && abs(frame.minX - target.x) <= Self.frameTolerance && abs(frame.minY - target.y) <= Self.frameTolerance
+            && abs(frame.width - target.width) <= Self.frameTolerance && abs(frame.height - target.height) <= Self.frameTolerance
+    }
+}
+
 private enum CuaConfigurationSource {
     case discover
     case resolved(CuaDriverConfiguration?)
@@ -108,10 +288,15 @@ private enum CuaConfigurationSource {
 actor CuaDriverClient {
     private static let requestTimeout = Duration.seconds(15)
     private static let readTimeout = Duration.seconds(6)
+    static let secureFieldNeedsTheUser = ScreenDriverError.toolRejected(
+        "I can’t enter text in a password field here. Type it yourself, then continue."
+    )
     private static let foregroundOnlyBundleIDs: Set<String> = ["com.apple.finder"]
+    private static let windowManagerBundleID = "com.apple.WindowManager"
 
     private let allowsRestart: Bool
     private let allowsForegroundInput: Bool
+    private let windowImageCapture: NativeWindowCapture?
     private var configurationSource: CuaConfigurationSource
     private var connection: CuaConnection?
     private var nextConnectionGeneration: UInt64 = 0
@@ -121,16 +306,24 @@ actor CuaDriverClient {
     private var ownedProcesses: [UInt64: CuaOwnedProcess] = [:]
     private var retired = false
     private var retirementTask: Task<Void, Error>?
+    private let exitBell = CuaExitBell()
 
-    init(allowsRestart: Bool = true, allowsForegroundInput: Bool = false) {
+    init(allowsRestart: Bool = true, allowsForegroundInput: Bool = false, windowImageCapture: NativeWindowCapture? = nil) {
         self.allowsRestart = allowsRestart
         self.allowsForegroundInput = allowsForegroundInput
+        self.windowImageCapture = windowImageCapture
         configurationSource = .discover
     }
 
-    init(configuration: CuaDriverConfiguration?, allowsRestart: Bool = true, allowsForegroundInput: Bool = false) {
+    init(
+        configuration: CuaDriverConfiguration?,
+        allowsRestart: Bool = true,
+        allowsForegroundInput: Bool = false,
+        windowImageCapture: NativeWindowCapture? = nil
+    ) {
         self.allowsRestart = allowsRestart
         self.allowsForegroundInput = allowsForegroundInput
+        self.windowImageCapture = windowImageCapture
         configurationSource = .resolved(configuration)
     }
 
@@ -163,6 +356,13 @@ actor CuaDriverClient {
         }
     }
 
+    /// Spawns and initializes the driver process only: no session, window or permission call.
+    /// A real call that arrives while this runs awaits the same initialization.
+    func prewarm() async {
+        guard !retired, resolvedConfiguration() != nil else { return }
+        _ = try? await ensureStarted()
+    }
+
     func target(for sessionID: String) -> ScreenWindowTarget? {
         guard let state = sessionStates[sessionID], state.generation == connection?.generation else { return nil }
         return state.target
@@ -173,15 +373,44 @@ actor CuaDriverClient {
         return try await capture(resolvedTarget: resolvedTarget, sessionID: sessionID)
     }
 
-    func resolveTarget(_ hint: ScreenTargetHint?, sessionID: String) async throws -> ScreenWindowTarget {
+    /// The PID-scoped live driver owns its own view tokens. A locally resolved window cannot authorize legacy actions.
+    func resolveLiveTarget(_ hint: ScreenTargetHint?, sessionID: String) async throws -> ScreenWindowTarget {
+        try Task.checkCancellation()
+        guard !retired else { throw ScreenDriverError.processExited }
+        if NativeWindowScreenshot.enabled, let hint, let facts = await Self.readFocusedWindow(hint),
+           let target = selectTarget(from: [facts.target(generation: .max, sessionID: sessionID)], hint: hint) {
+            try Task.checkCancellation()
+            guard !retired else { throw ScreenDriverError.processExited }
+            try ensureTargetAllowed(target)
+            sessionStates[sessionID] = nil
+            sessionTargets[sessionID] = nil
+            return target
+        }
+        return try await resolveTarget(hint, sessionID: sessionID)
+    }
+
+    func resolveTarget(_ hint: ScreenTargetHint?, sessionID: String, forInsertion: Bool = false) async throws -> ScreenWindowTarget {
         sessionStates[sessionID] = nil
         sessionTargets[sessionID] = nil
-        let generation = try await ensureSession(sessionID)
-        let windows = try await listWindows(generation: generation, sessionID: sessionID)
-        guard let target = selectTarget(from: windows, hint: hint) else {
-            throw ScreenDriverError.noTargetWindow
+        let wantsLocalWindow = Self.wantsLocalWindow(hint, forInsertion: forInsertion, nativeCapture: NativeWindowScreenshot.enabled)
+        async let local = Self.focusedWindowFacts(wantsLocalWindow ? hint : nil)
+        let generation = try await ensureStarted()
+        // list_windows takes no session, so the session handshake and the window search share one round trip.
+        async let session: Void = startSession(sessionID, generation: generation)
+        let target: ScreenWindowTarget
+        if let facts = await local,
+           let focused = selectTarget(from: [facts.target(generation: generation, sessionID: sessionID)], hint: hint) {
+            target = focused
+        } else {
+            let windows = try await listWindows(generation: generation, sessionID: sessionID, pid: hint?.processID)
+            guard let listed = selectTarget(from: windows, hint: hint) else {
+                throw ScreenDriverError.noTargetWindow
+            }
+            target = listed
         }
         try ensureTargetAllowed(target)
+        try await session
+        try Task.checkCancellation()
         guard connection?.generation == generation, startedSessions[sessionID] == generation else {
             throw ScreenDriverError.processExited
         }
@@ -189,45 +418,103 @@ actor CuaDriverClient {
         return target
     }
 
-    func capture(resolvedTarget: ScreenWindowTarget, sessionID: String, includeScreenshot: Bool = true) async throws -> ScreenCapturedWindow {
+    /// The local read needs a running app to name its process and bundle; a window ID is optional because
+    /// the read only answers when that process has exactly one ordinary window and it is the focused one.
+    nonisolated static func wantsLocalWindow(_ hint: ScreenTargetHint?, forInsertion: Bool, nativeCapture: Bool) -> Bool {
+        guard let hint, hint.processID != nil, hint.bundleID != nil else { return false }
+        return forInsertion || nativeCapture
+    }
+
+    func capture(resolvedTarget: ScreenWindowTarget, sessionID: String, purpose: WindowCapturePurpose = .interactive) async throws -> ScreenCapturedWindow {
         try Task.checkCancellation()
         let generation = try validateResolvedTarget(resolvedTarget, sessionID: sessionID)
-        let output = try await callTool(
-            "get_window_state",
-            windowStateArguments(resolvedTarget, sessionID: sessionID, includeScreenshot: includeScreenshot),
-            generation: generation,
-            timeout: Self.readTimeout
-        )
-        let screenshotData = output.images.first ?? Data()
+        let includeScreenshot = purpose != .elements
+        var tree: CuaWindowState?
+        var image: NativeWindowImage?
+        if purpose == .guide, let capture = nativeWindowCapture() {
+            async let raced = NativeWindowScreenshot.race(capture, target: resolvedTarget)
+            let arguments = windowStateArguments(resolvedTarget, sessionID: sessionID, includeScreenshot: false)
+            let quick = try await callTool("get_window_state", arguments, generation: generation, timeout: Self.readTimeout)
+            tree = quick.structure(CuaWindowState.self)
+            if let candidate = try await raced, let tree, Self.provesNoSecureContent(tree) {
+                image = candidate
+            }
+        }
+        try Task.checkCancellation()
+        let screenshotData: Data
+        let mimeType: String
+        if let image {
+            screenshotData = image.data
+            mimeType = image.mimeType
+        } else {
+            var arguments = windowStateArguments(resolvedTarget, sessionID: sessionID, includeScreenshot: includeScreenshot)
+            if purpose == .firstEvidence { arguments.timeoutMs = 100 }
+            if tree != nil || purpose == .preview {
+                arguments.includeAccessibilityTree = false
+                arguments.displayOnly = true
+            }
+            let output = try await callTool("get_window_state", arguments, generation: generation, timeout: Self.readTimeout)
+            if tree == nil, purpose != .preview { tree = output.structure(CuaWindowState.self) }
+            screenshotData = output.images.first ?? Data()
+            mimeType = output.imageMIMEType ?? "image/png"
+        }
+        let state = tree
         if includeScreenshot, screenshotData.isEmpty {
             throw ScreenDriverError.noScreenshot
         }
         guard connection?.generation == generation, startedSessions[sessionID] == generation else {
             throw ScreenDriverError.processExited
         }
-        let state = output.structure(CuaWindowState.self)
         sessionStates[sessionID] = CuaSessionState(
             generation: generation,
             target: resolvedTarget,
             snapshotID: state?.snapshotId,
-            elementLabels: state?.labels ?? [:]
+            elementLabels: state?.labels ?? [:],
+            elementInfo: state?.info ?? [:]
         )
         sessionTargets[sessionID] = resolvedTarget
         return ScreenCapturedWindow(
             target: resolvedTarget,
             screenshotData: screenshotData,
-            screenshotMIMEType: output.imageMIMEType ?? "image/png",
+            screenshotMIMEType: mimeType,
             accessibilitySnapshot: state?.actionTokens,
             accessibilitySnapshotModel: state?.guideSnapshot(target: resolvedTarget),
             snapshotID: state?.snapshotId,
             elementDetails: state?.details ?? [:],
-            treeComplete: state?.truncated != true
+            treeComplete: purpose == .firstEvidence ? state?.truncated == false : state?.truncated != true
         )
+    }
+
+    private func nativeWindowCapture() -> NativeWindowCapture? {
+        if let windowImageCapture { return windowImageCapture }
+        guard NativeWindowScreenshot.enabled, let configuration = resolvedConfiguration(),
+              ScreenCodeIdentity.isBundled(configuration.executableURL, inside: Bundle.main.bundleURL) else { return nil }
+        return { try await NativeWindowScreenshot.capture($0) }
+    }
+
+    private static func provesNoSecureContent(_ state: CuaWindowState) -> Bool {
+        guard let elements = state.elements, !elements.isEmpty, state.truncated != true else { return false }
+        return elements.allSatisfy { row in
+            guard let element = row.value, let role = element.role, !role.isEmpty else { return false }
+            return !element.isSecure
+        }
     }
 
     func execute(_ action: ComputerAction, sessionID: String) async throws -> StepResult {
         try Task.checkCancellation()
         _ = try await ensureSession(sessionID)
+        if !action.requiresSnapshotToken, let target = sessionTargets[sessionID],
+           NativeDocumentInput.supports(action.operation) {
+            _ = try validateResolvedTarget(target, sessionID: sessionID)
+            if let expected = action.expectedWindow {
+                guard expected.processID == target.processID, Int64(expected.windowID) == target.windowID,
+                      expected.bundleID.caseInsensitiveCompare(target.bundleID) == .orderedSame,
+                      expected.connectionGeneration == target.connectionGeneration else { throw ScreenDriverError.targetMismatch }
+            }
+            if let message = try await NativeDocumentInput.perform(action.operation, target: target, sessionID: sessionID) {
+                return StepResult(stepID: action.stepID, success: true, message: message)
+            }
+        }
         let state = try await refreshSessionTarget(sessionID)
         if let expected = action.expectedWindow {
             let target = state.target
@@ -237,7 +524,14 @@ actor CuaDriverClient {
                 throw ScreenDriverError.targetMismatch
             }
         }
-        let output = try await perform(action.operation, state: state, sessionID: sessionID)
+        if action.requiresSnapshotToken {
+            guard let expected = action.expectedWindow,
+                  expected.connectionGeneration == state.target.connectionGeneration,
+                  let snapshot = state.snapshotID,
+                  let id = action.operation.target?.id,
+                  id.hasPrefix("\(snapshot):") else { throw ScreenDriverError.staleTarget }
+        }
+        let output = try await perform(action.operation, state: state, sessionID: sessionID, allowRetarget: !action.requiresSnapshotToken)
         return StepResult(
             stepID: action.stepID,
             success: true,
@@ -249,7 +543,7 @@ actor CuaDriverClient {
         guard !text.isEmpty else {
             throw ScreenDriverError.toolRejected("Text insertion requires non-empty text.")
         }
-        let resolvedTarget = try await resolveTarget(hint, sessionID: sessionID)
+        let resolvedTarget = try await resolveTarget(hint, sessionID: sessionID, forInsertion: true)
         return try await insertText(text, resolvedTarget: resolvedTarget, sessionID: sessionID)
     }
 
@@ -259,14 +553,22 @@ actor CuaDriverClient {
         }
         try Task.checkCancellation()
         let generation = try validateResolvedTarget(resolvedTarget, sessionID: sessionID)
-        var arguments = windowArguments(resolvedTarget, sessionID: sessionID)
-        arguments.text = text
-        arguments.delayMs = 10
-        let output = try await callTool("type_text", arguments, generation: generation)
-        guard output.effectConfirmed else {
-            throw ScreenDriverError.toolRejected("I couldn’t confirm the text went into the field.")
+        if try await NativeDocumentInput.perform(.typeText(text: text, target: nil), target: resolvedTarget, sessionID: sessionID) == nil {
+            var arguments = windowArguments(resolvedTarget, sessionID: sessionID)
+            arguments.text = text
+            let output = try await callTool("type_text", arguments, generation: generation)
+            guard output.effectConfirmed else {
+                throw ScreenDriverError.toolRejected("I couldn’t confirm the text went into the field.")
+            }
         }
-        let current = try await refreshResolvedTarget(resolvedTarget, sessionID: sessionID)
+        let current: ScreenWindowTarget
+        if let focused = focusedWindow(resolvedTarget.hint, generation: generation, sessionID: sessionID),
+           focused == resolvedTarget {
+            _ = try validateResolvedTarget(focused, sessionID: sessionID)
+            current = focused
+        } else {
+            current = try await refreshResolvedTarget(resolvedTarget, sessionID: sessionID)
+        }
         guard current == resolvedTarget else {
             throw ScreenDriverError.toolRejected("The target window changed before text insertion could be verified.")
         }
@@ -335,13 +637,17 @@ actor CuaDriverClient {
 
     private func ensureSession(_ sessionID: String) async throws -> UInt64 {
         let generation = try await ensureStarted()
-        if startedSessions[sessionID] == generation { return generation }
+        try await startSession(sessionID, generation: generation)
+        return generation
+    }
+
+    private func startSession(_ sessionID: String, generation: UInt64) async throws {
+        if startedSessions[sessionID] == generation { return }
         var arguments = DriverArguments()
         arguments.session = sessionID
         _ = try await callTool("start_session", arguments, generation: generation)
         guard connection?.generation == generation else { throw ScreenDriverError.processExited }
         startedSessions[sessionID] = generation
-        return generation
     }
 
     private func ensureStarted() async throws -> UInt64 {
@@ -374,6 +680,8 @@ actor CuaDriverClient {
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
         process.standardError = FileHandle.standardError
+        let exitBell = exitBell
+        process.terminationHandler = { _ in exitBell.ring() }
         do {
             try process.run()
         } catch {
@@ -546,10 +854,13 @@ actor CuaDriverClient {
 
     private func waitForTermination(until deadline: ContinuousClock.Instant) async throws -> Bool {
         while true {
+            let seen = exitBell.count
             reapExitedProcesses()
             if ownedProcesses.isEmpty { return true }
-            guard ContinuousClock.now < deadline else { return false }
-            try await Task.sleep(until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))), clock: .continuous)
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { return false }
+            await exitBell.wait(after: seen, limit: min(remaining, .milliseconds(25)))
+            try Task.checkCancellation()
         }
     }
 
@@ -557,16 +868,55 @@ actor CuaDriverClient {
         ownedProcesses = ownedProcesses.filter { !$0.value.hasExited }
     }
 
-    private func listWindows(generation: UInt64, sessionID: String) async throws -> [ScreenWindowTarget] {
+    private func focusedWindow(_ hint: ScreenTargetHint, generation: UInt64, sessionID: String) -> ScreenWindowTarget? {
+        Self.focusedWindowFacts(hint)?.target(generation: generation, sessionID: sessionID)
+    }
+
+    /// Reads the local window list and the app's focused window without a driver, so it can run while the driver starts.
+    private nonisolated static func focusedWindowFacts(_ hint: ScreenTargetHint?) -> FocusedWindowFacts? {
+        guard let hint, let pid = hint.processID, let bundle = hint.bundleID,
+              NativeDocumentInput.enabled,
+              let running = NSRunningApplication(processIdentifier: pid), running.bundleIdentifier == bundle,
+              !running.isHidden, bundle != windowManagerBundleID,
+              let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        let owned = rows.enumerated().filter { $0.element[kCGWindowOwnerPID as String] as? pid_t == pid }
+        guard !owned.contains(where: { $0.element[kCGWindowLayer as String] as? Int == 8 }) else { return nil }
+        let candidates = owned.filter { item in
+            guard item.element[kCGWindowLayer as String] as? Int == 0 else { return false }
+            if let id = hint.windowID { return item.element[kCGWindowNumber as String] as? Int64 == id }
+            return true
+        }
+        guard candidates.count == 1, let (index, row) = candidates.first,
+              let id = row[kCGWindowNumber as String] as? Int64,
+              let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds), !frame.isEmpty else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        guard let window = AXQuery.element(app, kAXFocusedWindowAttribute), AXQuery.windowID(window) == id,
+              let title = AXQuery.string(window, kAXTitleAttribute),
+              hint.windowTitle == nil || hint.windowTitle == title,
+              !running.isTerminated else { return nil }
+        return FocusedWindowFacts(bundleID: bundle, processID: pid, windowID: id, title: title, frame: frame, zIndex: index)
+    }
+
+    private func listWindows(generation: UInt64, sessionID: String, pid: pid_t?) async throws -> [ScreenWindowTarget] {
         var arguments = DriverArguments()
+        arguments.pid = pid
         arguments.onScreenOnly = false
         let output = try await callTool("list_windows", arguments, generation: generation, timeout: Self.readTimeout)
         guard let list = output.structure(CuaWindowList.self) else {
             throw ScreenDriverError.protocolFailure("list_windows returned no window list")
         }
-        return list.windows.compactMap(\.value).compactMap { window in
+        let windows = list.windows.compactMap(\.value)
+        // PID queries include accessory layers. Only the global query can distinguish visible modal panels.
+        if pid != nil, windows.contains(where: { $0.layer == 8 && $0.bounds.width >= 40 && $0.bounds.height >= 40 }) {
+            return try await listWindows(generation: generation, sessionID: sessionID, pid: nil)
+        }
+        return windows.compactMap { window in
+            guard window.kind != "window_sharing_indicator", (window.layer ?? 0) == 0 || window.layer == 8 else { return nil }
             let bundleID = window.bundleId ?? NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
-            guard let bundleID, !bundleID.isEmpty else { return nil }
+            guard let bundleID, !bundleID.isEmpty, bundleID != Self.windowManagerBundleID else { return nil }
             return ScreenWindowTarget(
                 bundleID: bundleID,
                 processID: window.pid,
@@ -637,7 +987,7 @@ actor CuaDriverClient {
     }
 
     private func liveWindow(matching target: ScreenWindowTarget, generation: UInt64, sessionID: String) async throws -> ScreenWindowTarget {
-        let current = try await listWindows(generation: generation, sessionID: sessionID)
+        let current = try await listWindows(generation: generation, sessionID: sessionID, pid: target.processID)
             .first { $0.processID == target.processID && $0.windowID == target.windowID }
         guard let current else {
             throw ScreenDriverError.targetNotFound
@@ -646,8 +996,18 @@ actor CuaDriverClient {
         return current
     }
 
+    private nonisolated static func readFocusedWindow(_ hint: ScreenTargetHint) async -> FocusedWindowFacts? {
+        focusedWindowFacts(hint)
+    }
+
     private func refreshResolvedTarget(_ target: ScreenWindowTarget, sessionID: String) async throws -> ScreenWindowTarget {
         let generation = try validateResolvedTarget(target, sessionID: sessionID)
+        if NativeWindowScreenshot.enabled, target.isOnScreen, target.isOnCurrentSpace {
+            let facts = await Self.readFocusedWindow(target.hint)
+            try Task.checkCancellation()
+            _ = try validateResolvedTarget(target, sessionID: sessionID)
+            if facts?.proves(target) == true { return target }
+        }
         return try await liveWindow(matching: target, generation: generation, sessionID: sessionID)
     }
 
@@ -658,7 +1018,8 @@ actor CuaDriverClient {
                 generation: previous.generation,
                 target: currentTarget,
                 snapshotID: previous.snapshotID,
-                elementLabels: previous.elementLabels
+                elementLabels: previous.elementLabels,
+                elementInfo: previous.elementInfo
             )
             sessionStates[sessionID] = refreshed
             sessionTargets[sessionID] = currentTarget
@@ -704,7 +1065,7 @@ actor CuaDriverClient {
         return arguments
     }
 
-    private func perform(_ operation: ComputerAction.Operation, state: CuaSessionState, sessionID: String) async throws -> CuaToolOutput {
+    private func perform(_ operation: ComputerAction.Operation, state: CuaSessionState, sessionID: String, allowRetarget: Bool) async throws -> CuaToolOutput {
         if case .steps(let operations) = operation {
             var steps: [RunStepsArguments.Step] = []
             for operation in operations {
@@ -712,21 +1073,50 @@ actor CuaDriverClient {
                 call.arguments.session = nil
                 steps.append(RunStepsArguments.Step(tool: call.tool, args: call.arguments))
             }
+            // A batch of distinct snapshot-bound field writes has no focus handoff between steps.
+            let tokens = steps.compactMap { $0.tool == "set_value" ? $0.args.elementToken : nil }
+            let directFields = tokens.count == steps.count && Set(tokens).count == steps.count
+                && state.target.bundleID != "com.apple.finder"
+                && state.snapshotID.map { id in
+                    tokens.allSatisfy { token in
+                        guard token.hasPrefix(id + ":"), let field = state.elementInfo[token] else { return false }
+                        return field.role == "AXTextField" && field.subrole == nil && !field.isSecure
+                    }
+                } == true
             return try await invoke(
                 "run_steps",
-                RunStepsArguments(steps: steps, session: sessionID, foregroundFallback: allowsForegroundInput, delayMs: 300),
+                RunStepsArguments(steps: steps, session: sessionID, foregroundFallback: allowsForegroundInput, delayMs: directFields ? 0 : 300),
                 generation: state.generation,
                 timeout: nil
             )
+        }
+        if let renamed = try await renamedInFinder(operation, state: state, sessionID: sessionID) {
+            return renamed
         }
         let call = try await request(for: operation, state: state, sessionID: sessionID)
         do {
             return try await callTool(call.tool, call.arguments, generation: state.generation)
         } catch let error as ScreenDriverError where error.isStaleTarget {
-            guard operation.target?.hasFreshSelector == true else { throw error }
+            guard allowRetarget, operation.target?.hasFreshSelector == true else { throw error }
             let refreshed = try await request(for: operation, state: state, sessionID: sessionID, trustsSnapshotToken: false)
             return try await callTool(refreshed.tool, refreshed.arguments, generation: state.generation)
         }
+    }
+
+    private func renamedInFinder(
+        _ operation: ComputerAction.Operation,
+        state: CuaSessionState,
+        sessionID: String
+    ) async throws -> CuaToolOutput? {
+        guard case .setValue(let value, let target) = operation,
+              state.target.bundleID.lowercased() == "com.apple.finder",
+              let token = try await elementToken(for: target, state: state, sessionID: sessionID, trustsSnapshotToken: true),
+              let info = sessionStates[sessionID]?.elementInfo[token] ?? state.elementInfo[token],
+              CuaFinderRename.isEditableNameField(info),
+              let name = info.value, !name.isEmpty else { return nil }
+        let window = state.target
+        guard try await CuaFinderRename.rename(name, to: value, windowID: window.windowID, windowTitle: window.title) else { return nil }
+        return CuaToolOutput(.object(["content": .array([]), "isError": .bool(false)]))
     }
 
     private func request(
@@ -754,11 +1144,13 @@ actor CuaDriverClient {
         case .typeText(let text, let target):
             var call = DriverCall(tool: "type_text", arguments: try await arguments(target, pointer: true, requiresTarget: false))
             call.arguments.text = text
-            call.arguments.delayMs = 10
             return call
         case .setValue(let value, let target):
             guard let token = try await elementToken(for: target, state: state, sessionID: sessionID, trustsSnapshotToken: trustsSnapshotToken) else {
                 throw ScreenDriverError.targetNotFound
+            }
+            if (sessionStates[sessionID]?.elementInfo[token] ?? state.elementInfo[token])?.isSecure == true {
+                throw Self.secureFieldNeedsTheUser
             }
             var call = DriverCall(tool: "set_value", arguments: DriverArguments())
             call.arguments.session = sessionID
@@ -870,7 +1262,8 @@ actor CuaDriverClient {
             generation: state.generation,
             target: state.target,
             snapshotID: window.snapshotId ?? current?.snapshotID,
-            elementLabels: (current?.elementLabels ?? [:]).merging(window.labels) { _, newer in newer }
+            elementLabels: (current?.elementLabels ?? [:]).merging(window.labels) { _, newer in newer },
+            elementInfo: (current?.elementInfo ?? [:]).merging(window.info) { _, newer in newer }
         )
         return token
     }

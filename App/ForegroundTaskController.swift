@@ -214,6 +214,7 @@ final class ForegroundTaskController: ObservableObject {
 
     private func preflight(attemptID: UUID) async -> Bool {
         PerfMark.mark("task.preflight.begin")
+        CuaDriverConfiguration.warmAccessibility()
         defer { PerfMark.mark("task.preflight.end") }
         guard taskStartIsCurrent(attemptID) else { return false }
         let permissions = await probe.permissionSnapshot()
@@ -309,6 +310,7 @@ final class ForegroundTaskController: ObservableObject {
         )
         guard presentRunStart(execution, attemptID: attemptID, bubble: "Working on \(goal)…"),
               sessionController.transition({ try sessionController.setExecutionPhase(.running) }) else { return nil }
+        PerfMark.mark("task.run.start")
         hooks.setStatus("Working…")
 
         let threadID = conversationID ?? UUID()
@@ -322,10 +324,14 @@ final class ForegroundTaskController: ObservableObject {
 
         var answer = ""
         var stepIndex = 0
-        var actionCalls: [String: String] = [:]
+        var actionCalls: [String: (summary: String, tier: TrustTier, index: Int)] = [:]
         var actionsDone = 0
         var lastActionFailure: String?
         var usedGUI = false
+        let preview = AnswerPreview { [weak self] text in
+            guard let self, self.executionIsCurrent(taskUUID) else { return }
+            self.hooks.setTranscriptPreview(text)
+        }
         let result = await coordinator.runToEnd(threadID: threadID, goal: goal, kind: .doTask, runID: runID, target: target) { event in
             guard executionIsCurrent(taskUUID), !Task.isCancelled else {
                 coordinator.stop(threadID: threadID)
@@ -334,21 +340,18 @@ final class ForegroundTaskController: ObservableObject {
             switch event {
             case .textDelta(let delta):
                 answer += delta
-                hooks.setTranscriptPreview(answer)
+                preview.submit(answer)
             case .toolCallStarted(let call):
                 usedGUI = usedGUI || Self.isGUITool(call.name)
                 let summary = Self.toolStepSummary(call)
                 overlayState.agentTaskBubbleText = summary
                 hooks.setStatus(summary)
                 guard !coordinator.toolIsReadOnly(named: call.name) else { break }
-                actionCalls[call.id] = summary
+                let step = (summary: summary, tier: coordinator.toolTier(named: call.name) ?? .yellow, index: stepIndex)
+                actionCalls[call.id] = step
                 sessionController.transition {
                     try sessionController.recordExecutionStep(
-                        id: call.id,
-                        summary: summary,
-                        tier: coordinator.toolTier(named: call.name) ?? .yellow,
-                        reversible: false,
-                        index: stepIndex
+                        id: call.id, summary: step.summary, tier: step.tier, reversible: false, index: step.index
                     )
                 }
                 stepIndex += 1
@@ -358,10 +361,16 @@ final class ForegroundTaskController: ObservableObject {
                     return nil
                 }).first
                 if let first { hooks.setStatus(first) }
-                if let summary = actionCalls[result.callID] {
+                if let step = actionCalls[result.callID] {
                     if result.isError {
-                        lastActionFailure = "\(summary) failed" + (first.map { ": \($0)" } ?? "")
+                        lastActionFailure = "\(step.summary) failed" + (first.map { ": \($0)" } ?? "")
                     } else {
+                        sessionController.transition {
+                            try sessionController.recordExecutionStep(
+                                id: result.callID, summary: step.summary, tier: step.tier, reversible: false,
+                                index: step.index, finished: true
+                            )
+                        }
                         actionsDone += 1
                         lastActionFailure = nil
                     }
@@ -374,6 +383,7 @@ final class ForegroundTaskController: ObservableObject {
                 break
             }
         }
+        preview.flush()
         let finish: AgentFinish = Task.isCancelled ? .interrupted : result.finish
         if Task.isCancelled { coordinator.stop(threadID: threadID) }
         guard executionIsCurrent(taskUUID) else {
@@ -381,7 +391,9 @@ final class ForegroundTaskController: ObservableObject {
         }
         let outcome = await finalizeTask(
             with: finish.doOutcome(stepsRun: actionsDone),
-            headline: finish == .completed ? Self.doHeadline(actionsDone: actionsDone, lastActionFailure: lastActionFailure, answer: answer) : nil
+            headline: finish == .completed
+                ? (result.receipt ?? Self.doHeadline(actionsDone: actionsDone, lastActionFailure: lastActionFailure, answer: answer))
+                : nil
         )
         if usedGUI, outcome.isCompleted { hooks.guiTaskCompleted() }
         return outcome
@@ -425,6 +437,7 @@ final class ForegroundTaskController: ObservableObject {
 
     func pause() {
         guard let activeRun, sessionController.transition({ try sessionController.setExecutionPhase(.paused) }) else { return }
+        PerfMark.mark("task.paused")
         hooks.setStatus("Pausing before the next step.")
         activeRun.pause()
     }

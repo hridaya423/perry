@@ -33,7 +33,8 @@ final class TalkSessionAskTests: XCTestCase {
 
     private final class StubTalkOutput: TalkSpeechOutput {
         var isSpeaking = false
-        func speak(_ sentence: String) {}
+        var onSpeak: (String) -> Void = { _ in }
+        func speak(_ sentence: String) { onSpeak(sentence) }
         func shutUp() {}
     }
 
@@ -70,6 +71,11 @@ final class TalkSessionAskTests: XCTestCase {
         services scriptedServices: TalkSession.Services
     ) -> TalkSession {
         var services = scriptedServices
+        let speech = StubTalkOutput()
+        speech.onSpeak = { [unowned output] sentence in
+            output.spoken.append(sentence)
+        }
+        services.output = speech
         services.capture = capture ?? { self.observation() }
         return TalkSession(
             sessionController: sessionController,

@@ -143,7 +143,7 @@ struct SetupBeat: View {
             freeGB = Double(local.freeDiskBytes) / 1e9
             offers = local.offers(profile: profile)
             SetupFactsProbe.forget()
-            keyCapture.onSaved = { service in
+            keyCapture.onSaved = { service, _ in
                 voiceOverride = .cloud(service)
                 SetupFactsProbe.forget()
                 refresh += 1

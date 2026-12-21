@@ -47,29 +47,4 @@ final class NotchEyesTests: XCTestCase {
         XCTAssertEqual(NotchEyeMood(PerryMood(voice: .idle, buddy: .idle)), .resting)
     }
 
-    @MainActor
-    func testRenderEachState() throws {
-        let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("build/notch-rebuild-evidence")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let states: [(String, NotchEyeMood, Bool)] = [("resting", .resting, false), ("hover", .resting, true),
-                                                      ("listening", .listening, false), ("working", .working, false),
-                                                      ("needs-you", .needsYou, false), ("asleep", .asleep, false)]
-        for (name, mood, hover) in states {
-            for notch in [CGSize(width: 185, height: 32), nil] {
-                let model = NotchEyesModel()
-                model.setMood(mood)
-                if hover { model.hover(true) }
-                let view = NotchEyesView(model: model, notch: notch, height: notch?.height ?? 24)
-                    .frame(width: 340, height: 48)
-                    .background(Color(red: 0.80, green: 0.83, blue: 0.88))
-                    .environment(\.colorScheme, .dark)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 3
-                let image = try XCTUnwrap(renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
-                try XCTUnwrap(image.representation(using: .png, properties: [:]))
-                    .write(to: destination.appendingPathComponent("eyes-\(notch == nil ? "pill" : "notch")-\(name).png"))
-            }
-        }
-    }
 }

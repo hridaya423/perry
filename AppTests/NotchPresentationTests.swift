@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import PerryBrain
 import PerryGuide
 import PerryRuntimes
 @testable import Perry
@@ -70,6 +71,61 @@ final class NotchPresentationTests: XCTestCase {
         XCTAssertEqual(presentation.entries.count, 1)
         presenter.dismiss()
         _ = await second.value
+        XCTAssertNil(presentation.current)
+    }
+
+    func testCancellingAnApprovalResolvesItAndLeavesALaterRequestPending() async {
+        let presentation = NotchPresentation()
+        let presenter = IntentCardPresenter(presentation: presentation)
+        let card = IntentCard(title: "Remove file", detail: nil, tier: .orange, targetSummary: "Selected file")
+        let first = Task { await presenter.present(card: card) }
+        for _ in 0..<200 where presentation.current == nil { await Task.yield() }
+        first.cancel()
+        let firstDecision = await first.value
+        XCTAssertFalse(firstDecision, "Stop must resolve the pending approval as denied")
+        XCTAssertNil(presentation.current)
+        let second = Task { await presenter.present(card: card) }
+        for _ in 0..<200 where presentation.current == nil { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertNotNil(presentation.current, "A late cancel hop from the first request must not dismiss the second")
+        presenter.dismiss()
+        let secondDecision = await second.value
+        XCTAssertFalse(secondDecision)
+        XCTAssertNil(presentation.current)
+    }
+
+    func testAnAlreadyCancelledRequestNeverDismissesAVisibleApproval() async {
+        let presentation = NotchPresentation()
+        let presenter = IntentCardPresenter(presentation: presentation)
+        let card = IntentCard(title: "Remove file", detail: nil, tier: .orange, targetSummary: "Selected file")
+        let visible = Task { await presenter.present(card: card) }
+        for _ in 0..<200 where presentation.current == nil { await Task.yield() }
+        let visibleID = presentation.current?.id
+        let stale = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await presenter.present(card: card)
+        }
+        stale.cancel()
+        let staleDecision = await stale.value
+        XCTAssertFalse(staleDecision)
+        XCTAssertEqual(presentation.current?.id, visibleID, "The pending approval must survive another request's cancellation")
+        presenter.dismiss()
+        _ = await visible.value
+        XCTAssertNil(presentation.current)
+    }
+
+    func testToolApprovalDeniesWhenStoppedWhilePending() async {
+        let presentation = NotchPresentation.shared
+        let call = ToolCall(id: "1", name: "files.write", arguments: .object([:]))
+        let spec = ToolSpec(name: "files.write", description: "write", inputSchema: .object([:]), tier: .orange)
+        let pending = Task {
+            await ToolApprovalPresenter.present(call: call, spec: spec, consentStore: ToolConsentStore(directory: nil))
+        }
+        for _ in 0..<200 where presentation.current == nil { await Task.yield() }
+        XCTAssertEqual(presentation.current?.priority, .approval)
+        pending.cancel()
+        let approval = await pending.value
+        XCTAssertEqual(approval, .denied)
         XCTAssertNil(presentation.current)
     }
 

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Raw driver latency: process spawn, cold and warm calls, and per-op cost.
 
-Usage: driver-cli-bench.py --fixture <PerryTortureFixture.app> --ad <label=path> [--ad ...]
-       --cua <cua-driver> --manifest <capabilities.yaml> --out <json> [--repeats 30]
+Usage: driver-cli-bench.py --fixture <PerryTortureFixture.app> --cua <label=cua-driver> [--cua ...]
+       --manifest <capabilities.yaml> --out <json> [--repeats 30]
+
+Each --cua names one driver build (for example stable=App/Resources/CuaDriver/bin/cua-driver,
+experimental=build/cua-experimental/out/cua-driver); every build gets the same run.
 
 Run it from a process that holds Accessibility and Screen Recording (Perry), or every
 call reports denied. It launches its own torture fixture and quits it at the end.
@@ -39,16 +42,9 @@ def timed(argv, env=None):
     return elapsed, proc
 
 
-def envelope(proc):
-    try:
-        return json.loads(proc.stdout)
-    except ValueError:
-        return {"ok": False, "error": {"code": "NO_ENVELOPE", "message": proc.stderr[-200:]}}
-
-
 def launch_fixture(app):
     log = os.path.join(tempfile.gettempdir(), f"perry-bench-{uuid.uuid4().hex[:8]}.log")
-    subprocess.run(["open", "-n", "-g", app, "--args", log, "Perry Bench Fixture"], check=True)
+    subprocess.run(["open", "-n", "-g", app, "--args", "-FixtureLog", log, "-FixtureTitle", "Perry Bench Fixture"], check=True)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if os.path.exists(log):
@@ -63,63 +59,6 @@ def launch_fixture(app):
 
 def count(log, prefix):
     return sum(1 for line in open(log) if line.startswith(prefix))
-
-
-def bench_agent_desktop(binary, window, log, repeats):
-    home = tempfile.mkdtemp(prefix="perry-bench-ad-")
-    env = {"AGENT_DESKTOP_HOME": home, "HOME": os.environ["HOME"], "TMPDIR": tempfile.gettempdir()}
-    result = {}
-    result["exec_version"] = stats([timed([binary, "version"], env)[0] for _ in range(repeats)])
-    result["sh_exec_version"] = stats([timed(["/bin/sh", "-c", f"exec '{binary}' version"], env)[0] for _ in range(repeats)])
-    result["cold_list_windows"] = stats([timed([binary, "list-windows", "--session", f"cold-{uuid.uuid4().hex[:6]}"], env)[0] for _ in range(repeats)])
-    session = f"warm-{uuid.uuid4().hex[:6]}"
-    timed([binary, "list-windows", "--session", session], env)
-    result["warm_list_windows"] = stats([timed([binary, "list-windows", "--session", session], env)[0] for _ in range(repeats)])
-    wid = f"w-{window}"
-    snap_samples, snap = [], None
-    for _ in range(repeats):
-        ms, proc = timed([binary, "snapshot", "--window-id", wid, "--include-bounds", "--max-depth", "12", "-i", "--session", session], env)
-        snap_samples.append(ms)
-        snap = envelope(proc)
-    result["snapshot_i"] = stats(snap_samples)
-    result["screenshot"] = stats([timed([binary, "screenshot", "--window-id", wid, "--session", session], env)[0] for _ in range(max(5, repeats // 3))])
-    nodes = []
-
-    def walk(node):
-        nodes.append(node)
-        for child in node.get("children", []):
-            walk(child)
-
-    if snap and snap.get("ok"):
-        walk(snap["data"]["tree"])
-    works = next((n.get("ref_id") for n in nodes if n.get("role") == "button" and n.get("name") == "Works"), None)
-    name = next((n.get("ref_id") for n in nodes if n.get("role") == "textfield" and n.get("name") == "Name"), None)
-    dispositions = {}
-    if works:
-        before = count(log, "works")
-        samples = []
-        for _ in range(repeats):
-            ms, proc = timed([binary, "click", works, "--session", session], env)
-            samples.append(ms)
-            data = envelope(proc)
-            delivery = ((data.get("data") or data.get("error") or {}).get("disposition") or {}).get("delivery", "none")
-            dispositions[delivery] = dispositions.get(delivery, 0) + 1
-        time.sleep(0.5)
-        result["click_ref"] = stats(samples)
-        result["click_landed"] = f"{count(log, 'works') - before}/{repeats}"
-        result["click_dispositions"] = dispositions
-    if name:
-        result["type_ref"] = stats([timed([binary, "type", name, "--session", session, "--", "perry "], env)[0] for _ in range(repeats)])
-    hosts = subprocess.run(["pgrep", "-f", binary], capture_output=True, text=True).stdout.split()
-    result["lingering_processes"] = len(hosts)
-    rss = 0
-    for pid in hosts:
-        out = subprocess.run(["ps", "-o", "rss=", "-p", pid], capture_output=True, text=True).stdout.strip()
-        rss += int(out or 0)
-    result["lingering_rss_mb"] = round(rss / 1024, 1)
-    for pid in hosts:
-        subprocess.run(["kill", pid], check=False)
-    return result
 
 
 class Mcp:
@@ -167,8 +106,17 @@ class Mcp:
         self.proc.terminate()
 
 
+def delivery(result):
+    structured = result.get("structuredContent") or {}
+    disposition = structured.get("disposition") or {}
+    return disposition.get("delivery") or structured.get("delivery") or structured.get("delivery_mode") or "none"
+
+
 def bench_cua(binary, manifest, pid, window, log, repeats):
+    env = {"HOME": os.environ["HOME"], "TMPDIR": tempfile.gettempdir()}
     result = {}
+    result["exec_version"] = stats([timed([binary, "--version"], env)[0] for _ in range(repeats)])
+    result["sh_exec_version"] = stats([timed(["/bin/sh", "-c", f"exec '{binary}' --version"], env)[0] for _ in range(repeats)])
     starts = []
     for _ in range(5):
         client = Mcp(binary, manifest)
@@ -185,6 +133,7 @@ def bench_cua(binary, manifest, pid, window, log, repeats):
         ms, state = client.tool("get_window_state", {**base, "include_screenshot": False, "max_elements": 1000, "timeout_ms": 3000, "tree_format": "elements"})
         state_samples.append(ms)
     result["get_window_state"] = stats(state_samples)
+    result["screenshot_only"] = stats([client.tool("get_window_state", {**base, "include_accessibility_tree": False, "include_screenshot": True})[0] for _ in range(max(5, repeats // 3))])
     result["get_window_state_screenshot"] = stats([client.tool("get_window_state", {**base, "include_screenshot": True, "max_elements": 1000, "timeout_ms": 3000, "tree_format": "elements"})[0] for _ in range(max(5, repeats // 3))])
     structured = state.get("structuredContent") or {}
     elements = structured.get("elements") or []
@@ -194,15 +143,18 @@ def bench_cua(binary, manifest, pid, window, log, repeats):
         client.close()
         return result
     before = count(log, "works")
-    samples = []
+    samples, dispositions = [], {}
     for _ in range(repeats):
         _, fresh = client.tool("get_window_state", {**base, "include_screenshot": False, "max_elements": 1000, "timeout_ms": 3000, "tree_format": "elements"})
         token = next((e.get("element_token") for e in (fresh.get("structuredContent") or {}).get("elements", []) if e.get("label") == "Works" or e.get("title") == "Works"), works)
-        ms, _ = client.tool("click", {**base, "element_token": token, "delivery_mode": "background"})
+        ms, clicked = client.tool("click", {**base, "element_token": token, "delivery_mode": "background"})
         samples.append(ms)
+        mode = delivery(clicked)
+        dispositions[mode] = dispositions.get(mode, 0) + 1
     time.sleep(0.5)
     result["click_token"] = stats(samples)
     result["click_landed"] = f"{count(log, 'works') - before}/{repeats}"
+    result["click_dispositions"] = dispositions
     name = next((e.get("element_token") for e in elements if e.get("label") == "Name"), None)
     if name:
         type_samples = []
@@ -215,14 +167,15 @@ def bench_cua(binary, manifest, pid, window, log, repeats):
     rss = subprocess.run(["ps", "-o", "rss=", "-p", str(client.proc.pid)], capture_output=True, text=True).stdout.strip()
     result["resident_rss_mb"] = round(int(rss or 0) / 1024, 1)
     client.close()
+    time.sleep(0.3)
+    result["lingering_processes"] = len(subprocess.run(["pgrep", "-f", binary], capture_output=True, text=True).stdout.split())
     return result
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", required=True)
-    parser.add_argument("--ad", action="append", default=[])
-    parser.add_argument("--cua")
+    parser.add_argument("--cua", action="append", default=[], metavar="LABEL=PATH")
     parser.add_argument("--manifest")
     parser.add_argument("--out", required=True)
     parser.add_argument("--repeats", type=int, default=30)
@@ -230,11 +183,9 @@ def main():
     pid, window, log = launch_fixture(args.fixture)
     report = {"machine": platform.node(), "repeats": args.repeats, "drivers": {}}
     try:
-        for entry in args.ad:
+        for entry in args.cua:
             label, binary = entry.split("=", 1)
-            report["drivers"][label] = bench_agent_desktop(binary, window, log, args.repeats)
-        if args.cua:
-            report["drivers"]["cua"] = bench_cua(args.cua, args.manifest, pid, window, log, args.repeats)
+            report["drivers"][label] = bench_cua(binary, args.manifest, pid, window, log, args.repeats)
     finally:
         subprocess.run(["kill", str(pid)], check=False)
     with open(args.out, "w") as handle:

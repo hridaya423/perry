@@ -3,6 +3,11 @@ import Foundation
 import PerryBrain
 import PerryCore
 
+struct BrowserCommand: Sendable {
+    let method: String
+    let params: [String: JSONValue]
+}
+
 actor BrowserLane {
     static let shared = BrowserLane(devTools: .shared)
 
@@ -12,12 +17,26 @@ actor BrowserLane {
         let url: String
     }
 
+    enum Verification: Sendable {
+        case fresh
+        case stamped
+    }
+
+    struct Gate: Sendable {
+        let session: String
+        let epoch: Int
+        let document: Int?
+    }
+
     private struct Attachment {
         let target: String
-        let session: String
+        var session: String
+        var epoch: Int
+        var verified: PageSnapshot?
     }
 
     private static let internalSchemes = ["chrome://", "chrome-untrusted://", "devtools://", "chrome-extension://", "edge://", "brave://", "about:"]
+    private static let maxDrift = 3
 
     let devTools: ChromeDevTools
     private var attachments: [UUID: Attachment] = [:]
@@ -34,27 +53,104 @@ actor BrowserLane {
     }
 
     func currentTab(run: UUID) async throws -> Tab {
-        let target = try await attachment(run: run).target
-        let info = try await devTools.send("Target.getTargetInfo", ["targetId": .string(target)])["targetInfo"]
-        return Tab(id: target, title: info?["title"]?.stringValue ?? "", url: info?["url"]?.stringValue ?? "")
+        let (attachment, tab) = try await verified(run: run, .fresh)
+        if let tab { return tab }
+        return try await info(of: attachment.target)
     }
 
-    func command(_ method: String, _ params: [String: JSONValue] = [:], run: UUID, timeout: Duration = .seconds(15)) async throws -> JSONValue {
-        let session = try await attachment(run: run).session
-        do {
-            return try await devTools.send(method, params, session: session, timeout: timeout)
-        } catch BrowserError.chrome(let message) where message.localizedCaseInsensitiveContains("session") {
-            attachments.removeValue(forKey: run)
-            return try await devTools.send(method, params, session: try await attachment(run: run).session, timeout: timeout)
+    /// One command. `.fresh` asks the browser for the tab's title and URL first, which is the protected-page check
+    /// at a mutation boundary. `.stamped` skips that read only while the browser has reported no title, URL or
+    /// document change for the tab since the last fresh read. Both forms are refused atomically, before anything is
+    /// sent, if the page drifts between the check and the send.
+    func command(
+        _ method: String,
+        _ params: [String: JSONValue] = [:],
+        run: UUID,
+        timeout: Duration = .seconds(15),
+        verification: Verification = .fresh,
+        within gate: Gate? = nil
+    ) async throws -> JSONValue {
+        var mode = gate == nil ? verification : .stamped
+        for _ in 0..<Self.maxDrift {
+            if let gate, await navigated(since: gate) { throw BrowserError.interrupted(sent: 0, of: 1) }
+            let (attachment, _) = try await verified(run: run, mode)
+            if let gate, gate.session != attachment.session || gate.epoch != attachment.epoch {
+                throw BrowserError.interrupted(sent: 0, of: 1)
+            }
+            do {
+                return try await devTools.send(
+                    method, params, session: attachment.session, timeout: timeout,
+                    expecting: expectation(for: attachment, gate: gate)
+                )
+            } catch let drift as PageDrift {
+                if gate != nil, drift != .metadata { throw BrowserError.interrupted(sent: 0, of: 1) }
+                if drift == .gone { markLost(run: run) }
+                mode = .fresh
+            } catch BrowserError.chrome(let message) where Self.isLostSession(message) {
+                if gate != nil { throw BrowserError.interrupted(sent: 0, of: 1) }
+                markLost(run: run)
+                mode = .fresh
+            }
+        }
+        throw BrowserError.interrupted(sent: 0, of: 1)
+    }
+
+    /// An ordered burst with a bounded number of requests in flight. The tab is checked once up front; after that the
+    /// burst stops on the first document change or session loss and reports how many commands were sent.
+    func pipeline(
+        _ commands: [BrowserCommand],
+        run: UUID,
+        within existing: Gate? = nil,
+        window: Int = 16,
+        timeout: Duration = .seconds(15)
+    ) async throws {
+        let gate: Gate
+        if let existing { gate = existing } else { gate = try await begin(run: run) }
+        var index = 0
+        var drifts = 0
+        while index < commands.count {
+            let (attachment, _) = try await verified(run: run, .stamped)
+            guard gate.session == attachment.session, gate.epoch == attachment.epoch else {
+                throw BrowserError.interrupted(sent: index, of: commands.count)
+            }
+            guard attachment.verified != nil else {
+                for command in commands[index...] {
+                    _ = try await self.command(command.method, command.params, run: run, timeout: timeout)
+                }
+                return
+            }
+            let outcome = await devTools.pipeline(
+                Array(commands[index...]), session: attachment.session,
+                expecting: expectation(for: attachment, gate: gate), window: window, timeout: timeout
+            )
+            index += outcome.submitted
+            guard let failure = outcome.failure else { return }
+            guard let drift = failure as? PageDrift else { throw failure }
+            drifts += 1
+            if drift != .metadata || drifts > Self.maxDrift {
+                throw BrowserError.interrupted(sent: index, of: commands.count)
+            }
         }
     }
 
+    func begin(run: UUID) async throws -> Gate {
+        let (attachment, _) = try await verified(run: run, .fresh)
+        return Gate(session: attachment.session, epoch: attachment.epoch, document: attachment.verified?.document)
+    }
+
     func session(run: UUID) async throws -> String {
-        try await attachment(run: run).session
+        try await verified(run: run, .stamped).0.session
     }
 
     func dialog(run: UUID) async throws -> JSONValue? {
-        await devTools.dialog(session: try await attachment(run: run).session)
+        await devTools.dialog(session: try await verified(run: run, .stamped).0.session)
+    }
+
+    /// Resets state Perry itself changed, such as drag interception. It reads and acts on no page content, so it
+    /// is allowed even if the page has since become protected.
+    func cleanup(_ method: String, _ params: [String: JSONValue], run: UUID) async {
+        guard let attachment = attachments[run] else { return }
+        _ = try? await devTools.send(method, params, session: attachment.session, timeout: .seconds(5))
     }
 
     @discardableResult
@@ -63,11 +159,12 @@ actor BrowserLane {
         try Self.ensureAllowed(tab)
         let session = try await devTools.send("Target.attachToTarget", ["targetId": .string(target), "flatten": .bool(true)])["sessionId"]?.stringValue
         guard let session else { throw BrowserError.chrome("Chrome didn’t attach to that tab.") }
+        let epoch = await devTools.track(session: session, target: target)
         _ = try await devTools.send("Page.enable", session: session)
         if let previous = attachments[run], previous.session != session {
             _ = try? await devTools.send("Target.detachFromTarget", ["sessionId": .string(previous.session)])
         }
-        attachments[run] = Attachment(target: target, session: session)
+        attachments[run] = Attachment(target: target, session: session, epoch: epoch, verified: nil)
         return tab
     }
 
@@ -88,21 +185,72 @@ actor BrowserLane {
         return tab
     }
 
-    private func attachment(run: UUID) async throws -> Attachment {
+    private func expectation(for attachment: Attachment, gate: Gate?) -> PageExpectation {
+        PageExpectation(
+            session: attachment.session, epoch: attachment.epoch,
+            metadata: attachment.verified?.metadata, document: gate?.document ?? attachment.verified?.document
+        )
+    }
+
+    private func navigated(since gate: Gate) async -> Bool {
+        guard let document = gate.document, let snapshot = await devTools.snapshot(session: gate.session), snapshot.epoch == gate.epoch else { return false }
+        return snapshot.document != document
+    }
+
+    private func markLost(run: UUID) {
+        guard var lost = attachments[run] else { return }
+        lost.epoch = -1
+        lost.verified = nil
+        attachments[run] = lost
+    }
+
+    private func verified(run: UUID, _ verification: Verification) async throws -> (Attachment, Tab?) {
+        var current = try await live(run: run)
+        if verification == .stamped, let seen = current.verified, await snapshot(of: current) == seen {
+            return (current, nil)
+        }
+        let before = await snapshot(of: current)
+        let tab = try await info(of: current.target)
+        try Self.ensureAllowed(tab)
+        current.verified = before
+        attachments[run] = current
+        return (current, tab)
+    }
+
+    private func snapshot(of attachment: Attachment) async -> PageSnapshot? {
+        guard let snapshot = await devTools.snapshot(session: attachment.session), snapshot.epoch == attachment.epoch else { return nil }
+        return snapshot
+    }
+
+    private func live(run: UUID) async throws -> Attachment {
         if let existing = attachments[run] {
-            let info = try? await devTools.send("Target.getTargetInfo", ["targetId": .string(existing.target)])["targetInfo"]
-            if let info {
-                try Self.ensureAllowed(Tab(id: existing.target, title: info["title"]?.stringValue ?? "", url: info["url"]?.stringValue ?? ""))
-                return existing
-            }
-            attachments.removeValue(forKey: run)
+            if await devTools.isLive(session: existing.session, epoch: existing.epoch) { return existing }
+            let tab = try await info(of: existing.target)
+            try Self.ensureAllowed(tab)
+            try await attach(run: run, to: existing.target)
+            guard let reattached = attachments[run] else { throw BrowserError.tabClosed }
+            return reattached
         }
         let pages = try await tabs().filter { !Self.isInternal($0.url) }
         let front = await MainActor.run { ChromeEndpoint.onScreenWindows().first { ChromeEndpoint.isBrowser(bundleID: $0.bundleID) }?.title }
         let chosen = front.flatMap { title in pages.first { !$0.title.isEmpty && title.hasPrefix($0.title) } } ?? pages.first
         guard let chosen else { throw BrowserError.noTab }
         try await attach(run: run, to: chosen.id)
-        return attachments[run]!
+        guard let attached = attachments[run] else { throw BrowserError.noTab }
+        return attached
+    }
+
+    private func info(of target: String) async throws -> Tab {
+        do {
+            let info = try await devTools.send("Target.getTargetInfo", ["targetId": .string(target)])["targetInfo"]
+            return Tab(id: target, title: info?["title"]?.stringValue ?? "", url: info?["url"]?.stringValue ?? "")
+        } catch BrowserError.chrome(let message) where message.localizedCaseInsensitiveContains("no target") {
+            throw BrowserError.tabClosed
+        }
+    }
+
+    private static func isLostSession(_ message: String) -> Bool {
+        message.localizedCaseInsensitiveContains("session with given id")
     }
 
     static func isInternal(_ url: String) -> Bool {

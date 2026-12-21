@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 import PerryBrain
@@ -6,6 +7,116 @@ import PerryBrain
 
 @MainActor
 final class HomeRoughEdgeTests: XCTestCase {
+    func testScrollKeepsEveryOffsetButOnlyPublishesChangesToFollowing() {
+        let model = HomeModel()
+        let id = UUID()
+        var changes = 0
+        let observation = model.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+        for offset in 1...12 {
+            model.recordScroll(.init(offset: CGFloat(offset), followsLatest: false), in: id)
+        }
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(model.conversationPositions[id]?.offset, 12)
+        model.recordScroll(.init(offset: 250, followsLatest: true), in: id)
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(model.conversationPositions[id]?.followsLatest, true)
+    }
+
+    func testSearchIncludesRepliesAndRefreshesAfterAnEdit() {
+        let model = HomeModel()
+        var notes = PerryThread(title: "Notes", turns: [.init(question: "Where?", answer: "Café")])
+        model.threads = [notes, PerryThread(title: "Unrelated")]
+        model.search = "  cafe "
+        XCTAssertEqual(model.filteredThreads.map(\.id), [notes.id])
+        notes.turns = []
+        model.threads[0] = notes
+        XCTAssertTrue(model.filteredThreads.isEmpty)
+        model.search = "NOTES"
+        XCTAssertEqual(model.filteredThreads.map(\.id), [notes.id])
+        model.search = ""
+        XCTAssertEqual(model.filteredThreads.count, 2)
+    }
+
+    func testWindowSearchMatchesTitleOrApp() {
+        let row = CompactTargetChooser.Choice(target: .init(windowTitle: "Draft"), title: "Draft", app: "TextEdit")
+        XCTAssertTrue(row.matches("draft"))
+        XCTAssertTrue(row.matches("textedit"))
+        XCTAssertFalse(row.matches("Pages"))
+    }
+
+    func testFirstConversationOffersOneEditableExamplePerMode() {
+        let model = HomeModel()
+        let examples = HomeModel.ComposerMode.allCases.compactMap { mode in
+            model.composerMode = mode
+            return model.starter
+        }
+        XCTAssertEqual(Set(examples).count, 4)
+        model.updateNewDraft("Keep this")
+        XCTAssertNil(model.starter)
+        model.updateNewDraft("")
+        model.threads = [PerryThread(title: "Notes")]
+        XCTAssertNil(model.starter)
+    }
+
+    func testAnswerActionsMatchContent() {
+        XCTAssertEqual(ConversationAnswer.followUp(for: "- One\n- Two").label, "Make checklist")
+        XCTAssertEqual(ConversationAnswer.followUp(for: "Intro\n1. Start here").label, "Make checklist")
+        XCTAssertEqual(ConversationAnswer.followUp(for: "```swift\nlet n = 1\n```").label, "Explain code")
+        XCTAssertEqual(ConversationAnswer.followUp(for: String(repeating: "a", count: 450)).label, "Shorten")
+        XCTAssertEqual(ConversationAnswer.followUp(for: "A short idea.").label, "Show example")
+    }
+
+    func testComposerNewlineAndConversationSearchLeaveSendingToReturn() async throws {
+        _ = NSApplication.shared
+        let model = HomeModel()
+        let second = PerryThread(title: "Launch notes")
+        model.threads = [PerryThread(title: "Launch plan"), second]
+        var sent: [String] = []
+        model.onStartConversation = { sent.append($0) }
+        let panel = PerryPanel(frame: NSRect(x: -2400, y: 0, width: 744, height: 496), level: .normal, canBecomeKey: true)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = NSHostingView(rootView: NotchWorkspaceView(model: model))
+        panel.makeKeyAndOrderFront(nil)
+        defer { panel.close() }
+        let ready = await pollUntil { panel.isKeyWindow && panel.firstResponder is NSTextView }
+        guard ready else { return XCTFail("The composer never took keyboard focus") }
+
+        func key(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = []) async throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            ))
+            if modifiers.contains(.command) {
+                XCTAssertTrue(panel.performKeyEquivalent(with: event))
+            } else {
+                NSApp.sendEvent(event)
+            }
+            await Task.yield()
+        }
+        try await key(0, "a")
+        try await key(36, "\r", .shift)
+        let inserted = await pollUntil { model.newConversationDraft == "a\n" }
+        XCTAssertTrue(inserted)
+        XCTAssertTrue(sent.isEmpty)
+        try await key(11, "b")
+        try await key(36, "\r")
+        XCTAssertEqual(sent, ["a\nb"])
+
+        try await key(3, "f", .command)
+        let searching = await pollUntil { (panel.firstResponder as? NSTextView)?.string == "" }
+        XCTAssertTrue(searching)
+        try await key(37, "l")
+        XCTAssertEqual(model.search, "l")
+        try await key(125, "\u{f701}", .function)
+        try await key(125, "\u{f701}", .function)
+        try await key(36, "\r")
+        let opened = await pollUntil { model.sidebarSelection == .thread(second.id) }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(sent, ["a\nb"])
+    }
+
     func testStorageErrorShowsOnAThreadPage() async throws {
         let thread = PerryThread(title: "Rename the report")
         let model = HomeModel()

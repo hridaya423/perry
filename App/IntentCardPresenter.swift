@@ -21,6 +21,7 @@ final class IntentCardPresenter {
         alwaysAllowLabel: String? = nil,
         onAlwaysAllow: (() -> Void)? = nil
     ) async -> Bool {
+        guard !Task.isCancelled else { return false }
         dismiss()
         currentID = id
         let frontmost = NSWorkspace.shared.frontmostApplication
@@ -34,7 +35,7 @@ final class IntentCardPresenter {
             )
         }
         if currentID == id { currentID = nil }
-        previousApplication?.activate(options: [.activateAllWindows])
+        if currentID == nil { previousApplication?.activate(options: [.activateAllWindows]) }
         return decision
     }
 

@@ -338,7 +338,7 @@ public final class StdioMCPTransport: MCPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
     private var nextID = 0
-    private var buffer = Data()
+    private var buffer = JSONLineBuffer()
     private var finished = false
     private let logger = Logger(subsystem: "ai.perry.brain", category: "mcp-stdio")
 
@@ -419,13 +419,9 @@ public final class StdioMCPTransport: MCPTransport, @unchecked Sendable {
 
     private func consume(_ data: Data) {
         if data.isEmpty { failAll(); return }
-        lock.withLock { buffer.append(data) }
-        while let newline = lock.withLock({ buffer.firstIndex(of: 0x0A) }) {
-            let line = lock.withLock { () -> Data in
-                let line = buffer.prefix(newline)
-                buffer = buffer.dropFirst(newline + 1)
-                return Data(line)
-            }
+        var lines: [Data] = []
+        lock.withLock { buffer.append(data) { lines.append($0) } }
+        for line in lines {
             guard let message = try? JSONValue(parsing: line),
                   let id = message["id"]?.doubleValue.map(Int.init) else { continue }
             let continuation = lock.withLock { pending.removeValue(forKey: id) }

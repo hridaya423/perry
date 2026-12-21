@@ -13,11 +13,20 @@ final class PointerTraceRecorder {
     private let windowUnder: WindowProbe
     private let interval: TimeInterval
     private let capacity: Int
+    private let stationaryReprobeInterval: TimeInterval
     private let now: @MainActor () -> TimeInterval
 
     private var timer: Timer?
     private var startedAt: TimeInterval = 0
-    private(set) var samples: [TraceSample] = []
+
+    /// Fixed-size ring: a new sample overwrites the oldest slot instead of shifting the array.
+    private var ring: [TraceSample?]
+    private var writeIndex = 0
+    private var count = 0
+
+    private var lastPoint: CGPoint?
+    private var lastWindowID: Int?
+    private var lastWindowProbeAt: TimeInterval = -.infinity
 
     init(
         point: @escaping PointProvider,
@@ -25,14 +34,17 @@ final class PointerTraceRecorder {
         windowUnder: @escaping WindowProbe = { _ in nil },
         interval: TimeInterval = 1.0 / 60,
         capacity: Int = 360,
+        stationaryReprobeInterval: TimeInterval = 0.25,
         now: @escaping @MainActor () -> TimeInterval = { CACurrentMediaTime() }
     ) {
         self.point = point
         self.perryFrames = perryFrames
         self.windowUnder = windowUnder
         self.interval = interval
-        self.capacity = capacity
+        self.capacity = max(1, capacity)
+        self.stationaryReprobeInterval = max(0, stationaryReprobeInterval)
         self.now = now
+        ring = Array(repeating: nil, count: self.capacity)
     }
 
     static func live() -> PointerTraceRecorder {
@@ -43,12 +55,21 @@ final class PointerTraceRecorder {
         )
     }
 
+    var samples: [TraceSample] {
+        guard count > 0 else { return [] }
+        let start = (writeIndex - count + capacity) % capacity
+        return (0..<count).compactMap { ring[(start + $0) % capacity] }
+    }
+
     func start() {
         timer?.invalidate()
-        samples = []
+        clearSamples()
         startedAt = now()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.record() }
+            // The timer is scheduled on the main run loop, so this fires on the main thread;
+            // a stray thread skips the sample instead of trapping.
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated { _ = self?.record() }
         }
     }
 
@@ -61,18 +82,45 @@ final class PointerTraceRecorder {
 
     @discardableResult
     func record() -> TraceSample {
+        let timestamp = now()
         let p = point()
+        let windowID = windowUnderPointer(p, at: timestamp)
         let sample = TraceSample(
-            t: now() - startedAt,
+            t: timestamp - startedAt,
             point: p,
-            windowID: windowUnder(p),
+            windowID: windowID,
             overPerry: perryFrames().contains { $0.contains(p) }
         )
-        samples.append(sample)
-        if samples.count > capacity {
-            samples.removeFirst(samples.count - capacity)
-        }
+        push(sample)
         return sample
+    }
+
+    /// A stationary pointer reuses the last window hit for a short interval, because probing
+    /// walks the whole on-screen window list. Movement always probes, and a stationary pointer
+    /// still revalidates so a window that appears underneath it is picked up.
+    private func windowUnderPointer(_ p: CGPoint, at timestamp: TimeInterval) -> Int? {
+        let moved = lastPoint.map { $0 != p } ?? true
+        let stale = timestamp - lastWindowProbeAt >= stationaryReprobeInterval
+        guard moved || stale else { return lastWindowID }
+        lastPoint = p
+        lastWindowProbeAt = timestamp
+        lastWindowID = windowUnder(p)
+        return lastWindowID
+    }
+
+    private func push(_ sample: TraceSample) {
+        ring[writeIndex] = sample
+        writeIndex = (writeIndex + 1) % capacity
+        count = min(count + 1, capacity)
+    }
+
+    private func clearSamples() {
+        ring = Array(repeating: nil, count: capacity)
+        writeIndex = 0
+        count = 0
+        lastPoint = nil
+        lastWindowID = nil
+        lastWindowProbeAt = -.infinity
     }
 
     static func mouseLocationInAXSpace() -> CGPoint {

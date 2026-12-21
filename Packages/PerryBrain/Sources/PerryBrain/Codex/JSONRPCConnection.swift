@@ -27,6 +27,21 @@ public enum JSONRPCEvent: Sendable, Equatable {
     case closed
 }
 
+struct JSONLineBuffer {
+    private var partial = Data()
+
+    mutating func append(_ data: Data, onLine: (Data) -> Void) {
+        var start = data.startIndex
+        while let newline = data[start...].firstIndex(of: 0x0A) {
+            partial.append(data[start..<newline])
+            onLine(partial)
+            partial = Data()
+            start = data.index(after: newline)
+        }
+        if start < data.endIndex { partial.append(data[start...]) }
+    }
+}
+
 public actor JSONRPCConnection {
     private let readHandle: FileHandle
     private let writeHandle: FileHandle
@@ -41,17 +56,10 @@ public actor JSONRPCConnection {
 
     private final class ReadBuffer: @unchecked Sendable {
         private let lock = NSLock()
-        private var buffered = Data()
+        private var buffered = JSONLineBuffer()
 
         func append(_ data: Data, onLine: (Data) -> Void) {
-            lock.withLock {
-                buffered.append(data)
-                while let newline = buffered.firstIndex(of: 0x0A) {
-                    let line = Data(buffered[..<newline])
-                    buffered = Data(buffered[buffered.index(after: newline)...])
-                    onLine(line)
-                }
-            }
+            lock.withLock { buffered.append(data, onLine: onLine) }
         }
     }
 
@@ -108,9 +116,8 @@ public actor JSONRPCConnection {
     }
 
     private func dispatch(line: Data) {
-        let trimmed = line.drop(while: { $0 == 0x0D || $0 == 0x20 })
-        guard !trimmed.isEmpty,
-              let value = try? JSONValue(parsing: Data(trimmed)),
+        guard !line.isEmpty,
+              let value = try? JSONValue(parsing: line),
               let object = value.objectValue else { return }
         let method = object["method"]?.stringValue
         let id = object["id"]
@@ -176,6 +183,13 @@ public actor JSONRPCConnection {
 
     private func cancelPending(_ key: String) {
         pending.removeValue(forKey: key)?.resume(throwing: CancellationError())
+    }
+
+    /// Sends an ID-bearing request before closing the channel. The peer may ignore notifications.
+    public func sendFinalRequest(_ method: String, params: JSONValue) throws {
+        guard !isClosed else { throw JSONRPCError(code: -32098, message: "connection closed") }
+        nextID += 1
+        try write(.object(["id": .number(Double(nextID)), "method": .string(method), "params": params]))
     }
 
     public func notify(_ method: String, params: JSONValue = .object([:])) throws {

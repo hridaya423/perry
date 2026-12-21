@@ -65,6 +65,8 @@ struct CuaWindowList: Decodable {
     }
 
     struct Window: Decodable {
+        let layer: Int?
+        let kind: String?
         let pid: Int32
         let windowId: Int64
         let title: String
@@ -118,11 +120,25 @@ struct CuaElement: Decodable {
         return elementToken
     }
 
+    static func isSecure(role: String?, subrole: String?) -> Bool {
+        role == "AXSecureTextField" || subrole == "AXSecureTextField"
+    }
+
+    var isSecure: Bool { Self.isSecure(role: role, subrole: subrole) }
+
     var axFrame: AXElementFrame? {
         guard let frame, let x = frame.x, let y = frame.y,
               let width = frame.width ?? frame.w, let height = frame.height ?? frame.h else { return nil }
         return AXElementFrame(x: x, y: y, width: width, height: height)
     }
+}
+
+struct CuaElementInfo: Sendable, Equatable {
+    let role: String?
+    let subrole: String?
+    let value: String?
+
+    var isSecure: Bool { CuaElement.isSecure(role: role, subrole: subrole) }
 }
 
 struct CuaWindowState: Decodable {
@@ -145,7 +161,18 @@ struct CuaWindowState: Decodable {
     var details: [String: ScreenElementDetail] {
         usableElements.reduce(into: [:]) { details, element in
             guard let token = element.token else { return }
-            details[token] = ScreenElementDetail(value: element.role == "AXSecureTextField" ? nil : Self.nonEmpty(element.value))
+            details[token] = ScreenElementDetail(value: element.isSecure ? nil : Self.nonEmpty(element.value))
+        }
+    }
+
+    var info: [String: CuaElementInfo] {
+        usableElements.reduce(into: [:]) { info, element in
+            guard let token = element.token else { return }
+            info[token] = CuaElementInfo(
+                role: element.role,
+                subrole: element.subrole,
+                value: element.isSecure ? nil : Self.nonEmpty(element.value)
+            )
         }
     }
 
@@ -186,7 +213,7 @@ struct CuaWindowState: Decodable {
                 value: nil,
                 rawRole: rawRole,
                 subrole: Self.nonEmpty(element.subrole),
-                sensitivity: rawRole == "AXSecureTextField" ? .secure : .unknown
+                sensitivity: element.isSecure ? .secure : .unknown
             )
         }
         return AXSnapshot(appBundleID: target.bundleID, windowTitle: target.title, elements: mapped)

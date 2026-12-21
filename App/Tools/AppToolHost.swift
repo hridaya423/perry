@@ -29,6 +29,10 @@ enum AppToolHost {
                 },
                 locate: locate
             ).executors
+            + (VerifiedPlanTool.enabled ? [VerifiedPlanTool(worker: ToolWorkerContext(
+                workers: workers, lease: lease, observations: observations
+            ))] : [])
+            + SearchSelectTools(workers: workers, lease: lease, observations: observations).executors
             + DocumentTools(workers: workers, lease: lease, observations: observations).executors
             + AppTools().executors
             + BrowserTools(lane: .shared, worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations)).executors

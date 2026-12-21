@@ -1,3 +1,4 @@
+import NaturalLanguage
 import XCTest
 @testable import PerryGuide
 
@@ -31,5 +32,56 @@ final class MemoryLearningTests: XCTestCase {
         ]
         let ranked = MemoryStore.ranked(records, query: "update the sales spreadsheet")
         XCTAssertEqual(ranked.first?.summary, "Wrote the quarterly sales report in Numbers")
+    }
+
+    func testRankedOrderStaysSortedByOneScorePerRecord() {
+        let records = [
+            MemoryRecord(category: .pastSession, summary: "Booked a dentist appointment", createdAt: Date(timeIntervalSince1970: 300)),
+            MemoryRecord(category: .pastSession, summary: "Wrote the quarterly sales report in Numbers", createdAt: Date(timeIntervalSince1970: 200)),
+            MemoryRecord(category: .pastSession, summary: "Rearranged the desktop icons", createdAt: Date(timeIntervalSince1970: 100)),
+        ]
+        let query = "update the sales spreadsheet"
+        let ranked = MemoryStore.ranked(records, query: query)
+        XCTAssertEqual(ranked.count, records.count)
+        XCTAssertEqual(Set(ranked.map(\.id)), Set(records.map(\.id)))
+        guard let embedding = NLEmbedding.sentenceEmbedding(for: .english) else { return }
+        let distances = ranked.map { embedding.distance(between: query, and: $0.summary) }
+        XCTAssertEqual(distances, distances.sorted())
+    }
+
+    func testEqualScoresKeepRecencyTieBreak() {
+        let older = MemoryRecord(category: .pastSession, summary: "same words", createdAt: Date(timeIntervalSince1970: 100))
+        let newer = MemoryRecord(category: .pastSession, summary: "same words", createdAt: Date(timeIntervalSince1970: 200))
+        let ranked = MemoryStore.ranked([older, newer], query: "same words")
+        XCTAssertEqual(ranked.map(\.id), [newer.id, older.id])
+    }
+
+    func testStandingRecordsFillTheLimitWithoutRanking() async {
+        let memory = store()
+        _ = await memory.remember(MemoryRecord(category: .aboutYou, summary: "Works at Acme", subject: "employer"))
+        _ = await memory.remember(MemoryRecord(category: .aboutYou, summary: "Manager is Priya", subject: "manager"))
+        _ = await memory.remember(MemoryRecord(category: .aboutYou, summary: "Prefers short answers", subject: "style"))
+        _ = await memory.remember(MemoryRecord(category: .pastSession, summary: "Wrote the quarterly sales report"))
+
+        let context = await memory.promptContext(appBundleID: nil, query: "quarterly sales report", limit: 2)
+
+        let lines = context?.components(separatedBy: "\n") ?? []
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertFalse(lines.contains { $0.contains("quarterly sales report") })
+        XCTAssertTrue(lines.allSatisfy { $0.contains("aboutYou") })
+    }
+
+    func testPartialStandingLeavesOnlyTheRemainingSlots() async {
+        let memory = store()
+        _ = await memory.remember(MemoryRecord(category: .aboutYou, summary: "Works at Acme", subject: "employer"))
+        for index in 1...3 {
+            _ = await memory.remember(MemoryRecord(category: .pastSession, summary: "Session \(index)"))
+        }
+
+        let context = await memory.promptContext(appBundleID: nil, limit: 2)
+
+        let lines = context?.components(separatedBy: "\n") ?? []
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].contains("Works at Acme"))
     }
 }

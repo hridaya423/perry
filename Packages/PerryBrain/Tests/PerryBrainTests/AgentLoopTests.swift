@@ -195,26 +195,120 @@ final class AgentLoopTests: XCTestCase {
 
     func testPauseHoldsAtBoundaryUntilResumed() async {
         let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
+        let second = ToolCall(id: "t2", name: "ui.click", arguments: .object([:]))
         let provider = ScriptedProvider(responses: [
-            [.toolCall(call), .toolCall(call), .done(.toolUse)],
+            [.toolCall(call), .toolCall(second), .done(.toolUse)],
             [.textDelta("Done"), .done(.endTurn)]
         ])
         let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        let firstCallMayFinish = AsyncStream<Void>.makeStream()
         executor.body = { call in
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            if call.id == "t1" {
+                var gate = firstCallMayFinish.stream.makeAsyncIterator()
+                _ = await gate.next()
+            }
             return .text(call.id, "ok")
         }
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        var events: [AgentLoopEvent] = []
+        var pausedCallCount: Int?
+        var requestedPause = false
+        for await event in loop.run(system: "s", messages: [], context: context) {
+            events.append(event)
+            switch event {
+            case .toolCallStarted where !requestedPause:
+                requestedPause = true
+                await loop.pause()
+                firstCallMayFinish.continuation.finish()
+            case .note(let note) where note.hasPrefix("paused after") && pausedCallCount == nil:
+                pausedCallCount = executor.callCount
+                await loop.resume()
+            default:
+                break
+            }
+        }
+        XCTAssertEqual(finishReason(events), .completed)
+        XCTAssertEqual(pausedCallCount, 1, "pause must hold before the second tool call starts")
+        let notes = events.compactMap { event -> String? in if case .note(let note) = event { return note }; return nil }
+        XCTAssertEqual(notes, ["paused after 1 tool calls", "resumed"])
+        XCTAssertEqual(executor.callCount, 2)
+    }
+
+    func testLoopCreatedPausedRunsNoToolUntilResumed() async {
+        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
+        let provider = ScriptedProvider(responses: [
+            [.toolCall(call), .done(.toolUse)],
+            [.textDelta("Done"), .done(.endTurn)]
+        ])
+        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
         let host = PerryToolHost(executors: [executor])
-        let loop = AgentLoop(provider: provider, host: host)
+        let loop = AgentLoop(provider: provider, host: host, paused: true)
         let task = Task { await collect(loop.run(system: "s", messages: [], context: context)) }
-        try? await Task.sleep(nanoseconds: 20_000_000)
-        await loop.pause()
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(executor.callCount, 0)
         await loop.resume()
         let events = await task.value
         XCTAssertEqual(finishReason(events), .completed)
-        XCTAssertTrue(events.contains { if case .note(let s) = $0 { return s.hasPrefix("paused after") } ; return false })
-        XCTAssertEqual(executor.callCount, 2)
+        XCTAssertEqual(executor.callCount, 1)
+    }
+
+    func testInterruptBeforeRunStartsRunsNothing() async {
+        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
+        let (loop, provider, _, executor) = makeLoop([[.toolCall(call), .done(.toolUse)]])
+        await loop.interrupt()
+        let events = await collect(loop.run(system: "s", messages: [], context: context))
+        XCTAssertEqual(finishReason(events), .interrupted)
+        XCTAssertEqual(executor.callCount, 0)
+        XCTAssertTrue(provider.requests.isEmpty)
+    }
+
+    func testInterruptWakesALoopCreatedPaused() async {
+        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
+        let provider = ScriptedProvider(responses: [[.toolCall(call), .done(.toolUse)]])
+        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]), paused: true)
+        let task = Task { await collect(loop.run(system: "s", messages: [], context: context)) }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await loop.interrupt()
+        let events = await task.value
+        XCTAssertEqual(finishReason(events), .interrupted)
+        XCTAssertEqual(executor.callCount, 0)
+    }
+
+    func testSteerDuringTheFinalAnswerStartsAnotherTurn() async {
+        let provider = GatedProvider()
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: []))
+        var events: [AgentLoopEvent] = []
+        var steered = false
+        for await event in loop.run(system: "s", messages: [], context: context) {
+            events.append(event)
+            if !steered, case .textDelta = event {
+                steered = true
+                await loop.steer("also add pricing")
+                provider.open()
+            }
+        }
+        XCTAssertEqual(finishReason(events), .completed)
+        XCTAssertEqual(provider.requests.count, 2)
+        XCTAssertEqual(provider.requests[1].messages, [
+            .assistant(text: "First answer", toolCalls: []),
+            .user([.text("also add pricing")])
+        ])
+    }
+
+    func testContextWindowIsReadOncePerRun() async {
+        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
+        let provider = ScriptedProvider(responses: [
+            [.toolCall(call), .done(.toolUse)],
+            [.toolCall(call), .done(.toolUse)],
+            [.textDelta("Done"), .done(.endTurn)]
+        ], capacity: 100_000)
+        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        let events = await collect(loop.run(system: "s", messages: [], context: context))
+        XCTAssertEqual(finishReason(events), .completed)
+        XCTAssertEqual(provider.requests.count, 3)
+        XCTAssertEqual(provider.capacityReads, 1)
     }
 
     func testInterruptWhilePausedFinishesInterrupted() async {
@@ -257,17 +351,21 @@ final class AgentLoopTests: XCTestCase {
         let elements = String(repeating: "{\"id\":\"e1\"}", count: 100)
         let messages: [ModelMessage] = [
             .user([.text("goal")]),
+            .assistant(text: "", toolCalls: ["a", "read", "b", "c"].map {
+                ToolCall(id: $0, name: $0 == "read" ? "document.read" : "screen.observe", arguments: .object([:]))
+            }),
             .toolResult(callID: "a", content: [.text(elements), screen], isError: false),
-            .toolResult(callID: "read", content: [.text(elements)], isError: false),
+            .toolResult(callID: "read", content: [.text(elements), screen], isError: false),
             .toolResult(callID: "b", content: [.text(elements), screen], isError: false),
             .toolResult(callID: "c", content: [.text(elements), screen], isError: false),
         ]
-        let trimmed = AgentLoop.trimmingStaleObservations(messages)
-        guard case .toolResult(_, let oldest, _) = trimmed[1], case .text(let note) = oldest.first else { return XCTFail() }
+        var trimmed = messages
+        AgentLoop.trimStaleObservations(&trimmed)
+        guard case .toolResult(_, let oldest, _) = trimmed[2], case .text(let note) = oldest.first else { return XCTFail() }
         XCTAssertEqual(oldest.count, 1)
         XCTAssertLessThan(note.count, 500)
         XCTAssertTrue(note.contains("stale"))
-        XCTAssertEqual(Array(trimmed[2...]), Array(messages[2...]))
+        XCTAssertEqual(Array(trimmed[3...]), Array(messages[3...]))
     }
 
     func testFabricatedToolTranscriptFailsInsteadOfCompleting() async {

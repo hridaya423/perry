@@ -6,6 +6,24 @@ import PerryBrain
 
 @MainActor
 final class HomeRecoveryTests: XCTestCase {
+    func testSaveRetryRechecksRepairedStorageWithoutReplacingTheStore() async throws {
+        let root = try directory().appendingPathComponent("Threads")
+        try Data("Unavailable directory".utf8).write(to: root)
+        let home = HomeController()
+        home.threadStore = ThreadStore(directory: root)
+        let input = home.acceptInput("Keep this request")
+        do { try await input.saved.value; XCTFail("Storage must fail") }
+        catch { }
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        home.homeModel.onRetryInputSave?(input.request.id)
+        await home.joinInputSaves()
+        XCTAssertTrue(home.homeModel.unsavedInputs.isEmpty)
+        let saved = await ThreadStore(directory: root).thread(id: input.threadID)
+        XCTAssertEqual(saved?.waitingInputs?.first?.text, input.request.text)
+        XCTAssertNil(saved?.pendingTurn)
+    }
+
     func testHomeFollowUpSaveFailurePreservesAcceptedTextAndCannotDispatch() async throws {
         let root = try directory()
         let store = ThreadStore(directory: root)
@@ -69,24 +87,6 @@ final class HomeRecoveryTests: XCTestCase {
         XCTAssertTrue(home.homeModel.unsavedInputs.isEmpty)
     }
 
-    func testSaveRetryRechecksRepairedStorageWithoutReplacingTheStore() async throws {
-        let root = try directory().appendingPathComponent("Threads")
-        try Data("Unavailable directory".utf8).write(to: root)
-        let home = HomeController()
-        home.threadStore = ThreadStore(directory: root)
-        let input = home.acceptInput("Keep this request")
-        do { try await input.saved.value; XCTFail("Storage must fail") }
-        catch { }
-        try FileManager.default.removeItem(at: root)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        home.homeModel.onRetryInputSave?(input.request.id)
-        await home.joinInputSaves()
-        XCTAssertTrue(home.homeModel.unsavedInputs.isEmpty)
-        let saved = await ThreadStore(directory: root).thread(id: input.threadID)
-        XCTAssertEqual(saved?.waitingInputs?.first?.text, input.request.text)
-        XCTAssertNil(saved?.pendingTurn)
-    }
-
     func testWelcomeFailureRetainsOriginalTextAfterComposerChanges() async throws {
         let home = HomeController()
         home.homeModel.onStartConversation?("Original request")
@@ -99,67 +99,6 @@ final class HomeRecoveryTests: XCTestCase {
         XCTAssertEqual(home.homeModel.newConversationDraft, "Replacement draft")
         XCTAssertEqual(home.homeModel.threads.first?.waitingInputs?.first?.text, "Original request")
         XCTAssertNil(home.homeModel.threads.first?.pendingTurn)
-    }
-
-    func testRenderUnsavedRequestsInBothAppearances() throws {
-        let model = HomeModel()
-        model.unsavedInputs = [
-            .init(threadID: UUID(), request: .init(text: "Show me how to save this document"), error: "The disk is full."),
-            .init(threadID: UUID(), request: .init(text: "Summarize this document and keep the original names, dates, and references. Then help me revise the introduction before I share it."), error: "The disk is full.")
-        ]
-        model.savingInputs = [model.unsavedInputs[0].id]
-        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
-            let frame = NSRect(x: 0, y: 0, width: 520, height: 310)
-            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: appearance)
-            let host = NSHostingView(rootView: UnsavedInputRecoveryView(model: model))
-            window.contentView = host
-            host.frame = frame
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("build/dependable-evidence/unsaved-requests-\(name).png")
-            try FileManager.default.createDirectory(
-                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: destination)
-            window.close()
-        }
-    }
-
-    func testRenderHomeWithUnsavedRequests() async throws {
-        let originalAppearance = NSApp.appearance
-        defer { NSApp.appearance = originalAppearance }
-        let model = HomeModel()
-        model.unsavedInputs = [.init(threadID: UUID(), request: .init(text: "Explain this document, keeping the original names and dates."), error: "The disk is full.")]
-        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
-            let frame = NSRect(x: 0, y: 0, width: 720, height: 480)
-            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: appearance)
-            NSApp.appearance = window.appearance
-            let host = NSHostingView(rootView: NotchWorkspaceView(model: model)
-                .environment(\.colorScheme, name == "light" ? .light : .dark)
-                .background(Color(nsColor: .windowBackgroundColor)))
-            window.contentView = host
-            host.frame = frame
-            window.makeKeyAndOrderFront(nil)
-            try await Task.sleep(for: .milliseconds(100))
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("build/dependable-evidence/unsaved-home-\(name).png")
-            try FileManager.default.createDirectory(
-                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: destination)
-            window.close()
-        }
     }
 
     func testMaintenanceDrainsInputAndInvalidatesErasedConversationCache() async throws {
@@ -402,28 +341,6 @@ final class HomeRecoveryTests: XCTestCase {
         XCTAssertTrue(home.homeModel.threads.isEmpty)
         let reopened = await ThreadStore(directory: root).list()
         XCTAssertTrue(reopened.flatMap { $0.waitingInputs ?? [] }.isEmpty)
-    }
-
-    func testRenderWaitingRequestRecoveryAppearances() throws {
-        let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("build/dependable-evidence")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        for (name, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
-            let content = WaitingInputRecoveryView(
-                inputs: [.init(text: "Show me how to save this document"), .init(text: "Find the export settings for this illustration, keep the original colours, and show me where to choose a transparent background before exporting a copy.")],
-                canRestore: scheme == .light, restore: { _ in }, remove: { _ in }
-            )
-            .padding(24)
-            .frame(width: 560)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: content)
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.cgImage)
-            let bitmap = NSBitmapImageRep(cgImage: image)
-            let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-            try data.write(to: destination.appendingPathComponent("waiting-recovery-\(name).png"))
-        }
     }
 
     func testStopBeforeProviderDispatchPreservesDraftAndPreventsRun() async throws {

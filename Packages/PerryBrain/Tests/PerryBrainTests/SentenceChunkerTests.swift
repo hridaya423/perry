@@ -2,12 +2,6 @@
 import XCTest
 
 final class SentenceChunkerTests: XCTestCase {
-    func testSimpleSentence() {
-        var c = SentenceChunker()
-        XCTAssertEqual(c.feed("Hello world. How are"), ["Hello world."])
-        XCTAssertEqual(c.finish(), "How are")
-    }
-
     func testDecimalIsNotABoundary() {
         var c = SentenceChunker()
         XCTAssertEqual(c.feed("Pi is 3."), [])

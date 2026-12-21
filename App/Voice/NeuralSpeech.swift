@@ -1,11 +1,18 @@
+import Accelerate
 import AVFoundation
 import Foundation
+import os
 import PerryBrain
 import PerryCore
 
 protocol NeuralVoice: Sendable {
     var spellsNumbers: Bool { get }
     func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error>
+    func prewarm()
+}
+
+extension NeuralVoice {
+    func prewarm() {}
 }
 
 struct NeuralSpeechError: LocalizedError {
@@ -13,8 +20,87 @@ struct NeuralSpeechError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct PCMChunker {
+    static let firstBytes = 1_200
+    static let steadyBytes = 4_800
+
+    private var carry = Data()
+
+    mutating func append(_ data: Data, minimum: Int) -> Data? {
+        carry.append(data)
+        let usable = carry.count - carry.count % 2
+        guard usable >= minimum, usable > 0 else { return nil }
+        defer { carry.removeFirst(usable) }
+        return Data(carry.prefix(usable))
+    }
+
+    mutating func finish() -> Data? {
+        let usable = carry.count - carry.count % 2
+        defer { carry.removeAll() }
+        return usable > 0 ? Data(carry.prefix(usable)) : nil
+    }
+}
+
+struct PCMBufferTuner {
+    static let firstCeiling = 9_600
+    static let steadyCeiling = 19_200
+
+    private(set) var firstBytes = PCMChunker.firstBytes
+    private(set) var steadyBytes = PCMChunker.steadyBytes
+    private(set) var underruns = 0
+
+    func minimum(pendingBuffers: Int) -> Int { pendingBuffers == 0 ? firstBytes : steadyBytes }
+
+    mutating func recordUnderrun() {
+        underruns += 1
+        firstBytes = min(firstBytes * 2, Self.firstCeiling)
+        steadyBytes = min(steadyBytes * 2, Self.steadyCeiling)
+    }
+
+    mutating func reset() { self = PCMBufferTuner() }
+}
+
+@MainActor
+final class SpeechCompletionSignal {
+    static let shared = SpeechCompletionSignal()
+
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    func fire() {
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending.values { waiter.resume() }
+    }
+
+    func wait(limit: Duration, until isDone: @MainActor () -> Bool) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + limit
+        while !isDone(), !Task.isCancelled, clock.now < deadline {
+            let id = UUID()
+            let failsafe = Task { @MainActor [weak self] in
+                try? await Task.sleep(until: deadline, clock: clock)
+                self?.resume(id)
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled { continuation.resume() } else { waiters[id] = continuation }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.resume(id) }
+            }
+            failsafe.cancel()
+        }
+    }
+
+    private func resume(_ id: UUID) {
+        waiters.removeValue(forKey: id)?.resume()
+    }
+}
+
 @MainActor
 final class NeuralSpeechPlayer {
+    static let maxScheduledAheadFrames = 24_000 * 5
+
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
     var onIdle: () -> Void = {}
@@ -27,8 +113,13 @@ final class NeuralSpeechPlayer {
     private var chain: Task<Void, Never>?
     private var queuedSentences = 0
     private var pendingBuffers = 0
+    private var scheduledFrames = 0
+    private var roomWaiter: CheckedContinuation<Void, Never>?
+    private var tuner = PCMBufferTuner()
     private var previousText: String?
     private var shutdown: DispatchWorkItem?
+
+    private var active: (voice: any NeuralVoice, routeKey: String?)?
 
     init() {
         engine.attach(player)
@@ -37,26 +128,53 @@ final class NeuralSpeechPlayer {
 
     var isSpeaking: Bool { queuedSentences > 0 || pendingBuffers > 0 }
 
-    func enqueue(_ text: String, voice: any NeuralVoice) {
-        let stream = voice.audio(for: text, previous: previousText)
+    func prewarm(voice: (any NeuralVoice)? = nil, routeKey: String? = nil) {
+        guard !isSpeaking else { return }
+        if let voice, let routeKey { active = (voice, routeKey) }
+        if !engine.isRunning {
+            PerfMark.mark("tts.engine_start.begin")
+            engine.prepare()
+            let started = (try? engine.start()) != nil
+            PerfMark.mark("tts.engine_start.end")
+            guard started else { return }
+        }
+        scheduleShutdown(after: 15)
+    }
+
+    func activeVoice(forRouteKey key: String) -> (any NeuralVoice)? {
+        active?.routeKey == key ? active?.voice : nil
+    }
+
+    func enqueue(_ text: String, voice: any NeuralVoice, routeKey: String? = nil) {
+        if let routeKey, let current = active?.routeKey, current != routeKey { tuner.reset() }
+        active = (voice, routeKey)
+        let previous = previousText
         previousText = text
         let generation = generation
         let prior = chain
         queuedSentences += 1
+        shutdown?.cancel()
         chain = Task { [weak self] in
-            await prior?.value
-            guard let self, self.generation == generation else { return }
+            await withTaskCancellationHandler { await prior?.value } onCancel: { prior?.cancel() }
+            guard let self, self.generation == generation, !Task.isCancelled else { return }
+            await self.waitForRoom(generation: generation)
+            guard self.generation == generation, !Task.isCancelled else { return }
+            let stream = voice.audio(for: text, previous: previous)
+            self.warmAudioEngineIfNeeded()
             do {
-                var carry = Data()
+                var chunker = PCMChunker()
+                var sawFirstChunk = false
                 for try await chunk in stream {
                     guard self.generation == generation else { return }
-                    carry.append(chunk)
-                    let usable = carry.count - carry.count % 2
-                    guard usable >= 4_800 else { continue }
-                    self.schedule(carry.prefix(usable), generation: generation)
-                    carry.removeFirst(usable)
+                    if !sawFirstChunk {
+                        sawFirstChunk = true
+                        PerfMark.mark("tts.first_chunk")
+                    }
+                    let minimum = self.tuner.minimum(pendingBuffers: self.pendingBuffers)
+                    if let pcm = chunker.append(chunk, minimum: minimum) { self.schedule(pcm, generation: generation) }
                 }
-                if carry.count >= 2 { self.schedule(carry.prefix(carry.count - carry.count % 2), generation: generation) }
+                guard self.generation == generation else { return }
+                if let tail = chunker.finish() { self.schedule(tail, generation: generation) }
             } catch {
                 guard self.generation == generation else { return }
                 self.onFailure(text)
@@ -67,35 +185,89 @@ final class NeuralSpeechPlayer {
         }
     }
 
+    private func waitForRoom(generation: Int) async {
+        while self.generation == generation, scheduledFrames > Self.maxScheduledAheadFrames, !Task.isCancelled {
+            await withCheckedContinuation { roomWaiter = $0 }
+        }
+    }
+
+    private func releaseRoomWaiter() {
+        let waiter = roomWaiter
+        roomWaiter = nil
+        waiter?.resume()
+    }
+
     func stop() {
         generation += 1
         chain?.cancel()
         chain = nil
         queuedSentences = 0
         pendingBuffers = 0
+        scheduledFrames = 0
         previousText = nil
+        active = nil
         player.stop()
+        releaseRoomWaiter()
         scheduleShutdown()
+        SpeechCompletionSignal.shared.fire()
+    }
+
+    private func warmAudioEngineIfNeeded() {
+        guard !engine.isRunning else { return }
+        PerfMark.mark("tts.engine_start.begin")
+        engine.prepare()
+        _ = try? engine.start()
+        PerfMark.mark("tts.engine_start.end")
+    }
+
+    nonisolated static func convertInt16PCMToFloat32(
+        _ pcm: Data,
+        into output: UnsafeMutablePointer<Float>,
+        frames: Int
+    ) {
+        guard frames > 0 else { return }
+        pcm.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            #if _endian(little)
+            if Int(bitPattern: base) % MemoryLayout<Int16>.alignment == 0 {
+                let samples = base.assumingMemoryBound(to: Int16.self)
+                vDSP_vflt16(samples, 1, output, 1, vDSP_Length(frames))
+                var scale: Float = 1.0 / 32_768.0
+                vDSP_vsmul(output, 1, &scale, output, 1, vDSP_Length(frames))
+                return
+            }
+            #endif
+            for index in 0..<frames {
+                let sample = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))
+                output[index] = Float(sample) / 32_768.0
+            }
+        }
     }
 
     private func schedule(_ pcm: Data, generation: Int) {
+        guard self.generation == generation else { return }
         let frames = AVAudioFrameCount(pcm.count / 2)
         guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: frames) else { return }
         buffer.frameLength = frames
         let output = buffer.floatChannelData![0]
-        pcm.withUnsafeBytes { raw in
-            let samples = raw.bindMemory(to: Int16.self)
-            for index in 0..<Int(frames) { output[index] = Float(Int16(littleEndian: samples[index])) / 32_768 }
-        }
+        Self.convertInt16PCMToFloat32(pcm, into: output, frames: Int(frames))
         shutdown?.cancel()
         if !engine.isRunning {
             do { try engine.start() } catch { return onError(error.localizedDescription) }
         }
+        if pendingBuffers == 0 { PerfMark.mark("talk.speak.audible") }
         pendingBuffers += 1
+        scheduledFrames += Int(frames)
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == generation else { return }
                 self.pendingBuffers -= 1
+                self.scheduledFrames -= Int(frames)
+                if self.pendingBuffers == 0, self.queuedSentences > 0 {
+                    self.tuner.recordUnderrun()
+                    PerfMark.mark("tts.underrun")
+                }
+                if self.scheduledFrames <= Self.maxScheduledAheadFrames { self.releaseRoomWaiter() }
                 self.settleIfIdle()
             }
         }
@@ -105,19 +277,22 @@ final class NeuralSpeechPlayer {
     private func settleIfIdle() {
         guard !isSpeaking else { return }
         previousText = nil
+        active = nil
         onIdle()
         scheduleShutdown()
+        SpeechCompletionSignal.shared.fire()
     }
 
-    private func scheduleShutdown() {
+    private func scheduleShutdown(after delay: TimeInterval = 3) {
         shutdown?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isSpeaking else { return }
+            self.active = nil
             self.player.stop()
             self.engine.stop()
         }
         shutdown = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }
 
@@ -216,7 +391,34 @@ extension VoiceService: Identifiable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        request.timeoutInterval = 20
+        request.networkServiceType = .responsiveData
         return request
+    }
+
+    private static let connectionWarmth = OSAllocatedUnfairLock(initialState: [String: Date]())
+
+    func warmConnection(session: URLSession = .shared, now: Date = Date()) {
+        let due = Self.connectionWarmth.withLock { warmed -> Bool in
+            if let last = warmed[rawValue], now.timeIntervalSince(last) < 20 { return false }
+            warmed[rawValue] = now
+            return true
+        }
+        guard due else { return }
+        var request = URLRequest(url: apiHost)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 5
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.networkServiceType = .responsiveData
+        session.dataTask(with: request).resume()
+    }
+
+    private var apiHost: URL {
+        switch self {
+        case .elevenLabs: URL(string: "https://api.elevenlabs.io/")!
+        case .openAI: URL(string: "https://api.openai.com/")!
+        case .cartesia: URL(string: "https://api.cartesia.ai/")!
+        }
     }
 
     func voicesRequest(key: String) -> URLRequest? {
@@ -275,7 +477,16 @@ extension VoiceService: Identifiable {
 
     func removeStoredKey(keychain: any OAuthCredentialStoreBackend = KeychainStore()) throws {
         try keychain.deleteCredential(account: keyAccount)
+        Self.noteKeyChanged()
     }
+
+    static func noteKeyChanged() {
+        keyEpochLock.withLock { $0 += 1 }
+    }
+
+    private static let keyEpochLock = OSAllocatedUnfairLock(initialState: 0)
+
+    static var keyEpoch: Int { keyEpochLock.withLock { $0 } }
 
     func verify(key: String, session: URLSession = .shared) async throws -> [CloudVoiceOption] {
         guard let request = voicesRequest(key: key) else { return [] }
@@ -305,38 +516,49 @@ struct CloudVoice: NeuralVoice {
 
     var spellsNumbers: Bool { provider == .elevenLabs }
 
+    func prewarm() {
+        provider.warmConnection(session: session)
+    }
+
     func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error> {
         let request = provider.speechRequest(text: text, voiceID: voiceID, key: key, previous: previous, speed: speed)
         let provider = provider
         let session = session
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
-            let task = Task {
-                do {
-                    let (bytes, response) = try await session.bytes(for: request)
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    guard (200..<300).contains(status) else {
-                        var body = Data()
-                        for try await byte in bytes.prefix(2_000) { body.append(byte) }
-                        throw NeuralSpeechError(message: status == 401 || status == 403
-                            ? "\(provider.name) did not accept the voice key."
-                            : "\(provider.name) couldn’t speak that (error \(status)). Try again.")
-                    }
-                    var chunk = Data()
-                    chunk.reserveCapacity(4_800)
-                    for try await byte in bytes {
-                        chunk.append(byte)
-                        if chunk.count >= 4_800 {
-                            continuation.yield(chunk)
-                            chunk.removeAll(keepingCapacity: true)
-                        }
-                    }
-                    if !chunk.isEmpty { continuation.yield(chunk) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
+            let task = session.dataTask(with: request)
+            task.delegate = SpeechStreamDelegate(provider: provider, continuation: continuation)
             continuation.onTermination = { _ in task.cancel() }
+            task.resume()
         }
+    }
+}
+
+private final class SpeechStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let provider: CloudVoiceProvider
+    private let continuation: AsyncThrowingStream<Data, Error>.Continuation
+
+    init(provider: CloudVoiceProvider, continuation: AsyncThrowingStream<Data, Error>.Continuation) {
+        self.provider = provider
+        self.continuation = continuation
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            continuation.finish(throwing: NeuralSpeechError(message: status == 401 || status == 403
+                ? "\(provider.name) did not accept the voice key."
+                : "\(provider.name) couldn’t speak that (error \(status)). Try again."))
+            return completionHandler(.cancel)
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        continuation.yield(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { continuation.finish(throwing: error) } else { continuation.finish() }
     }
 }

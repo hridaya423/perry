@@ -7,43 +7,6 @@ import PerryBrain
 
 @MainActor
 final class OnboardingDirectorTests: XCTestCase {
-    func testRenderWelcomeAppearances() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let controller = AppController.testing(directory: directory)
-        let director = OnboardingDirector()
-        director.start()
-        defer {
-            director.stop()
-            controller.subsystems.notchPresence.stop()
-        }
-        let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("build/living-ink-evidence")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        for (name, appearance, scheme) in [
-            ("light", NSAppearance.Name.aqua, ColorScheme.light),
-            ("dark", .darkAqua, .dark)
-        ] {
-            let frame = NSRect(x: 0, y: 0, width: 720, height: 500)
-            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: appearance)
-            let host = NSHostingView(rootView: OnboardingNotchView(director: director, model: controller.subsystems.homeController.homeModel)
-                .environment(\.colorScheme, scheme))
-            window.contentView = host
-            host.frame = frame
-            try await Task.sleep(for: .milliseconds(400))
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                .write(to: destination.appendingPathComponent("welcome-\(name).png"))
-            window.close()
-        }
-    }
-
     private let granted = PerryPermissionSnapshot(accessibility: true, screenRecording: .granted, microphone: .granted)
     private let denied = PerryPermissionSnapshot(accessibility: false, screenRecording: .denied, microphone: .denied)
 
@@ -290,12 +253,48 @@ final class OnboardingDirectorTests: XCTestCase {
         let director = OnboardingDirector()
         director.start(resume: false)
         while director.beat != .interview { director.skip() }
+        let importEnded = expectation(description: "Import task was released")
+        var importWasCancelled = false
         let model = director.interviewModel {
             InterviewModel(name: "Ada", effects: .init(
                 complete: { _ in "" },
                 listensAfterSpeaking: false,
                 importMemory: { _ in
                     try? await Task.sleep(for: .seconds(30))
+                    importWasCancelled = Task.isCancelled
+                    importEnded.fulfill()
+                    return nil
+                }
+            ))
+        }
+        model.confirmPronunciation()
+        model.answer(nil)
+        model.chooseImport(.chatGPT)
+        model.allowImport(true)
+        model.facts.work = "Designer"
+        XCTAssertEqual(model.step, .importing(.chatGPT))
+        director.skip()
+        XCTAssertEqual(model.step, .summary)
+        await fulfillment(of: [importEnded], timeout: 2)
+        XCTAssertTrue(importWasCancelled)
+        XCTAssertEqual(model.step, .summary)
+        director.stop()
+    }
+
+    func testSkippingTheInterviewBeatWithNothingLearnedEndsTheInterview() async throws {
+        let director = OnboardingDirector()
+        director.start(resume: false)
+        while director.beat != .interview { director.skip() }
+        let importEnded = expectation(description: "Import task was released")
+        var importWasCancelled = false
+        let model = director.interviewModel {
+            InterviewModel(name: "Ada", effects: .init(
+                complete: { _ in "" },
+                listensAfterSpeaking: false,
+                importMemory: { _ in
+                    try? await Task.sleep(for: .seconds(30))
+                    importWasCancelled = Task.isCancelled
+                    importEnded.fulfill()
                     return nil
                 }
             ))
@@ -306,7 +305,9 @@ final class OnboardingDirectorTests: XCTestCase {
         model.allowImport(true)
         XCTAssertEqual(model.step, .importing(.chatGPT))
         director.skip()
-        XCTAssertEqual(model.step, .summary)
+        XCTAssertEqual(model.step, .done)
+        await fulfillment(of: [importEnded], timeout: 2)
+        XCTAssertTrue(importWasCancelled)
         director.stop()
     }
 }

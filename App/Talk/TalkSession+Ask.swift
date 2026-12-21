@@ -52,6 +52,7 @@ extension TalkSession {
         turnTask?.cancel()
         turnTask = nil
         activeAskID = nil
+        services.output.shutUp()
         overlayState.visualGuidanceOverlays = []
     }
 
@@ -90,6 +91,8 @@ extension TalkSession {
         askTransitionTask = nil
         turnTask?.cancel()
         guard case .asking(let ask) = sessionController.state else { return }
+        if services.output.isSpeaking { services.output.shutUp() }
+        services.output.prewarm()
         let accepted = services.acceptInput(question, ask.threadID, nil)
         sessionController.updateAsk { $0.threadID = accepted.threadID }
         output?.guideSetBuddyState(.thinking)
@@ -114,7 +117,8 @@ extension TalkSession {
             let spatial = AgentCoordinator.SpatialContext(
                 observation: baseline,
                 bindings: [],
-                skill: services.skill(baseline)
+                skill: services.skill(baseline),
+                circledArea: services.circledArea()
             )
             let run = services.run(accepted, spatial)
             presentationTask = run.completion
@@ -123,6 +127,7 @@ extension TalkSession {
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled, activeAskID == askID else { return }
+            services.output.shutUp()
             overlayState.visualGuidanceOverlays = []
             sessionController.updateAsk { $0.isWorking = false }
             output?.guideSetBuddyState(.blocked)
@@ -134,6 +139,12 @@ extension TalkSession {
     private func streamAsk(_ events: AsyncStream<AgentLoopEvent>, askID: UUID, observation: GuideObservation) async throws {
         var answer = ""
         var finish: AgentFinish?
+        var gate = AskSpeechGate()
+        let preview = AnswerPreview { [weak self] text in
+            guard let self, self.activeAskID == askID else { return }
+            self.sessionController.updateAsk { $0.answerText = text }
+        }
+        defer { preview.flush() }
         for await event in events {
             try Task.checkCancellation()
             guard activeAskID == askID, case .asking(let ask) = sessionController.state, ask.id == askID else { throw CancellationError() }
@@ -141,7 +152,10 @@ extension TalkSession {
             case .textDelta(let delta):
                 if answer.isEmpty { PerfMark.mark("answer.first_text") }
                 answer += delta
-                sessionController.updateAsk { $0.answerText = answer }
+                preview.submit(answer)
+                speakAsk(gate.feed(delta))
+            case .toolCallStarted(let call): speakAsk(gate.toolStarted(id: call.id))
+            case .toolCallFinished(let result): speakAsk(gate.toolFinished(id: result.callID, failed: result.isError))
             case .draw(let command): marks.draw(command, observation: observation)
             case .finished(let outcome): finish = outcome
             default: break
@@ -149,7 +163,9 @@ extension TalkSession {
         }
         try Task.checkCancellation()
         guard activeAskID == askID, case .asking(let ask) = sessionController.state, ask.id == askID else { throw CancellationError() }
+        preview.flush()
         guard finish == .completed else {
+            _ = gate.finish(completed: false)
             throw ModelProviderError(kind: .unavailable, provider: "ask", message: finish?.failureReason ?? "The answer ended before completion. Try again.")
         }
         sessionController.updateAsk {
@@ -157,8 +173,15 @@ extension TalkSession {
             $0.turnCount += 1
             $0.isWorking = false
         }
-        output?.guideSpeak(answer, identity: GuideSpeechIdentity(guideID: askID, scopeID: askID, stepID: nil, text: answer))
+        speakAsk(gate.finish(completed: true))
         output?.guideSetBuddyState(.success)
         output?.guideSetStatus("Ask a follow-up or press Esc to finish.")
+    }
+
+    private func speakAsk(_ sentences: [String]) {
+        for sentence in sentences {
+            PerfMark.mark("ask.speak.chunk")
+            services.output.speak(sentence)
+        }
     }
 }

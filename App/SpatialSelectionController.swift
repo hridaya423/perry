@@ -46,13 +46,13 @@ final class SpatialSelectionController {
         let snapshot: AXSnapshot?
         do {
             snapshot = try await workers.withWorker(scope: .dictation, resources: []) { worker in
-                let capture = try await worker.capture(target: await self.targetHint())
+                let capture = try await worker.capture(target: await self.targetHint(), purpose: .elements)
                 return capture.accessibilitySnapshotModel
             }
         } catch {
             snapshot = nil
         }
-        let label = Self.label(for: selection.rect, snapshot: snapshot)
+        let label = Self.label(for: selection.axRect, snapshot: snapshot)
         overlayState.circleSelectSnapLabel = label
         speak(label == nil ? "I have the area you circled." : "I have \(label!).")
     }
@@ -86,15 +86,8 @@ final class SpatialSelectionController {
         }
     }
 
-    private static func label(for rect: CGRect, snapshot: AXSnapshot?) -> String? {
+    private static func label(for axRect: CGRect, snapshot: AXSnapshot?) -> String? {
         guard let snapshot else { return nil }
-        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
-        let axRect = CGRect(
-            x: rect.minX,
-            y: primaryMaxY - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
         let names = snapshot.actionableElements()
             .filter { element in
                 let frame = CGRect(x: element.frame.x, y: element.frame.y, width: element.frame.width, height: element.frame.height)

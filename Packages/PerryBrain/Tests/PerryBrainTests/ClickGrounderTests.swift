@@ -81,28 +81,37 @@ final class ClickGrounderTests: XCTestCase {
         let replies = Replies([
             #"{"action":"click","x":100,"y":100}"#,
             #"{"action":"click","x":200,"y":120}"#,
-            #"{"action":"click","x":120,"y":110}"#,
             #"{"action":"click","x":500,"y":500}"#,
         ])
         let located = try await grounder(replies).locate("a gear icon", screenshot: png(width: 2000, height: 1000), windowSize: CGSize(width: 1000, height: 500))
-        XCTAssertEqual(replies.requests.count, 4)
+        XCTAssertEqual(replies.requests.count, 3)
         XCTAssertFalse(located.confident)
         XCTAssertEqual(located.point.x, 250, accuracy: 0.5)
         XCTAssertEqual(located.point.y, 125, accuracy: 0.5)
-        XCTAssertEqual(try sentImageSize(replies.requests[3]), CGSize(width: 1000, height: 500))
+        XCTAssertEqual(try sentImageSize(replies.requests[2]), CGSize(width: 1000, height: 500))
+    }
+
+    func testASecondSampleThatAgreesStillNeedsTheThirdBeforeAccepting() async throws {
+        let replies = Replies([
+            #"{"action":"click","x":100,"y":100}"#,
+            #"{"action":"click","x":110,"y":100}"#,
+            #"{"action":"click","x":105,"y":100}"#,
+        ])
+        let located = try await grounder(replies).locate("a gear icon", screenshot: png(width: 2000, height: 1000), windowSize: CGSize(width: 1000, height: 500))
+        XCTAssertEqual(replies.requests.count, 3)
+        XCTAssertTrue(located.confident)
     }
 
     func testTheZoomCentresOnTheFirstAnswerNotOnStraySamples() async throws {
         let replies = Replies([
             #"{"action":"click","x":900,"y":900}"#,
             #"{"action":"click","x":100,"y":100}"#,
-            #"{"action":"click","x":120,"y":100}"#,
             #"{"action":"click","x":500,"y":500}"#,
         ])
         let located = try await grounder(replies).locate("Search this folder", screenshot: png(width: 2000, height: 1000), windowSize: CGSize(width: 1000, height: 500))
         XCTAssertEqual(located.point.x, 750, accuracy: 0.5)
         XCTAssertEqual(located.point.y, 375, accuracy: 0.5)
-        let images = try replies.requests.prefix(3).map { try JSONValue(parsing: $0.httpBody!)["messages"]?.arrayValue?[1]["content"]?.arrayValue?[1]["image_url"]?["url"]?.stringValue }
+        let images = try replies.requests.prefix(2).map { try JSONValue(parsing: $0.httpBody!)["messages"]?.arrayValue?[1]["content"]?.arrayValue?[1]["image_url"]?["url"]?.stringValue }
         XCTAssertEqual(Set(images).count, 1)
     }
 
@@ -140,5 +149,86 @@ final class ClickGrounderTests: XCTestCase {
         XCTAssertEqual(ClickGrounder.snapTarget(CGPoint(x: 20, y: 20), elements: elements, window: window)?.id, "gear")
         XCTAssertEqual(ClickGrounder.snapTarget(CGPoint(x: 200, y: 20), elements: elements, window: window)?.id, "row")
         XCTAssertNil(ClickGrounder.snapTarget(CGPoint(x: 500, y: 300), elements: elements, window: window))
+    }
+
+    private let window = CGSize(width: 1000, height: 800)
+
+    private func control(_ id: String, _ label: String, role: String = "AXButton", x: CGFloat = 100, y: CGFloat = 100) -> ClickGrounder.Candidate {
+        ClickGrounder.Candidate(id: id, role: role, label: label, frame: CGRect(x: x, y: y, width: 80, height: 30))
+    }
+
+    func testOneControlWhoseLabelIsTheWholeDescriptionNeedsNoModelCall() async throws {
+        let replies = Replies([])
+        let located = try await grounder(replies).locate(
+            "the Save button", screenshot: Data(), windowSize: window,
+            candidates: [control("a", "Save", x: 10, y: 20), control("b", "Cancel", x: 200, y: 20)]
+        )
+        XCTAssertEqual(located, .init(point: CGPoint(x: 50, y: 35), confident: true, candidateID: "a"))
+        XCTAssertTrue(replies.requests.isEmpty)
+    }
+
+    func testTwoControlsWithTheSameLabelAreNeverResolvedLocally() async throws {
+        let replies = Replies([#"{"choice": 1}"#, #"{"action":"click","x":500,"y":500}"#, #"{"action":"click","x":500,"y":500}"#, #"{"action":"click","x":500,"y":500}"#])
+        let located = try await grounder(replies).locate(
+            "Settings", screenshot: png(width: 100, height: 100), windowSize: window,
+            candidates: [control("a", "Settings", x: 10, y: 20), control("b", "Settings", role: "AXRow", x: 10, y: 400)]
+        )
+        XCTAssertNil(located.candidateID)
+        XCTAssertEqual(located.point, CGPoint(x: 500, y: 400))
+        XCTAssertGreaterThanOrEqual(replies.requests.count, 2)
+    }
+
+    func testAChoiceFromTheShortlistIsUsedWithoutAnImage() async throws {
+        let replies = Replies([#"{"choice": 1}"#])
+        let located = try await grounder(replies).locate(
+            "the gear in the toolbar to open settings", screenshot: Data(), windowSize: window,
+            candidates: [control("a", "Settings sidebar", role: "AXRow", x: 10, y: 400), control("b", "Open settings", x: 900, y: 10), control("c", "Close", x: 500, y: 10)]
+        )
+        XCTAssertEqual(located.candidateID, "b")
+        XCTAssertEqual(replies.requests.count, 1)
+        let body = try JSONValue(parsing: replies.requests[0].httpBody!)
+        XCTAssertEqual(body["response_format"]?["json_schema"]?["name"]?.stringValue, "choice")
+        XCTAssertNotNil(body["messages"]?.arrayValue?[1]["content"]?.stringValue)
+        XCTAssertFalse(body["messages"]?.arrayValue?[1]["content"]?.stringValue?.contains("Close") ?? true)
+    }
+
+    func testAbstainingOrAnOutOfRangeChoiceFallsBackToVision() async throws {
+        for reply in [#"invalid {"choice": 1}"#, #"{"choice": 1.2}"#, #"{"choice": 0}"#, #"{"choice": 7}"#, "not json"] {
+            let replies = Replies([reply, #"{"action":"click","x":500,"y":250}"#, #"{"action":"click","x":500,"y":250}"#, #"{"action":"click","x":500,"y":250}"#])
+            let located = try await grounder(replies).locate(
+                "the gear to open settings", screenshot: png(width: 100, height: 100), windowSize: window,
+                candidates: [control("a", "Open settings")]
+            )
+            XCTAssertNil(located.candidateID, reply)
+            XCTAssertEqual(located.point, CGPoint(x: 500, y: 200), reply)
+        }
+    }
+
+    func testAChosenControlThatSharesItsLabelWithAnotherIsRefused() async throws {
+        let replies = Replies([#"{"choice": 2}"#, #"{"action":"click","x":500,"y":250}"#, #"{"action":"click","x":500,"y":250}"#, #"{"action":"click","x":500,"y":250}"#])
+        let located = try await grounder(replies).locate(
+            "open the Info panel", screenshot: png(width: 100, height: 100), windowSize: window,
+            candidates: [control("a", "Info", x: 10, y: 10), control("b", "Info", x: 10, y: 300), control("c", "Info panel")]
+        )
+        XCTAssertNil(located.candidateID)
+    }
+
+    func testControlsThatCannotBeClickedOrAreOutsideTheWindowAreIgnored() {
+        let known = ClickGrounder.usable([
+            control("ok", "Save"),
+            control("group", "Save", role: "AXGroup"),
+            control("off", "Save", x: 2000, y: 100),
+            ClickGrounder.Candidate(id: "empty", role: "AXButton", label: "Save", frame: .zero),
+            ClickGrounder.Candidate(id: "huge", role: "AXButton", label: "Save", frame: CGRect(x: 0, y: 0, width: 900, height: 700)),
+            control("blank", "  "),
+        ], windowSize: window)
+        XCTAssertEqual(known.map(\.id), ["ok"])
+    }
+
+    func testNormalizingDropsArticlesAndControlNounsButKeepsALoneWord() {
+        XCTAssertEqual(ClickGrounder.normalized("The “Save” button"), "save")
+        XCTAssertEqual(ClickGrounder.normalized("Menu"), "menu")
+        XCTAssertEqual(ClickGrounder.normalized("search field"), "search")
+        XCTAssertEqual(ClickGrounder.normalized("Save As"), "save as")
     }
 }

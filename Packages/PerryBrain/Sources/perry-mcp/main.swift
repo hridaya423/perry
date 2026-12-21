@@ -65,13 +65,19 @@ let pump = Thread {
     while true {
         let n = recv(fd, &buffer, buffer.count, 0)
         if n <= 0 { break }
-        pending.append(contentsOf: buffer[0..<n])
         if debug { FileHandle.standardError.write(Data("perry-mcp: ← \(n) bytes\n".utf8)) }
-        while let nl = pending.firstIndex(of: 0x0a) {
-            let line = pending.prefix(upTo: nl)
-            pending.removeSubrange(...nl)
-            fwrite(Array(line + [0x0a]), 1, line.count + 1, stdout)
+        guard let newline = buffer[..<n].lastIndex(of: 0x0a) else {
+            pending.append(contentsOf: buffer[..<n])
+            continue
         }
+        if !pending.isEmpty {
+            pending.withUnsafeBytes { bytes in
+                _ = fwrite(bytes.baseAddress, 1, bytes.count, stdout)
+            }
+            pending.removeAll(keepingCapacity: true)
+        }
+        _ = fwrite(buffer, 1, newline + 1, stdout)
+        pending.append(contentsOf: buffer[(newline + 1)..<n])
         fflush(stdout)
     }
     exit(0)

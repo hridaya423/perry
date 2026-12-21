@@ -36,7 +36,7 @@ log "perry.launched"
 PERRY_APP="$APP" python3 - "$PERRY_PID" "$PROBE" "$DRILL_DIR" "$LOG" <<'PYEOF'
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.getcwd(), "scripts/lab"))
-import agent_desktop as ad
+import cua_driver as cua
 
 perry_pid, probe, drill_dir, log_path = sys.argv[1:5]
 perry_pid = int(perry_pid)
@@ -56,11 +56,11 @@ def wait_for(pred, timeout, poll=0.5, desc=""):
         time.sleep(poll)
     raise SystemExit(f"timeout waiting for {desc or 'condition'}")
 
-ad.press("ctrl+cmd+space")
+cua.press("ctrl+cmd+space")
 log("home.hotkey.sent")
 
 def home_window():
-    for w in ad.windows(pid=perry_pid):
+    for w in cua.windows(pid=perry_pid):
         if w.get("bounds", {}).get("width", 0) > 300:
             return w
     return None
@@ -68,11 +68,11 @@ home = wait_for(home_window, 15, desc="Perry Home window")
 log("home.window", window_id=home["id"], title=home.get("title"))
 
 def click_named(win, needle, role_hint=None):
-    node = ad.find(win, needle, role_hint)
+    node = cua.find(win, needle, role_hint)
     if not node:
-        labels = [ad.text(n) for n in ad.nodes(win) if n.get("ref_id")]
+        labels = [cua.text(n) for n in cua.nodes(win) if n.get("ref_id")]
         raise SystemExit(f"no element matching {needle!r} in window {win}; labels: {labels[:40]}")
-    ad.click(node["ref_id"])
+    cua.click(node["ref_id"])
     return node
 
 time.sleep(1.0)
@@ -83,8 +83,8 @@ click_named(home["id"], "Run", "button")
 log("routine.run.clicked")
 
 def card_window():
-    for w in ad.windows(pid=perry_pid):
-        if any("About to" in ad.text(n) for n in ad.nodes(w["id"], interactive=False)):
+    for w in cua.windows(pid=perry_pid):
+        if any("About to" in cua.text(n) for n in cua.nodes(w["id"], interactive=False)):
             return w
     return None
 deadline = time.monotonic() + 45
@@ -103,12 +103,12 @@ click_named(card["id"], "Run", "button")
 log("plan.run.clicked")
 
 def textedit_window():
-    editors = ad.windows(app_name="TextEdit")
+    editors = cua.windows(app_name="TextEdit")
     return next((w for w in editors if "replay-target" in w.get("title", "")), None)
 
 tw = wait_for(textedit_window, 10, desc="TextEdit window")
 def probe_landed():
-    return next((n for n in ad.nodes(tw["id"], interactive=False) if probe in str(n.get("value") or "")), None)
+    return next((n for n in cua.nodes(tw["id"], interactive=False) if probe in str(n.get("value") or "")), None)
 landed = wait_for(probe_landed, 30, desc="probe text in TextEdit")
 log("probe.landed", ref=landed.get("ref_id"), role=landed.get("role"))
 

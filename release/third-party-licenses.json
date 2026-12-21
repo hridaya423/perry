@@ -11,20 +11,6 @@
       "version": "2.9.4"
     },
     {
-      "archive_sha256": "7bee385196d7b478de80cf05ca4304aaa38f0eba593b3406ad3c247c1773be19",
-      "binary_sha256": "bf0a3c9256512f2f57288d37ccd17d7f03665fccc53c2f74011a49b98e61ba59",
-      "helper_sha256": "522829116cb006b5770c6a82b361f466a4775f794d6af4083e75231a2d6bb551",
-      "id": "runtime.agent-desktop",
-      "license": "Apache-2.0",
-      "license_url": "https://github.com/vercel-labs/agent-desktop/blob/a47ed664e0db00d1d4df364eb3fe8a5599882f3c/LICENSE",
-      "name": "agent-desktop",
-      "release_tag": "v1.0.2",
-      "source": "https://github.com/vercel-labs/agent-desktop",
-      "source_revision": "a47ed664e0db00d1d4df364eb3fe8a5599882f3c",
-      "target": "aarch64-apple-darwin",
-      "version": "1.0.2"
-    },
-    {
       "archive_sha256": "341c4a08f9ce1935b3007376dc2a3d50a0a89112930e9a474ae61367218f6e8a",
       "binary_sha256": "788a818fbb9596869c7a487554507cb8bdca17584b8671112b23f9e225ba35c8",
       "id": "runtime.codex",
@@ -36,19 +22,19 @@
       "version": "0.158.0"
     },
     {
-      "archive_binary_sha256": "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f",
-      "archive_sha256": "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72",
-      "binary_sha256": "6320105f0df8174175f75b68e59523fece754b83e62936ee9fbdead98fe15d9c",
+      "archive_binary_sha256": "c0565d754cd82dd94b931af09a2d2adcb8b0de50d01cd93bccc4a3c871caaaea",
+      "archive_sha256": "cee062a47806f6b38ede6dba5847e2f6060712675478a26e67ef3a2c9abc0a8e",
+      "binary_sha256": "f3d416dab17750b43988ba49762bf195ba1a1d3026195d1bae00452f24347b07",
       "id": "runtime.cua-driver",
       "license": "MIT",
-      "license_url": "https://github.com/trycua/cua/blob/85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19/LICENSE",
+      "license_url": "https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/LICENSE",
       "name": "Cua Driver",
       "signing_identifier": "cua-driver",
       "signing_team": "YCK386LBJ7",
       "source": "https://github.com/trycua/cua",
-      "source_revision": "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19",
+      "source_revision": "9daf84643781286443a1fcb949c0e76abfa9bd75",
       "target": "aarch64-apple-darwin",
-      "version": "0.38.0"
+      "version": "0.82.1"
     },
     {
       "archive_sha256": "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806",
@@ -65,7 +51,6 @@
   ],
   "schema_version": 1,
   "source": {
-    "agent_desktop_lock": "scripts/agent-desktop.lock",
     "cua_driver_lock": "scripts/cua-driver.lock",
     "runtime_lock": "scripts/codex-runtime.lock",
     "sparkle_lock": "scripts/sparkle.lock",

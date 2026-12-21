@@ -147,21 +147,25 @@ final class BrainControllerTests: XCTestCase {
         ))
         let provider = CodexAppServerProvider(process: process)
         var retainedProvider: CodexAppServerProvider? = provider
+        var discovery: CheckedContinuation<[LocalModel], Never>?
         let brain = BrainController(
-            readCredential: { _ in nil }, defaults: try isolatedDefaults(), discoverLocalModels: { [] },
+            readCredential: { _ in nil }, defaults: try isolatedDefaults(),
+            discoverLocalModels: { await withCheckedContinuation { discovery = $0 } },
             codexFactory: { retainedProvider }
         )
         let refresh = Task { await brain.refresh() }
         let deadline = Date().addingTimeInterval(5)
         while (try? String(contentsOf: log, encoding: .utf8).contains("blocked_pid")) != true {
             guard Date() < deadline else {
+                discovery?.resume(returning: [])
                 await process.terminate()
                 await refresh.value
-                return XCTFail("Fixture did not enter initialization")
+                return XCTFail("Codex initialization stalled behind local model discovery")
             }
             try await Task.sleep(for: .milliseconds(10))
         }
         await brain.stopSetup()
+        discovery?.resume(returning: [])
         await refresh.value
         retainedProvider = nil
         brain.reopenAdmission()

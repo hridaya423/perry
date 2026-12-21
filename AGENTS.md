@@ -8,10 +8,14 @@ macOS 27 / Xcode 26.6, arm64 only. XcodeGen-generated project.
 build/tools/xcodegen/bin/xcodegen generate --spec project.yml          # regenerate project
 xcodebuild build -project Perry.xcodeproj -scheme Perry -configuration Debug \
   -derivedDataPath build/debug-p1 -destination 'platform=macOS,arch=arm64'
-swift test --package-path Packages/PerryCore        # also PerryGuide, PerryOverlay,
-                                                    # PerryRuntimes
-scripts/performance/self-test.sh                    # perf tooling unit tests
+scripts/test-on-mini.sh                             # every test suite, on the Mac mini
+scripts/test-on-mini.sh verification/agent-run-controls/check.sh   # one command on the mini
 ```
+
+Tests run on the Mac mini, never on this MacBook. `scripts/test-on-mini.sh` syncs the
+working tree to `mac-mini:Honey/perry-test` (not `~/Honey/perry`, which holds files this
+Mac lacks), runs `scripts/test-all.sh` there (model check, perf self-test, every package's
+`swift test`, PerryTests), and copies logs to `build/evidence/mini-tests/`. Builds stay local.
 
 As of 2026-10-11 the machine has Xcode 27.0 and `build/` (including
 `build/tools/xcodegen`) was gone; `/opt/homebrew/bin/xcodegen` works, or re-fetch
@@ -29,9 +33,18 @@ file, builds stay ad-hoc and every rebuild loses the grants.
 - Reuse `build/debug-p1` DerivedData; no clean builds.
 - The XCUITest runner hangs in `_dyld_start` on macOS 27 / Xcode 26.6
   (testmanagerd never ready). Do not gate on the PerryUI scheme; drive the real
-  app with `scripts/lab/` + the bundled `agent-desktop` instead.
+  app with `scripts/lab/` + the bundled `cua-driver` instead.
 - Never commit `.devin/`, `.audit/`, or `build/`. No `git push`.
 - No new third-party dependencies without approval.
+
+## Rules and their enforcement
+
+| Rule | Enforced by |
+|---|---|
+| Tests run on the Mac mini | `.claude/hooks/tests-on-mini.sh` blocks local test commands; `scripts/test-all.sh` refuses to run off the mini |
+| Preferences go through `App/PerryPreferences.swift` | `scripts/ci.sh` preferences guard |
+| Notch and settings views use `PerryTheme` sizes and colors | `scripts/ci.sh` type and palette guard |
+| Pause and Stop reach the agent loop with no lost or late signal, and Stop is never reported as completed | `verification/agent-run-controls/check.sh` in `scripts/ci.sh`; the `verify-agent-run-controls` skill says how to update the model |
 
 ## Lab (scripts/lab/)
 
@@ -42,7 +55,7 @@ file, builds stay ad-hoc and every rebuild loses the grants.
 - `latency-report.py <markers.jsonl> [--pair a:b] [--json]` prints n/p50/p95/max ms.
 - `idle-probe.sh [--seconds 60]` enforces budgets: avg CPU <= 0.5%, max RSS <= 180 MB.
 - `record.sh <name> [seconds]` screen-records to `build/evidence/recordings/`.
-- `agent_desktop.py` is the drills' client for the app's bundled
-  `Contents/Resources/AgentDesktop/bin/agent-desktop` (override with `AGENT_DESKTOP`).
+- Run `scripts/test-on-mini.sh scripts/lab/moving-target-bench.sh --label live`
+  to measure visible target to accepted click. The fixture owns both timestamps.
 - `driver-bench.py --label <name> --out <json>` times cold, warm, click and type.
   It types only into a TextEdit document it creates, and closes it unsaved.

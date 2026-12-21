@@ -40,7 +40,6 @@ final class RealtimeVoiceSession {
     private var inputTapInstalled = false
     private var audioGraphInstalled = false
     private var audioEngineStarted = false
-    private var inputConverter: AVAudioConverter?
     private var audioIngress: RealtimeVoiceAudioIngress?
     private var audioIngressTask: Task<Void, Never>?
     private var inputTapGeneration: Int?
@@ -163,8 +162,8 @@ final class RealtimeVoiceSession {
                 try await transport.connect()
                 guard state == .connecting, sessionGeneration == sessionID else { return }
                 guard !inputFinishRequested else { throw RealtimeVoiceError.emptyInput }
-                try startAudioGraph()
-                try startInputAudio()
+                try Task.checkCancellation()
+                try startAudio()
                 guard state == .connecting, sessionGeneration == sessionID else { return }
                 let tag = RealtimeVoicePacketTag(
                     sessionID: sessionID,
@@ -249,17 +248,7 @@ final class RealtimeVoiceSession {
             utteranceGeneration: generation
         )
         do {
-#if DEBUG
-            if let audioStartOverrideForTesting {
-                try audioStartOverrideForTesting()
-            } else {
-                try startAudioGraph()
-                try startInputAudio()
-            }
-#else
-            try startAudioGraph()
-            try startInputAudio()
-#endif
+            try startAudio()
             state = .listening
         } catch {
             state = .failed(error.localizedDescription)
@@ -530,6 +519,20 @@ final class RealtimeVoiceSession {
         player.play()
     }
 
+    private func startAudio() throws {
+#if DEBUG
+        if let audioStartOverrideForTesting {
+            try audioStartOverrideForTesting()
+            return
+        }
+#endif
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw RealtimeVoiceError.audioUnavailable
+        }
+        try startAudioGraph()
+        try startInputAudio()
+    }
+
     private func startAudioGraph() throws {
         if !audioGraphInstalled {
             let input = audioEngine.inputNode
@@ -573,7 +576,7 @@ final class RealtimeVoiceSession {
         guard let converter = AVAudioConverter(from: inputFormat, to: Self.wireFormat) else {
             throw RealtimeVoiceError.audioUnavailable
         }
-        inputConverter = converter
+        let encoder = RealtimePCM16Encoder(converter: converter)
         let sessionID = sessionGeneration
         let generation = inputGeneration
         let ingress = RealtimeVoiceAudioIngress(capacity: operationPipeline.capacityLimit)
@@ -584,7 +587,7 @@ final class RealtimeVoiceSession {
         inputTapGeneration = generation
         installAudioIngressConsumer(ingress, tag: ingressTag)
         let tapped = MicCapture.installTap(on: input, format: inputFormat) { buffer, _ in
-            let data = RealtimePCM16Encoder.encode(buffer, converter: converter)
+            let data = encoder.encode(buffer)
             guard !data.isEmpty else { return }
             ingress.yield(RealtimeVoiceAudioPacket(
                 data: data,
@@ -630,7 +633,6 @@ final class RealtimeVoiceSession {
         audioIngress = nil
         audioIngressTask?.cancel()
         audioIngressTask = nil
-        inputConverter = nil
     }
 
     private func finishInputAudio() -> Task<Void, Never>? {
@@ -642,7 +644,6 @@ final class RealtimeVoiceSession {
         audioIngress = nil
         let drainTask = audioIngressTask
         audioIngressTask = nil
-        inputConverter = nil
         return drainTask
     }
 
@@ -988,26 +989,36 @@ final class RealtimeVoiceSession {
     }
 }
 
-private enum RealtimePCM16Encoder {
-    static func encode(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter) -> Data {
+final class RealtimePCM16Encoder: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private var scratch: AVAudioPCMBuffer?
+
+    init(converter: AVAudioConverter) {
+        self.converter = converter
+    }
+
+    func encode(_ buffer: AVAudioPCMBuffer) -> Data {
         guard buffer.frameLength > 0 else { return Data() }
         let ratio = converter.outputFormat.sampleRate / max(buffer.format.sampleRate, 1)
-        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 1024
-        guard let converted = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
-            return Data()
+        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 32
+        if scratch.map({ $0.frameCapacity < capacity }) ?? true {
+            scratch = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity)
         }
+        guard let converted = scratch else { return Data() }
+        converted.frameLength = 0
         var supplied = false
         var conversionError: NSError?
-        _ = converter.convert(to: converted, error: &conversionError) { _, inputStatus in
+        let status = converter.convert(to: converted, error: &conversionError) { _, inputStatus in
             guard !supplied else {
-                inputStatus.pointee = .endOfStream
+                inputStatus.pointee = .noDataNow
                 return nil
             }
             supplied = true
             inputStatus.pointee = .haveData
             return buffer
         }
-        guard conversionError == nil,
+        guard status != .error,
+              conversionError == nil,
               converted.frameLength > 0,
               let channel = converted.int16ChannelData?[0] else { return Data() }
         return Data(bytes: channel, count: Int(converted.frameLength) * MemoryLayout<Int16>.size)

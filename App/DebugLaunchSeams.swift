@@ -254,6 +254,19 @@ extension AppController {
             guard let self, let goal = note.userInfo?["goal"] as? String, !goal.isEmpty else { return }
             self.debugDispatch(goal)
         }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("app.perry.task-drill-control"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let foreground = self?.subsystems.foreground else { return }
+            switch note.userInfo?["action"] as? String {
+            case "pause": foreground.pause()
+            case "resume": foreground.resume()
+            case "stop": foreground.cancel()
+            default: break
+            }
+        }
     }
 
     func showDebugBackgroundTasksStorageError() {

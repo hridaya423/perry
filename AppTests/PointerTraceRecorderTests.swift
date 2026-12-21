@@ -37,6 +37,50 @@ final class PointerTraceRecorderTests: XCTestCase {
         XCTAssertEqual(recorder.samples.count, 3)
     }
 
+    func testRingKeepsNewestSamplesInTimeOrder() {
+        var tick: TimeInterval = 0
+        let recorder = PointerTraceRecorder(
+            point: { .zero },
+            capacity: 3,
+            now: { tick }
+        )
+        for index in 0..<5 {
+            tick = TimeInterval(index)
+            recorder.record()
+        }
+        XCTAssertEqual(recorder.samples.map(\.t), [2, 3, 4])
+        XCTAssertEqual(recorder.stop().map(\.t), [2, 3, 4])
+    }
+
+    func testStationaryPointerReusesTheWindowHitUntilItRevalidates() {
+        var probes = 0
+        var tick: TimeInterval = 0
+        var point = CGPoint(x: 10, y: 10)
+        let recorder = PointerTraceRecorder(
+            point: { point },
+            windowUnder: { _ in
+                probes += 1
+                return 7
+            },
+            stationaryReprobeInterval: 0.25,
+            now: { tick }
+        )
+
+        recorder.record()
+        tick = 0.05
+        recorder.record()
+        XCTAssertEqual(probes, 1, "a stationary pointer must not walk the window list every frame")
+        XCTAssertEqual(recorder.samples.last?.windowID, 7)
+
+        tick = 0.4
+        recorder.record()
+        XCTAssertEqual(probes, 2, "a stationary pointer still revalidates so ownership can change")
+
+        point = CGPoint(x: 40, y: 10)
+        recorder.record()
+        XCTAssertEqual(probes, 3, "movement always probes")
+    }
+
     func testClickThroughAndInvisibleWindowsDoNotCountAsPerry() {
         guard let screen = NSScreen.screens.first else { return }
         let clickThrough = NSWindow(

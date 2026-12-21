@@ -1,6 +1,30 @@
 import ApplicationServices
 
 enum AXQuery {
+    // Stage Manager may report thumbnail geometry. Match WindowServer identity, never a guessed rectangle.
+    private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let getWindow = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
+        .map { unsafeBitCast($0, to: GetWindow.self) }
+
+    static func windowID(_ window: AXUIElement) -> Int64? {
+        var id: CGWindowID = 0
+        guard let getWindow, getWindow(window, &id) == .success, id != 0 else { return nil }
+        return Int64(id)
+    }
+
+    static func batch(_ element: AXUIElement, _ names: [String]) -> [Any]? {
+        var result: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &result) == .success,
+              let values = result as? [Any], values.count == names.count else { return nil }
+        return values
+    }
+
+    static func element(_ value: Any) -> AXUIElement? {
+        let ref = value as CFTypeRef
+        guard CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return (ref as! AXUIElement)
+    }
+
     static func raw(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
@@ -8,8 +32,8 @@ enum AXQuery {
     }
 
     static func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
-        guard let value = raw(element, attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
+        guard let value = raw(element, attribute) else { return nil }
+        return Self.element(value)
     }
 
     static func elements(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {

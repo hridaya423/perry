@@ -118,6 +118,10 @@ final class OAuthCoordinator {
         try await credentialStore.load(for: definition) != nil
     }
 
+    func connectedNames() async -> [String] {
+        await credentialStore.connectedNames()
+    }
+
     @discardableResult
     func disconnect(_ definition: RemoteIntegrationDefinition) async throws -> Bool {
         var revoked = false

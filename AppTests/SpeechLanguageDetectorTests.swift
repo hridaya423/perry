@@ -25,6 +25,14 @@ final class SpeechLanguageDetectorTests: XCTestCase {
         )
     }
 
+    func testReplayHappensOnlyWhenTheTextClearlyLeavesTheActiveLanguage() {
+        let french = "Le rapide renard brun saute par-dessus le chien paresseux. Ouvre la fenêtre des réglages."
+        XCTAssertTrue(SpeechLanguageDetector.warrantsReplay(transcript: french, activeLanguageCode: "en", detectedLanguageCode: "fr"))
+        let english = "The quick brown fox jumps over the lazy dog. Please open the settings window."
+        XCTAssertFalse(SpeechLanguageDetector.warrantsReplay(transcript: english, activeLanguageCode: "en", detectedLanguageCode: "fr"))
+        XCTAssertFalse(SpeechLanguageDetector.warrantsReplay(transcript: "", activeLanguageCode: "en", detectedLanguageCode: "fr"))
+    }
+
     private struct Fixture {
         let transcript: String
         let expectedIdentifier: String

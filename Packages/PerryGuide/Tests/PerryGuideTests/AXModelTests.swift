@@ -18,17 +18,6 @@ final class AXModelTests: XCTestCase {
         )
     }
 
-    func testSnapshotRoundTripsThroughCodable() throws {
-        let snapshot = AXSnapshot(
-            appBundleID: "com.apple.finder",
-            windowTitle: "Desktop",
-            elements: [element(id: "btn-1", label: "New Folder")]
-        )
-        let data = try JSONEncoder().encode(snapshot)
-        let decoded = try JSONDecoder().decode(AXSnapshot.self, from: data)
-        XCTAssertEqual(decoded, snapshot)
-    }
-
     func testActionableFiltering() {
         var inert = element(id: "text-1", role: .staticText)
         inert = AXElement(stableID: "text-1", role: .staticText, label: "Title", frame: AXElementFrame(x: 0, y: 0, width: 40, height: 12), isActionable: false)

@@ -323,34 +323,6 @@ final class ForegroundPlanningTests: XCTestCase {
         XCTAssertEqual(controller.subsystems.homeController.homeModel.newConversationDraft, "Preserve this separate draft")
     }
 
-    func testRenderCompactWithUnsavedRequestRecovery() throws {
-        let directory = try makeTemporaryDirectory()
-        let controller = makeController(directory: directory)
-        controller.subsystems.homeController.homeModel.unsavedInputs = [
-            .init(threadID: UUID(), request: .init(text: "Explain this document, keeping the original names and dates."), error: "The disk is full.")
-        ]
-        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
-            let frame = NSRect(x: 0, y: 0, width: 480, height: 440)
-            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: appearance)
-            let host = NSHostingView(rootView: CompactConversationView(controller: controller))
-            window.contentView = host
-            host.frame = frame
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("build/dependable-evidence/unsaved-compact-\(name).png")
-            try FileManager.default.createDirectory(
-                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: destination)
-            window.close()
-        }
-    }
-
     func testUnsavedAskGuideRequestRemainsAvailableAndCannotCapture() async throws {
         let directory = try makeTemporaryDirectory()
         try Data("Storage unavailable".utf8).write(to: directory.appendingPathComponent("Threads"))

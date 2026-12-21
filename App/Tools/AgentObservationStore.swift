@@ -10,6 +10,46 @@ final class AgentObservationStore: @unchecked Sendable {
         var windowBoundsAX: CGRect?
         var imageSize: CGSize?
         var driverScale = 1.0
+        var live: ScreenLiveViewToken?
+        var liveDropped = false
+        var treeComplete = true
+        /// The capture the model's fitted image came from, kept only when fitting shrank it. Zoom crops it so a
+        /// small region keeps the detail the fitted image lost. `imageSize` is the pixel space crops are asked in.
+        var sourceScreenshotData: Data?
+        /// The control list the model last saw for this live view, so the next view can send only what changed.
+        var liveOutline: String?
+        var localPlan: VerifiedAXSession.LocalPreparation?
+
+        func clickCandidates(bundleID: String?) -> [ClickGrounder.Candidate] {
+            guard treeComplete, !liveDropped, live == nil, let window, window.isOnScreen, window.isOnCurrentSpace,
+                  bundleID == nil || bundleID == window.bundleID, let bounds = windowBoundsAX,
+                  !index.entries.contains(where: { PreparedGuards.modalRoles.contains($0.element.role) }) else { return [] }
+            return index.entries.compactMap { entry in
+                let element = entry.element
+                guard element.windowID == window.windowID, !element.id.isEmpty, !element.frame.isEmpty,
+                      bounds.contains(element.frame), !element.label.isEmpty,
+                      !PreparedText.isSensitive(element.label) else { return nil }
+                return .init(id: entry.compactID, role: element.role, label: element.label,
+                             frame: element.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY))
+            }
+        }
+
+        func exactButton(named name: String, bundleID: String?) -> ObservedElement? {
+            guard treeComplete, !liveDropped, live == nil, let window, window.isOnScreen, window.isOnCurrentSpace,
+                  bundleID == nil || bundleID == window.bundleID, let bounds = windowBoundsAX,
+                  !name.isEmpty, !PreparedText.isSensitive(name) else { return nil }
+            var match: ObservedElement?
+            for entry in index.entries {
+                let element = entry.element
+                if PreparedGuards.modalRoles.contains(element.role) { return nil }
+                guard element.label.compare(name, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame else { continue }
+                guard match == nil, element.label == name, PreparedGuards.buttonRoles.contains(element.role),
+                      element.windowID == window.windowID, !element.id.isEmpty,
+                      !element.frame.isEmpty, bounds.contains(element.frame) else { return nil }
+                match = element
+            }
+            return match
+        }
 
         func screenPoint(fromImage point: CGPoint) -> CGPoint {
             guard let bounds = windowBoundsAX, let imageSize, imageSize.width > 0 else { return point }
@@ -24,7 +64,15 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    static let shared = AgentObservationStore()
+    static let shared = AgentObservationStore(
+        shadow: PreparedShadow(enabled: PreparedShadow.enabledInEnvironment, changes: { PreparedChangeWatch.accessibility(pid: $0) })
+    )
+
+    let shadow: PreparedShadow
+
+    init(shadow: PreparedShadow = PreparedShadow()) {
+        self.shadow = shadow
+    }
 
     private struct Context {
         var target: ScreenTargetHint?
@@ -33,6 +81,7 @@ final class AgentObservationStore: @unchecked Sendable {
 
     private var contexts: [UUID: Context] = [:]
     private var generations: [UUID: Int] = [:]
+    private var liveOff: Set<UUID> = []
     private let lock = NSLock()
 
     func setTarget(_ target: ScreenTargetHint, runID: UUID) {
@@ -78,9 +127,10 @@ final class AgentObservationStore: @unchecked Sendable {
 
     func store(_ snapshot: Snapshot, runID: UUID) {
         lock.lock()
-        defer { lock.unlock() }
         let target = snapshot.window?.hint ?? contexts[runID]?.target
         contexts[runID] = Context(target: target, snapshot: snapshot)
+        lock.unlock()
+        shadow.observe(snapshot, runID: runID)
     }
 
     func snapshot(runID: UUID) -> Snapshot? {
@@ -89,11 +139,51 @@ final class AgentObservationStore: @unchecked Sendable {
         return contexts[runID]?.snapshot
     }
 
-    func remove(runID: UUID) {
+    func consumeWindow(_ window: ScreenWindowTarget, runID: UUID) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard let snapshot = contexts[runID]?.snapshot, !snapshot.liveDropped, snapshot.window == window else { return false }
+        contexts[runID] = Context(target: window.hint)
+        return true
+    }
+
+    func remove(runID: UUID) {
+        lock.lock()
         contexts[runID] = nil
         generations[runID] = nil
+        liveOff.remove(runID)
+        lock.unlock()
+        shadow.endRun(runID: runID)
+    }
+
+    func isLiveOff(runID: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return liveOff.contains(runID)
+    }
+
+    func disableLive(runID: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        liveOff.insert(runID)
+        dropLocked(runID)
+    }
+
+    func liveView(runID: UUID) -> ScreenLiveViewToken? {
+        snapshot(runID: runID)?.live
+    }
+
+    func dropLiveView(runID: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        dropLocked(runID)
+    }
+
+    private func dropLocked(_ runID: UUID) {
+        guard var snapshot = contexts[runID]?.snapshot, snapshot.live != nil else { return }
+        snapshot.live = nil
+        snapshot.liveDropped = true
+        contexts[runID]?.snapshot = snapshot
     }
 
     func restartIDs(runID: UUID) -> String {

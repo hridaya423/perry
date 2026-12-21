@@ -5,6 +5,11 @@ import PerryGuide
 import PerryOverlay
 import PerryRuntimes
 
+struct GuideContextPrefetch {
+    let appBundleID: String?
+    let task: Task<GuideContext, Never>
+}
+
 @MainActor
 final class GuideSessionCoordinator {
     typealias FullGuideCaptureLoader = @MainActor (ScreenWorkerHandle, ScreenTargetHint?) async throws -> ScreenCapturedWindow
@@ -265,6 +270,19 @@ final class GuideSessionCoordinator {
         )
     }
 
+    func planningContext(appBundleID: String?, prefetch: GuideContextPrefetch?) async -> GuideContext {
+        guard let prefetch, prefetch.appBundleID == appBundleID else {
+            return await planningContext(appBundleID: appBundleID)
+        }
+        return await prefetch.task.value
+    }
+
+    func prefetchPlanningContext(appBundleID: String?) -> GuideContextPrefetch {
+        GuideContextPrefetch(appBundleID: appBundleID, task: Task { @MainActor [weak self] in
+            await self?.planningContext(appBundleID: appBundleID) ?? GuideContext()
+        })
+    }
+
     func schedule(_ slot: GuideWorkerSession.Slot, after delay: Duration, _ body: @escaping @MainActor (GuideSessionCoordinator, UUID) async -> Void) {
         guard let guideID = activeGuideID, let scope = currentGuideScope else { return }
         scope.start(slot) { [weak self] in
@@ -454,13 +472,28 @@ final class GuideSessionCoordinator {
         }
     }
 
+    static func awaitExplanationSettled(
+        isSpeaking: @MainActor () -> Bool,
+        speechStartGrace: Duration = .milliseconds(1500),
+        reading: Duration = .seconds(4)
+    ) async throws {
+        let graceDeadline = ContinuousClock.now.advanced(by: speechStartGrace)
+        while !isSpeaking(), ContinuousClock.now < graceDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        while isSpeaking() {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await Task.sleep(for: reading)
+    }
+
     private func scheduleExplanationEnd() {
         schedule(.finish, after: .seconds(1.5)) { coordinator, guideID in
             do {
-                while coordinator.output?.guideIsSpeaking() == true {
-                    try await Task.sleep(for: .milliseconds(200))
-                }
-                try await Task.sleep(for: .seconds(4))
+                try await Self.awaitExplanationSettled(
+                    isSpeaking: { coordinator.output?.guideIsSpeaking() == true },
+                    speechStartGrace: VoiceController.speechIsAudible() ? .milliseconds(1500) : .zero
+                )
             } catch {
                 return
             }
@@ -530,7 +563,10 @@ final class GuideSessionCoordinator {
                     if self.guideScopes[scope.id] === scope {
                         scope.bind(engine: engine)
                     }
+                    let prefetch = self.prefetchPlanningContext(appBundleID: guide.appBundleID)
+                    defer { prefetch.task.cancel() }
                     await scope.targetStore.set(targetHint)
+                    await self.yieldFrontmost(to: targetHint)
                     guard self.guideIsCurrent(guide.id) else { return }
                     try Task.checkCancellation()
                     if full {
@@ -538,11 +574,11 @@ final class GuideSessionCoordinator {
                         if let loader = self.fullGuideCaptureLoader {
                             capture = try await loader(worker, targetHint)
                         } else {
-                            capture = try await worker.capture(target: targetHint)
+                            capture = try await worker.capture(target: targetHint, purpose: .guide)
                         }
-                        try await self.runFullGuide(guide: guide, capture: capture)
+                        try await self.runFullGuide(guide: guide, capture: capture, prefetch: prefetch)
                     } else {
-                        try await self.runTwoStepGuide(guide: guide, engine: engine)
+                        try await self.runTwoStepGuide(guide: guide, engine: engine, prefetch: prefetch)
                     }
                     for await _ in scope.finishStream { break }
                 } catch {
@@ -577,8 +613,20 @@ final class GuideSessionCoordinator {
         return scope.conversationOutcome ?? ("Guide stopped before it finished.", .interrupted)
     }
 
-    private func runTwoStepGuide(guide: GuideSessionState, engine: GuideEngine) async throws {
-        let guideContext = await planningContext(appBundleID: guide.appBundleID)
+    private func yieldFrontmost(to target: ScreenTargetHint) async {
+        let workspace = NSWorkspace.shared
+        guard workspace.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+              let app = target.processID.flatMap(NSRunningApplication.init(processIdentifier:))
+                ?? target.bundleID.flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first })
+        else { return }
+        app.activate()
+        for _ in 0..<100 where workspace.frontmostApplication?.processIdentifier != app.processIdentifier {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func runTwoStepGuide(guide: GuideSessionState, engine: GuideEngine, prefetch: GuideContextPrefetch) async throws {
+        let guideContext = await planningContext(appBundleID: guide.appBundleID, prefetch: prefetch)
         guard guideIsCurrent(guide.id) else { return }
         let firstStep = try await engine.start(goal: guide.goal, maximumSteps: 25, context: guideContext)
         guard guideIsCurrent(guide.id) else { return }

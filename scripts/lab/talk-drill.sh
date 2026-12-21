@@ -73,13 +73,13 @@ pick_target() {
     REPO_ROOT="$REPO_ROOT" python3 - "$TARGET_PID" <<'PY'
 import os, sys
 sys.path.insert(0, os.path.join(os.environ["REPO_ROOT"], "scripts/lab"))
-import agent_desktop as ad
+import cua_driver as cua
 pid = int(sys.argv[1])
-ws = [w for w in ad.windows(pid=pid) if w.get("visible", True) and not w.get("minimized")]
+ws = [w for w in cua.windows(pid=pid) if w.get("visible", True) and not w.get("minimized")]
 if not ws:
     sys.exit(1)
 w = max(ws, key=lambda w: w["bounds"]["width"] * w["bounds"]["height"])
-buttons = [n for n in ad.nodes(w["id"]) if n.get("role") == "button" and n.get("bounds")]
+buttons = [n for n in cua.nodes(w["id"]) if n.get("role") == "button" and n.get("bounds")]
 def centre(n):
     b = n["bounds"]
     print(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)

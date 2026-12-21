@@ -26,7 +26,9 @@ final class VoiceController: NSObject, ObservableObject {
     let supportDirectory: () -> URL?
     let hooks: Hooks
 
-    let synthesizer = AVSpeechSynthesizer()
+    var synthesizer = AVSpeechSynthesizer()
+    var warmingSynthesizer: AVSpeechSynthesizer?
+    var systemWarmth = SystemVoiceWarmth()
     let neuralSpeech = NeuralSpeechPlayer()
     var speechStream = SpeechText.Stream()
     var currentSpeechText: String?
@@ -65,6 +67,7 @@ final class VoiceController: NSObject, ObservableObject {
         guard let self else { return }
         try self.dictation.start()
     }
+    lazy var warmSpeechOutput: @MainActor () -> Void = { [weak self] in self?.prewarmSpeech() }
     lazy var makeRealtimeVoiceSession: @MainActor (
         _ configuration: RealtimeVoiceConfiguration,
         _ apiKey: String,
@@ -180,6 +183,19 @@ final class VoiceController: NSObject, ObservableObject {
     func startInputListeners() {
         pushToTalk.start()
         audioRouteMonitor.start()
+        Self.warmVoiceCatalog()
+    }
+
+    func warmSpeechForExpectedReply() {
+        if let realtimeVoiceSession {
+            switch realtimeVoiceSession.state {
+            case .connecting, .listening, .responding:
+                return
+            case .idle, .failed:
+                break
+            }
+        }
+        warmSpeechOutput()
     }
 
     func beginDictation(steering: Bool = false, insertsWithoutPrefix: Bool = false) {
@@ -282,6 +298,7 @@ final class VoiceController: NSObject, ObservableObject {
                 hooks.setStatus(dictationScopedTaskID == nil
                     ? "Listening on \(dictation.activeInputDeviceName()). \(pushToTalk.gesture.releaseHint)."
                     : "Listening. Release to steer the task.")
+                if !dictationInsertsWithoutPrefix { warmSpeechForExpectedReply() }
             } catch {
                 dictationAttemptID = nil
                 overlayState.voiceState = .idle
@@ -514,6 +531,7 @@ final class VoiceController: NSObject, ObservableObject {
     private func handleWakeHeard() {
         SoundPlayer.play(.wake)
         overlayState.voiceState = .listening
+        warmSpeechForExpectedReply()
     }
 
     private func handleWakeWord(_ command: String) {
@@ -525,6 +543,7 @@ final class VoiceController: NSObject, ObservableObject {
             return
         }
         hooks.wake()
+        warmSpeechForExpectedReply()
         hooks.dispatch(trimmed, nil)
     }
 

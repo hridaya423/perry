@@ -3,6 +3,22 @@ import Foundation
 import XCTest
 
 final class CodexAppServerProviderTests: XCTestCase {
+    func testJSONLinesAcrossSplitUTF8AndLargePipeReads() {
+        let image = Data(repeating: 65, count: 2_000_000)
+        let suffix = Data("🦦\nsecond\n\nlast".utf8)
+        let wire = image + suffix
+        var received: [Data] = []
+        var buffer = JSONLineBuffer()
+        for start in stride(from: 0, to: image.count, by: 4096) {
+            buffer.append(wire[start..<min(start + 4096, image.count)]) { received.append($0) }
+        }
+        buffer.append(suffix.prefix(1)) { received.append($0) }
+        XCTAssertTrue(received.isEmpty)
+        buffer.append(suffix.dropFirst()) { received.append($0) }
+        buffer.append(Data([10])) { received.append($0) }
+        XCTAssertEqual(received, [image + Data("🦦".utf8), Data("second".utf8), Data(), Data("last".utf8)])
+    }
+
     private var tempDirs: [URL] = []
 
     override func tearDown() {
@@ -498,6 +514,60 @@ final class CodexAppServerProviderTests: XCTestCase {
         await process.terminate()
     }
 
+    func testVerifiedNativeToolEndsLocallyAndNextTurnUsesFreshHistory() async throws {
+        let log = tempDir().appendingPathComponent("receipt.jsonl")
+        let process = try makeProcess(scenario: "c", log: log)
+        let provider = CodexAppServerProvider(process: process)
+        let executor = RecordingExecutor(spec: sampleTool)
+        executor.body = { .text($0.id, "sunny") }
+        let host = PerryToolHost(executors: [executor])
+        let context = ToolContext(surface: .agent, threadID: "weather")
+        let first = AgentLoop(provider: provider, host: host)
+        let history: [ModelMessage] = [.user([.text("Paris?")])]
+        let events = try await withTimeout {
+            var events: [AgentLoopEvent] = []
+            for await event in first.run(system: "Weather", messages: history, context: context,
+                                         receipt: { _, _ in "Verified locally." }) { events.append(event) }
+            return events
+        }
+        XCTAssertEqual(events.last, .finished(.completed))
+        XCTAssertEqual(events.compactMap { if case .textDelta(let delta) = $0 { delta } else { nil } }, ["Verified locally."])
+        XCTAssertEqual(executor.callCount, 1)
+        let followUp = AgentLoop(provider: provider, host: host)
+        let messages = history + [.assistant(text: "Verified locally.", toolCalls: []), .user([.text("Again?")])]
+        let reply = try await withTimeout {
+            var events: [AgentLoopEvent] = []
+            for await event in followUp.run(system: "Weather", messages: messages, context: context) { events.append(event) }
+            return events
+        }
+        XCTAssertEqual(reply.last, .finished(.completed))
+        XCTAssertTrue(reply.contains(.textDelta("It is sunny.")))
+        let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.filter { $0.contains(#""turn/interrupt""#) }.count, 1)
+        XCTAssertEqual(lines.filter { $0.contains(#""thread/start""#) }.count, 2)
+        XCTAssertTrue(lines.contains { $0.contains("Verified locally.") && $0.contains("Again?") })
+        await process.terminate()
+    }
+
+    func testStopDuringNativeVerificationWinsOverReceipt() async throws {
+        let process = try makeProcess(scenario: "c")
+        let executor = RecordingExecutor(spec: sampleTool)
+        executor.body = { .text($0.id, "sunny") }
+        let loop = AgentLoop(provider: CodexAppServerProvider(process: process), host: PerryToolHost(executors: [executor]))
+        let events = try await withTimeout {
+            var events: [AgentLoopEvent] = []
+            for await event in loop.run(system: "Weather", messages: [.user([.text("Paris?")])],
+                                        context: ToolContext(surface: .agent), receipt: { _, _ in
+                await loop.interrupt()
+                return "Verified locally."
+            }) { events.append(event) }
+            return events
+        }
+        XCTAssertEqual(events.last, .finished(.interrupted))
+        XCTAssertFalse(events.contains(.textDelta("Verified locally.")))
+        await process.terminate()
+    }
+
     func testCancellingNativeApprovalNeverDispatchesTheEffect() async throws {
         let process = try makeProcess(scenario: "c")
         let started = expectation(description: "Approval opened")
@@ -675,5 +745,142 @@ final class CodexAppServerProviderTests: XCTestCase {
         XCTAssertEqual(threadJSON["params"]?["approvalPolicy"], .string("never"))
         XCTAssertEqual(threadJSON["params"]?["sandbox"], .string("read-only"))
         await process.terminate()
+    }
+
+    private final class OrderJournal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String] = []
+        func add(_ item: String) { lock.withLock { items.append(item) } }
+        var all: [String] { lock.withLock { items } }
+    }
+
+    func testIndependentReadsOverlapAndWritesKeepTheirPlace() async throws {
+        let process = try makeProcess(scenario: "f")
+        let provider = CodexAppServerProvider(process: process)
+        let schema = JSONValue.object(["type": .string("object"), "properties": .object([:])])
+        let tools = [
+            ToolSpec(name: "files.read", description: "read", inputSchema: schema, readOnly: true),
+            ToolSpec(name: "files.write", description: "write", inputSchema: schema),
+        ]
+        let journal = OrderJournal()
+        let events = try await withTimeout {
+            try await drain(provider.stream(sampleRequest(tools: tools), executeTool: { call in
+                journal.add("start:\(call.id)")
+                try await Task.sleep(for: .milliseconds(call.id == "w1" ? 20 : 150))
+                journal.add("end:\(call.id)")
+                return .text(call.id, "ok")
+            }, overlaps: { $0.name == "files.read" }))
+        }
+        XCTAssertEqual(stopReason(events), .endTurn)
+        let order = journal.all
+        func at(_ entry: String) throws -> Int { try XCTUnwrap(order.firstIndex(of: entry), entry) }
+        XCTAssertLessThan(try at("start:r2"), try at("end:r1"), "independent reads start together")
+        XCTAssertLessThan(try at("start:r1"), try at("end:r2"))
+        XCTAssertGreaterThan(try at("start:w1"), try at("end:r1"), "a write waits for every earlier call")
+        XCTAssertGreaterThan(try at("start:w1"), try at("end:r2"))
+        XCTAssertGreaterThan(try at("start:r3"), try at("end:w1"), "a later read waits for the write")
+        await process.terminate()
+    }
+
+    func testWithoutAnOverlapPredicateCallsStaySerial() async throws {
+        let process = try makeProcess(scenario: "f")
+        let provider = CodexAppServerProvider(process: process)
+        let schema = JSONValue.object(["type": .string("object"), "properties": .object([:])])
+        let tools = [
+            ToolSpec(name: "files.read", description: "read", inputSchema: schema, readOnly: true),
+            ToolSpec(name: "files.write", description: "write", inputSchema: schema),
+        ]
+        let journal = OrderJournal()
+        _ = try await withTimeout {
+            try await drain(provider.stream(sampleRequest(tools: tools)) { call in
+                journal.add("start:\(call.id)")
+                try await Task.sleep(for: .milliseconds(20))
+                journal.add("end:\(call.id)")
+                return .text(call.id, "ok")
+            })
+        }
+        XCTAssertEqual(journal.all, ["start:r1", "end:r1", "start:r2", "end:r2", "start:w1", "end:w1", "start:r3", "end:r3"])
+        await process.terminate()
+    }
+
+    func testChangingReferenceDataReusesTheThreadOnlyWhenNothingWasRemoved() async throws {
+        let log = tempDir().appendingPathComponent("reference.jsonl")
+        let process = try makeProcess(scenario: "b", log: log)
+        let provider = CodexAppServerProvider(process: process)
+        func request(_ reference: String, ask: String) -> ModelRequest {
+            var request = sampleRequest()
+            request.system = "policy\n\(ModelRequest.referenceMarker)\n\(reference)"
+            request.messages = [.user([.text(ask)])]
+            request.conversationKey = "reference-thread"
+            return request
+        }
+        _ = try await withTimeout { try await drain(provider.stream(request("Home is Oslo", ask: "one"))) }
+        _ = try await withTimeout { try await drain(provider.stream(request("Home is Oslo\nPet is Miso", ask: "two"))) }
+        _ = try await withTimeout { try await drain(provider.stream(request("Pet is Miso", ask: "three"))) }
+        let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map { try JSONValue(parsing: Data($0.utf8)) }
+        let starts = lines.filter { $0["method"]?.stringValue == "thread/start" }
+        XCTAssertEqual(starts.count, 2, "forgetting a fact needs a fresh thread; adding one does not")
+        for start in starts {
+            XCTAssertEqual(start["params"]?["developerInstructions"]?.stringValue?.hasPrefix("policy\n\nTurn input"), true)
+        }
+        let turns = lines.filter { $0["method"]?.stringValue == "turn/start" }
+        func inputText(_ turn: JSONValue) -> String {
+            (turn["params"]?["input"]?.arrayValue ?? []).compactMap { $0["text"]?.stringValue }.joined(separator: "\n")
+        }
+        XCTAssertTrue(inputText(turns[0]).contains("Home is Oslo"))
+        XCTAssertTrue(inputText(turns[1]).contains("Added reference data"))
+        XCTAssertTrue(inputText(turns[1]).contains("Pet is Miso"))
+        XCTAssertFalse(inputText(turns[1]).contains("Home is Oslo"))
+        XCTAssertTrue(inputText(turns[2]).contains("Pet is Miso"))
+        XCTAssertFalse(inputText(turns[2]).contains("Oslo"))
+        await process.terminate()
+    }
+
+    func testImageIsWrittenOnceAndSurvivesTheStaleThreadRetry() async throws {
+        let log = tempDir().appendingPathComponent("stale-image.jsonl")
+        let process = try makeProcess(scenario: "stale-turn", log: log)
+        let provider = CodexAppServerProvider(process: process)
+        var first = sampleRequest()
+        first.conversationKey = "image-conv"
+        _ = try await withTimeout { [first] in try await drain(provider.stream(first)) }
+        var followUp = first
+        followUp.messages = [
+            .user([.text("hi")]),
+            .assistant(text: "Hello from fake-codex", toolCalls: []),
+            .user([.text("what is this"), .image(data: try makeImageData(type: "public.png"), mimeType: "image/png")]),
+        ]
+        let events = try await withTimeout { [followUp] in try await drain(provider.stream(followUp)) }
+        XCTAssertEqual(stopReason(events), .endTurn)
+        let turns = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+            .filter { $0.contains(#""turn/start""#) }
+            .map { try JSONValue(parsing: Data($0.utf8)) }
+        XCTAssertEqual(turns.count, 3)
+        func image(_ turn: JSONValue) throws -> String {
+            try XCTUnwrap(turn["params"]?["input"]?.arrayValue?.last?["path"]?.stringValue)
+        }
+        XCTAssertEqual(try image(turns[1]), try image(turns[2]), "the retry reuses the file already written")
+        XCTAssertEqual(try image(turns[2]).hasSuffix(".png"), true)
+        await process.terminate()
+    }
+
+    func testFailedConnectionLeavesNoImageFiles() async throws {
+        let root = tempDir()
+        let process = CodexAppServerProcess(
+            configuration: CodexAppServerConfiguration(
+                binaryURL: root.appendingPathComponent("missing-codex"),
+                codexHome: root.appendingPathComponent("home", isDirectory: true),
+                workingDirectory: root.appendingPathComponent("work", isDirectory: true)
+            ),
+            sleeps: { _ in }
+        )
+        let provider = CodexAppServerProvider(process: process)
+        var request = sampleRequest()
+        request.messages = [.user([.text("look"), .image(data: try makeImageData(type: "public.png"), mimeType: "image/png")])]
+        do {
+            _ = try await withTimeout { [request] in try await drain(provider.stream(request)) }
+            XCTFail("a missing binary cannot answer")
+        } catch {}
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: provider.imageDirectory.path)) ?? []
+        XCTAssertEqual(left, [])
     }
 }

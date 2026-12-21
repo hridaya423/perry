@@ -91,8 +91,10 @@ struct ComputerAction: Sendable, Equatable {
     let stepID: String
     let operation: Operation
     let expectedWindow: ExecutableAction.WindowIdentity?
+    var requiresSnapshotToken = false
 
-    init(stepID: String, operation: Operation, expectedWindow: ExecutableAction.WindowIdentity? = nil) {
+    init(stepID: String, operation: Operation, expectedWindow: ExecutableAction.WindowIdentity? = nil, requiresSnapshotToken: Bool = false) {
+        self.requiresSnapshotToken = requiresSnapshotToken
         self.stepID = stepID
         self.operation = operation
         self.expectedWindow = expectedWindow

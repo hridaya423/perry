@@ -141,6 +141,19 @@ actor OAuthCredentialStore {
         self.backend = backend
     }
 
+    func connectedNames() -> [String] {
+        let accounts = (backend as? KeychainStore).flatMap { try? Set($0.accounts()) }
+        return RemoteIntegrationDefinition.catalog.compactMap { definition in
+            if let accounts, !accounts.contains(definition.credentialAccount) { return nil }
+            return (try? load(for: definition)) == nil ? nil : definition.displayName
+        }
+    }
+
+    func replace(_ previous: StoredOAuthCredential, with current: StoredOAuthCredential, for definition: RemoteIntegrationDefinition) throws {
+        guard try load(for: definition) == previous else { throw RemoteIntegrationError.authenticationRequired }
+        try save(current, for: definition)
+    }
+
     func load(for definition: RemoteIntegrationDefinition) throws -> StoredOAuthCredential? {
         let encoded: String?
         do {

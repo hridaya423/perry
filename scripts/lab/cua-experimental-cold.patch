@@ -1,0 +1,1455 @@
+diff --git a/libs/cua-driver/rust/crates/cua-driver-core/src/window_state_view.rs b/libs/cua-driver/rust/crates/cua-driver-core/src/window_state_view.rs
+index 86db10c54..13d6c9c18 100644
+--- a/libs/cua-driver/rust/crates/cua-driver-core/src/window_state_view.rs
++++ b/libs/cua-driver/rust/crates/cua-driver-core/src/window_state_view.rs
+@@ -159,6 +159,13 @@ pub fn extend_input_schema(mut schema: Value) -> Value {
+ }
+ 
+ impl ViewOptions {
++    /// Whether the public response keeps the advisory background input report.
++    pub fn retains_background_input(&self, structured: &Value) -> bool {
++        self.full_output
++            || self.verbose
++            || structured.get("degraded").and_then(Value::as_bool) == Some(true)
++    }
++
+     pub fn from_args(args: &Value) -> Result<Self, ToolResult> {
+         let full_output = args.get("full_output").and_then(Value::as_bool) == Some(true);
+         let tree_format = match args.get("tree_format") {
+@@ -645,14 +652,14 @@ fn trim_metadata(opts: &ViewOptions, structured: &mut Value) {
+     if opts.verbose {
+         return;
+     }
+-    let degraded = structured.get("degraded").and_then(Value::as_bool) == Some(true);
++    let keep_report = opts.retains_background_input(structured);
+     if let Some(obj) = structured.as_object_mut() {
+         obj.remove("_note");
+         // Linux restates the pixel-coordinate convention on every read; the
+         // tool description already carries it.
+         obj.remove("frame_note");
+ 
+-        if !degraded {
++        if !keep_report {
+             obj.remove("background_input");
+         }
+     }
+@@ -1247,6 +1254,16 @@ mod tests {
+         ViewOptions::from_args(&args).unwrap()
+     }
+ 
++    #[test]
++    fn background_input_is_only_needed_when_retained() {
++        let normal = opts(json!({}));
++        assert!(!normal.retains_background_input(&json!({})));
++        assert!(!normal.retains_background_input(&json!({"degraded": false})));
++        assert!(normal.retains_background_input(&json!({"degraded": true})));
++        assert!(opts(json!({"verbose": true})).retains_background_input(&json!({})));
++        assert!(opts(json!({"full_output": true})).retains_background_input(&json!({})));
++    }
++
+     #[test]
+     fn display_only_requires_a_screenshot_only_read() {
+         assert_eq!(display_only(&json!({})).ok(), Some(false));
+diff --git a/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs b/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs
+index 31518fe61..a2e9eff8d 100644
+--- a/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs
++++ b/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs
+@@ -630,6 +630,8 @@ impl Live {
+         camera: &mut Option<Camera>,
+         log: &mut Journal,
+     ) -> Result<Option<(View, Camera)>> {
++        #[cfg(target_os = "macos")]
++        platform_macos::frame_mark("begin");
+         turn.validate_observation()?;
+         let (mut now, front) = match self.discover(log).await {
+             Ok(windows) => windows,
+@@ -638,6 +640,8 @@ impl Live {
+                 return Err(err);
+             }
+         };
++        #[cfg(target_os = "macos")]
++        platform_macos::frame_mark("discovered");
+         let current = view.as_ref().map(|v| v.window);
+         let mut recovery = false;
+         let selected = if turn.actions.is_empty() {
+@@ -791,16 +795,22 @@ impl Live {
+                     }
+                 }
+             }
++            #[cfg(target_os = "macos")]
++            platform_macos::frame_mark("ready");
+             let mut args = turn.observation(self.driver.target.pid, id);
+             if let Some(ms) = walk_timeout {
+                 args["timeout_ms"] = json!(ms);
+             }
+             let result = call(&self.driver, "get_window_state", args).await?;
++            #[cfg(target_os = "macos")]
++            platform_macos::frame_mark("response");
+             let after = if started {
+                 self.startup_windows(log).await?
+             } else {
+                 self.windows(log).await?
+             };
++            #[cfg(target_os = "macos")]
++            platform_macos::frame_mark("verified");
+             if stable(&self.windows, &after, id) {
+                 self.windows = after;
+                 ensure!(!result.is_error, "observation failed: {}", result.text);
+@@ -1198,6 +1208,14 @@ fn run(Grant { pid, foreground }: Grant, grants: &[String]) -> Result<()> {
+         None => target::Target::unbound(),
+     };
+     crate::configure_startup_permission_mode(None, false, None, false, grants)?;
++    // The first window list pays for symbol and connection setup. Overlap it
++    // with driver construction. Set CUA_DRIVER_NO_PREWARM=1 to skip it.
++    #[cfg(all(target_os = "macos", feature = "experimental-realtime"))]
++    if pid.is_some() && std::env::var_os("CUA_DRIVER_NO_PREWARM").is_none() {
++        let _ = std::thread::Builder::new()
++            .name("cua-prewarm".into())
++            .spawn(platform_macos::windows::prewarm_enumeration);
++    }
+     let driver = Driver {
+         sdk: crate::direct_driver()?,
+         target: Arc::new(target),
+diff --git a/libs/cua-driver/rust/crates/cua-driver/src/live/source.rs b/libs/cua-driver/rust/crates/cua-driver/src/live/source.rs
+index cb7f10899..04ce1c07e 100644
+--- a/libs/cua-driver/rust/crates/cua-driver/src/live/source.rs
++++ b/libs/cua-driver/rust/crates/cua-driver/src/live/source.rs
+@@ -77,7 +77,12 @@ impl Source {
+             });
+         }
+         #[cfg(any(target_os = "macos", target_os = "windows"))]
+-        let media = {
++        let media = if cfg!(all(target_os = "macos", feature = "experimental-realtime"))
++            && std::env::var_os("CUA_DRIVER_LIVE_SAMPLED").as_deref()
++                == Some(std::ffi::OsStr::new("1"))
++        {
++            Media::Off
++        } else {
+             super::camera::preview(driver, window).await?;
+             let mut changes = changes.clone();
+             match stream::WindowWatch::open(pid, window, pulse.clone(), &mut changes).await {
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/ax/enablement.rs b/libs/cua-driver/rust/crates/platform-macos/src/ax/enablement.rs
+index 7dc3ee499..23c4cbc8b 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/ax/enablement.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/ax/enablement.rs
+@@ -101,6 +101,43 @@ fn is_chromium_family(pid: i32) -> bool {
+     ) || crate::apps::bundles_electron(pid)
+ }
+ 
++/// [`is_chromium_family`] answered by a helper that starts beside the first
++/// accessibility write. A native app refuses `AXManualAccessibility` and only
++/// then needs the answer, which costs process-table, LaunchServices and
++/// filesystem lookups (the first of them cold in a fresh driver process); the
++/// write itself is a round trip to the app, so the two overlap.
++struct FamilyProbe<'scope> {
++    pid: i32,
++    helper: Option<std::thread::ScopedJoinHandle<'scope, bool>>,
++    answer: Option<bool>,
++}
++
++impl<'scope> FamilyProbe<'scope> {
++    fn start<'env>(scope: &'scope std::thread::Scope<'scope, 'env>, pid: i32) -> Self {
++        let helper = std::thread::Builder::new()
++            .name("ax-family".into())
++            .spawn_scoped(scope, move || is_chromium_family(pid))
++            .ok();
++        Self {
++            pid,
++            helper,
++            answer: None,
++        }
++    }
++
++    fn answer(&mut self) -> bool {
++        if let Some(answer) = self.answer {
++            return answer;
++        }
++        let answer = match self.helper.take().map(|helper| helper.join()) {
++            Some(Ok(answer)) => answer,
++            _ => is_chromium_family(self.pid),
++        };
++        self.answer = Some(answer);
++        answer
++    }
++}
++
+ /// Kernel start time of a process: `(pbi_start_tvsec, pbi_start_tvusec)`.
+ /// `None` when the process is gone or proc info is unreadable.
+ pub fn process_start_stamp(pid: i32) -> Option<ProcessStartStamp> {
+@@ -372,22 +409,26 @@ pub unsafe fn ensure_chromium_ax_enabled(pid: i32, app_element: AXUIElementRef)
+             return;
+         }
+     };
+-    let outcome = wait_outcome(
+-        enable_chromium_accessibility(app_element, chromium_family),
+-        prior_timeouts,
+-        attempted_at,
+-        |reassert| {
+-            await_web_content(
+-                || probe_web_content(app_element),
+-                || {
+-                    if reassert {
+-                        enable_chromium_accessibility(app_element, chromium_family);
+-                    }
+-                },
+-                pump_for,
+-            )
+-        },
+-    );
++    let outcome = std::thread::scope(|scope| {
++        let family = std::cell::RefCell::new(FamilyProbe::start(scope, pid));
++        let chromium_family = || family.borrow_mut().answer();
++        wait_outcome(
++            enable_chromium_accessibility(app_element, chromium_family),
++            prior_timeouts,
++            attempted_at,
++            |reassert| {
++                await_web_content(
++                    || probe_web_content(app_element),
++                    || {
++                        if reassert {
++                            enable_chromium_accessibility(app_element, chromium_family);
++                        }
++                    },
++                    pump_for,
++                )
++            },
++        )
++    });
+     if let (Some(stamp), Some(wait)) = (stamp, outcome) {
+         if let Ok(mut state) = ENABLEMENT_STATE.lock() {
+             state.insert(pid, ProcessEnablement { stamp, wait });
+@@ -429,7 +470,7 @@ pub fn web_content_pending(pid: i32) -> bool {
+ 
+ /// Whether this process lifetime accepted the Chromium accessibility opt-in,
+ /// i.e. its windows hold Chromium web content.
+-fn chromium_web_process(pid: i32) -> bool {
++pub(super) fn chromium_web_process(pid: i32) -> bool {
+     let cached = ENABLEMENT_STATE
+         .lock()
+         .ok()
+@@ -583,6 +624,16 @@ mod tests {
+         assert_eq!(process_start_stamp(0), None);
+     }
+ 
++    #[test]
++    fn the_overlapped_family_probe_answers_as_the_direct_check() {
++        let pid = std::process::id() as i32;
++        std::thread::scope(|scope| {
++            let mut probe = FamilyProbe::start(scope, pid);
++            assert_eq!(probe.answer(), is_chromium_family(pid));
++            assert_eq!(probe.answer(), is_chromium_family(pid), "memoized");
++        });
++    }
++
+     #[test]
+     fn distinct_lifetimes_do_not_alias() {
+         // Two different processes must not produce identical (pid, stamp)
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/ax/mod.rs b/libs/cua-driver/rust/crates/platform-macos/src/ax/mod.rs
+index cc2855f34..00addcda2 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/ax/mod.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/ax/mod.rs
+@@ -28,6 +28,7 @@ pub mod launch;
+ pub(crate) mod main_thread;
+ pub(crate) mod menu_reads;
+ pub(crate) mod popup_host;
++pub(crate) mod prefetch;
+ pub mod responsiveness;
+ pub mod reveal_scroll;
+ pub mod snapshot;
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/ax/prefetch.rs b/libs/cua-driver/rust/crates/platform-macos/src/ax/prefetch.rs
+new file mode 100644
+index 000000000..775b3da7f
+--- /dev/null
++++ b/libs/cua-driver/rust/crates/platform-macos/src/ax/prefetch.rs
+@@ -0,0 +1,248 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 Cua AI, Inc.
++
++//! Read-ahead for sibling nodes: the walk stays sequential, but the batched
++//! attribute read and the action-name read of the next few siblings are issued
++//! concurrently, so their Mach round trips overlap in the target app's queue.
++
++use super::batch::{NodeAttr, NodeAttributes};
++use super::bindings::*;
++use super::menu_reads::children_read_for;
++use super::tree::{is_web_content_role, set_messaging_timeout};
++use cua_driver_core::walk_budget::WalkBudget;
++use std::time::{Duration, Instant};
++
++/// Siblings read at once.
++pub(crate) const READ_AHEAD_WINDOW: usize = 4;
++
++pub(crate) struct Prefetched {
++    pub attrs: NodeAttributes,
++    pub actions: Option<Vec<String>>,
++    pub elapsed: Duration,
++}
++
++// SAFETY: built on one worker, then owned by the walking thread alone; CF objects may move between threads.
++unsafe impl Send for Prefetched {}
++
++#[derive(Clone, Copy)]
++struct SendElement(AXUIElementRef);
++
++// SAFETY: AX requests may be sent from any thread, and the walker keeps each element alive past its read.
++unsafe impl Send for SendElement {}
++unsafe impl Sync for SendElement {}
++
++impl SendElement {
++    // A method, so closures capture the wrapper and not the bare pointer.
++    fn get(self) -> AXUIElementRef {
++        self.0
++    }
++}
++
++/// Whether the walker goes on to read this node's action names.
++fn wants_action_names(batched: bool, role: &str, include_web_content: bool) -> bool {
++    batched && (include_web_content || !is_web_content_role(role))
++}
++
++/// Whether the next window's siblings will still be visited.
++pub(crate) fn may_read_ahead(
++    budget: &WalkBudget,
++    child_walk_depth: usize,
++    max_depth: usize,
++) -> bool {
++    child_walk_depth <= max_depth && !budget.expired() && !budget.outcome().truncated()
++}
++
++unsafe fn read_node(
++    element: SendElement,
++    in_native_menu: bool,
++    include_web_content: bool,
++) -> Prefetched {
++    let element = element.get();
++    set_messaging_timeout(element);
++    let started = Instant::now();
++    let attrs = NodeAttributes::read(element, children_read_for(in_native_menu));
++    let elapsed = started.elapsed();
++    let batched = matches!(attrs, NodeAttributes::Batch(_));
++    let actions = if batched {
++        let role = attrs.string(NodeAttr::Role).unwrap_or_default();
++        wants_action_names(batched, &role, include_web_content).then(|| copy_action_names(element))
++    } else {
++        None
++    };
++    Prefetched {
++        attrs,
++        actions,
++        elapsed,
++    }
++}
++
++/// `read` of every input in input order; the first on this thread, the rest on scoped threads.
++fn read_concurrently<I: Sync, T: Send>(inputs: &[I], read: impl Fn(&I) -> T + Sync) -> Vec<T> {
++    let read = &read;
++    match inputs {
++        [] => Vec::new(),
++        [only] => vec![read(only)],
++        [first, rest @ ..] => std::thread::scope(|scope| {
++            let spawned: Vec<_> = rest
++                .iter()
++                .map(|input| {
++                    let handle = std::thread::Builder::new()
++                        .name("ax-read-ahead".into())
++                        .spawn_scoped(scope, move || read(input));
++                    (input, handle)
++                })
++                .collect();
++            let mut results = vec![read(first)];
++            for (input, handle) in spawned {
++                results.push(match handle {
++                    Ok(handle) => handle
++                        .join()
++                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
++                    Err(_) => read(input),
++                });
++            }
++            results
++        }),
++    }
++}
++
++pub(crate) struct ReadAhead {
++    elements: Vec<SendElement>,
++    ready: Vec<Option<Prefetched>>,
++    next: usize,
++    enabled: bool,
++    in_native_menu: bool,
++    include_web_content: bool,
++}
++
++impl ReadAhead {
++    pub(crate) fn new(
++        siblings: &[AXUIElementRef],
++        in_native_menu: bool,
++        include_web_content: bool,
++    ) -> Self {
++        Self {
++            elements: siblings.iter().copied().map(SendElement).collect(),
++            ready: std::iter::repeat_with(|| None)
++                .take(siblings.len())
++                .collect(),
++            next: 0,
++            enabled: !in_native_menu && siblings.len() > 1,
++            in_native_menu,
++            include_web_content,
++        }
++    }
++
++    /// The early read of the sibling at `position`, if any.
++    ///
++    /// # Safety
++    ///
++    /// Every sibling given to [`ReadAhead::new`] must stay valid until its position is taken.
++    pub(crate) unsafe fn take(
++        &mut self,
++        position: usize,
++        may_start_window: bool,
++    ) -> Option<Prefetched> {
++        if self.enabled && may_start_window && position >= self.next {
++            let end = (position + READ_AHEAD_WINDOW).min(self.elements.len());
++            self.next = end;
++            if end - position > 1 {
++                let (in_native_menu, include_web_content) =
++                    (self.in_native_menu, self.include_web_content);
++                let window = read_concurrently(&self.elements[position..end], |element| {
++                    read_node(*element, in_native_menu, include_web_content)
++                });
++                for (slot, read) in self.ready[position..end].iter_mut().zip(window) {
++                    *slot = Some(read);
++                }
++            }
++        }
++        self.ready.get_mut(position).and_then(Option::take)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicUsize, Ordering};
++
++    #[test]
++    fn reads_come_back_in_input_order() {
++        let inputs: Vec<usize> = (0..READ_AHEAD_WINDOW).collect();
++        assert_eq!(read_concurrently(&inputs, |n| n * 10), vec![0, 10, 20, 30]);
++        assert_eq!(read_concurrently(&[7_usize], |n| n + 1), vec![8]);
++        assert!(read_concurrently::<usize, usize>(&[], |n| *n).is_empty());
++    }
++
++    #[test]
++    fn a_window_of_reads_overlaps_instead_of_queueing() {
++        let in_flight = AtomicUsize::new(0);
++        let peak = AtomicUsize::new(0);
++        let inputs: Vec<usize> = (0..READ_AHEAD_WINDOW).collect();
++        read_concurrently(&inputs, |_| {
++            let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
++            peak.fetch_max(now, Ordering::SeqCst);
++            std::thread::sleep(Duration::from_millis(50));
++            in_flight.fetch_sub(1, Ordering::SeqCst);
++        });
++        assert!(
++            peak.load(Ordering::SeqCst) > 1,
++            "reads in the window never ran together"
++        );
++    }
++
++    #[test]
++    fn every_input_is_read_exactly_once() {
++        let reads = AtomicUsize::new(0);
++        let inputs: Vec<usize> = (0..READ_AHEAD_WINDOW).collect();
++        let results = read_concurrently(&inputs, |n| {
++            reads.fetch_add(1, Ordering::SeqCst);
++            *n
++        });
++        assert_eq!(reads.load(Ordering::SeqCst), READ_AHEAD_WINDOW);
++        assert_eq!(results, inputs);
++    }
++
++    #[test]
++    fn action_names_follow_only_an_answered_batch_of_a_walked_role() {
++        assert!(wants_action_names(true, "AXButton", true));
++        assert!(wants_action_names(true, "AXWebArea", true));
++        assert!(wants_action_names(true, "AXButton", false));
++        assert!(!wants_action_names(true, "AXWebArea", false));
++        assert!(!wants_action_names(false, "AXButton", true));
++    }
++
++    #[test]
++    fn reading_ahead_stops_where_the_walker_would_not_visit() {
++        let mut budget = WalkBudget::nodes_only(2);
++        assert!(may_read_ahead(&budget, 3, 3));
++        assert!(
++            !may_read_ahead(&budget, 4, 3),
++            "children past max_depth are never visited"
++        );
++        assert!(budget.admit());
++        assert!(budget.admit());
++        assert!(may_read_ahead(&budget, 0, 3), "nothing refused yet");
++        assert!(!budget.admit());
++        assert!(
++            !may_read_ahead(&budget, 0, 3),
++            "a spent node budget refuses the siblings"
++        );
++
++        let mut stopped = WalkBudget::nodes_only(10);
++        stopped.stop_for_app_unresponsive();
++        assert!(!may_read_ahead(&stopped, 0, 3));
++
++        let mut expired = WalkBudget::new(0, 10);
++        assert!(!expired.admit());
++        assert!(!may_read_ahead(&expired, 0, 3));
++    }
++
++    #[test]
++    fn menus_and_single_siblings_are_not_read_ahead() {
++        let siblings = [std::ptr::null_mut(); 3];
++        assert!(!ReadAhead::new(&siblings, true, true).enabled);
++        assert!(!ReadAhead::new(&siblings[..1], false, true).enabled);
++        assert!(ReadAhead::new(&siblings, false, true).enabled);
++    }
++}
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/ax/tree.rs b/libs/cua-driver/rust/crates/platform-macos/src/ax/tree.rs
+index 897afe184..90f61520f 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/ax/tree.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/ax/tree.rs
+@@ -18,6 +18,7 @@ use super::batch::{copy_string_attrs, NodeAttr, NodeAttributes};
+ use super::bindings::*;
+ use super::launch::{is_still_launching, LaunchStep, LaunchWait};
+ use super::menu_reads::{children_read_for, is_native_menu_subtree_root, may_read_children};
++use super::prefetch::{may_read_ahead, Prefetched, ReadAhead};
+ pub(crate) use super::responsiveness::AX_MESSAGING_TIMEOUT_SECONDS;
+ use super::window_scope::{decide_window_scope, ScopeDecision, TopLevelCandidate, WindowScope};
+ use core_foundation::base::{CFEqual, CFRelease, CFRetain, CFTypeRef};
+@@ -47,7 +48,7 @@ pub const DEFAULT_MAX_ELEMENTS: usize = 2_000;
+ /// [`super::enablement::flush_pending_web_updates`]).
+ const MAX_WEB_FLUSH_WINDOWS: usize = 4;
+ 
+-unsafe fn set_messaging_timeout(element: AXUIElementRef) {
++pub(super) unsafe fn set_messaging_timeout(element: AXUIElementRef) {
+     let _ = AXUIElementSetMessagingTimeout(element, AX_MESSAGING_TIMEOUT_SECONDS);
+ }
+ 
+@@ -375,6 +376,7 @@ fn walk_tree_with_web_content(
+ ) -> TreeWalkResult {
+     super::responsiveness::install_default_messaging_timeout();
+ 
++    crate::frame_mark("ax_init");
+     let mut nodes: Vec<AXNode> = Vec::new();
+     let mut lines: Vec<(usize, String)> = Vec::new(); // (depth, line)
+     let mut index_counter = 0usize;
+@@ -536,7 +538,8 @@ fn walk_tree_with_web_content(
+         // A hidden or covered Chromium window holds back the page changes of
+         // the last action until it is asked something; ask first so the walk
+         // reads the page as it is now.
+-        if include_web_content {
++        // Native apps have nothing to flush: skip the role read per window.
++        if include_web_content && super::enablement::chromium_web_process(pid) {
+             for &child in walk_these.iter().take(MAX_WEB_FLUSH_WINDOWS) {
+                 if copy_string_attr(child, "AXRole").as_deref() == Some("AXWindow") {
+                     super::enablement::flush_pending_web_updates(pid, child);
+@@ -552,9 +555,12 @@ fn walk_tree_with_web_content(
+         }
+ 
+         // Walk each top-level child at depth 0.
++        crate::frame_mark("ax_ready");
+         let shares = SiblingShares::reserve(&mut budget, false, walk_these.len());
+-        for (position, child) in walk_these.into_iter().enumerate() {
++        let mut ahead = ReadAhead::new(&walk_these, false, include_web_content);
++        for (position, &child) in walk_these.iter().enumerate() {
+             budget.release(shares.of(position));
++            let prefetched = ahead.take(position, may_read_ahead(&budget, 0, max_depth));
+             walk_element(
+                 child,
+                 0,
+@@ -569,6 +575,7 @@ fn walk_tree_with_web_content(
+                 &mut depth_truncated,
+                 max_depth,
+                 include_web_content,
++                prefetched,
+             );
+         }
+ 
+@@ -845,6 +852,7 @@ unsafe fn walk_element(
+     depth_truncated: &mut bool,
+     max_depth: usize,
+     include_web_content: bool,
++    prefetched: Option<Prefetched>,
+ ) {
+     if walk_depth > max_depth {
+         *depth_truncated = true;
+@@ -858,10 +866,16 @@ unsafe fn walk_element(
+ 
+     // Under a native menu subtree the children are deferred until
+     // `may_read_children` decides the menu is open.
+-    let started = Instant::now();
+-    let attrs = NodeAttributes::read(element, children_read_for(in_native_menu));
++    let (attrs, read_elapsed, mut prefetched_actions) = match prefetched {
++        Some(read) => (read.attrs, read.elapsed, read.actions),
++        None => {
++            let started = Instant::now();
++            let attrs = NodeAttributes::read(element, children_read_for(in_native_menu));
++            (attrs, started.elapsed(), None)
++        }
++    };
+     if let Some(error) = attrs.unanswered_error() {
+-        if super::responsiveness::waited_out_timeout(error, started.elapsed()) {
++        if super::responsiveness::waited_out_timeout(error, read_elapsed) {
+             budget.stop_for_app_unresponsive();
+             return;
+         }
+@@ -942,7 +956,11 @@ unsafe fn walk_element(
+         description.as_deref(),
+         value.is_some() || help.is_some(),
+         || {
+-            let actions = super::actions::split(copy_action_names(element));
++            let actions = super::actions::split(
++                prefetched_actions
++                    .take()
++                    .unwrap_or_else(|| copy_action_names(element)),
++            );
+             let custom = !actions.custom.is_empty();
+             wrapper_actions = Some(actions);
+             custom
+@@ -958,8 +976,10 @@ unsafe fn walk_element(
+         }
+         drop(attrs);
+         let shares = SiblingShares::reserve(budget, in_web_content, children.len());
+-        for (position, child) in children.into_iter().enumerate() {
++        let mut ahead = ReadAhead::new(&children, in_native_menu, include_web_content);
++        for (position, &child) in children.iter().enumerate() {
+             budget.release(shares.of(position));
++            let prefetched = ahead.take(position, may_read_ahead(budget, walk_depth, max_depth));
+             walk_element(
+                 child,
+                 depth,
+@@ -974,6 +994,7 @@ unsafe fn walk_element(
+                 depth_truncated,
+                 max_depth,
+                 include_web_content,
++                prefetched,
+             );
+             CFRelease(child as CFTypeRef);
+         }
+@@ -984,7 +1005,13 @@ unsafe fn walk_element(
+     let advertised = layout_group_actions(
+         &role,
+         named,
+-        wrapper_actions.unwrap_or_else(|| super::actions::split(copy_action_names(element))),
++        wrapper_actions.unwrap_or_else(|| {
++            super::actions::split(
++                prefetched_actions
++                    .take()
++                    .unwrap_or_else(|| copy_action_names(element)),
++            )
++        }),
+     );
+ 
+     // Some native controls expose no AX action names but do expose a writable
+@@ -1049,8 +1076,13 @@ unsafe fn walk_element(
+         }
+         drop(attrs);
+         let shares = SiblingShares::reserve(budget, in_web_content, children.len());
+-        for (position, child) in children.into_iter().enumerate() {
++        let mut ahead = ReadAhead::new(&children, in_native_menu, include_web_content);
++        for (position, &child) in children.iter().enumerate() {
+             budget.release(shares.of(position));
++            let prefetched = ahead.take(
++                position,
++                may_read_ahead(budget, child_walk_depth, max_depth),
++            );
+             walk_element(
+                 child,
+                 child_depth,
+@@ -1065,6 +1097,7 @@ unsafe fn walk_element(
+                 depth_truncated,
+                 max_depth,
+                 include_web_content,
++                prefetched,
+             );
+             CFRelease(child as CFTypeRef);
+         }
+@@ -1207,12 +1240,18 @@ unsafe fn walk_element(
+     }
+     drop(attrs);
+     let shares = SiblingShares::reserve(budget, in_web_content, children.len());
+-    for (position, child) in children.into_iter().enumerate() {
++    let kept_child_walk_depth = child_walk_depth(&role, walk_depth);
++    let mut ahead = ReadAhead::new(&children, in_native_menu, include_web_content);
++    for (position, &child) in children.iter().enumerate() {
+         budget.release(shares.of(position));
++        let prefetched = ahead.take(
++            position,
++            may_read_ahead(budget, kept_child_walk_depth, max_depth),
++        );
+         walk_element(
+             child,
+             depth + 1,
+-            child_walk_depth(&role, walk_depth),
++            kept_child_walk_depth,
+             next_parent,
+             in_native_menu,
+             in_web_content,
+@@ -1223,6 +1262,7 @@ unsafe fn walk_element(
+             depth_truncated,
+             max_depth,
+             include_web_content,
++            prefetched,
+         );
+         CFRelease(child as CFTypeRef);
+     }
+@@ -1272,7 +1312,7 @@ impl SiblingShares {
+     }
+ }
+ 
+-fn is_web_content_role(role: &str) -> bool {
++pub(super) fn is_web_content_role(role: &str) -> bool {
+     let normalized = role
+         .chars()
+         .filter(|character| character.is_ascii_alphanumeric())
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/capture.rs b/libs/cua-driver/rust/crates/platform-macos/src/capture.rs
+index 0624c0aeb..125c44a01 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/capture.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/capture.rs
+@@ -365,17 +365,52 @@ impl WindowCaptureIdentity {
+     }
+ }
+ 
+-fn current_window_capture_identity(window_id: u32) -> anyhow::Result<WindowCaptureIdentity> {
+-    let info = crate::windows::describe_window(window_id)
+-        .ok_or_else(|| anyhow::anyhow!("WindowServer no longer lists window id {window_id}"))?;
+-    Ok(WindowCaptureIdentity::new(
++fn window_capture_identity_of(info: &crate::windows::WindowDescription) -> WindowCaptureIdentity {
++    WindowCaptureIdentity::new(
+         info.pid,
+         info.layer,
+         info.bounds.x,
+         info.bounds.y,
+         info.bounds.width,
+         info.bounds.height,
+-    ))
++    )
++}
++
++fn current_window_capture_identity(window_id: u32) -> anyhow::Result<WindowCaptureIdentity> {
++    let info = crate::windows::describe_window(window_id)
++        .ok_or_else(|| anyhow::anyhow!("WindowServer no longer lists window id {window_id}"))?;
++    Ok(window_capture_identity_of(&info))
++}
++
++/// `window_space_view_by_id` answers only for layer-0 windows, and
++/// WindowServer lists a layer-0 window on screen only while it is on a current
++/// Space. For those windows the description already read for the capture
++/// identity settles Space routing, so the SkyLight Space query is skipped.
++/// `None` means the query is still needed (layer-0 window not on screen).
++fn off_space_settled_by_description(layer: i32, is_on_screen: bool) -> Option<bool> {
++    (layer != 0 || is_on_screen).then_some(false)
++}
++
++/// One WindowServer read that serves both Space routing and the capture
++/// identity, instead of one read per consumer.
++struct WindowPreflight {
++    off_space: bool,
++    identity: Option<WindowCaptureIdentity>,
++}
++
++fn window_preflight(window_id: u32) -> WindowPreflight {
++    let Some(info) = crate::windows::describe_window(window_id) else {
++        return WindowPreflight {
++            off_space: false,
++            identity: None,
++        };
++    };
++    let off_space = off_space_settled_by_description(info.layer, info.is_on_screen)
++        .unwrap_or_else(|| crate::windows::window_on_current_space_by_id(window_id) == Some(false));
++    WindowPreflight {
++        off_space,
++        identity: Some(window_capture_identity_of(&info)),
++    }
+ }
+ 
+ const WINDOW_PLAN_CACHE_TTL: Duration = Duration::from_secs(2);
+@@ -517,27 +552,71 @@ fn lock_window_plan_cache(
+         .unwrap_or_else(|poisoned| poisoned.into_inner())
+ }
+ 
++/// Look up `window_id` in ScreenCaptureKit shareable content.
++///
++/// `scoped` asks WindowServer for on-screen, non-desktop windows only, which
++/// skips marshalling every minimized, off-Space and desktop-level window on
++/// the first capture. The unscoped query is the same call as before.
++fn find_shareable_window(
++    window_id: u32,
++    scoped: bool,
++) -> anyhow::Result<
++    Option<(
++        screencapturekit::prelude::SCShareableContent,
++        screencapturekit::prelude::SCWindow,
++    )>,
++> {
++    use screencapturekit::prelude::SCShareableContent;
++
++    let content = if scoped {
++        SCShareableContent::create()
++            .with_exclude_desktop_windows(true)
++            .with_on_screen_windows_only(true)
++            .get()
++    } else {
++        SCShareableContent::get()
++    }
++    .map_err(|e| anyhow::anyhow!("SCShareableContent::get failed: {e}"))?;
++    let window = content
++        .windows()
++        .into_iter()
++        .find(|w| w.window_id() == window_id);
++    Ok(window.map(|window| (content, window)))
++}
++
++/// Try the cheap scoped lookup first. A miss or an error there only means the
++/// window is not on screen or not on this Space, so the full lookup decides:
++/// the result is never narrower than before, and permission failures still
++/// surface from the full query.
++fn locate_window_scoped_then_full<W, S, F>(window_id: u32, scoped: S, full: F) -> anyhow::Result<W>
++where
++    S: FnOnce() -> anyhow::Result<Option<W>>,
++    F: FnOnce() -> anyhow::Result<Option<W>>,
++{
++    if let Ok(Some(found)) = scoped() {
++        return Ok(found);
++    }
++    full()?.ok_or_else(|| {
++        anyhow::anyhow!(
++            "ScreenCaptureKit: window id {window_id} not found in shareable content \
++             (closed, not capturable, or no longer listed)"
++        )
++    })
++}
++
+ /// Look up shareable content, build desktop-independent filter + pixel config.
+ /// Runs outside the cache lock.
+ fn build_window_capture_plan(
+     window_id: u32,
+     expected_identity: WindowCaptureIdentity,
+ ) -> anyhow::Result<std::sync::Arc<WindowCapturePlan>> {
+-    use screencapturekit::prelude::{SCContentFilter, SCShareableContent};
+-
+-    let content = SCShareableContent::get()
+-        .map_err(|e| anyhow::anyhow!("SCShareableContent::get failed: {e}"))?;
++    use screencapturekit::prelude::SCContentFilter;
+ 
+-    let window = content
+-        .windows()
+-        .into_iter()
+-        .find(|w| w.window_id() == window_id)
+-        .ok_or_else(|| {
+-            anyhow::anyhow!(
+-                "ScreenCaptureKit: window id {window_id} not found in shareable content \
+-                 (closed, not capturable, or no longer listed)"
+-            )
+-        })?;
++    let (_content, window) = locate_window_scoped_then_full(
++        window_id,
++        || find_shareable_window(window_id, true),
++        || find_shareable_window(window_id, false),
++    )?;
+ 
+     let frame = window.frame();
+     let owner_pid = window
+@@ -617,10 +696,12 @@ fn capture_window_from_plan(
+ ) -> anyhow::Result<CapturedImage> {
+     use screencapturekit::screenshot_manager::SCScreenshotManager;
+ 
++    crate::frame_mark("sck");
+     let image = SCScreenshotManager::capture_image(&plan.filter, &plan.config).map_err(|e| {
+         anyhow::anyhow!("SCScreenshotManager::capture_image failed for window {window_id}: {e}")
+     })?;
+ 
++    crate::frame_mark("sck_done");
+     cgimage_to_rgba(&image, &format!("window {window_id}")).map(CapturedImage::Rgba)
+ }
+ 
+@@ -811,8 +892,19 @@ fn retry_after_identity_change(
+ /// Uses a desktop-independent window filter and `SCScreenshotManager` —
+ /// see module docs for Apple + crate source URLs. No subprocess/temp/base64.
+ /// Warm hits reuse a bounded two-second filter/config plan cache.
+-fn screenshot_window_bytes_sck_inner(window_id: u32) -> anyhow::Result<CapturedImage> {
+-    let identity = current_window_capture_identity(window_id)?;
++///
++/// `preflight` is an identity read moments earlier by the caller. A window that
++/// changed since then fails closed: the filter is only built when
++/// ScreenCaptureKit reports the same identity, and every frame is validated
++/// against a fresh WindowServer read before it is released.
++fn screenshot_window_bytes_sck_inner(
++    window_id: u32,
++    preflight: Option<WindowCaptureIdentity>,
++) -> anyhow::Result<CapturedImage> {
++    let identity = match preflight {
++        Some(identity) => identity,
++        None => current_window_capture_identity(window_id)?,
++    };
+     let cached = {
+         let mut cache = lock_window_plan_cache();
+         cache.get_cloned_at(&window_id, Instant::now())
+@@ -892,11 +984,14 @@ fn screenshot_window_bytes_sck_inner(window_id: u32) -> anyhow::Result<CapturedI
+ /// Bound the dependency's synchronous callback wrappers without permitting an
+ /// unbounded number of detached workers. Ownership of the gate permit and all
+ /// ScreenCaptureKit/CF objects stays on the worker until it really returns.
+-fn screenshot_window_bytes_sck(window_id: u32) -> anyhow::Result<CapturedImage> {
++fn screenshot_window_bytes_sck(
++    window_id: u32,
++    preflight: Option<WindowCaptureIdentity>,
++) -> anyhow::Result<CapturedImage> {
+     run_native_capture_worker(
+         native_capture_gate(),
+         WINDOW_CAPTURE_NATIVE_TIMEOUT,
+-        move || screenshot_window_bytes_sck_inner(window_id),
++        move || screenshot_window_bytes_sck_inner(window_id, preflight),
+     )
+     .map_err(|error| {
+         anyhow::anyhow!(
+@@ -921,14 +1016,17 @@ pub fn screenshot_window_bytes(window_id: u32) -> anyhow::Result<Vec<u8>> {
+ /// [`screenshot_window_bytes`].
+ pub fn screenshot_window_image(window_id: u32) -> anyhow::Result<CapturedImage> {
+     refuse_without_direct_capture_consent()?;
+-    let off_space = crate::windows::window_on_current_space_by_id(window_id) == Some(false);
++    let preflight = window_preflight(window_id);
++    let identity = preflight.identity;
+     capture_window_with_space_route(
+         window_id,
+-        off_space,
+-        |id| {
+-            capture_window_with_backends(id, screenshot_window_bytes_sck, |id| {
+-                screenshot_window_bytes_shell(id).map(CapturedImage::Png)
+-            })
++        preflight.off_space,
++        move |id| {
++            capture_window_with_backends(
++                id,
++                move |id| screenshot_window_bytes_sck(id, identity),
++                |id| screenshot_window_bytes_shell(id).map(CapturedImage::Png),
++            )
+         },
+         screenshot_window_bytes_skylight,
+     )
+@@ -978,6 +1076,41 @@ where
+ }
+ 
+ /// Off-Space capture through `SLSHWCaptureWindowList` (see module docs).
++/// Try the window backing store only for an authorized, visible surface.
++/// Any miss returns to the normal capture and frame validation path.
++pub(crate) fn backing_frame(pid: i32, window_id: u32) -> Option<CapturedImage> {
++    if std::env::var_os("CUA_DRIVER_LIVE_BACKING").as_deref() != Some(std::ffi::OsStr::new("1"))
++        || !crate::permissions::status::screen_recording_granted()
++        || refuse_without_direct_capture_consent().is_err()
++    {
++        return None;
++    }
++    let info = crate::windows::describe_window(window_id)?;
++    if info.pid != pid || !info.is_on_screen || info.layer != 0 {
++        return None;
++    }
++    let expected = window_capture_identity_of(&info);
++    let captured = run_native_capture_worker(
++        native_capture_gate(),
++        WINDOW_CAPTURE_NATIVE_TIMEOUT,
++        move || {
++            capture_then_validate_identity(
++                expected,
++                || screenshot_window_bytes_skylight(window_id),
++                || current_window_capture_identity(window_id),
++            )
++        },
++    )
++    .ok()?;
++    match captured {
++        CaptureIdentityValidation::Matched(frame) => {
++            crate::frame_mark("backing");
++            Some(frame)
++        }
++        CaptureIdentityValidation::Changed(_) => None,
++    }
++}
++
+ fn screenshot_window_bytes_skylight(window_id: u32) -> anyhow::Result<CapturedImage> {
+     let image = crate::input::skylight::hw_capture_window(window_id).ok_or_else(|| {
+         anyhow::anyhow!("SLSHWCaptureWindowList returned no image for window {window_id}")
+@@ -1882,4 +2015,54 @@ mod tests {
+         );
+         assert_eq!(SPAWNED_WORK.load(AtomicOrdering::SeqCst), 2);
+     }
++
++    #[test]
++    fn description_settles_space_routing_only_when_the_space_query_cannot_say_more() {
++        assert_eq!(off_space_settled_by_description(0, true), Some(false));
++        assert_eq!(off_space_settled_by_description(25, false), Some(false));
++        assert_eq!(off_space_settled_by_description(-1, true), Some(false));
++        assert_eq!(off_space_settled_by_description(0, false), None);
++    }
++
++    #[test]
++    fn scoped_window_lookup_hit_skips_full_query() {
++        let full_calls = Cell::new(0);
++        let found = locate_window_scoped_then_full(
++            7,
++            || Ok(Some("scoped")),
++            || {
++                full_calls.set(full_calls.get() + 1);
++                Ok(Some("full"))
++            },
++        )
++        .expect("scoped hit");
++        assert_eq!(found, "scoped");
++        assert_eq!(full_calls.get(), 0);
++    }
++
++    #[test]
++    fn scoped_window_lookup_miss_or_error_falls_back_to_full_query() {
++        let miss = locate_window_scoped_then_full(7, || Ok(None), || Ok(Some("full")));
++        assert_eq!(miss.expect("full finds off-screen window"), "full");
++        let error = locate_window_scoped_then_full(
++            7,
++            || Err(anyhow::anyhow!("scoped failed")),
++            || Ok(Some("full")),
++        );
++        assert_eq!(error.expect("full retries after scoped error"), "full");
++    }
++
++    #[test]
++    fn window_lookup_reports_not_found_and_full_query_errors() {
++        let missing = locate_window_scoped_then_full::<&str, _, _>(7, || Ok(None), || Ok(None))
++            .expect_err("absent everywhere");
++        assert!(missing.to_string().contains("window id 7 not found"));
++        let denied = locate_window_scoped_then_full::<&str, _, _>(
++            7,
++            || Ok(None),
++            || Err(anyhow::anyhow!("SCShareableContent::get failed: denied")),
++        )
++        .expect_err("full error preserved");
++        assert!(denied.to_string().contains("denied"));
++    }
+ }
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
+index 97f7dfaf1..9bffbc73c 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
+@@ -185,3 +185,21 @@ pub fn register_tools_with_cursor_and_provider(
+ fn cursor_overlay_facility_available(enabled: bool, graphic_access: bool) -> bool {
+     enabled && graphic_access
+ }
++
++#[doc(hidden)]
++pub fn frame_mark(stage: &'static str) {
++    use std::io::Write;
++    use std::sync::{Mutex, OnceLock};
++    use std::time::Instant;
++    static TRACE: OnceLock<Option<(Instant, Mutex<std::fs::File>)>> = OnceLock::new();
++    if let Some((start, file)) = TRACE.get_or_init(|| {
++        let path = std::env::var_os("CUA_DRIVER_FRAME_TRACE")?;
++        let file = std::fs::OpenOptions::new().append(true).open(path).ok()?;
++        Some((Instant::now(), Mutex::new(file)))
++    }) {
++        let micros = start.elapsed().as_micros();
++        if let Ok(mut file) = file.lock() {
++            let _ = writeln!(file, "CUAFRAME {} {} {}", std::process::id(), stage, micros);
++        }
++    }
++}
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/tools/get_window_state.rs b/libs/cua-driver/rust/crates/platform-macos/src/tools/get_window_state.rs
+index 780b61d7b..7b366d07c 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/tools/get_window_state.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/tools/get_window_state.rs
+@@ -148,6 +148,54 @@ fn verified_capture(
+     validate(capture())
+ }
+ 
++struct ShotFrame {
++    png: Vec<u8>,
++    w: u32,
++    h: u32,
++    orig_w: u32,
++    orig_h: u32,
++    bounds: crate::windows::WindowBounds,
++    scale: f64,
++    guard_read: Option<cua_driver_core::fast_path::store::ReadImage>,
++}
++
++/// Encode speculatively. Only the caller can publish the image after the AX walk.
++fn shoot_window(
++    pid: i32,
++    window_id: u32,
++    max_dim: u32,
++    encoding: cua_driver_core::image_utils::ScreenshotEncoding,
++) -> Result<ShotFrame, super::px_frame::PxFrameError> {
++    let capture = move || crate::capture::screenshot_window_image(window_id);
++    crate::frame_mark("raw");
++    let raw = crate::capture::backing_frame(pid, window_id)
++        .map(Ok)
++        .unwrap_or_else(capture);
++    crate::frame_mark("pixels");
++    let bounds = crate::windows::window_bounds_by_id(window_id)
++        .filter(|b| b.width > 0.0 && b.height > 0.0)
++        .ok_or(super::px_frame::PxFrameError::WindowNotFound { window_id })?;
++    let (raw, orig_w, orig_h, scale) = verified_capture(window_id, Some(raw), &bounds, capture)?;
++    let guard_read = crate::fast_path_guard::read_image(pid, window_id, &raw, &bounds);
++    let (png, w, h) = raw.encode(max_dim, encoding).map_err(|e| {
++        super::px_frame::PxFrameError::CaptureUnavailable {
++            window_id,
++            reason: e.to_string(),
++        }
++    })?;
++    crate::frame_mark("encoded");
++    Ok(ShotFrame {
++        png,
++        w,
++        h,
++        orig_w,
++        orig_h,
++        bounds,
++        scale,
++        guard_read,
++    })
++}
++
+ /// Chromium stops painting and stops updating its accessibility tree while its
+ /// window is not visible, which includes sitting on another Space (CUA-1351,
+ /// cdb-v2-40: a click delivered off-Space only showed once the Space was shown).
+@@ -259,6 +307,7 @@ impl Tool for GetWindowStateTool {
+     }
+ 
+     async fn invoke(&self, args: Value) -> ToolResult {
++        crate::frame_mark("invoke");
+         let display_only = match cua_driver_core::window_state_view::display_only(&args) {
+             Ok(display_only) => display_only,
+             Err(refusal) => return refusal,
+@@ -400,9 +449,10 @@ impl Tool for GetWindowStateTool {
+         // Start the screenshot grab before the tree walk so the two overlap:
+         // ScreenCaptureKit and the accessibility walk use independent system
+         // services, and the read otherwise pays for them one after the other.
+-        let prefetched_capture = prefetch_capture(should_capture, want_tree, move || {
+-            crate::capture::screenshot_window_image(window_id)
+-        });
++        let max_dim = max_image_dimension.unwrap_or(effective_max_dim);
++        crate::frame_mark("fork");
++        let shoot = move || shoot_window(pid, window_id, max_dim, encoding);
++        let prefetched_shot = prefetch_capture(should_capture, want_tree, shoot);
+         let (tree_result, prepared_snapshot) = if want_tree {
+             let q = query.clone();
+             // `timeout_ms` bounds the walk itself: it returns the partial tree
+@@ -410,6 +460,7 @@ impl Tool for GetWindowStateTool {
+             // for an AX call that ignores the per-element messaging timeout
+             // (dropping a spawn_blocking JoinHandle cannot cancel it).
+             let walk_future = tokio::task::spawn_blocking(move || {
++                crate::frame_mark("ax");
+                 let tree = crate::ax::tree::walk_tree_budgeted(
+                     pid,
+                     Some(window_id),
+@@ -417,6 +468,7 @@ impl Tool for GetWindowStateTool {
+                     max_depth,
+                     cua_driver_core::walk_budget::WalkBudget::new(timeout_ms, max_elements),
+                 );
++                crate::frame_mark("walked");
+                 let payload = crate::ax::snapshot::AxSnapshot::from_nodes(&tree.nodes);
+                 (tree, payload)
+             });
+@@ -467,113 +519,83 @@ impl Tool for GetWindowStateTool {
+         // against. Skipped only when `include_screenshot:false` (and no
+         // screenshot_out_file). With `screenshot_out_file` set, write to disk and
+         // surface the path instead of embedding base64; otherwise embed base64.
+-        let max_dim = max_image_dimension.unwrap_or(effective_max_dim);
+         // Returns the exact delivered PNG bytes, optional file path, delivered
+         // and native dimensions, the WindowServer bounds it was validated
+         // against, and the raw capture's backing scale.
+         let mut screenshot_frame_error = None;
+         let mut screenshot_resize_scale = None;
+-        let prefetched_raw = match prefetched_capture {
+-            Some(handle) => Some(handle.await.unwrap_or_else(|e| Err(anyhow::anyhow!(e)))),
+-            None => None,
+-        };
+         let screenshot = if should_capture {
+-            let out_file = screenshot_out_file.clone();
+-            let res = tokio::task::spawn_blocking(move || -> Result<
+-                (
+-                    Vec<u8>,
+-                    Option<String>,
+-                    u32,
+-                    u32,
+-                    u32,
+-                    u32,
+-                    crate::windows::WindowBounds,
+-                    f64,
+-                    Option<cua_driver_core::fast_path::store::ReadImage>,
+-                ),
+-                super::px_frame::PxFrameError,
+-            > {
+-                let bounds = crate::windows::window_bounds_by_id(window_id)
+-                    .filter(|b| b.width > 0.0 && b.height > 0.0)
+-                    .ok_or(super::px_frame::PxFrameError::WindowNotFound { window_id })?;
+-                let (raw, orig_w, orig_h, scale) = verified_capture(
+-                    window_id,
+-                    prefetched_raw,
+-                    &bounds,
+-                    || crate::capture::screenshot_window_image(window_id),
+-                )?;
+-                // Published after the join, while this call still holds its
+-                // session, so a cancelled read cannot outlive session_end.
+-                let guard_read = crate::fast_path_guard::read_image(pid, window_id, &raw, &bounds);
+-                // Resize and encode once from the raw pixels; the PNG bytes
+-                // are identical to the former encode-decode-resize round trip.
+-                let (png, w, h) = raw.encode(max_dim, encoding).map_err(|e| {
+-                    super::px_frame::PxFrameError::CaptureUnavailable {
+-                        window_id,
+-                        reason: e.to_string(),
+-                    }
+-                })?;
+-                if let Some(ref path) = out_file {
+-                    std::fs::write(path, &png).map_err(|e| {
+-                        super::px_frame::PxFrameError::CaptureUnavailable {
+-                            window_id,
+-                            reason: e.to_string(),
+-                        }
+-                    })?;
+-                    Ok((
+-                        png,
+-                        Some(path.clone()),
+-                        w,
+-                        h,
+-                        orig_w,
+-                        orig_h,
+-                        bounds,
+-                        scale,
+-                        guard_read,
+-                    ))
+-                } else {
+-                    Ok((
+-                        png,
+-                        None,
+-                        w,
+-                        h,
+-                        orig_w,
+-                        orig_h,
+-                        bounds,
+-                        scale,
+-                        guard_read,
+-                    ))
++            let joined = match prefetched_shot {
++                Some(handle) => handle.await,
++                None => tokio::task::spawn_blocking(shoot).await,
++            };
++            let joined = match joined {
++                Ok(Ok(frame))
++                    if want_tree
++                        && crate::windows::window_bounds_by_id(window_id).as_ref()
++                            != Some(&frame.bounds) =>
++                {
++                    tokio::task::spawn_blocking(shoot).await
+                 }
+-            }).await;
+-            match res {
+-                Ok(Ok((png, file_path, w, h, orig_w, orig_h, bounds, scale, guard_read))) => {
+-                    if let Some(read) = guard_read {
++                other => other,
++            };
++            let delivered = match joined {
++                Ok(Ok(frame)) => {
++                    let written = match &screenshot_out_file {
++                        Some(path) => tokio::fs::write(path, &frame.png).await,
++                        None => Ok(()),
++                    };
++                    Some(
++                        written
++                            .map(|_| (frame, screenshot_out_file.clone()))
++                            .map_err(|e| super::px_frame::PxFrameError::CaptureUnavailable {
++                                window_id,
++                                reason: e.to_string(),
++                            }),
++                    )
++                }
++                Ok(Err(e)) => Some(Err(e)),
++                Err(e) => {
++                    tracing::warn!("Screenshot task error for window {window_id}: {e}");
++                    None
++                }
++            };
++            match delivered {
++                Some(Ok((frame, file_path))) => {
++                    if let Some(read) = frame.guard_read {
+                         self.state
+                             .guard_store
+                             .put_image(session_id.as_deref(), pid, read);
+                     }
+                     if !observation_only {
+-                        screenshot_resize_scale = Some(orig_w as f64 / w as f64);
++                        screenshot_resize_scale = Some(frame.orig_w as f64 / frame.w as f64);
+                     }
+-                    Some((png, file_path, w, h, orig_w, orig_h, bounds, scale))
++                    Some((
++                        frame.png,
++                        file_path,
++                        frame.w,
++                        frame.h,
++                        frame.orig_w,
++                        frame.orig_h,
++                        frame.bounds,
++                        frame.scale,
++                    ))
+                 }
+-                Ok(Err(e)) => {
++                Some(Err(e)) => {
+                     tracing::warn!(
+                         "Screenshot frame could not be verified for window {window_id}: {e:?}"
+                     );
+                     screenshot_frame_error = Some(e);
+                     None
+                 }
+-                Err(e) => {
+-                    tracing::warn!("Screenshot task error for window {window_id}: {e}");
+-                    None
+-                }
++                None => None,
+             }
+         } else {
+             None
+         };
+ 
+         // Capture screenshot dimensions before consuming.
++        crate::frame_mark("joined");
+         let screenshot_dims = screenshot.as_ref().map(|(_, _, w, h, _, _, _, _)| (*w, *h));
+         let screenshot_file_path = screenshot
+             .as_ref()
+@@ -932,7 +954,7 @@ impl Tool for GetWindowStateTool {
+         // not a promise. Old consumers ignore the extra field.
+         // A display-only frame cannot ground input, so skip the input probe:
+         // previews poll several times a second.
+-        if !display_only {
++        if !display_only && (observation_only || view.retains_background_input(&structured)) {
+             let capture_available = screenshot_dims.is_some();
+             let report = tokio::task::spawn_blocking(move || {
+                 let facts = crate::ax::exact_target::gather_background_facts(pid, window_id, None);
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/tools/list_windows.rs b/libs/cua-driver/rust/crates/platform-macos/src/tools/list_windows.rs
+index 445f03fa0..d853a3e16 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/tools/list_windows.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/tools/list_windows.rs
+@@ -86,7 +86,7 @@ impl Tool for ListWindowsTool {
+         crate::windows::retain_ax_reachable(&mut windows, current_space_id);
+         crate::windows::normalize_z_indices(&mut windows);
+ 
+-        let indicators = crate::windows::window_sharing_indicator_ids();
++        let indicators = crate::windows::window_sharing_indicator_ids_among(&windows);
+         let windows_json: Vec<Value> = windows
+             .iter()
+             .map(|w| classified_window_record_json(w, &indicators))
+@@ -178,6 +178,13 @@ mod tests {
+         assert_eq!(z, [Some(1), Some(0)]);
+     }
+ 
++    #[test]
++    fn a_list_without_indicator_shaped_windows_has_no_indicators() {
++        let windows = vec![window(1, 100, "A", "front", true)];
++        assert!(crate::windows::window_sharing_indicator_ids_among(&windows).is_empty());
++        assert!(crate::windows::window_sharing_indicator_ids_among(&[]).is_empty());
++    }
++
+     fn window(
+         window_id: u32,
+         pid: i32,
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/windows.rs b/libs/cua-driver/rust/crates/platform-macos/src/windows.rs
+index 27971bd47..0244f00c0 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/windows.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/windows.rs
+@@ -381,9 +381,37 @@ fn sharing_indicators_in(
+ }
+ 
+ fn is_indicator_shaped(window: &WindowDescription) -> bool {
+-    window.layer == 0
+-        && INDICATOR_WIDTH.contains(&window.bounds.width)
+-        && INDICATOR_HEIGHT.contains(&window.bounds.height)
++    indicator_shaped(window.layer, &window.bounds)
++}
++
++fn indicator_shaped(layer: i32, bounds: &WindowBounds) -> bool {
++    layer == 0
++        && INDICATOR_WIDTH.contains(&bounds.width)
++        && INDICATOR_HEIGHT.contains(&bounds.height)
++}
++
++/// [`window_sharing_indicator_ids`] for a caller that classifies only
++/// `windows`. An indicator is an indicator-shaped layer-0 window, so a list
++/// without one cannot contain an indicator, and the whole-desktop scan that
++/// finds them is skipped. The result is the same set restricted to `windows`.
++pub(crate) fn window_sharing_indicator_ids_among(
++    windows: &[WindowInfo],
++) -> std::collections::HashSet<u32> {
++    if windows
++        .iter()
++        .any(|window| indicator_shaped(window.layer, &window.bounds))
++    {
++        window_sharing_indicator_ids()
++    } else {
++        std::collections::HashSet::new()
++    }
++}
++
++/// Resolve the symbols and WindowServer connection that the first window
++/// enumeration would otherwise pay for. Reads only this process's own windows,
++/// grants nothing, and its result is discarded.
++pub fn prewarm_enumeration() {
++    let _ = pid_windows_with_space_snapshot(std::process::id() as i32, true);
+ }
+ 
+ fn contains(outer: &WindowBounds, inner: &WindowBounds) -> bool {
+@@ -615,6 +643,36 @@ fn parse_description(item: core_foundation::base::CFTypeRef) -> Option<WindowDes
+     })
+ }
+ 
++/// `kCGWindowOwnerPID` of one CGWindowList entry, read the way
++/// [`parse_description`] reads it (absent is 0). `None` for a non-dictionary.
++fn description_owner_pid(
++    item: core_foundation::base::CFTypeRef,
++    key: &core_foundation::string::CFString,
++) -> Option<i32> {
++    use core_foundation::{
++        base::{CFGetTypeID, TCFType},
++        dictionary::CFDictionary,
++        number::CFNumber,
++    };
++    use std::os::raw::c_void;
++
++    if unsafe { CFGetTypeID(item) } != CFDictionary::<*const c_void, *const c_void>::type_id() {
++        return None;
++    }
++    let dict: CFDictionary<*const c_void, *const c_void> =
++        unsafe { CFDictionary::wrap_under_get_rule(item as _) };
++    Some(
++        dict.find(key.as_concrete_TypeRef() as *const c_void)
++            .and_then(|v| unsafe {
++                let v = *v;
++                (CFGetTypeID(v) == CFNumber::type_id())
++                    .then(|| CFNumber::wrap_under_get_rule(v as _).to_i64())
++                    .flatten()
++            })
++            .unwrap_or(0) as i32,
++    )
++}
++
+ fn enumerate_windows(
+     options: u32,
+     layers: LayerFilter,
+@@ -643,8 +701,16 @@ fn enumerate_windows(
+ 
+     let raw: CFArray<CFTypeRef> = unsafe { CFArray::wrap_under_create_rule(raw_ref as _) };
+     let mut results = Vec::new();
++    let pid_key = pid_filter.map(|_| core_foundation::string::CFString::new("kCGWindowOwnerPID"));
+ 
+     for item in raw.iter() {
++        // Read one number before the full parse, so a pid-scoped call does not
++        // build strings and bounds for every other app's windows.
++        if let (Some(wanted), Some(key)) = (pid_filter, &pid_key) {
++            if description_owner_pid(*item, key) != Some(wanted) {
++                continue;
++            }
++        }
+         let Some(description) = parse_description(*item) else {
+             continue;
+         };

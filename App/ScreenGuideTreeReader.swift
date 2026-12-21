@@ -72,7 +72,7 @@ struct ScreenGuideTreeReader: GuideObserving {
         PerfMark.mark("guide.observe.begin")
         defer { PerfMark.mark("guide.observe.end") }
         let capture = try await rebindingStaleWindow(hint) {
-            try await worker.capture(target: $0, includeScreenshot: includeScreenshot)
+            try await worker.capture(target: $0, purpose: includeScreenshot ? .guide : .elements)
         }
         guard let snapshot = capture.accessibilitySnapshotModel else {
             throw ScreenDriverError.noTargetWindow

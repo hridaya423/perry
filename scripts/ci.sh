@@ -34,6 +34,9 @@ if grep -rnE '\b(NS)?Color\.black\b' App/Notch App/Home App/CompactConversationV
     exit 1
 fi
 
+echo "== agent run controls model =="
+verification/agent-run-controls/check.sh
+
 echo "== build (Debug arm64) =="
 xcodebuild build -project Perry.xcodeproj -scheme Perry -configuration Debug \
     -derivedDataPath "$DERIVED" -destination "$DESTINATION" 2>&1 | tail -3

@@ -272,6 +272,58 @@ final class ThreadStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
+    func testRepeatedDraftWritesReuseTheValidatedRecord() async throws {
+        let original = PerryThread(title: "Legacy", turns: [.init(question: "Remember Cedar", answer: "Cedar")])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let legacy = try encoder.encode(original)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("\(original.id.uuidString).json")
+        try legacy.write(to: file)
+        let s = store()
+        try await s.setDraft("first", for: original.id)
+        let backup = directory.appendingPathComponent("migration-backups/\(original.id.uuidString)-legacy.json")
+        XCTAssertEqual(try Data(contentsOf: backup), legacy)
+        try await s.setDraft("second", for: original.id)
+        try await s.setDraft("third", for: original.id)
+        XCTAssertEqual(try Data(contentsOf: backup), legacy)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(record["schemaVersion"] as? Int, 2)
+        let restored = await store().thread(id: original.id)
+        XCTAssertEqual(restored?.draft, "third")
+        XCTAssertEqual(restored?.turns.first?.answer, "Cedar")
+        let backups = try FileManager.default.contentsOfDirectory(
+            at: directory.appendingPathComponent("migration-backups"), includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(backups.count, 1)
+    }
+
+    func testIdenticalDraftWriteLeavesTheRecordUntouched() async throws {
+        let s = store()
+        let id = UUID()
+        let thread = try await s.upsert(PerryThread(id: id, draft: "half-typed reply"))
+        let file = directory.appendingPathComponent("\(id.uuidString).json")
+        let before = try Data(contentsOf: file)
+        try await s.setDraft("half-typed reply", for: id)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        let cached = await s.thread(id: id)
+        XCTAssertEqual(cached?.updatedAt, thread.updatedAt)
+    }
+
+    func testExternallyReplacedRecordIsRevalidatedBeforeOverwriting() async throws {
+        let s = store()
+        let id = UUID()
+        _ = try await s.appendTurn(to: id, question: "Keep this", answer: "Saved")
+        let file = directory.appendingPathComponent("\(id.uuidString).json")
+        let tampered = Data("{}".utf8)
+        try tampered.write(to: file)
+        do {
+            try await s.setDraft("Do not replace the unreadable original", for: id)
+            XCTFail("A record changed outside the store must be validated again")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: file), tampered)
+    }
+
     func testDerivedTitleTruncatesAndStripsNewlines() {
         let q = "  what does this do?\nsecond line  "
         XCTAssertEqual(ThreadStore.derivedTitle(from: q), "what does this do?")

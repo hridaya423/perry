@@ -58,7 +58,7 @@ def post(*argv):
     subprocess.run([helper, *argv], check=True)
 
 sys.path.insert(0, os.path.join(os.environ["REPO_ROOT"], "scripts/lab"))
-import agent_desktop as ad
+import cua_driver as cua
 
 def osa(script):
     subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=False)
@@ -66,7 +66,7 @@ def osa(script):
 FIXTURE_PREFIX = "guide-drill-fixture"
 
 def fixture_windows():
-    return [w for w in ad.windows(app_name="Preview") if w.get("title", "").startswith(FIXTURE_PREFIX)]
+    return [w for w in cua.windows(app_name="Preview") if w.get("title", "").startswith(FIXTURE_PREFIX)]
 
 def close_fixture_windows():
     osa(f'tell application "Preview" to close (every window whose name starts with "{FIXTURE_PREFIX}")')

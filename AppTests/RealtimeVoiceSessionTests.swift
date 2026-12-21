@@ -1358,6 +1358,51 @@ final class RealtimeVoiceSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .idle)
     }
 
+    func testStartRoutesAudioThroughTheTestSeamInsteadOfHardware() async {
+        let gate = SendGate()
+        await gate.open()
+        let ready = expectation(description: "session ready")
+        var audioStarts = 0
+        let session = RealtimeVoiceSession(
+            configuration: RealtimeVoiceConfiguration(endpoint: URL(string: "wss://example.invalid")!, model: "test"),
+            apiKey: "fixture",
+            transport: ConnectionFixture(gate: gate)
+        ) { event in
+            if case .sessionReady = event { ready.fulfill() }
+        }
+        defer { session.stop() }
+        session.audioStartOverrideForTesting = { audioStarts += 1 }
+
+        session.start()
+        await fulfillment(of: [ready], timeout: 2)
+
+        XCTAssertEqual(audioStarts, 1)
+        XCTAssertEqual(session.state, .listening)
+    }
+
+    func testConnectCompletingAfterStopNeverStartsAudio() async {
+        let gate = SendGate()
+        let transport = ConnectionFixture(gate: gate)
+        var audioStarts = 0
+        let session = RealtimeVoiceSession(
+            configuration: RealtimeVoiceConfiguration(endpoint: URL(string: "wss://example.invalid")!, model: "test"),
+            apiKey: "fixture",
+            transport: transport
+        ) { _ in }
+        defer { session.stop() }
+        session.audioStartOverrideForTesting = { audioStarts += 1 }
+
+        session.start()
+        let blocked = await gate.waitUntilBlocked()
+        XCTAssertTrue(blocked)
+        session.stop()
+        await gate.open()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(audioStarts, 0)
+        XCTAssertEqual(session.state, .idle)
+    }
+
     func testTaskLedgerBalancesWorkersAndIgnoresDuplicateFinish() {
         var ledger = RealtimeTaskLedger()
 

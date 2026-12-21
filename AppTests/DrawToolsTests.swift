@@ -38,6 +38,25 @@ final class DrawToolsTests: XCTestCase {
         XCTAssertEqual(stroke.map { $0["y"] }, [primaryMaxY - 200, primaryMaxY - 500])
     }
 
+    func testRetinaFramePreparationLatency() throws {
+        guard ProcessInfo.processInfo.environment["PERRY_FRAME_BENCH"] == "1" else {
+            throw XCTSkip("Opt in with TEST_RUNNER_PERRY_FRAME_BENCH=1")
+        }
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 2880, pixelsHigh: 1800, bitsPerSample: 8, samplesPerPixel: 3,
+            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let bytes = try XCTUnwrap(rep.bitmapData)
+        for row in 0..<rep.pixelsHigh {
+            memset(bytes + row * rep.bytesPerRow, Int32(row % 256), rep.bytesPerRow)
+        }
+        let jpeg = try XCTUnwrap(rep.representation(using: .jpeg, properties: [:]))
+        measure {
+            let fitted = ModelImage.fitting(jpeg, mimeType: "image/jpeg", maxWidth: 1440)
+            XCTAssertEqual(fitted.size, CGSize(width: 1440, height: 900))
+        }
+    }
+
     func testARetinaWindowShotReachesTheModelAtOnePixelPerPoint() throws {
         let rep = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 800, pixelsHigh: 600, bitsPerSample: 8, samplesPerPixel: 4,

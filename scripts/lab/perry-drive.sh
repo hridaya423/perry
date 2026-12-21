@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP="${PERRY_APP:-$REPO_ROOT/build/debug-p1/Build/Products/Debug/Perry.app}"
 EVIDENCE_DIR="$REPO_ROOT/build/evidence/lab"
-DRIVER="${AGENT_DESKTOP:-$APP/Contents/Resources/AgentDesktop/bin/agent-desktop}"
+CUA="$REPO_ROOT/scripts/lab/cua_driver.py"
 
 perry_pid() { pgrep -x Perry | head -1 || true; }
 
@@ -49,13 +49,12 @@ case "$cmd" in
         ;;
     hotkey)
         combo="${2:?usage: perry-drive.sh hotkey <combo e.g. cmd+option+p>}"
-        "$DRIVER" press "$combo" --headed --session perry-lab
+        python3 "$CUA" hotkey "$combo"
         ;;
     windows)
         pid="$(perry_pid)"
         [ -n "$pid" ] || { echo "perry-drive: Perry is not running" >&2; exit 1; }
-        "$DRIVER" list-windows --session perry-lab \
-            | python3 -c 'import json, sys; pid = int(sys.argv[1]); print(json.dumps([w for w in json.load(sys.stdin)["data"] if w.get("pid") == pid], indent=2))' "$pid"
+        python3 "$CUA" windows --pid "$pid"
         ;;
     quit)
         pid="$(perry_pid)"

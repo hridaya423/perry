@@ -248,10 +248,8 @@ struct LocalTalkObserver: GuideObserving {
         guard let image = try? await SCScreenshotManager.captureImage(
             contentFilter: SCContentFilter(desktopIndependentWindow: window),
             configuration: configuration
-        ), let rep = NSBitmapImageRep(cgImage: image).representation(
-            using: .jpeg, properties: [.compressionFactor: jpegQuality]
         ) else { return nil }
-        return rep
+        return ModelImage.jpeg(image, quality: jpegQuality)
     }
 
     private static func withTimeout<T: Sendable>(seconds: TimeInterval, work: @escaping @Sendable () async throws -> T) async throws -> T {

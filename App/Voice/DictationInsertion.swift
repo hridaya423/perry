@@ -58,6 +58,7 @@ extension VoiceController {
             return
         }
         dictationSpeechEndedAt = nil
+        if !request.isEmpty { warmSpeechForExpectedReply() }
         hooks.dispatch(request.isEmpty ? nil : request, voiceTaskScope)
     }
 
@@ -77,68 +78,68 @@ extension VoiceController {
         let previousTask = dictationWorkerTask
         dictationInsertionID = insertionID
         dictationLearnCheckTask?.cancel()
-        previousTask?.cancel()
         hooks.setStatus("Typing…")
+        // Inserts into one field run strictly in order and none is dropped. Stop clears the id and cancels the
+        // newest task, and each task passes that cancellation to the one before it.
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             if let previousTask {
-                await previousTask.value
+                await withTaskCancellationHandler { await previousTask.value } onCancel: { previousTask.cancel() }
             }
-            guard self.dictationInsertionID == insertionID else {
+            guard self.dictationInsertionID != nil, !Task.isCancelled else {
                 if self.dictationInsertionID == nil {
                     self.dictationWorkerTask = nil
                 }
                 return
             }
             do {
-                try await self.workers.withWorker(
+                let insertedAt = try await self.workers.withWorker(
                     scope: .dictation,
                     resources: [.application(bundleID)]
                 ) { @MainActor worker in
                     _ = try await worker.insertText(text, target: targetHint)
-                    guard let speechEndedAt,
-                          let performanceSampleLog = self.performanceSampleLog else { return }
-                    let elapsed = DispatchTime.now().uptimeNanoseconds - speechEndedAt
-                    do {
-                        try await performanceSampleLog.append(PerformanceSample(
-                            metricID: "dictation.speech_end_to_insert",
-                            collector: "perry.app.cua-dictation-insert.v1",
-                            unit: "ms",
-                            value: Double(elapsed) / 1_000_000,
-                            scenario: "cua-verified-text-insertion"
-                        ))
-                    } catch {
-                        guard self.dictationInsertionID == insertionID, !Task.isCancelled else { return }
-                        self.hooks.setStatus("Performance recording failed: \(error.localizedDescription)")
-                    }
+                    return DispatchTime.now().uptimeNanoseconds
                 }
-                guard self.dictationInsertionID == insertionID else {
-                    if self.dictationInsertionID == nil {
-                        self.dictationWorkerTask = nil
-                    }
-                    return
-                }
+                self.recordInsertionLatency(speechEndedAt: speechEndedAt, insertedAt: insertedAt)
+                self.recordDictationBackup(text, language: language, deferred: true)
+                guard self.dictationInsertionID == insertionID else { return }
                 self.dictationInsertionID = nil
                 self.dictationWorkerTask = nil
                 self.deliverVoiceReply("Typed it.")
-                self.recordDictationBackup(text, language: language)
                 self.scheduleDictationLearnChecks(
                     inserted: text, target: targetHint, bundleID: bundleID, insertedAt: Date()
                 )
             } catch {
-                guard self.dictationInsertionID == insertionID else {
-                    if self.dictationInsertionID == nil {
-                        self.dictationWorkerTask = nil
-                    }
-                    return
+                let stopped = self.dictationInsertionID == nil
+                if self.dictationInsertionID == insertionID {
+                    self.dictationInsertionID = nil
+                    self.dictationWorkerTask = nil
+                } else if stopped {
+                    self.dictationWorkerTask = nil
                 }
-                self.dictationInsertionID = nil
-                self.dictationWorkerTask = nil
-                guard !Task.isCancelled else { return }
+                guard !stopped, !Task.isCancelled else { return }
                 self.keepUnsentDictation(text, language: language, mayHaveTyped: true)
             }
         }
         dictationWorkerTask = task
+    }
+
+    private func recordInsertionLatency(speechEndedAt: UInt64?, insertedAt: UInt64) {
+        guard let speechEndedAt, let performanceSampleLog else { return }
+        let elapsed = insertedAt &- speechEndedAt
+        Task { @MainActor [weak self] in
+            do {
+                try await performanceSampleLog.append(PerformanceSample(
+                    metricID: "dictation.speech_end_to_insert",
+                    collector: "perry.app.cua-dictation-insert.v1",
+                    unit: "ms",
+                    value: Double(elapsed) / 1_000_000,
+                    scenario: "cua-verified-text-insertion"
+                ))
+            } catch {
+                self?.hooks.setStatus("Performance recording failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     func keepUnsentDictation(_ text: String, language: String?, mayHaveTyped: Bool = false) {
@@ -152,11 +153,21 @@ extension VoiceController {
         deliverVoiceReply(message)
     }
 
-    private func recordDictationBackup(_ text: String, language: String?) {
+    private static let backupQueue = DispatchQueue(label: "perry.dictation-backup", qos: .utility)
+
+    /// A delivered insertion's backup is not needed to decide anything, so it leaves the ordered chain.
+    /// A failed insertion records synchronously, before the clipboard is touched.
+    private func recordDictationBackup(_ text: String, language: String?, deferred: Bool = false) {
         guard let support = supportDirectory() else { return }
-        try? DictationBackupStore(
+        let store = DictationBackupStore(
             directory: support.appendingPathComponent(DictationBackupStore.directoryName, isDirectory: true)
-        ).record(text: text, language: language)
+        )
+        let at = Date()
+        if deferred {
+            Self.backupQueue.async { try? store.record(text: text, language: language, at: at) }
+        } else {
+            try? store.record(text: text, language: language, at: at)
+        }
     }
 
     private func scheduleDictationLearnChecks(

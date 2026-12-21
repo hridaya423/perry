@@ -20,7 +20,7 @@ spec = importlib.util.spec_from_file_location("bench", REPO / "scripts/lab/plann
 bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
 sys.path.insert(0, str(REPO / "scripts/lab"))
-import agent_desktop as ad
+import cua_driver as cua
 
 STATE = bench.RUN.parent / "guide-state.json"
 OVERLAYS = bench.RUN.parent / "overlays.jsonl"
@@ -28,7 +28,7 @@ DRAW_TOOLS = ("point", "ring", "arrow", "underline", "caption", "path")
 
 
 def app_windows(app, visible_only=True):
-    return [w for w in ad.windows(app_name=app)
+    return [w for w in cua.windows(app_name=app)
             if w["bounds"]["width"] > 200 and (not visible_only or (w.get("visible", True) and not w.get("minimized")))]
 
 
@@ -39,8 +39,8 @@ def capture(path):
 
 def calculator_result():
     window = app_windows("Calculator")[0]
-    display = next((n for n in ad.nodes(window["id"], interactive=False)
-                    if n.get("role") == "statictext" and "Edit field" in str(n.get("description") or "")), {})
+    display = next((n for n in cua.nodes(window["id"], interactive=False)
+                    if n.get("role") == "statictext" and "Edit field" in cua.text(n)), {})
     value = str(display.get("value") or display.get("name") or "").replace(",", "").replace("\u200e", "").strip()
     print(json.dumps(dict(calculator_display=value)), flush=True)
     return value

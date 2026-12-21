@@ -28,19 +28,13 @@ extension ForegroundTaskController {
         guard taskStartIsCurrent(attemptID) else { return .notStarted }
         let workspace = try WorkspaceScope.makeTaskDirectory()
         try await worker.claimResources([.workspace(workspace.standardizedFileURL.path)])
-        let captured = await probe.captureScreenContext(worker: worker)
-        guard taskStartIsCurrent(attemptID) else { return .notStarted }
-        guard EnvironmentProbe.captureIsUsable(captured.context) else {
-            hooks.setStatus("I couldn’t capture that window, so I stopped before replaying.")
-            voice.speak("I couldn’t capture that window, so I stopped before replaying.")
-            return .notStarted
-        }
         let targetStore = ScreenGuideTargetStore()
         await targetStore.set(ScreenTargetHint(bundleID: routine.bundleID, processID: nil, windowTitle: nil))
-        let observe: @Sendable () async throws -> GuideObservation = {
-            try await ScreenGuideTreeReader(worker: worker, targetStore: targetStore).observe()
-        }
-        let observation = try await observe()
+        let reader = ScreenGuideTreeReader(worker: worker, targetStore: targetStore)
+        let observation = RoutineReplay.needsScreenshot(routine)
+            ? try await reader.observe()
+            : try await reader.observeElements()
+        guard taskStartIsCurrent(attemptID) else { return .notStarted }
         let plan = try RoutineReplay.plan(
             routine: routine,
             observation: observation,
@@ -48,11 +42,16 @@ extension ForegroundTaskController {
             parameters: parameters
         )
         let title = observation.snapshot.windowTitle
+        let context = ScreenContext(
+            frontAppBundleID: observation.snapshot.appBundleID,
+            frontWindowTitle: title,
+            screenshotCoordinateSpace: .windowPixels
+        )
         let targetWindow = WindowContext(
             appBundleID: routine.bundleID,
             title: title.isEmpty ? "Routine target" : title
         )
-        let executionPlan = (try? plan.maskingSensitiveInputs(in: observation.snapshot.elements)) ?? plan
+        let executionPlan = try plan.maskingSensitiveInputs(in: observation.snapshot.elements)
         let workspaceURL = workspace
         let sandboxLabel = "learned routine “\(routine.name)”"
         let trace = RoutineRunTrace()
@@ -102,7 +101,12 @@ extension ForegroundTaskController {
             journal: runJournal,
             bindComputerCommand: { action in
                 do {
-                    return try RoutineReplay.binding(for: action, of: routine, in: try await observe())
+                    try Task.checkCancellation()
+                    let fresh = RoutineReplay.bindingNeedsScreenshot(action)
+                        ? try await reader.observe()
+                        : try await reader.observeElements()
+                    try Task.checkCancellation()
+                    return try RoutineReplay.binding(for: action, of: routine, in: fresh)
                 } catch let error as RoutineReplayError {
                     await trace.noteBindingFailure(error)
                     throw error
@@ -112,7 +116,7 @@ extension ForegroundTaskController {
         activeRun = SupervisorRunHandle(supervisor: supervisor)
         let outcome = await supervisor.run(
             plan: executionPlan,
-            context: captured.context,
+            context: context,
             targetWindow: targetWindow,
             typedExecutor: typedExecutor
         )
@@ -306,10 +310,11 @@ extension ExecutionPlan {
     }
 
     func maskingSensitiveInputs(in elements: [AXElement]) throws -> ExecutionPlan {
+        let byStableID = Dictionary(elements.map { ($0.stableID, $0) }, uniquingKeysWith: { first, _ in first })
         let sensitive = Set(actions.compactMap { action -> ActionID? in
             guard case .computer(_, let command) = action.operation,
                   case .accessibilityID(let identifier)? = command.primarySelector,
-                  let element = elements.element(withStableID: identifier),
+                  let element = byStableID[identifier],
                   element.sensitivity == .secure || (command.typesText && element.sensitivity != .ordinary) else {
                 return nil
             }

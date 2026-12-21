@@ -1,5 +1,43 @@
+import AppKit
+import ApplicationServices
 import Foundation
 import Security
+
+/// Identifies a file by inode, size and change times, so a replaced or rewritten file never matches an older reading.
+/// `ctime` cannot be set from user space, which keeps a restored `mtime` from hiding a change.
+enum CuaFileSignature {
+    static func describe(_ url: URL) -> String? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return "\(url.path)|\(info.st_dev)|\(info.st_ino)|\(info.st_size)|"
+            + "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)|\(info.st_ctimespec.tv_sec).\(info.st_ctimespec.tv_nsec)"
+    }
+}
+
+/// Remembers one verified driver for as long as every file the verdict depends on is unchanged.
+/// Concurrent lookups share a single verification.
+final class CuaDiscoveryCache: @unchecked Sendable {
+    static let shared = CuaDiscoveryCache()
+
+    private let lock = NSLock()
+    private var entry: (key: [String], configuration: CuaDriverConfiguration)?
+
+    func resolve(key: [String], compute: () -> CuaDriverConfiguration?) -> CuaDriverConfiguration? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry, entry.key == key { return entry.configuration }
+        entry = nil
+        guard let configuration = compute() else { return nil }
+        entry = (key, configuration)
+        return configuration
+    }
+
+    func reset() {
+        lock.lock()
+        entry = nil
+        lock.unlock()
+    }
+}
 
 struct CuaDriverConfiguration: Sendable {
     let executableURL: URL
@@ -8,8 +46,20 @@ struct CuaDriverConfiguration: Sendable {
 
     private static let driverRequirement = "identifier \"cua-driver\" and anchor apple generic and certificate leaf[subject.OU] = \"YCK386LBJ7\""
 
+    static func warmAccessibility(of processID: pid_t? = nil) {
+        guard let app = processID.flatMap(NSRunningApplication.init(processIdentifier:)) ?? NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        let pid = app.processIdentifier
+        Task.detached(priority: .utility) {
+            let element = AXUIElementCreateApplication(pid)
+            AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
+    }
+
     static func discoverWithInstalledApps() -> CuaDriverConfiguration? {
-        guard var configuration = discover() else { return nil }
+        PerfMark.mark("cua.discover.begin")
+        defer { PerfMark.mark("cua.discover.end") }
+        guard var configuration = discover(cache: .shared) else { return nil }
         if let supportDirectory = AppController.supportDirectory,
            let generated = CuaCapabilityManifest.materialize(
                into: supportDirectory.appendingPathComponent("CuaDriver", isDirectory: true),
@@ -25,7 +75,42 @@ struct CuaDriverConfiguration: Sendable {
         fileManager: FileManager = .default,
         bundle: Bundle = .main,
         identityVerifier: (URL) -> Bool = { verifyIdentity(at: $0) },
-        codeIdentityReader: (URL) -> ScreenCodeIdentity? = { ScreenCodeIdentity.read(at: $0) }
+        codeIdentityReader: (URL) -> ScreenCodeIdentity? = { ScreenCodeIdentity.read(at: $0) },
+        cache: CuaDiscoveryCache? = nil
+    ) -> CuaDriverConfiguration? {
+        guard let cache else {
+            return discoverUncached(
+                fileManager: fileManager, bundle: bundle,
+                identityVerifier: identityVerifier, codeIdentityReader: codeIdentityReader
+            )
+        }
+        let driver = bundle.url(forResource: "cua-driver", withExtension: nil, subdirectory: "CuaDriver/bin")
+        let manifest = bundle.url(forResource: "capabilities", withExtension: "yaml", subdirectory: "CuaDriver")
+        let hostSignature = bundle.bundleURL.appendingPathComponent("Contents/_CodeSignature/CodeResources")
+        let inputs = [driver, manifest, bundle.executableURL, hostSignature].map {
+            $0.map { $0.resolvingSymlinksInPath().standardizedFileURL }
+        }
+        let described = inputs.map { $0.flatMap(CuaFileSignature.describe) }
+        guard described[0] != nil, described[1] != nil, described[2] != nil else {
+            return discoverUncached(
+                fileManager: fileManager, bundle: bundle,
+                identityVerifier: identityVerifier, codeIdentityReader: codeIdentityReader
+            )
+        }
+        let key = described.map { $0 ?? "-" } + [bundle.bundleURL.path, bundle.bundleIdentifier ?? ""]
+        return cache.resolve(key: key) {
+            discoverUncached(
+                fileManager: fileManager, bundle: bundle,
+                identityVerifier: identityVerifier, codeIdentityReader: codeIdentityReader
+            )
+        }
+    }
+
+    private static func discoverUncached(
+        fileManager: FileManager,
+        bundle: Bundle,
+        identityVerifier: (URL) -> Bool,
+        codeIdentityReader: (URL) -> ScreenCodeIdentity?
     ) -> CuaDriverConfiguration? {
         let bundledURL = bundle.url(forResource: "cua-driver", withExtension: nil, subdirectory: "CuaDriver/bin")
         guard let manifestURL = bundle.url(

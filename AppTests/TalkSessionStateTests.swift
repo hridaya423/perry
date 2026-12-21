@@ -8,6 +8,21 @@ import PerryOverlay
 
 @MainActor
 final class TalkSessionStateTests: XCTestCase {
+    func testReleaseRequiresRecentContinuousSilenceAfterSpeech() {
+        var tail = SpeechReleaseTail()
+        for i in 0...12 { tail.record(time: Double(i) * 0.02, rms: 0) }
+        XCTAssertEqual(tail.pad(now: 0.25, latency: 0.01), .milliseconds(150))
+        tail.record(time: 0.26, rms: 0.02)
+        for i in 14...25 { tail.record(time: Double(i) * 0.02, rms: 0.0005) }
+        XCTAssertEqual(tail.pad(now: 0.51, latency: 0.01), .zero)
+        XCTAssertEqual(tail.pad(now: 0.51, latency: 0.1), .milliseconds(220))
+        XCTAssertEqual(tail.pad(now: 0.65, latency: 0.01), .milliseconds(150))
+        tail.record(time: 0.52, rms: 0.003)
+        XCTAssertEqual(tail.pad(now: 0.53, latency: 0.01), .milliseconds(150))
+        tail.record(time: 1, rms: 0)
+        XCTAssertEqual(tail.pad(now: 1.01, latency: 0.01), .milliseconds(150))
+    }
+
     func testTalkLifecycle() throws {
         let controller = SessionController()
         let attemptID = UUID()

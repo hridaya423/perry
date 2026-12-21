@@ -129,13 +129,15 @@ public enum ConversationContext {
         }
         try Task.checkCancellation()
         var messages: [ModelMessage] = [.user([.text(summaryPrefix + summary)])]
-        if !sources.isEmpty { messages.append(.user([.text(sources)])) }
         for turn in thread.turns.dropFirst(firstRecent) {
             messages.append(.user([.text(turn.question)]))
             if turn.outcome != .failed, !turn.answer.isEmpty {
                 messages.append(.assistant(text: turn.answer, toolCalls: []))
             }
         }
+        // Recalled turns change with every question, so they sit after the append-only history. The summary and
+        // recent turns then stay a stable prefix that a provider can keep cached or reuse as a thread.
+        if !sources.isEmpty { messages.append(.user([.text(sources)])) }
         messages.append(base.messages.last ?? .user([.text(question)]))
         return PreparedConversation(messages: messages, maintenance: maintenance)
     }

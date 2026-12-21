@@ -20,7 +20,7 @@ final class ConversationLearner {
     }
 
     func turnCompleted(threadID: UUID, question: String, answer: String) {
-        Task {
+        Task(priority: .utility) {
             await title(threadID: threadID, question: question, answer: answer)
             await learn(threadID: threadID, question: question, answer: answer)
         }
@@ -28,27 +28,35 @@ final class ConversationLearner {
 
     private func title(threadID: UUID, question: String, answer: String) async {
         guard let thread = await threads.thread(id: threadID), thread.turns.count == 1,
+              let first = thread.turns.first, first.question == question, first.answer == answer,
               thread.title == ThreadStore.derivedTitle(from: question),
+              !Self.isConciseTitle(question),
               let reply = try? await complete(Self.titlePrompt(question: question, answer: answer)),
-              let title = Self.cleanTitle(reply) else { return }
-        try? await threads.setTitle(title, for: threadID)
+              let title = Self.cleanTitle(reply),
+              (try? await threads.titleFirstTurn(first, in: threadID, title: title)) == true else { return }
         titled()
     }
 
     private func learn(threadID: UUID, question: String, answer: String) async {
         let configuration = await memory.currentConfiguration()
         guard configuration.enabled, configuration.categoryToggles[.aboutYou] == true else { return }
+        guard let source = await threads.thread(id: threadID)?.turns.last,
+              source.question == question, source.answer == answer else { return }
         let known = await memory.snapshot().filter { $0.category == .aboutYou }.map(\.summary)
         guard let reply = try? await complete(MemoryExtraction.prompt(question: question, answer: answer, known: known)) else { return }
-        var saved: [MemoryRecord] = []
-        for fact in MemoryExtraction.decode(reply, known: known) {
-            let record = MemoryRecord(
+        guard !Task.isCancelled, await threads.thread(id: threadID)?.turns.last == source else { return }
+        let saved = MemoryExtraction.decode(reply, known: known).map { fact in
+            MemoryRecord(
                 category: .aboutYou, summary: fact.text, subject: fact.subject,
                 expiresAt: fact.days.map { Date().addingTimeInterval(Double($0) * 86_400) }
             )
-            if await memory.remember(record) { saved.append(record) }
         }
-        if !saved.isEmpty { remembered(threadID, saved) }
+        if !saved.isEmpty, await memory.rememberAll(saved) { remembered(threadID, saved) }
+    }
+
+    static func isConciseTitle(_ question: String) -> Bool {
+        question.utf8.count <= 48 && !question.contains(where: \.isNewline)
+            && (2...5).contains(question.split(whereSeparator: \.isWhitespace).count)
     }
 
     static func titlePrompt(question: String, answer: String) -> String {

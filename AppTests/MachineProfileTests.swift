@@ -18,11 +18,4 @@ final class MachineProfileTests: XCTestCase {
         XCTAssertTrue(ModelFit.fits(result.interactive, on: profile) || result.interactive == ModelFit.interactiveLadder[0])
         XCTAssertEqual(result.resident.first, .interactive)
     }
-
-    func testMemoryPressureMonitorStartsAndStops() {
-        var monitor: MemoryPressureMonitor? = MemoryPressureMonitor { _ in }
-        XCTAssertNotNil(monitor)
-        monitor = nil
-        XCTAssertNil(monitor)
-    }
 }

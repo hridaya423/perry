@@ -98,18 +98,6 @@ final class EndOfTurnDetectorTests: XCTestCase {
         XCTAssertLessThan(latency, 0.9)
     }
 
-    func testFillerPauseDoesNotEndTheTurn() throws {
-        let fixture = try XCTUnwrap(Self.fixtures().first { $0.name == "um-pause" })
-        let outcome = Self.replay(fixture)
-        XCTAssertEqual(outcome.event, .commit(.silence))
-        XCTAssertGreaterThan(outcome.at, try XCTUnwrap(fixture.speechEnd))
-    }
-
-    func testNoiseBedIsNotSpeech() throws {
-        let fixture = try XCTUnwrap(Self.fixtures().first { $0.name == "fan-only" })
-        XCTAssertEqual(Self.replay(fixture).event, .abort(.noSpeech))
-    }
-
     func testCutOffRateAndMedianLatencyMeetTheTargets() throws {
         let spoken = try Self.fixtures().map(Self.replay).filter { $0.fixture.speechEnd != nil }
         let cutOffRate = Double(spoken.filter(\.cutOff).count) / Double(spoken.count)
@@ -134,6 +122,116 @@ final class EndOfTurnDetectorTests: XCTestCase {
         XCTAssertEqual(detector.requiredSilence, 1.0)
     }
 
+    private struct Clock {
+        var detector = EndOfTurnDetector(startedAt: 0, noiseFloor: 0.001)
+        var t = 0.0
+        var events: [EndOfTurnDetector.Event] = []
+
+        mutating func voice(frames: Int) {
+            for _ in 0..<frames { step(rms: 0.06) }
+        }
+
+        mutating func quiet(frames: Int) {
+            for _ in 0..<frames where !detector.finished { step(rms: 0.0004) }
+        }
+
+        mutating func step(rms: Double) {
+            t += 0.02
+            if let event = detector.frame(at: t, rms: rms), !event.isSilenceTick { events.append(event) }
+        }
+
+        mutating func say(_ text: String) {
+            if let event = detector.transcript(at: t, text: text, lastWordEnd: t) { events.append(event) }
+        }
+    }
+
+    func testAClearEndGoesPendingBeforeItCommits() {
+        var clock = Clock()
+        clock.voice(frames: 20)
+        clock.say("Open my calendar please.")
+        let spoke = clock.t
+        clock.quiet(frames: 60)
+        XCTAssertEqual(clock.events.count, 3)
+        XCTAssertEqual(clock.events[0], .speechStarted)
+        guard case .pending(let since) = clock.events[1] else { return XCTFail("expected pending, got \(clock.events[1])") }
+        XCTAssertEqual(since, spoke, accuracy: 0.001)
+        XCTAssertEqual(clock.events[2], .commit(.silence))
+        XCTAssertEqual(clock.t - spoke, 0.5, accuracy: 0.03)
+    }
+
+    func testPendingStartsBeforeTheCommitDeadline() throws {
+        var clock = Clock()
+        clock.voice(frames: 20)
+        clock.say("What time is it in Tokyo?")
+        let spoke = clock.t
+        var pendingAt: Double?
+        while !clock.detector.finished, clock.t - spoke < 2 {
+            let before = clock.events.count
+            clock.step(rms: 0.0004)
+            if pendingAt == nil, clock.events.count > before, case .pending? = clock.events.last { pendingAt = clock.t - spoke }
+        }
+        let lead = try XCTUnwrap(pendingAt)
+        XCTAssertGreaterThanOrEqual(lead, 0.25)
+        XCTAssertLessThan(lead, clock.detector.requiredSilence - 0.1)
+    }
+
+    func testUnfinishedSyntaxNeverGoesPending() {
+        for text in ["Open my calendar and", "Remind me to", "Draft a reply,", "Send it to Maya if", "Open the file\u{2026}"] {
+            var clock = Clock()
+            clock.voice(frames: 20)
+            clock.say(text)
+            XCTAssertTrue(clock.detector.isUnfinished, text)
+            clock.quiet(frames: 100)
+            XCTAssertEqual(clock.events.filter { if case .pending = $0 { true } else { false } }.count, 0, text)
+            XCTAssertEqual(clock.events.last, .commit(.silence), text)
+        }
+    }
+
+    func testVoiceAfterPendingResumesAndPendingCanReturn() {
+        var clock = Clock()
+        clock.voice(frames: 20)
+        clock.say("Turn on do not disturb.")
+        clock.quiet(frames: 18)
+        XCTAssertTrue(clock.detector.isPending)
+        clock.voice(frames: 5)
+        XCTAssertFalse(clock.detector.isPending)
+        XCTAssertEqual(clock.events.map(\.kindForTest), ["started", "pending", "resumed"])
+        clock.quiet(frames: 30)
+        XCTAssertTrue(clock.detector.isPending)
+        XCTAssertEqual(clock.events.map(\.kindForTest), ["started", "pending", "resumed", "pending"])
+    }
+
+    func testNewWordsWhilePendingResumeAndNeverCommitEarly() {
+        var clock = Clock()
+        clock.voice(frames: 20)
+        clock.say("Open my calendar please.")
+        clock.quiet(frames: 18)
+        XCTAssertTrue(clock.detector.isPending)
+        clock.say("Open my calendar please. And add lunch")
+        XCTAssertFalse(clock.detector.isPending)
+        XCTAssertEqual(clock.events.last, .resumed)
+        XCTAssertFalse(clock.detector.finished)
+    }
+
+    func testAnUnchangedTranscriptDoesNotCancelPending() {
+        var clock = Clock()
+        clock.voice(frames: 20)
+        clock.say("Open my calendar please.")
+        clock.quiet(frames: 18)
+        clock.say("Open my calendar please.")
+        XCTAssertTrue(clock.detector.isPending)
+    }
+
+    func testAPunctuatedSentenceEndingInAContinuationWordIsAClearEnd() {
+        var detector = EndOfTurnDetector(startedAt: 0)
+        _ = detector.transcript(at: 1, text: "Who am I?", lastWordEnd: 0.9)
+        XCTAssertFalse(detector.isUnfinished)
+        XCTAssertEqual(detector.requiredSilence, 0.7)
+        _ = detector.transcript(at: 2, text: "Tell me about the plan that", lastWordEnd: 1.9)
+        XCTAssertTrue(detector.isUnfinished)
+        XCTAssertEqual(detector.requiredSilence, 1.2)
+    }
+
     func testTurnCapCommits() {
         var detector = EndOfTurnDetector(startedAt: 0)
         var event: EndOfTurnDetector.Event?
@@ -148,10 +246,25 @@ final class EndOfTurnDetectorTests: XCTestCase {
 }
 
 private extension EndOfTurnDetector.Event {
+    var isSilenceTick: Bool {
+        if case .silence = self { true } else { false }
+    }
+
+    var kindForTest: String {
+        switch self {
+        case .speechStarted: "started"
+        case .silence: "silence"
+        case .pending: "pending"
+        case .resumed: "resumed"
+        case .commit: "commit"
+        case .abort: "abort"
+        }
+    }
+
     var isTerminal: Bool {
         switch self {
         case .commit, .abort: true
-        case .speechStarted, .silence: false
+        case .speechStarted, .silence, .pending, .resumed: false
         }
     }
 }

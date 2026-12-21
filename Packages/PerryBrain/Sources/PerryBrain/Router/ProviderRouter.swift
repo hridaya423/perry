@@ -117,6 +117,14 @@ private struct HealthReportingProvider: ProviderDecorator {
     func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
         HealthReportingStream.wrap(base.stream(request, executeTool: executeTool), providerID: id, router: router)
     }
+
+    func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error> {
+        HealthReportingStream.wrap(base.stream(request, executeTool: executeTool, overlaps: overlaps), providerID: id, router: router)
+    }
 }
 
 private enum HealthReportingStream {

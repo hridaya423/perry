@@ -2,8 +2,8 @@ import AppKit
 import CryptoKit
 import WebKit
 
-let logURL = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/perry-torture-fixture.log")
-let windowTitle = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "Perry Torture Fixture"
+let logURL = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "FixtureLog") ?? "/tmp/perry-torture-fixture.log")
+let windowTitle = UserDefaults.standard.string(forKey: "FixtureTitle") ?? "Perry Torture Fixture"
 
 func log(_ line: String) {
     let data = Data((line + "\n").utf8)
@@ -83,10 +83,20 @@ final class MouseOnlyButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-final class Controller: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSTableViewDataSource, NSTableViewDelegate, WKScriptMessageHandler {
+final class Controller: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSTableViewDataSource, NSTableViewDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     var rows: NSStackView!
     var window: NSWindow!
     var later: NSButton!
+    var planFields: [NSTextField] = []
+
+    @objc func advancePlan(_ sender: NSButton) {
+        let accepted = DispatchTime.now().uptimeNanoseconds
+        log("form " + planFields.map { $0.stringValue }.joined(separator: "|"))
+        sender.title = sender.title == "Overview" ? "Details" : "Overview"
+        log("accepted \(accepted)")
+    }
+
+    @objc func ambiguityPress(_ sender: NSButton) { log("ambiguity-pressed \(via())") }
 
     @objc func works(_ sender: NSButton) { log("works \(via())") }
     @objc func inert(_ sender: NSButton) { log("inert \(via())") }
@@ -156,6 +166,13 @@ final class Controller: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSTab
         log("select \(table.selectedRow + 1) \(via())")
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        window.makeFirstResponder(webView)
+        webView.evaluateJavaScript("document.getElementById('q').focus(); document.activeElement.id") { value, _ in
+            log("focus web \(value as? String ?? "none")")
+        }
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? String else { return }
         log(body)
@@ -182,6 +199,165 @@ func button(_ cls: NSButton.Type = NSButton.self, _ title: String, _ frame: NSRe
     content.addSubview(b)
     return b
 }
+
+if windowTitle == "Perry Plan Fixture" {
+    for (index, name) in ["City", "Region", "Country", "Color", "Season"].enumerated() {
+        let field = NSTextField(frame: NSRect(x: 180, y: 60 + index * 50, width: 360, height: 30))
+        field.setAccessibilityLabel(name)
+        field.placeholderString = name
+        content.addSubview(field)
+        controller.planFields.append(field)
+    }
+    _ = button(NSButton.self, "Overview", NSRect(x: 180, y: 340, width: 160, height: 36), #selector(Controller.advancePlan(_:)))
+    window.contentView = content
+    window.makeKeyAndOrderFront(nil)
+    app.activate(ignoringOtherApps: true)
+    log("ready \(ProcessInfo.processInfo.processIdentifier) \(window.windowNumber)")
+    app.run()
+    exit(0)
+}
+
+final class MutatingField: NSTextField {
+    var onChange: ((MutatingField) -> Void)?
+    override func setAccessibilityValue(_ value: Any?) {
+        guard let text = value as? String else { return }
+        stringValue = text
+        log("field \(accessibilityLabel() ?? "") \(encoded(text))")
+        onChange?(self)
+    }
+}
+
+if windowTitle == "Perry Plan Ambiguity Fixture" {
+    var duplicate: MutatingField?
+    func plainField(_ name: String, y: Int) -> MutatingField {
+        let field = MutatingField(frame: NSRect(x: 180, y: y, width: 360, height: 30))
+        field.setAccessibilityLabel(name)
+        field.placeholderString = name
+        content.addSubview(field)
+        return field
+    }
+    let city = plainField("City", y: 60)
+    _ = plainField("Region", y: 110)
+    city.onChange = { changed in
+        if changed.stringValue == "Lyon", duplicate == nil {
+            duplicate = plainField("Region", y: 160)
+            log("duplicate-region")
+        }
+    }
+    _ = button(NSButton.self, "Overview", NSRect(x: 180, y: 240, width: 160, height: 36), #selector(Controller.ambiguityPress(_:)))
+    window.contentView = content
+    window.makeKeyAndOrderFront(nil)
+    app.activate(ignoringOtherApps: true)
+    log("ready \(ProcessInfo.processInfo.processIdentifier) \(window.windowNumber)")
+    app.run()
+    exit(0)
+}
+
+@objc(ScratchDocument)
+final class ScratchDocument: NSDocument, NSTextViewDelegate {
+    let editor = NSTextView(frame: NSRect(x: 20, y: 20, width: 500, height: 200))
+    override class var autosavesInPlace: Bool { true }
+    override func read(from data: Data, ofType typeName: String) throws {
+        editor.string = String(decoding: data, as: UTF8.self)
+    }
+    override func data(ofType typeName: String) throws -> Data { Data(editor.string.utf8) }
+    func textDidChange(_ notification: Notification) { updateChangeCount(.changeDone) }
+}
+
+if windowTitle.hasPrefix("perry-scratch-"), windowTitle.hasSuffix(".txt"),
+   UUID(uuidString: String(windowTitle.dropFirst(14).dropLast(4))) != nil {
+    let file = logURL.deletingLastPathComponent().appendingPathComponent(windowTitle)
+    try Data("replace".utf8).write(to: file, options: .withoutOverwriting)
+    let document = try ScratchDocument(contentsOf: file, ofType: "public.plain-text")
+    NSDocumentController.shared.addDocument(document)
+    document.addWindowController(NSWindowController(window: window))
+    document.editor.delegate = document
+    document.editor.isRichText = false
+    content.addSubview(document.editor)
+    window.contentView = content
+    window.representedURL = file
+    window.title = windowTitle
+    window.makeKeyAndOrderFront(nil)
+    app.activate(ignoringOtherApps: true)
+    window.makeFirstResponder(document.editor)
+    document.editor.selectAll(nil)
+    log("focus document")
+    log("ready \(ProcessInfo.processInfo.processIdentifier) \(window.windowNumber)")
+    app.run()
+    exit(0)
+}
+
+let crossAppInputTitles = [
+    "Perry Input Field Fixture", "Perry Input TextView Fixture",
+    "Perry Input Secure Fixture", "Perry Input Web Fixture",
+]
+
+if crossAppInputTitles.contains(windowTitle) {
+    var responder: NSView?
+    switch windowTitle {
+    case "Perry Input Field Fixture":
+        let field = NSTextField(frame: NSRect(x: 180, y: 60, width: 360, height: 30))
+        field.setAccessibilityLabel("Input")
+        field.delegate = controller
+        content.addSubview(field)
+        responder = field
+    case "Perry Input TextView Fixture":
+        let scroll = NSScrollView(frame: NSRect(x: 180, y: 60, width: 500, height: 120))
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 120))
+        view.isRichText = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.setAccessibilityLabel("Input")
+        view.delegate = controller
+        scroll.documentView = view
+        scroll.hasVerticalScroller = true
+        content.addSubview(scroll)
+        responder = view
+    case "Perry Input Secure Fixture":
+        let field = NSSecureTextField(frame: NSRect(x: 180, y: 60, width: 360, height: 30))
+        field.setAccessibilityLabel("Input")
+        field.delegate = controller
+        content.addSubview(field)
+        responder = field
+    default:
+        let contentController = WKUserContentController()
+        contentController.add(controller, name: "fixture")
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController = contentController
+        let view = WKWebView(frame: NSRect(x: 180, y: 60, width: 400, height: 120), configuration: configuration)
+        view.navigationDelegate = controller
+        view.loadHTMLString("""
+        <html><body style="font: 14px -apple-system; margin: 8px">
+        <input id="q" aria-label="Input" autofocus style="width: 300px" oninput="webkit.messageHandlers.fixture.postMessage('web-input ' + btoa(unescape(encodeURIComponent(this.value))))">
+        </body></html>
+        """, baseURL: nil)
+        content.addSubview(view)
+    }
+    window.contentView = content
+    window.makeKeyAndOrderFront(nil)
+    app.activate(ignoringOtherApps: true)
+    if let responder {
+        window.makeFirstResponder(responder)
+        log("focus \(windowTitle)")
+    }
+    log("ready \(ProcessInfo.processInfo.processIdentifier) \(window.windowNumber)")
+    app.run()
+    exit(0)
+}
+
+// Background Cmd+A is delivered through the app's standard responder-chain menu.
+let mainMenu = NSMenu()
+let appItem = NSMenuItem()
+appItem.submenu = NSMenu(title: "Fixture")
+mainMenu.addItem(appItem)
+let edit = NSMenu(title: "Edit")
+edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+let editItem = NSMenuItem()
+editItem.submenu = edit
+mainMenu.addItem(editItem)
+app.mainMenu = mainMenu
 
 func label(_ text: String, _ frame: NSRect) {
     let field = NSTextField(labelWithString: text)

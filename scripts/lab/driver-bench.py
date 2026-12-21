@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Time agent-desktop operations the way Perry runs them.
+"""Time Cua driver (cua-driver 0.82.1) operations the way Perry runs them.
 
 Usage: driver-bench.py --label <name> --out <json> [--repeats 20] [--ops cold,warm,click,type]
 
-cold lists windows from a brand-new session, so every sample starts a command host.
-warm snapshots the TextEdit bench window from a live session. click presses a
-Calculator button by ref. type types into a TextEdit document the bench creates
+cold starts a fresh driver process, initializes MCP and lists windows, so every sample pays
+process start. warm reads the TextEdit bench window's element tree from the live driver.
+click presses a Calculator button by element token. type types into a TextEdit document the bench creates
 and closes unsaved; it refuses to run if that document cannot be found by name.
 """
 
@@ -20,7 +20,7 @@ import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import agent_desktop as ad
+import cua_driver as cua
 
 
 def osa(script):
@@ -39,16 +39,19 @@ def stats(samples):
             "min": ordered[0], "mean": statistics.fmean(ordered), "samples": samples}
 
 
-def stop_hosts(prefix):
-    listing = subprocess.run(["ps", "-Eww", "-o", "pid=,command="], capture_output=True, text=True).stdout
-    for line in listing.splitlines():
-        if "AGENT_DESKTOP_INTERNAL_COMMAND_HOST=1" in line and f"AGENT_DESKTOP_SESSION={prefix}" in line:
-            subprocess.run(["kill", line.split()[0]], check=False)
-
-
-def timed(*arguments):
+def timed(tool, **arguments):
     started = time.perf_counter()
-    ad.call(*arguments)
+    cua.call(tool, **arguments)
+    return (time.perf_counter() - started) * 1000
+
+
+def timed_cold():
+    started = time.perf_counter()
+    fresh = cua.Client()
+    try:
+        fresh.call("list_windows", {"on_screen_only": False})
+    finally:
+        fresh.close()
     return (time.perf_counter() - started) * 1000
 
 
@@ -58,7 +61,7 @@ def bench_document():
     osa('tell application "TextEdit" to activate')
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        for window in ad.windows(app_name="TextEdit"):
+        for window in cua.windows(app_name="TextEdit"):
             if window.get("title", "").startswith(name):
                 return name, window
         time.sleep(0.3)
@@ -66,14 +69,19 @@ def bench_document():
     raise SystemExit("driver-bench: the bench TextEdit document never appeared; refusing to type anywhere else")
 
 
+def text_area(window):
+    """A fresh token each time: a new snapshot of the window stales the old one."""
+    return next((n["ref_id"] for n in cua.nodes(window["id"]) if n.get("role") in ("textfield", "textarea")), None)
+
+
 def calculator_button():
     subprocess.run(["open", "-b", "com.apple.calculator"], check=False)
     time.sleep(1.5)
-    window = next(iter(ad.windows(app_name="Calculator")), None)
+    window = next(iter(cua.windows(app_name="Calculator")), None)
     if not window:
         raise SystemExit("driver-bench: Calculator has no window")
     for wanted in ("5", "Five", "All Clear", "Clear"):
-        node = ad.find(window["id"], wanted, "button")
+        node = cua.find(window["id"], wanted, "button")
         if node:
             return node["ref_id"]
     raise SystemExit("driver-bench: no Calculator button to click")
@@ -82,37 +90,37 @@ def calculator_button():
 def run(args):
     ops = args.ops.split(",")
     report = {"label": args.label, "machine": platform.node(), "repeats": args.repeats,
-              "driver": ad.DRIVER, "ops": {}, "errors": {}}
+              "driver": cua.DRIVER, "ops": {}, "errors": {}}
+    report["driver_version"] = subprocess.run([cua.DRIVER, "--version"], capture_output=True, text=True).stdout.strip()
 
-    def sample(op, *arguments):
+    def sample(measure, op):
         try:
-            report["ops"].setdefault(op, []).append(timed(*arguments))
-        except ad.DriverError as error:
+            report["ops"].setdefault(op, []).append(measure())
+        except cua.DriverError as error:
             report["errors"].setdefault(op, []).append(str(error))
 
     name = None
     try:
         if "warm" in ops or "type" in ops:
             name, window = bench_document()
-            field = next((n["ref_id"] for n in ad.nodes(window["id"]) if n.get("role") in ("textfield", "textarea")), None)
-            if not field:
+            if not text_area(window):
                 raise SystemExit("driver-bench: the bench document has no text area")
         for _ in range(args.repeats):
             if "cold" in ops:
-                ad.SESSION = f"bench-cold-{uuid.uuid4().hex[:8]}"
-                sample("cold", "list-windows")
-                ad.SESSION = "perry-bench"
+                sample(timed_cold, "cold")
             if "warm" in ops:
-                sample("warm", "snapshot", "--window-id", window["id"], "--include-bounds", "--max-depth", "12", "-i")
+                sample(lambda: timed("get_window_state", pid=window["pid"], window_id=window["id"], tree_format="elements",
+                                     include_screenshot=False, max_elements=2000, timeout_ms=3000), "warm")
             if "type" in ops:
-                sample("type", "type", field, "perry ")
+                field = text_area(window)
+                sample(lambda: timed("type_text", element_token=field, text="perry ", delivery_mode="background",
+                                     **cua.target_of(field)), "type")
         if "click" in ops:
             ref = calculator_button()
             for _ in range(args.repeats):
-                sample("click", "click", ref)
+                sample(lambda: timed("click", element_token=ref, delivery_mode="background", **cua.target_of(ref)), "click")
     finally:
-        stop_hosts("bench-")
-        stop_hosts("perry-bench")
+        cua.close()
         if name:
             osa(f'tell application "TextEdit" to close (every document whose name is "{name}") saving no')
     report["ops"] = {op: stats(samples) for op, samples in report["ops"].items()}
@@ -126,7 +134,6 @@ def main():
     parser.add_argument("--repeats", type=int, default=20)
     parser.add_argument("--ops", default="cold,warm,click,type")
     args = parser.parse_args()
-    ad.SESSION = "perry-bench"
     report = run(args)
     with open(args.out, "w") as handle:
         json.dump(report, handle, indent=2)

@@ -454,14 +454,26 @@ final class SessionControllerTests: XCTestCase {
 
             XCTAssertThrowsError(try controller.recordExecutionStep(id: "late", summary: "Late action"))
             XCTAssertEqual(controller.state, before)
+            try controller.recordExecutionStep(id: "landed", summary: "Action that finished", finished: true)
             try controller.recordVerification(stepID: "in-flight", verified: true)
             guard case .executing(let execution) = controller.state else {
                 return XCTFail("expected the execution to retain its phase")
             }
             XCTAssertEqual(execution.phase, phase)
-            XCTAssertEqual(execution.steps, ["Existing action"])
+            XCTAssertEqual(execution.steps, ["Existing action", "Action that finished"])
             XCTAssertEqual(execution.verificationResults, [true])
         }
+    }
+
+    func testFinishedStepsCannotBeRecordedAfterFinalization() throws {
+        let controller = SessionController()
+        try controller.wake(at: startedAt)
+        try controller.startExecution(makeExecution())
+        try controller.setExecutionPhase(.running)
+        _ = try controller.beginFinalization(outcome: .blocked(reason: "user stopped the task"))
+        let frozen = controller.state
+        XCTAssertThrowsError(try controller.recordExecutionStep(id: "late", summary: "Late action", finished: true))
+        XCTAssertEqual(controller.state, frozen)
     }
 
     func testExecutionCannotRecordStepsBeforeStarting() throws {

@@ -25,5 +25,4 @@ final class NotchStatusControllerTests: XCTestCase {
         XCTAssertTrue(NotchStatusController.shouldPresent(isRecording: false, backgroundCount: 0, awaitingApproval: 1))
         XCTAssertTrue(NotchStatusController.shouldPresent(isRecording: false, backgroundCount: 0, awaitingApproval: 0, listeningForWake: true))
     }
-
 }

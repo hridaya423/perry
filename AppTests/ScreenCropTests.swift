@@ -3,6 +3,20 @@ import XCTest
 @testable import Perry
 
 final class ScreenCropTests: XCTestCase {
+    func testModelFramePreservesOriginalBytesOrReportsActualPortraitSize() throws {
+        let data = try fixturePNG(width: 601, height: 999)
+        let full = ModelImage.fitting(data, mimeType: "image/png")
+        XCTAssertEqual(full.data, data)
+        XCTAssertEqual(full.size, CGSize(width: 601, height: 999))
+        XCTAssertEqual(full.mimeType, "image/png")
+        let fit = ModelImage.fitting(data, mimeType: "image/png", maxWidth: 300)
+        let decoded = try XCTUnwrap(NSBitmapImageRep(data: fit.data))
+        XCTAssertEqual(fit.sourceWidth, 601)
+        XCTAssertEqual(fit.size, CGSize(width: decoded.pixelsWide, height: decoded.pixelsHigh))
+        XCTAssertEqual(fit.size.width, 300, accuracy: 1)
+        XCTAssertEqual(fit.mimeType, "image/jpeg")
+    }
+
     private func fixturePNG(width: Int, height: Int) throws -> Data {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
@@ -18,6 +32,19 @@ final class ScreenCropTests: XCTestCase {
         NSRect(x: 0, y: 0, width: width / 2, height: height / 2).fill()
         NSGraphicsContext.restoreGraphicsState()
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    func testZoomUsesFittedCoordinatesAndOnlyEncodesTheCrop() throws {
+        let source = try fixturePNG(width: 3200, height: 1600)
+        let crop = try XCTUnwrap(ScreenCrop.modelJPEG(source, rect: CGRect(x: 10, y: 500, width: 80, height: 64)))
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: crop))
+        let scale = 3200.0 / 1568
+        let pixels = CGRect(x: 10 * scale, y: 500 * scale, width: 80 * scale, height: 64 * scale).integral
+        XCTAssertEqual(rep.pixelsWide, Int(pixels.width))
+        XCTAssertEqual(rep.pixelsHigh, Int(pixels.height))
+        let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(color.redComponent, 0.8)
+        XCTAssertLessThan(color.greenComponent, 0.2)
     }
 
     func testCropScalesWindowPointsToCapturePixels() throws {

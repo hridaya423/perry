@@ -120,6 +120,10 @@ enum PerryPreferences {
     @Preference("perry.speech.outputEnabled") static var speechOutputEnabled = true
     @Preference("perry.speech.rate") static var speechRate = 1.0
     @Preference("perry.speech.voiceIdentifier") static var speechVoiceIdentifier: String? = nil
+    @Preference("perry.speech.kokoroVoice") static var kokoroVoice: String? = nil
+    static func cloudVoice(for service: VoiceService) -> Preference<String?> {
+        Preference(wrappedValue: nil, service.voicePreferenceKey)
+    }
     @Preference("perry.speech.engine") static var speechEngine = ""
     @Preference("perry.setup.priority") static var setupPriority = SetupPriority.recommended
     @Preference("perry.privacy.hidePersonalDetails") static var hidePersonalDetails = false

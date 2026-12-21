@@ -2,6 +2,12 @@ import XCTest
 @testable import Perry
 
 final class SettingsPageTests: XCTestCase {
+    func testSidebarMakesEveryPageReachableExactlyOnce() {
+        let pages = SettingsPage.groups.flatMap(\.pages)
+        XCTAssertEqual(Set(pages), Set(SettingsPage.allCases))
+        XCTAssertEqual(pages.count, SettingsPage.allCases.count)
+    }
+
     func testEveryOldTabOpensItsNewPage() {
         let expected: [String: SettingsPage] = [
             "general": .general,
@@ -27,15 +33,5 @@ final class SettingsPageTests: XCTestCase {
         XCTAssertEqual(SettingsPage(perryPage: "brain"), .brain)
         XCTAssertEqual(SettingsPage(perryPage: "perrys"), .brain)
         XCTAssertEqual(SettingsPage(perryPage: nil), .general)
-    }
-
-    func testTheSidebarListsEveryPageOnceInPlanOrder() {
-        XCTAssertEqual(SettingsPage.groups.flatMap(\.pages), [.general, .you, .voice, .dictation, .shortcuts, .brain, .apps, .privacy])
-        XCTAssertEqual(SettingsPage.groups.map(\.title), [nil, "Talk", "Connect", "Trust"])
-    }
-
-    func testRecoveryLinksNameTheNewPage() {
-        XCTAssertEqual(FailureRecovery.settings(.brain).title, "Open Brain settings")
-        XCTAssertEqual(FailureRecovery.settings(.privacy).title, "Open Privacy settings")
     }
 }

@@ -45,33 +45,4 @@ final class ShortcutCheckTests: XCTestCase {
         XCTAssertEqual([starts, ends, cancels], [1, 1, 0])
     }
 
-    func testRenderCheckStates() async throws {
-        let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("build/shortcut-check-evidence")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let setups: [(String, (ShortcutCheck) -> Void)] = [
-            ("idle", { _ in }),
-            ("listening", { $0.begin(captureMode: .eventTap) }),
-            ("heard", { $0.begin(captureMode: .eventTap); _ = $0.intercept() }),
-            ("needs-input-monitoring", { $0.begin(captureMode: .fallbackMonitors) }),
-        ]
-        for (name, setup) in setups {
-            let check = ShortcutCheck()
-            setup(check)
-            let frame = NSRect(x: 0, y: 0, width: 520, height: 90)
-            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            let host = NSHostingView(rootView: Form { ShortcutCheckRow(check: check, gesture: .defaultTalk, start: {}) }.formStyle(.grouped))
-            window.contentView = host
-            host.frame = frame
-            window.orderFrontRegardless()
-            try await Task.sleep(for: .milliseconds(250))
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: destination.appendingPathComponent(name + ".png"))
-            window.close()
-        }
-    }
 }

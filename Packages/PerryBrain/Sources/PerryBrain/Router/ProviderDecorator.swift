@@ -23,4 +23,12 @@ extension ProviderDecorator {
     func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
         base.stream(request, executeTool: executeTool)
     }
+
+    func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error> {
+        base.stream(request, executeTool: executeTool, overlaps: overlaps)
+    }
 }

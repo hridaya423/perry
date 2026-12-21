@@ -7,6 +7,11 @@ struct SpatialSelection: Sendable, Equatable {
     let rect: CGRect
     let points: [CGPoint]
 
+    var axRect: CGRect {
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
+        return CGRect(x: rect.minX, y: primaryMaxY - rect.maxY, width: rect.width, height: rect.height)
+    }
+
     var description: String {
         "x \(Int(rect.minX)), y \(Int(rect.minY)), width \(Int(rect.width)), height \(Int(rect.height))"
     }

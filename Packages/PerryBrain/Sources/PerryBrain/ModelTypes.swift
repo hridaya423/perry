@@ -151,17 +151,52 @@ public protocol ModelProvider: Sendable {
     var executesTools: Bool { get }
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error>
     func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error>
+    /// `overlaps` answers whether a call is an authorized read that may run beside other reads. A provider that
+    /// executes tools itself starts such calls together and keeps every other call behind a barrier.
+    func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error>
     func warm() async
     func contextWindow(for tier: ModelTier) async throws -> Int?
 }
 
 public typealias ToolExecutionHandler = @Sendable (ToolCall) async throws -> ToolResult
+public typealias ToolOverlapPredicate = @Sendable (ToolCall) -> Bool
 
 extension ModelProvider {
     public var executesTools: Bool { false }
     public func contextWindow(for tier: ModelTier) async throws -> Int? { nil }
     public func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
         stream(request)
+    }
+    public func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error> {
+        stream(request, executeTool: executeTool)
+    }
+}
+
+extension ModelRequest {
+    /// A system prompt may end with this marker line followed by facts that change between turns (retrieved memory,
+    /// profile). Everything before it is the stable policy. Providers that keep server-side threads send the
+    /// facts as marked reference data instead of re-creating the thread.
+    public static let referenceMarker = "<<perry-reference-data>>"
+
+    public var stableSystem: String { splitSystem().stable }
+    public var referenceData: String { splitSystem().reference }
+
+    /// Splits at the first marker, so text after it can never promote itself into the stable policy.
+    func splitSystem() -> (stable: String, reference: String) {
+        guard let range = system.range(of: Self.referenceMarker) else { return (system, "") }
+        let ws = CharacterSet.whitespacesAndNewlines
+        return (
+            String(system[..<range.lowerBound]).trimmingCharacters(in: ws),
+            String(system[range.upperBound...]).trimmingCharacters(in: ws)
+        )
     }
 }
 

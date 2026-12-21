@@ -61,11 +61,19 @@ public enum PerryNameGenerator {
 }
 
 public actor PerryStore {
+    public static let changed = Notification.Name("dev.perry.schedules.changed")
     private let directory: URL
 
     public init(directory: URL) {
         self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    public func perry(id: UUID) -> Perry? {
+        guard let data = try? Data(contentsOf: fileURL(for: id)),
+              let record = try? JSONDecoder().decode(Perry.self, from: data),
+              record.id == id else { return nil }
+        return record
     }
 
     public func list() -> [Perry] {
@@ -97,9 +105,16 @@ public actor PerryStore {
         try write(perry)
     }
 
+    public func recordRun(of original: Perry, succeeded: Bool, ranAt: Date) throws {
+        guard let schedule = original.schedule, var current = perry(id: original.id), current == original else { return }
+        current.schedule = RoutineDecisions.record(schedule, succeeded: succeeded, ranAt: ranAt)
+        try write(current)
+    }
+
     public func remove(id: UUID) throws {
         try FileManager.default.removeItem(at: fileURL(for: id))
         try? FileManager.default.removeItem(at: memoryURL(for: id))
+        NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
     public func memory(for id: UUID) -> String {
@@ -126,6 +141,7 @@ public actor PerryStore {
         let tmp = directory.appendingPathComponent(".\(perry.id.uuidString).tmp")
         try data.write(to: tmp, options: .atomic)
         _ = try FileManager.default.replaceItemAt(fileURL(for: perry.id), withItemAt: tmp)
+        NotificationCenter.default.post(name: Self.changed, object: self)
     }
 }
 
@@ -144,7 +160,8 @@ public enum RoutineDecisions {
         _ s: RoutineSchedule, now: Date, isAwake: Bool, hasNetwork: Bool, cal: Calendar = .current
     ) -> Bool {
         guard isAwake, hasNetwork, !s.paused else { return false }
-        return isDue(s, now: now, cal: cal)
+        guard let due = nextRun(s, now: now, cal: cal) else { return false }
+        return due <= now
     }
 
     public static func record(_ s: RoutineSchedule, succeeded: Bool, ranAt: Date) -> RoutineSchedule {
@@ -159,20 +176,23 @@ public enum RoutineDecisions {
         return copy
     }
 
-    private static func isDue(_ s: RoutineSchedule, now: Date, cal: Calendar) -> Bool {
-        guard !s.paused else { return false }
+    public static func nextRun(_ s: RoutineSchedule, now: Date, cal: Calendar = .current) -> Date? {
+        guard !s.paused else { return nil }
         switch s.kind {
         case .daily(let hour, let minute):
             var components = cal.dateComponents([.year, .month, .day], from: now)
             components.hour = hour
             components.minute = minute
             components.second = 0
-            guard let todaySlot = cal.date(from: components) else { return false }
-            return now >= todaySlot && (s.lastRun ?? .distantPast) < todaySlot
+            guard let todaySlot = cal.date(from: components) else { return nil }
+            if let last = s.lastRun, last >= todaySlot {
+                return cal.date(byAdding: .day, value: 1, to: todaySlot)
+            }
+            return todaySlot
         case .interval(let seconds):
-            return now >= (s.lastRun ?? .distantPast).addingTimeInterval(seconds)
+            return (s.lastRun ?? .distantPast).addingTimeInterval(seconds)
         case .once(let date):
-            return s.lastRun == nil && now >= date
+            return s.lastRun == nil ? date : nil
         }
     }
 }

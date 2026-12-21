@@ -10,13 +10,18 @@ import PerryOverlay
 final class TalkCompletionTests: XCTestCase {
     private final class Input: TalkSpeechInput {
         let text: String
-        init(_ text: String = "Explain this") { self.text = text }
+        let allowsSpeechPlan: Bool
+        init(_ text: String = "Explain this", confirmed: Bool = false) {
+            self.text = text
+            self.allowsSpeechPlan = confirmed
+        }
+        var preparedSpeech: VerifiedPlanCompiler.Compiled? { allowsSpeechPlan ? VerifiedPlanCompiler.compile(text) : nil }
         func start() async throws {}
         func finalize() async -> (transcript: String, words: [SpokenWord]) { (text, []) }
         func cancel() {}
     }
 
-    private final class Output: TalkSpeechOutput, GuideSessionOutput, GuideSessionContext {
+    final class Output: TalkSpeechOutput, GuideSessionOutput, GuideSessionContext {
         private(set) var isSpeaking = false
         private var pending = 0
         var speechHeld = false { didSet { if !speechHeld && pending == 0 { isSpeaking = false } } }
@@ -162,6 +167,37 @@ final class TalkCompletionTests: XCTestCase {
         }
         let finalizedAt = try XCTUnwrap(input.finalizedAt)
         XCTAssertGreaterThanOrEqual(finalizedAt - released, .milliseconds(250))
+        talk.cancel()
+    }
+
+    func testCommittedHoldAndReleaseEachWarmTheReplyVoiceBeforeTheAnswerExists() async throws {
+        final class Input: TalkSpeechInput {
+            func start() async throws {}
+            func finalize() async -> (transcript: String, words: [SpokenWord]) { ("Explain this", []) }
+            func cancel() {}
+        }
+        final class CountingOutput: TalkSpeechOutput {
+            let isSpeaking = false
+            private(set) var prewarms = 0
+            func speak(_ sentence: String) {}
+            func shutUp() {}
+            func prewarm() { prewarms += 1 }
+        }
+        let output = CountingOutput()
+        let (home, coordinator, _) = try execution(provider: Provider(reason: .endTurn))
+        let talk = TalkSession(
+            sessionController: SessionController(), overlayState: PerryCursorState(), output: Output(),
+            services: .init(makeInput: { Input() }, output: output, capture: {
+                GuideObservation(snapshot: AXSnapshot(appBundleID: "com.example.Editor", windowTitle: "Document", elements: []))
+            }, acceptInput: { home.acceptInput($0, threadID: $1, contextKey: $2) }, run: { home.runSpokenTurn($0, spatial: $1, coordinator: coordinator) }),
+            tracer: PointerTraceRecorder(point: { .zero })
+        )
+        talk.keyDown()
+        XCTAssertEqual(output.prewarms, 0, "a bare modifier press may be another shortcut, so it loads nothing")
+        talk.holdCommitted()
+        XCTAssertEqual(output.prewarms, 1, "the voice starts loading while the person is still talking")
+        talk.keyUp()
+        XCTAssertEqual(output.prewarms, 2, "release re-arms a voice that idled out during a long hold")
         talk.cancel()
     }
 
@@ -507,5 +543,114 @@ final class TalkCompletionTests: XCTestCase {
             }
             talk.cancel()
         }
+    }
+
+    private func planTarget() -> ScreenTargetHint {
+        ScreenTargetHint(bundleID: "fixture.app", processID: 42, windowID: 73, windowTitle: "Fixture")
+    }
+
+    private func planObservation() -> GuideObservation {
+        GuideObservation(
+            snapshot: AXSnapshot(appBundleID: "fixture.app", windowTitle: "Fixture", elements: []),
+            processID: 42, windowID: 73
+        )
+    }
+
+    private func preparedLocalPlan() -> VerifiedAXSession.LocalPreparation {
+        let window = ScreenWindowTarget(
+            bundleID: "fixture.app", processID: 42, windowID: 73, connectionGeneration: 0, sessionID: "fixture",
+            title: "Fixture", x: 0, y: 0, width: 600, height: 400, zIndex: nil, isOnScreen: true,
+            isOnCurrentSpace: true
+        )
+        return VerifiedAXSession.LocalPreparation(
+            window: window, session: VerifiedAXSession(target: window, spokenLabels: true),
+            callID: "early", values: ["City": "Paris"]
+        )
+    }
+
+    func testOnlyConfirmedSpeechCanPrepareWhileSaving() async throws {
+        let target = planTarget()
+        let observation = planObservation()
+        let goal = "Set city to Oslo"
+        for confirmed in [true, false] {
+            let save = AsyncStream<Void>.makeStream()
+            let read = AsyncStream<Void>.makeStream()
+            let output = Output()
+            var prepared: [String] = []
+            var dispatched: AgentCoordinator.SpatialContext?
+            let talk = TalkSession(
+                sessionController: SessionController(), overlayState: PerryCursorState(), output: output,
+                services: .init(
+                    makeInput: { Input(goal, confirmed: confirmed) }, output: output,
+                    capture: { observation },
+                    acceptInput: { text, id, _ in
+                        .init(threadID: id ?? UUID(), request: .init(text: text), saved: Task {
+                            for await _ in save.stream { break }
+                        })
+                    },
+                    targetHint: { target },
+                    run: { input, spatial in
+                        dispatched = spatial
+                        return (input.threadID, AsyncStream { continuation in
+                            continuation.yield(.finished(.completed))
+                            continuation.finish()
+                        }, nil)
+                    },
+                    preparePlan: { command, context, _, _ in
+                        prepared.append(command.goal)
+                        XCTAssertEqual(context.target, target)
+                        for await _ in read.stream { break }
+                        return nil
+                    }
+                ),
+                tracer: PointerTraceRecorder(point: { .zero })
+            )
+            defer {
+                save.continuation.finish()
+                read.continuation.finish()
+                talk.cancel()
+            }
+            talk.keyDown()
+            talk.holdCommitted()
+            talk.keyUp()
+            if confirmed {
+                for _ in 0..<200 where prepared.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertEqual(prepared, [goal])
+                XCTAssertNil(dispatched)
+            }
+            save.continuation.finish()
+            for _ in 0..<200 where dispatched == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let context = try XCTUnwrap(dispatched)
+            XCTAssertEqual(context.allowsSpeechPlan, confirmed)
+            XCTAssertEqual(context.preparedPlan?.command.goal, confirmed ? goal : nil)
+            XCTAssertEqual(prepared, confirmed ? [goal] : [])
+        }
+    }
+
+    func testEarlyPlanPreparationIsReusedOnlyForTheSameCommandOnTheSameWindow() async throws {
+        let goal = "Set city to Oslo"
+        let early = try XCTUnwrap(VerifiedPlanCompiler.compile(goal))
+        let command = try XCTUnwrap(VerifiedPlanCompiler.compile(goal))
+        let target = planTarget()
+        var spatial = AgentCoordinator.SpatialContext(observation: planObservation(), bindings: [], skill: nil)
+        spatial.preparedPlan = AgentCoordinator.SpatialContext.PreparedPlan(command: early, preparation: Task {
+            self.preparedLocalPlan() as VerifiedAXSession.LocalPreparation?
+        })
+
+        let reusedPreparation = await AgentCoordinator.readOnlyPreparation(
+            spatial, command: command, target: target, runID: UUID()
+        ).value
+        let adopted = try XCTUnwrap(reusedPreparation)
+        XCTAssertEqual(adopted.window.hint, target)
+        XCTAssertEqual(adopted.values, ["City": "Paris"], "the earlier read's field values carry over")
+        XCTAssertEqual(adopted.callID, command.call.id, "the plan runs under the command it was prepared for")
+
+        let other = try XCTUnwrap(VerifiedPlanCompiler.compile("Click Open and wait for Details"))
+        let otherSentence = await AgentCoordinator.readOnlyPreparation(spatial, command: other, target: target, runID: UUID()).value
+        XCTAssertNil(otherSentence, "a preparation of another sentence is never reused")
+
+        let moved = ScreenTargetHint(bundleID: "fixture.app", processID: 42, windowID: 74, windowTitle: "Fixture")
+        let movedWindow = await AgentCoordinator.readOnlyPreparation(spatial, command: command, target: moved, runID: UUID()).value
+        XCTAssertNil(movedWindow, "a preparation of another window is never reused")
     }
 }

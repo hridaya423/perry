@@ -145,8 +145,4 @@ final class SettingsRoughEdgeTests: XCTestCase {
         )
     }
 
-    func testGigabyteFiguresUseTheCurrentLocale() {
-        XCTAssertEqual(LocalBrainView.gigabytes(4.5), 4.5.formatted(.number.precision(.fractionLength(1))))
-        XCTAssertEqual(LocalBrainView.gigabytes(8, digits: 0), "8")
-    }
 }

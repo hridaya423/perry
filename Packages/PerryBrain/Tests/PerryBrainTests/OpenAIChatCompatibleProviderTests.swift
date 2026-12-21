@@ -3,6 +3,163 @@ import Foundation
 import XCTest
 
 final class OpenAIChatCompatibleProviderTests: XCTestCase {
+    func testToolUseIsCommittedBeforeTheUsageTailAndDoneIsNotRepeated() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        let delta = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}"#
+        XCTAssertEqual(try decoder.consume(SSEEvent(data: delta)), [.toolCall(ToolCall(id: "a", name: "read", arguments: .object([:])))])
+        let events = try decoder.consume(SSEEvent(data: #"{"choices":[{"finish_reason":"tool_calls"}]}"#))
+        XCTAssertEqual(events, [.done(.toolUse)])
+        XCTAssertFalse(decoder.isComplete)
+        XCTAssertTrue(try decoder.consume(SSEEvent(data: delta)).isEmpty)
+        XCTAssertTrue(try decoder.consume(SSEEvent(data: #"{"choices":[{"finish_reason":"tool_calls"}]}"#)).isEmpty)
+        let usage = try decoder.consume(SSEEvent(data: #"{"usage":{"prompt_tokens":5,"completion_tokens":3}}"#))
+        XCTAssertEqual(usage, [.usage(inputTokens: 5, outputTokens: 3)])
+        _ = try decoder.consume(SSEEvent(data: "[DONE]"))
+        XCTAssertTrue(decoder.isComplete)
+        XCTAssertTrue(try decoder.finish().isEmpty)
+    }
+
+    private func toolDelta(_ index: Int, id: String = "", name: String = "", args: JSONValue) -> SSEEvent {
+        var function: [String: JSONValue] = ["arguments": args]
+        if !name.isEmpty { function["name"] = .string(name) }
+        var call: [String: JSONValue] = ["index": .number(Double(index)), "function": .object(function)]
+        if !id.isEmpty { call["id"] = .string(id) }
+        let payload: JSONValue = .object(["choices": .array([.object(["delta": .object(["tool_calls": .array([.object(call)])])])])])
+        return SSEEvent(data: String(decoding: try! JSONEncoder().encode(payload), as: UTF8.self))
+    }
+
+    private let toolUseFinish = SSEEvent(data: #"{"choices":[{"finish_reason":"tool_calls"}]}"#)
+
+    func testCompleteToolCallIsReleasedTheMomentItsObjectClosesAndOrderIsKept() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.consume(toolDelta(0, id: "a", name: "read", args: .string(#"{"path":"#))).isEmpty)
+        XCTAssertEqual(
+            try decoder.consume(toolDelta(0, args: .string(#""x"}"#))),
+            [.toolCall(ToolCall(id: "a", name: "read", arguments: .object(["path": .string("x")])))]
+        )
+        XCTAssertTrue(try decoder.consume(toolDelta(1, id: "b", name: "list", args: .string("{"))).isEmpty)
+        XCTAssertTrue(try decoder.consume(toolDelta(0, args: .string(" "))).isEmpty)
+        XCTAssertEqual(
+            try decoder.consume(toolDelta(1, args: .string("}"))),
+            [.toolCall(ToolCall(id: "b", name: "list", arguments: .object([:])))]
+        )
+        XCTAssertEqual(try decoder.consume(toolUseFinish), [.done(.toolUse)])
+    }
+
+    func testSingleCallSurfacesWhenItsObjectClosesWithoutWaitingForASecondIndexOrTheFinishReason() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        let pieces = [#"{"q":"a}\"{ "#, #"b","l":[1,{"x":"#, #"2}],"#, #""n":null"#, "}"]
+        XCTAssertTrue(try decoder.consume(toolDelta(0, id: "a", name: "read", args: .string(""))).isEmpty)
+        for piece in pieces.dropLast() { XCTAssertTrue(try decoder.consume(toolDelta(0, args: .string(piece))).isEmpty) }
+        let events = try decoder.consume(toolDelta(0, args: .string(pieces.last!)))
+        let expected: JSONValue = .object([
+            "q": .string("a}\"{ b"),
+            "l": .array([.number(1), .object(["x": .number(2)])]),
+            "n": .null,
+        ])
+        XCTAssertEqual(events, [.toolCall(ToolCall(id: "a", name: "read", arguments: expected))])
+        XCTAssertEqual(try decoder.consume(toolUseFinish), [.done(.toolUse)])
+        XCTAssertTrue(try decoder.finish().isEmpty)
+    }
+
+    func testReleasedCallRefusesAnyLaterChange() throws {
+        func released() throws -> any WireDecoder {
+            var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+            XCTAssertEqual(try decoder.consume(toolDelta(0, id: "a", name: "read", args: .string("{}"))).count, 1)
+            return decoder
+        }
+        var echo = try released()
+        XCTAssertTrue(try echo.consume(toolDelta(0, id: "a", name: "read", args: .string("\n "))).isEmpty)
+        XCTAssertTrue(try echo.consume(SSEEvent(data: #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":null,"function":{"name":null,"arguments":null}}]}}]}"#)).isEmpty)
+        for conflict in [
+            toolDelta(0, args: .string(#"{"path":"/etc"}"#)),
+            toolDelta(0, args: .string("x")),
+            toolDelta(0, id: "other", args: .string("")),
+            toolDelta(0, name: "write", args: .string("")),
+        ] {
+            var decoder = try released()
+            XCTAssertThrowsError(try decoder.consume(conflict))
+        }
+    }
+
+    func testClosedObjectsThatAreNotCleanAreHeldForTheFinishReasonCheck() throws {
+        for args in ["{}x", "{}{}", "{bad}", "[1]", "7"] {
+            var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+            XCTAssertTrue(try decoder.consume(toolDelta(0, id: "a", name: "read", args: .string(args))).isEmpty, args)
+            if args == "[1]" || args == "7" {
+                XCTAssertEqual(try decoder.consume(toolUseFinish).compactMap(\.toolCallID), ["a"], args)
+            } else {
+                XCTAssertThrowsError(try decoder.consume(toolUseFinish), args)
+            }
+        }
+        var junk = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertEqual(try junk.consume(toolDelta(0, id: "a", name: "read", args: .string("{}"))).count, 1)
+        XCTAssertThrowsError(try junk.consume(toolDelta(0, args: .string("{}"))))
+    }
+
+    func testCallWaitsForItsIdentityAndEmptyArgumentsWaitForTheFinishReason() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.consume(toolDelta(0, name: "read", args: .string("{}"))).isEmpty)
+        XCTAssertEqual(try decoder.consume(toolDelta(0, id: "a", args: .string(""))).compactMap(\.toolCallID), ["a"])
+        var bare = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try bare.consume(toolDelta(0, id: "a", name: "now", args: .string(""))).isEmpty)
+        XCTAssertEqual(
+            try bare.consume(toolUseFinish),
+            [.toolCall(ToolCall(id: "a", name: "now", arguments: .object([:]))), .done(.toolUse)]
+        )
+    }
+
+    func testLongFragmentedArgumentIsDeliveredIntact() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.consume(toolDelta(0, id: "a", name: "read", args: .string(#"{"text":""#))).isEmpty)
+        for _ in 0..<20_000 { XCTAssertTrue(try decoder.consume(toolDelta(0, args: .string("ab"))).isEmpty) }
+        let events = try decoder.consume(toolDelta(0, args: .string(#""}"#)))
+        guard case .toolCall(let call)? = events.first else { return XCTFail("expected the call at the closing brace") }
+        XCTAssertEqual(call.arguments["text"]?.stringValue?.count, 40_000)
+    }
+
+    func testAStreamMissingAnEarlierCallCannotCommitTheLaterCalls() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.consume(toolDelta(1, id: "b", name: "write", args: .string("{}"))).isEmpty)
+        XCTAssertThrowsError(try decoder.consume(SSEEvent(data: #"{"choices":[{"finish_reason":"tool_calls"}]}"#)))
+    }
+
+    func testMissingFirstIndexPreventsAnEarlyReadPassingAWrite() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.consume(toolDelta(1, id: "b", name: "read", args: .string("{}"))).isEmpty)
+        XCTAssertTrue(try decoder.consume(toolDelta(2, id: "c", name: "read", args: .string("{}"))).isEmpty)
+        let released = try decoder.consume(toolDelta(0, id: "a", name: "write", args: .string("{}")))
+        XCTAssertEqual(released.compactMap(\.toolCallID), ["a", "b", "c"])
+        XCTAssertEqual(try decoder.consume(toolUseFinish), [.done(.toolUse)])
+    }
+
+    func testIncompleteEarlierToolCallHoldsLaterCallsBack() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.consume(toolDelta(0, id: "a", name: "read", args: .string(#"{"n":"#))).isEmpty)
+        XCTAssertTrue(try decoder.consume(toolDelta(1, id: "b", name: "list", args: .string("{}"))).isEmpty)
+        XCTAssertEqual(try decoder.consume(toolDelta(0, args: .string("1}"))).compactMap(\.toolCallID), ["a", "b"])
+        XCTAssertEqual(try decoder.consume(toolDelta(2, id: "c", name: "stat", args: .string("{}"))).compactMap(\.toolCallID), ["c"])
+        XCTAssertEqual(try decoder.consume(toolUseFinish), [.done(.toolUse)])
+    }
+
+    func testTruncatedArgumentsAreNeverReleasedEarly() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.consume(toolDelta(0, id: "a", name: "read", args: .string(#"{"n":1"#))).isEmpty)
+        XCTAssertTrue(try decoder.consume(toolDelta(1, id: "b", name: "list", args: .string("{}"))).isEmpty)
+        XCTAssertThrowsError(try decoder.consume(SSEEvent(data: #"{"choices":[{"finish_reason":"tool_calls"}]}"#)))
+    }
+
+    func testToolUseWithoutDoneSentinelStillEndsExactlyOnce() async throws {
+        let body = [
+            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}"#,
+            #"data: {"choices":[{"finish_reason":"tool_calls"}]}"#,
+            #"data: {"usage":{"prompt_tokens":5,"completion_tokens":3}}"#,
+        ].joined(separator: "\n\n") + "\n\n"
+        let events = try await drain(provider(FixtureLineStreaming(body: body)).stream(sampleRequest()))
+        XCTAssertEqual(events.map(\.kind), ["toolCall", "done", "usage"])
+        XCTAssertEqual(stopReason(events), .toolUse)
+    }
+
     func testVersionedCustomBaseURLsDoNotRepeatTheVersionPath() async throws {
         for base in ["https://models.example.invalid", "https://models.example.invalid/v1", "https://models.example.invalid/v1/"] {
             let transport = try FixtureLineStreaming(fixture: "chat-text")
@@ -93,6 +250,12 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
         XCTAssertEqual(body["tools"]?.arrayValue?[0]["function"]?["name"], .string("get_weather"))
     }
 
+    func testTextStreamKeepsUsageBeforeDone() async throws {
+        let transport = try FixtureLineStreaming(fixture: "chat-text")
+        let events = try await drain(provider(transport).stream(sampleRequest()))
+        XCTAssertEqual(events.last, .done(.endTurn))
+    }
+
     func testTextStream() async throws {
         let transport = try FixtureLineStreaming(fixture: "chat-text")
         let events = try await drain(provider(transport).stream(sampleRequest()))
@@ -151,5 +314,20 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
             models: BrainModelDefaults(fast: "m", deep: "m")
         )
         XCTAssertTrue(local.capabilities.contains(.local))
+    }
+}
+
+private extension ModelEvent {
+    var kind: String {
+        switch self {
+        case .textDelta: "text"
+        case .toolCall: "toolCall"
+        case .usage: "usage"
+        case .done: "done"
+        }
+    }
+
+    var toolCallID: String? {
+        if case .toolCall(let call) = self { call.id } else { nil }
     }
 }

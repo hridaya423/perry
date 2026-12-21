@@ -67,37 +67,4 @@ final class FirstGoalTests: XCTestCase {
         XCTAssertEqual(FirstGoal.savedGoal(in: MemoryFiles(directory: directory)), "Figma auto layout")
     }
 
-    func testRenderTheGoalStates() async throws {
-        let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("build/onboarding-evidence")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let director = OnboardingDirector()
-        director.start(resume: false)
-        while director.beat != .firstGoal { director.skip() }
-        defer { director.stop() }
-        for (name, goal) in [("guide", "Figma auto layout"), ("ask", "Spanish")] {
-            let frame = NSRect(x: 0, y: 0, width: PerryTheme.Sizing.onboardingContentWidth, height: 380)
-            let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: .darkAqua)
-            let host = NSHostingView(rootView: FirstGoalBeat(director: director, model: HomeModel(), goal: goal, installedApps: apps)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 14)
-                .frame(width: frame.width, height: frame.height)
-                .background(PerryTheme.Colors.canvas)
-                .foregroundStyle(PerryTheme.Colors.text)
-                .environment(\.colorScheme, .dark))
-            window.contentView = host
-            host.frame = frame
-            window.orderFrontRegardless()
-            try await Task.sleep(for: .milliseconds(500))
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                .write(to: destination.appendingPathComponent("firstgoal-\(name).png"))
-            window.close()
-        }
-    }
 }

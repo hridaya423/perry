@@ -354,6 +354,41 @@ final class ScreenWorkerServiceTests: XCTestCase {
         XCTAssertTrue(rejected)
     }
 
+    func testOverlappingHealthChecksShareOneWorkerInsteadOfFailingForCapacity() async {
+        let service = ScreenWorkerService(configuration: nil)
+        async let first = service.health()
+        async let second = service.health()
+        async let third = service.health()
+        let results = await [first, second, third]
+        for health in results {
+            XCTAssertFalse(health.ready)
+            XCTAssertEqual(health.summary, "Screen control isn’t available. Reinstall Perry.")
+        }
+        let after = await service.health()
+        XCTAssertEqual(after.summary, "Screen control isn’t available. Reinstall Perry.")
+    }
+
+    func testStopWaitsForALateOperationAndReportsNoFailure() async throws {
+        let service = ScreenWorkerService()
+        let started = expectation(description: "late operation started")
+        let task = Task {
+            try await service.withWorker(scope: .background, resources: []) { _ in
+                started.fulfill()
+                await Task.detached { try? await Task.sleep(for: .milliseconds(60)) }.value
+            }
+        }
+        addTeardownBlock { task.cancel() }
+        let startedResult = await XCTWaiter.fulfillment(of: [started], timeout: 1)
+        XCTAssertEqual(startedResult, .completed)
+        let began = ContinuousClock.now
+        task.cancel()
+
+        assertCancellation(await finish(task))
+        XCTAssertLessThan(began.duration(to: .now), .milliseconds(450))
+        let reopened = try await service.withWorker(scope: .background, resources: []) { _ in true }
+        XCTAssertTrue(reopened)
+    }
+
     private func parkedWorker(
         service: ScreenWorkerService,
         resources: Set<BackgroundTaskResource>

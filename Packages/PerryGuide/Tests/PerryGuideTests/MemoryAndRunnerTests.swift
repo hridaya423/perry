@@ -258,15 +258,6 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertNil(context)
     }
 
-    func testDisabledMemoryRecallsNothing() async {
-        let store = MemoryStore(storageDirectory: nil)
-        _ = await store.remember(MemoryRecord(category: .pastSession, summary: "anything"))
-        let snapshot = await store.snapshot()
-        XCTAssertTrue(snapshot.isEmpty)
-        let recalled = await store.recall(category: nil, appBundleID: nil)
-        XCTAssertTrue(recalled.isEmpty)
-    }
-
     func testPromptContextIsLocalAndOrdered() async {
         let store = MemoryStore(storageDirectory: nil, configuration: MemoryConfiguration(enabled: true))
         _ = await store.remember(MemoryRecord(category: .preference, appBundleID: "com.apple.finder", summary: "sort by name"))

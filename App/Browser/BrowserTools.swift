@@ -32,7 +32,7 @@ struct BrowserTools {
                 let tab = try await lane.currentTab(run: run)
                 let info = try await Self.evaluate(
                     "JSON.stringify({url:location.href,title:document.title,width:innerWidth,height:innerHeight,scrollX:scrollX,scrollY:scrollY,pageWidth:document.documentElement.scrollWidth,pageHeight:document.documentElement.scrollHeight})",
-                    lane: lane, run: run
+                    lane: lane, run: run, verification: .stamped
                 )
                 return [.text("tab \(tab.id): \(info.stringValue ?? Self.json(info))")]
             },
@@ -43,7 +43,7 @@ struct BrowserTools {
             ) { _, run in
                 let metrics = try await lane.command("Page.getLayoutMetrics", run: run)
                 let viewport = metrics["cssVisualViewport"]
-                let ratio = try await Self.evaluate("window.devicePixelRatio", lane: lane, run: run).doubleValue ?? 1
+                let ratio = try await Self.evaluate("window.devicePixelRatio", lane: lane, run: run, verification: .stamped).doubleValue ?? 1
                 let width = viewport?["clientWidth"]?.doubleValue ?? 1280
                 let height = viewport?["clientHeight"]?.doubleValue ?? 800
                 let shot = try await lane.command("Page.captureScreenshot", [
@@ -52,7 +52,7 @@ struct BrowserTools {
                         "x": viewport?["pageX"] ?? .number(0), "y": viewport?["pageY"] ?? .number(0),
                         "width": .number(width), "height": .number(height), "scale": .number(1 / max(ratio, 0.1)),
                     ]),
-                ], run: run, timeout: .seconds(30))
+                ], run: run, timeout: .seconds(30), verification: .stamped)
                 guard let encoded = shot["data"]?.stringValue, let data = Data(base64Encoded: encoded) else {
                     throw BrowserError.chrome("Chrome returned no screenshot.")
                 }
@@ -131,18 +131,7 @@ struct BrowserTools {
                 ],
                 required: ["x", "y"], tier: .yellow
             ) { arguments, run in
-                let x = arguments["x"] ?? .number(0), y = arguments["y"] ?? .number(0)
-                let button = JSONValue.string(arguments["button"]?.stringValue ?? "left")
-                let count = max(1, min(3, Int(arguments["count"]?.doubleValue ?? 1)))
-                _ = try await lane.command("Input.dispatchMouseEvent", ["type": .string("mouseMoved"), "x": x, "y": y], run: run)
-                for click in 1...count {
-                    for type in ["mousePressed", "mouseReleased"] {
-                        _ = try await lane.command("Input.dispatchMouseEvent", [
-                            "type": .string(type), "x": x, "y": y, "button": button, "clickCount": .number(Double(click)),
-                        ], run: run)
-                    }
-                }
-                return [.text("clicked \(Self.json(x)), \(Self.json(y))")]
+                [.text(try await Self.click(arguments, lane: lane, run: run))]
             },
             BrowserTool(
                 name: "browser.hover",
@@ -158,8 +147,7 @@ struct BrowserTools {
                 properties: ["fromX": Self.number, "fromY": Self.number, "toX": Self.number, "toY": Self.number],
                 required: ["fromX", "fromY", "toX", "toY"], tier: .yellow
             ) { arguments, run in
-                try await Self.drag(arguments, lane: lane, run: run)
-                return [.text("dragged")]
+                [.text(try await Self.drag(arguments, lane: lane, run: run))]
             },
             BrowserTool(
                 name: "browser.type",
@@ -167,16 +155,7 @@ struct BrowserTools {
                 properties: ["text": Self.string("Text to type"), "keys": .object(["type": .string("boolean")])],
                 required: ["text"], tier: .yellow
             ) { arguments, run in
-                let text = arguments["text"]?.stringValue ?? ""
-                if arguments["keys"]?.boolValue == true {
-                    for character in text {
-                        let key = character == "\n" ? "Enter" : String(character)
-                        try await Self.press(BrowserKeys.stroke(key), lane: lane, run: run)
-                    }
-                } else {
-                    _ = try await lane.command("Input.insertText", ["text": .string(text)], run: run)
-                }
-                return [.text("typed \(text.count) characters")]
+                [.text(try await Self.typeText(arguments["text"]?.stringValue ?? "", keys: arguments["keys"]?.boolValue == true, lane: lane, run: run))]
             },
             BrowserTool(
                 name: "browser.key",
@@ -190,28 +169,16 @@ struct BrowserTools {
             },
             BrowserTool(
                 name: "browser.scroll",
-                description: "Scroll with the mouse wheel at x, y in page CSS pixels (default: viewport centre). amount is in CSS pixels (default 600).",
+                description: "Scroll with the mouse wheel at x, y in page CSS pixels (default: viewport centre). amount is in CSS pixels (default 600). With until, keep scrolling by amount until that selector is on screen, without overshooting or taking screenshots; it also stops when scrolling no longer moves anything, including inside nested scroll areas.",
                 properties: [
                     "direction": .object(["type": .string("string"), "enum": .array(["up", "down", "left", "right"].map(JSONValue.string))]),
                     "amount": Self.number, "x": Self.number, "y": Self.number,
+                    "until": Self.string("CSS selector. Scroll in steps of amount and stop at the first step where a match is on screen, at the end of the page, or after maxSteps."),
+                    "maxSteps": Self.number,
                 ],
                 required: ["direction"], tier: .yellow
             ) { arguments, run in
-                let amount = arguments["amount"]?.doubleValue ?? 600
-                let direction = arguments["direction"]?.stringValue ?? "down"
-                var point = [arguments["x"], arguments["y"]]
-                if point.contains(where: { $0 == nil }) {
-                    let center = try await Self.evaluate("[innerWidth/2,innerHeight/2]", lane: lane, run: run).arrayValue
-                    point = [arguments["x"] ?? center?.first, arguments["y"] ?? center?.last]
-                }
-                _ = try await lane.command("Input.dispatchMouseEvent", [
-                    "type": .string("mouseWheel"),
-                    "x": point[0] ?? .number(400), "y": point[1] ?? .number(300),
-                    "deltaX": .number(direction == "right" ? amount : direction == "left" ? -amount : 0),
-                    "deltaY": .number(direction == "down" ? amount : direction == "up" ? -amount : 0),
-                ], run: run)
-                let position = try await Self.evaluate("JSON.stringify([scrollX,scrollY])", lane: lane, run: run)
-                return [.text("scrolled; window scroll is now \(position.stringValue ?? "")")]
+                [.text(try await Self.scroll(arguments, lane: lane, run: run))]
             },
             BrowserTool(
                 name: "browser.js",
@@ -225,20 +192,19 @@ struct BrowserTools {
             },
             BrowserTool(
                 name: "browser.wait",
-                description: "Wait until the page has loaded and, if given, a CSS selector exists or some text appears. Up to 30 seconds.",
-                properties: ["selector": Self.string("CSS selector"), "text": Self.string("Text to wait for"), "seconds": Self.number],
+                description: "Wait until the page has loaded and, if given, a CSS selector exists or some text appears. Up to 30 seconds. It reacts to page changes as they happen. pageLoaded: false returns as soon as the selector or text is there, without waiting for the load event, so you can act earlier.",
+                properties: [
+                    "selector": Self.string("CSS selector"), "text": Self.string("Text to wait for"), "seconds": Self.number,
+                    "pageLoaded": .object(["type": .string("boolean"), "description": .string("Default true. false: don't require the page's load event; needs selector or text.")]),
+                ],
                 readOnly: true
             ) { arguments, run in
-                let seconds = min(30, arguments["seconds"]?.doubleValue ?? 10)
-                var check = "document.readyState==='complete'"
-                if let selector = arguments["selector"]?.stringValue { check += "&&!!document.querySelector(\(Self.literal(selector)))" }
-                if let text = arguments["text"]?.stringValue { check += "&&document.body.innerText.includes(\(Self.literal(text)))" }
-                let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
-                while ContinuousClock.now < deadline {
-                    if try await Self.evaluate(check, lane: lane, run: run).boolValue == true { return [.text("ready")] }
-                    try await Task.sleep(for: .milliseconds(250))
-                }
-                return [.text("still waiting after \(Int(seconds)) s")]
+                let seconds = max(0, min(30, arguments["seconds"]?.doubleValue ?? 10))
+                let ready = try await Self.waitUntil(
+                    selector: arguments["selector"]?.stringValue, text: arguments["text"]?.stringValue,
+                    requireLoad: arguments["pageLoaded"]?.boolValue ?? true, seconds: seconds, lane: lane, run: run
+                )
+                return [.text(ready ? "ready" : "still waiting after \(Int(seconds)) s")]
             },
             BrowserTool(
                 name: "browser.dialog",
@@ -288,7 +254,7 @@ struct BrowserTools {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             var page: ScreenCapturedWindow?
             while page == nil, ContinuousClock.now < deadline {
-                let captured = try? await handle.capture(target: hint, includeScreenshot: false)
+                let captured = try? await handle.capture(target: hint, purpose: .elements)
                 if captured?.accessibilitySnapshot?.contains("Allow remote debugging for this browser instance") == true { page = captured }
                 else { try await Task.sleep(for: .milliseconds(300)) }
             }
@@ -332,19 +298,100 @@ struct BrowserTools {
     private static func navigate(_ url: String, lane: BrowserLane, run: UUID) async throws -> String {
         let result = try await lane.command("Page.navigate", ["url": .string(url)], run: run, timeout: .seconds(30))
         if let failure = result["errorText"]?.stringValue { throw BrowserError.chrome("The page didn’t load: \(failure)") }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while ContinuousClock.now < deadline {
-            if (try? await evaluate("document.readyState", lane: lane, run: run).stringValue) == "complete" { break }
-            try await Task.sleep(for: .milliseconds(250))
-        }
+        _ = try? await waitUntil(selector: nil, text: nil, requireLoad: true, seconds: 15, lane: lane, run: run, verification: .stamped)
         let tab = try await lane.currentTab(run: run)
         try BrowserLane.ensureAllowed(tab)
         return "loaded \(tab.title) — \(tab.url)"
     }
 
-    static func evaluate(_ expression: String, frame: String? = nil, lane: BrowserLane, run: UUID) async throws -> JSONValue {
+    private static func isLostContext(_ message: String) -> Bool {
+        ["context was destroyed", "navigated or closed", "cannot find context"].contains { message.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// Resolves true as soon as the page satisfies the predicate. The first read is immediate; after that a
+    /// MutationObserver plus the page's own readystatechange and load events re-test it, so there is no polling
+    /// interval. If a navigation destroys the page the observer lives in, it is installed again in the new document.
+    static func waitUntil(
+        selector: String?,
+        text: String?,
+        requireLoad: Bool,
+        seconds: Double,
+        lane: BrowserLane,
+        run: UUID,
+        verification: BrowserLane.Verification = .fresh
+    ) async throws -> Bool {
+        let hasTarget = selector != nil || text != nil
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        var mode = verification
+        while true {
+            let remaining = max(0, ContinuousClock.now.duration(to: deadline) / .milliseconds(1))
+            let script = waitScript(selector: selector, text: text, requireLoad: requireLoad || !hasTarget, milliseconds: Int(remaining))
+            do {
+                let result = try await evaluate(script, lane: lane, run: run, verification: mode, timeout: .milliseconds(Int(remaining)) + .seconds(5))
+                guard result.boolValue == true else { return false }
+                if hasTarget { _ = try await lane.currentTab(run: run) }
+                return true
+            } catch BrowserError.chrome(let message) where isLostContext(message) {
+                if remaining <= 0 { return false }
+                mode = .fresh
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
+    static func waitScript(selector: String?, text: String?, requireLoad: Bool, milliseconds: Int) -> String {
+        """
+        new Promise(function (resolve) {
+          var requireLoad = \(requireLoad), selector = \(selector.map(literal) ?? "null"), text = \(text.map(literal) ?? "null");
+          function ready() {
+            if (requireLoad && document.readyState !== 'complete') return false;
+            if (selector !== null && !document.querySelector(selector)) return false;
+            if (text !== null && !(document.body && document.body.innerText.includes(text))) return false;
+            return true;
+          }
+          if (ready()) { resolve(true); return; }
+          var finished = false, lastCheck = 0, trailing = null;
+          function finish(value) {
+            if (finished) return;
+            finished = true;
+            observer.disconnect();
+            clearTimeout(deadline);
+            clearTimeout(trailing);
+            document.removeEventListener('readystatechange', check);
+            window.removeEventListener('load', check);
+            resolve(value);
+          }
+          function check() {
+            if (finished) return;
+            var now = performance.now();
+            if (text !== null && now - lastCheck < 30) {
+              if (trailing === null) trailing = setTimeout(function () { trailing = null; check(); }, 30);
+              return;
+            }
+            lastCheck = now;
+            if (ready()) finish(true);
+          }
+          var observer = new MutationObserver(check);
+          observer.observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
+          document.addEventListener('readystatechange', check);
+          window.addEventListener('load', check);
+          var deadline = setTimeout(function () { finish(ready()); }, \(milliseconds));
+        })
+        """
+    }
+
+    static func evaluate(
+        _ expression: String,
+        frame: String? = nil,
+        lane: BrowserLane,
+        run: UUID,
+        verification: BrowserLane.Verification = .fresh,
+        timeout: Duration = .seconds(30)
+    ) async throws -> JSONValue {
         guard let frame else {
-            return try await runtimeEvaluate(expression) { params in try await lane.command("Runtime.evaluate", params, run: run, timeout: .seconds(30)) }
+            return try await runtimeEvaluate(expression) { params in
+                try await lane.command("Runtime.evaluate", params, run: run, timeout: timeout, verification: verification)
+            }
         }
         _ = try await lane.session(run: run)
         let targets = try await lane.devTools.send("Target.getTargets")["targetInfos"]?.arrayValue ?? []
@@ -395,43 +442,190 @@ struct BrowserTools {
         return details["exception"]?["description"]?.stringValue ?? details["text"]?.stringValue ?? "error"
     }
 
-    private static func press(_ stroke: BrowserKeys.Stroke, lane: BrowserLane, run: UUID) async throws {
-        for event in BrowserKeys.events(for: stroke) {
-            _ = try await lane.command("Input.dispatchKeyEvent", event, run: run)
+    private static func mouseCommand(_ type: String, _ point: (Double, Double), button: String, buttons: Int, clickCount: Int = 1) -> BrowserCommand {
+        BrowserCommand(method: "Input.dispatchMouseEvent", params: [
+            "type": .string(type), "x": .number(point.0), "y": .number(point.1),
+            "button": .string(button), "buttons": .number(Double(buttons)), "clickCount": .number(Double(clickCount)),
+        ])
+    }
+
+    static func click(_ arguments: JSONValue, lane: BrowserLane, run: UUID) async throws -> String {
+        let x = arguments["x"] ?? .number(0), y = arguments["y"] ?? .number(0)
+        let button = arguments["button"]?.stringValue ?? "left"
+        let count = max(1, min(3, Int(arguments["count"]?.doubleValue ?? 1)))
+        func command(_ type: String, _ clickCount: Int?) -> BrowserCommand {
+            var params: [String: JSONValue] = ["type": .string(type), "x": x, "y": y]
+            if let clickCount {
+                params["button"] = .string(button)
+                params["clickCount"] = .number(Double(clickCount))
+            }
+            return BrowserCommand(method: "Input.dispatchMouseEvent", params: params)
+        }
+        var commands = [command("mouseMoved", nil)]
+        for click in 1...count {
+            commands.append(command("mousePressed", click))
+            commands.append(command("mouseReleased", click))
+        }
+        try await lane.pipeline(commands, run: run, window: 8)
+        return "clicked \(json(x)), \(json(y))"
+    }
+
+    static func typeText(_ text: String, keys: Bool, lane: BrowserLane, run: UUID) async throws -> String {
+        if keys {
+            try await lane.pipeline(keyCommands(for: text), run: run)
+        } else {
+            _ = try await lane.command("Input.insertText", ["text": .string(text)], run: run)
+        }
+        return "typed \(text.count) characters"
+    }
+
+    static func keyCommands(for text: String) -> [BrowserCommand] {
+        text.flatMap { character -> [BrowserCommand] in
+            let key = character == "\n" ? "Enter" : String(character)
+            return BrowserKeys.events(for: BrowserKeys.stroke(key)).map { BrowserCommand(method: "Input.dispatchKeyEvent", params: $0) }
         }
     }
 
-    private static func drag(_ arguments: JSONValue, lane: BrowserLane, run: UUID) async throws {
-        let from = (arguments["fromX"]?.doubleValue ?? 0, arguments["fromY"]?.doubleValue ?? 0)
-        let to = (arguments["toX"]?.doubleValue ?? 0, arguments["toY"]?.doubleValue ?? 0)
-        func mouse(_ type: String, _ point: (Double, Double), buttons: Int) async throws {
-            _ = try await lane.command("Input.dispatchMouseEvent", [
-                "type": .string(type), "x": .number(point.0), "y": .number(point.1),
-                "button": .string(type == "mouseMoved" && buttons == 0 ? "none" : "left"), "buttons": .number(Double(buttons)), "clickCount": .number(1),
-            ], run: run)
-        }
-        let session = try await lane.session(run: run)
-        _ = try await lane.command("Input.setInterceptDrags", ["enabled": .bool(true)], run: run)
-        do {
-            try await mouse("mouseMoved", from, buttons: 0)
-            try await mouse("mousePressed", from, buttons: 1)
-            let steps = 12
-            for step in 1...steps {
-                let t = Double(step) / Double(steps)
-                try await mouse("mouseMoved", (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t), buttons: 1)
-                try await Task.sleep(for: .milliseconds(16))
+    private static func press(_ stroke: BrowserKeys.Stroke, lane: BrowserLane, run: UUID) async throws {
+        try await lane.pipeline(BrowserKeys.events(for: stroke).map { BrowserCommand(method: "Input.dispatchKeyEvent", params: $0) }, run: run)
+    }
+
+    private static func scrollProbe(x: String, y: String, selector: String?) -> String {
+        """
+        (function (x, y, selector) {
+          var scrolled = [scrollX, scrollY];
+          for (var element = document.elementFromPoint(x, y); element; element = element.parentElement) {
+            scrolled.push(element.scrollLeft, element.scrollTop);
+          }
+          var found = false;
+          if (selector) {
+            var target = document.querySelector(selector);
+            if (target) {
+              var box = target.getBoundingClientRect();
+              found = box.width * box.height > 0 && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
             }
-            if let data = await lane.devTools.takeDragData(session: session) {
-                for type in ["dragEnter", "dragOver", "drop"] {
-                    _ = try await lane.command("Input.dispatchDragEvent", ["type": .string(type), "x": .number(to.0), "y": .number(to.1), "data": data], run: run)
+          }
+          return JSON.stringify({point: [x, y], scrolled: scrolled, found: found, window: [scrollX, scrollY]});
+        })(\(x), \(y), \(selector.map(literal) ?? "null"))
+        """
+    }
+
+    private struct ScrollProbe {
+        let point: (Double, Double)
+        let scrolled: [Double]
+        let found: Bool
+        let window: String
+
+        init(_ value: JSONValue) throws {
+            guard let text = value.stringValue, let parsed = try? JSONValue(parsing: Data(text.utf8)),
+                  let point = parsed["point"]?.arrayValue?.compactMap(\.doubleValue), point.count == 2 else {
+                throw BrowserError.chrome("The page didn’t report its scroll position.")
+            }
+            self.point = (point[0], point[1])
+            scrolled = parsed["scrolled"]?.arrayValue?.compactMap(\.doubleValue) ?? []
+            found = parsed["found"]?.boolValue == true
+            window = BrowserTools.json(parsed["window"] ?? .null)
+        }
+    }
+
+    static func scroll(_ arguments: JSONValue, lane: BrowserLane, run: UUID) async throws -> String {
+        let amount = arguments["amount"]?.doubleValue ?? 600
+        let direction = arguments["direction"]?.stringValue ?? "down"
+        let selector = arguments["until"]?.stringValue
+        let steps = selector == nil ? 1 : max(1, min(40, Int(arguments["maxSteps"]?.doubleValue ?? 12)))
+        let x = arguments["x"].map(json) ?? "innerWidth/2", y = arguments["y"].map(json) ?? "innerHeight/2"
+        func read(_ x: String, _ y: String, _ verification: BrowserLane.Verification, _ gate: BrowserLane.Gate?) async throws -> ScrollProbe {
+            let expression = scrollProbe(x: x, y: y, selector: selector)
+            let value = try await runtimeEvaluate(expression) { params in
+                try await lane.command("Runtime.evaluate", params, run: run, timeout: .seconds(30), verification: verification, within: gate)
+            }
+            return try ScrollProbe(value)
+        }
+        let gate = try await lane.begin(run: run)
+        var probe = try await read(x, y, .stamped, gate)
+        let (px, py) = (json(.number(probe.point.0)), json(.number(probe.point.1)))
+        var scrolls = 0
+        while scrolls < steps {
+            if selector != nil, probe.found { return "target is on screen after \(scrolls) scrolls; window scroll is \(probe.window)" }
+            _ = try await lane.command("Input.dispatchMouseEvent", [
+                "type": .string("mouseWheel"), "x": .number(probe.point.0), "y": .number(probe.point.1),
+                "deltaX": .number(direction == "right" ? amount : direction == "left" ? -amount : 0),
+                "deltaY": .number(direction == "down" ? amount : direction == "up" ? -amount : 0),
+            ], run: run, verification: .stamped, within: gate)
+            scrolls += 1
+            var after = try await read(px, py, .stamped, gate)
+            if selector != nil, after.scrolled == probe.scrolled, !after.found {
+                after = try await read(px, py, .stamped, gate)
+                if after.scrolled == probe.scrolled {
+                    return "scrolled \(scrolls) times and nothing moved further, so the target wasn’t found; window scroll is \(after.window)"
                 }
             }
-            try await mouse("mouseReleased", to, buttons: 0)
+            probe = after
+        }
+        if selector == nil { return "scrolled; window scroll is now \(probe.window)" }
+        return probe.found
+            ? "target is on screen after \(scrolls) scrolls; window scroll is \(probe.window)"
+            : "gave up after \(scrolls) scrolls without finding the target; window scroll is \(probe.window)"
+    }
+
+    static let dragThreshold = 8.0
+    static let dragSpacing = 48.0
+    static let dragMaxMoves = 12
+
+    /// The smallest set of mouse moves that still crosses the page's drag threshold first, then travels in
+    /// proportion to distance. A drag shorter than the threshold is one move.
+    static func dragPoints(from: (Double, Double), to: (Double, Double)) -> [(Double, Double)] {
+        let dx = to.0 - from.0, dy = to.1 - from.1
+        let distance = (dx * dx + dy * dy).squareRoot()
+        guard distance > dragThreshold else { return [to] }
+        func point(_ travelled: Double) -> (Double, Double) {
+            let t = travelled / distance
+            return (from.0 + dx * t, from.1 + dy * t)
+        }
+        let rest = distance - dragThreshold
+        let between = max(0, min(dragMaxMoves - 2, Int(rest / dragSpacing)))
+        var points = [point(dragThreshold)]
+        if between > 0 {
+            for index in 1...between { points.append(point(dragThreshold + rest * Double(index) / Double(between + 1))) }
+        }
+        points.append(to)
+        return points
+    }
+
+    static func drag(_ arguments: JSONValue, lane: BrowserLane, run: UUID) async throws -> String {
+        let from = (arguments["fromX"]?.doubleValue ?? 0, arguments["fromY"]?.doubleValue ?? 0)
+        let to = (arguments["toX"]?.doubleValue ?? 0, arguments["toY"]?.doubleValue ?? 0)
+        let gate = try await lane.begin(run: run)
+        var intercepting = false
+        do {
+            intercepting = true
+            try await lane.pipeline([
+                BrowserCommand(method: "Input.setInterceptDrags", params: ["enabled": .bool(true)]),
+                mouseCommand("mouseMoved", from, button: "none", buttons: 0),
+                mouseCommand("mousePressed", from, button: "left", buttons: 1),
+            ], run: run, within: gate)
+            for point in dragPoints(from: from, to: to) {
+                _ = try await lane.command(
+                    "Input.dispatchMouseEvent", mouseCommand("mouseMoved", point, button: "left", buttons: 1).params,
+                    run: run, verification: .stamped, within: gate
+                )
+                if await lane.devTools.hasDragData(session: gate.session) { break }
+            }
+            var finish: [BrowserCommand] = []
+            if let data = await lane.devTools.takeDragData(session: gate.session) {
+                for type in ["dragEnter", "dragOver", "drop"] {
+                    finish.append(BrowserCommand(method: "Input.dispatchDragEvent", params: ["type": .string(type), "x": .number(to.0), "y": .number(to.1), "data": data]))
+                }
+            }
+            finish.append(mouseCommand("mouseReleased", to, button: "left", buttons: 0))
+            finish.append(BrowserCommand(method: "Input.setInterceptDrags", params: ["enabled": .bool(false)]))
+            try await lane.pipeline(finish, run: run, within: gate)
+            intercepting = false
         } catch {
-            _ = try? await lane.command("Input.setInterceptDrags", ["enabled": .bool(false)], run: run)
+            if intercepting { await lane.cleanup("Input.setInterceptDrags", ["enabled": .bool(false)], run: run) }
             throw error
         }
-        _ = try await lane.command("Input.setInterceptDrags", ["enabled": .bool(false)], run: run)
+        return "dragged"
     }
 }
 

@@ -10,6 +10,7 @@ final class ScriptedProvider: ModelProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [[ModelEvent]]
     private(set) var requests: [ModelRequest] = []
+    private(set) var capacityReads = 0
 
     init(responses: [[ModelEvent]], capabilities: ModelCapabilities = [.tools, .streaming], capacity: Int? = nil) {
         self.queue = responses
@@ -29,7 +30,10 @@ final class ScriptedProvider: ModelProvider, @unchecked Sendable {
     }
 
     func warm() async {}
-    func contextWindow(for tier: ModelTier) async throws -> Int? { capacity }
+    func contextWindow(for tier: ModelTier) async throws -> Int? {
+        lock.withLock { capacityReads += 1 }
+        return capacity
+    }
 }
 
 final class RecordingExecutor: ToolExecutor, @unchecked Sendable {
@@ -54,4 +58,41 @@ func toolSchema(_ properties: [String: JSONValue], required: [String] = []) -> J
         "properties": .object(properties),
         "required": .array(required.map { .string($0) }),
     ])
+}
+
+final class GatedProvider: ModelProvider, @unchecked Sendable {
+    let id: ProviderID = "gated"
+    let displayName = "Gated"
+    let capabilities: ModelCapabilities = [.tools, .streaming]
+
+    private let lock = NSLock()
+    private let gate = AsyncStream<Void>.makeStream()
+    private(set) var requests: [ModelRequest] = []
+
+    func open() { gate.continuation.yield() }
+
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+        let first = lock.withLock { () -> Bool in
+            requests.append(request)
+            return requests.count == 1
+        }
+        let gate = gate.stream
+        return AsyncThrowingStream { continuation in
+            guard first else {
+                continuation.yield(.textDelta("Second answer"))
+                continuation.yield(.done(.endTurn))
+                continuation.finish()
+                return
+            }
+            continuation.yield(.textDelta("First answer"))
+            Task {
+                var iterator = gate.makeAsyncIterator()
+                _ = await iterator.next()
+                continuation.yield(.done(.endTurn))
+                continuation.finish()
+            }
+        }
+    }
+
+    func warm() async {}
 }

@@ -17,6 +17,9 @@ struct OpenAIResponsesWire: WireFormat {
         if !request.system.isEmpty {
             body["instructions"] = .string(request.system)
         }
+        if let key = request.conversationKey {
+            body["prompt_cache_key"] = .string(key)
+        }
         if !request.tools.isEmpty {
             body["tools"] = .array(request.tools.map { tool in
                 .object([

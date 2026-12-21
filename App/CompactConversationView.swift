@@ -184,57 +184,119 @@ struct CompactConversationView: View {
 }
 
 struct CompactTargetChooser: View {
+    var selection: ScreenTargetHint?
     var onSelect: (ScreenTargetHint?) -> Void
-    @State private var targets: [ScreenTargetHint] = []
+    @State private var choices: [Choice] = []
+    @State private var query = ""
+    @FocusState private var searching: Bool
+
+    struct Choice {
+        let target: ScreenTargetHint
+        let title: String
+        let app: String
+
+        func matches(_ query: String) -> Bool {
+            query.isEmpty || title.localizedStandardContains(query) || app.localizedStandardContains(query)
+        }
+    }
+
+    private func refresh() {
+        choices = EnvironmentProbe.availableTargets().map { target in
+            let app = Self.applicationName(target)
+            return Choice(target: target, title: target.windowTitle?.isEmpty == false ? Self.targetName(target) : app, app: app)
+        }
+    }
 
     var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = choices.filter { $0.matches(term) }
         VStack(alignment: .leading, spacing: 12) {
-            Text("Choose an app or window").font(PerryTheme.Scale.rowTitle)
-            if targets.isEmpty {
-                Text("Open the app you want to work with, then refresh this list.")
-                    .foregroundStyle(.secondary)
+            Text("Choose an app or window")
+                .font(PerryTheme.Scale.title)
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                TextField("Find a window…", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($searching)
+                    .onSubmit {
+                        if matches.count == 1 { onSelect(matches[0].target) }
+                    }
+                if !query.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") {
+                        query = ""
+                        searching = true
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(10)
+            .background(PerryTheme.Colors.surface, in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control))
+            .overlay {
+                RoundedRectangle(cornerRadius: PerryTheme.Radius.control)
+                    .strokeBorder(searching ? PerryTheme.Colors.accent : PerryTheme.Colors.subtleSeparator)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(targets.indices, id: \.self) { index in
-                        let item = targets[index]
-                        Button {
-                            onSelect(item)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(Self.targetName(item)).foregroundStyle(.primary)
-                                Text(item.windowID == nil ? "Application" : Self.applicationName(item)).font(PerryTheme.Scale.secondary).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                        }
-                        .buttonStyle(.borderless)
-                        .focusable()
-                        .onKeyPress(keys: [.return, .space]) { _ in
-                            onSelect(item)
-                            return .handled
-                        }
+                if matches.isEmpty {
+                    Text(choices.isEmpty ? "Open the app you want to use, then refresh." : "No matching windows. Try an app name.")
+                        .foregroundStyle(PerryTheme.Colors.textSecondary)
+                        .padding(.top, 12)
+                }
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(matches.indices, id: \.self) { index in
+                        choiceRow(matches[index])
                     }
                 }
             }
-            .frame(height: targets.isEmpty ? 0 : 260)
+            .frame(maxHeight: 260)
             HStack {
-                Button("Refresh") { targets = EnvironmentProbe.availableTargets() }
-                    .focusable()
-                    .onKeyPress(keys: [.return, .space]) { _ in
-                        targets = EnvironmentProbe.availableTargets()
-                        return .handled
-                    }
+                Button("Refresh", systemImage: "arrow.clockwise", action: refresh)
                 Spacer()
                 Button("No window") { onSelect(nil) }
-                    .focusable()
-                    .onKeyPress(keys: [.return, .space]) { _ in
-                        onSelect(nil)
-                        return .handled
-                    }
             }
+            .buttonStyle(InkButtonStyle(.secondary))
+            .controlSize(.small)
         }
+        .font(PerryTheme.Scale.body)
         .frame(maxWidth: 420, alignment: .leading)
-        .onAppear { targets = EnvironmentProbe.availableTargets() }
+        .onAppear {
+            refresh()
+            searching = true
+        }
+    }
+
+    private func choiceRow(_ choice: Choice) -> some View {
+        let selected = selection == choice.target
+        return Button {
+            onSelect(choice.target)
+        } label: {
+            HStack(spacing: 10) {
+                if let bundleID = Self.bundleID(choice.target) {
+                    BrandMark(id: bundleID, name: choice.app, bundleID: bundleID)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(choice.title).lineLimit(1).truncationMode(.middle)
+                    Text(choice.target.windowID == nil ? "Application" : choice.app)
+                        .font(PerryTheme.Scale.secondary)
+                        .foregroundStyle(PerryTheme.Colors.textSecondary)
+                }
+                Spacer(minLength: 4)
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(PerryTheme.Colors.accent).accessibilityHidden(true)
+                }
+            }
+            .padding(8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RailRowStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(choice.title)
+        .focusable()
+        .onKeyPress(keys: [.return, .space]) { _ in
+            onSelect(choice.target)
+            return .handled
+        }
     }
 
     static func bundleID(_ target: ScreenTargetHint) -> String? {

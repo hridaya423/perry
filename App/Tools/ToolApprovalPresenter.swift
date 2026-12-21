@@ -13,11 +13,13 @@ enum ToolApprovalPresenter {
         unattended: Bool = false,
         targetFrame: CGRect? = nil
     ) async -> ToolApproval {
+        guard !Task.isCancelled else { return .denied }
         if let consentScope,
            spec.tier < .red,
            await consentStore.isGranted(tool: spec.name, threadID: consentScope) {
             return .approvedOnce
         }
+        guard !Task.isCancelled else { return .denied }
 #if DEBUG
         if ProcessInfo.processInfo.environment["PERRY_LAB_AUTO_APPROVE"] == "1", spec.tier < .red {
             AgentTrace.record(.note("approval asked: \(call.name)"))
@@ -48,6 +50,8 @@ enum ToolApprovalPresenter {
         if let headline = UITools.headline(forTool: call.name, target: target) { return headline }
         let file = target.map { URL(fileURLWithPath: $0).lastPathComponent }
         switch call.name {
+        case SearchSelectExecutor.name:
+            return call.arguments["query"]?.stringValue.map { "Search \u{201C}\($0.prefix(60))\u{201D} and select the match?" } ?? "Search and select a result?"
         case "app.launch": return "Open \(target ?? "this app")?"
         case "files.write": return "Create \(file ?? "a file")?"
         case "files.overwrite": return "Replace \(file ?? "this file")?"

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Stdlib unittest for latency-report.py pairing and percentile math."""
 
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import importlib.util
 import unittest
+import tempfile
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,6 +34,25 @@ def markers(*entries):
 
 
 class PairingTests(unittest.TestCase):
+    def test_uptime_preserves_submillisecond_latency_when_wall_clock_reverses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events"
+            path.write_text("\n".join(json.dumps(dict(name=name, captured_at=ts(t), uptime_ns=ns))
+                                      for name, t, ns in [("start", 5, 10000), ("end", 0, 135000)]))
+            self.assertEqual(REPORT.durations_ms(REPORT.load_markers(path)[0], "start", "end"), [0.125])
+
+    def test_overlapping_runs_and_out_of_order_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events"
+            path.write_text("\n".join(json.dumps(dict(run_id=run, name=name, captured_at=ts(t)))
+                                      for run, name, t in [("a", "end", 30), ("b", "start", 20), ("a", "start", 0)]))
+            groups = REPORT.load_markers(path)
+            self.assertEqual([d for group in groups for d in REPORT.durations_ms(group, "start", "end")], [30])
+
+    def test_prediction_before_release_cannot_pair_with_the_previous_turn(self):
+        events = markers(("release", 10), ("hold", 90), ("flush", 110), ("release", 140))
+        self.assertEqual(REPORT.durations_ms(events, "release", "flush", reset="hold"), [])
+
     def test_end_pairs_with_most_recent_start(self):
         marks = markers(
             ("invoke.keydown", 0),
@@ -79,6 +102,28 @@ class PercentileTests(unittest.TestCase):
 
 
 class SummarizeTests(unittest.TestCase):
+    def test_gate_requires_one_complete_pair_per_run_and_strict_p95(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+            path = Path(directory) / "markers"
+            args = [str(path), "--pair", "text:verified", "--under-ms", "50", "--gate-p95", "text:verified"]
+
+            def run(*durations):
+                rows = []
+                for index, ms in enumerate(durations):
+                    rows.append(dict(run_id=index, name="text", captured_at=ts(0)))
+                    if ms is not None:
+                        rows.append(dict(run_id=index, name="verified", captured_at=ts(ms)))
+                path.write_text("\n".join(map(json.dumps, rows)))
+                return REPORT.main(args)
+
+            self.assertEqual(run(42, 49), 0)
+            self.assertEqual(run(50), 1)
+            self.assertEqual(run(30, None), 1)
+            self.assertEqual(run(), 1)
+
+    def test_budget_uses_unrounded_samples_and_excludes_the_boundary(self):
+        self.assertEqual(REPORT.summarize([49.999, 50, 50.001], 50)["under_count"], 1)
+
     def test_fields(self):
         stats = REPORT.summarize([10.0, 20.0, 30.0])
         self.assertEqual(stats["n"], 3)

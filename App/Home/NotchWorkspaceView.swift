@@ -8,10 +8,11 @@ import PerryRuntimes
 
 struct NotchWorkspaceView: View {
     @ObservedObject var model: HomeModel
-    @State private var focusComposer = true
     @State private var choosesTarget = false
+    @State private var preferredName: String?
+    @State private var highlightedThread: UUID?
+    @FocusState private var composerFocused: Bool
     @FocusState private var searchFocused: Bool
-    @FocusState private var targetBackFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchMood) private var mood
     @Namespace private var railNamespace
@@ -44,7 +45,7 @@ struct NotchWorkspaceView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(reduceMotion ? nil : PerryTheme.Motion.glide, value: model.sidebarSelection)
+                .animation(reduceMotion ? nil : PerryTheme.Motion.panelStateChange, value: model.sidebarSelection)
             }
         }
         .foregroundStyle(PerryTheme.Colors.text)
@@ -57,18 +58,12 @@ struct NotchWorkspaceView: View {
                         .buttonStyle(.borderless)
                         .keyboardShortcut(.cancelAction)
                         .focusable()
-                        .focused($targetBackFocused)
-                        .onAppear { targetBackFocused = true }
                         .onKeyPress(keys: [.return, .space]) { _ in
                             choosesTarget = false
                             return .handled
                         }
-                    CompactTargetChooser { target in
-                        if case .thread(let id) = model.sidebarSelection {
-                            model.conversationTargets[id] = target
-                        } else {
-                            model.newConversationTarget = target
-                        }
+                    CompactTargetChooser(selection: currentTarget) { target in
+                        setTarget(target)
                         choosesTarget = false
                     }
                 }
@@ -81,8 +76,13 @@ struct NotchWorkspaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: choosesTarget) { _, choosing in
             searchFocused = false
-            targetBackFocused = choosing
+            if !choosing { composerFocused = true }
         }
+        .onChange(of: searchFocused) { _, focused in
+            if !focused { highlightedThread = nil }
+        }
+        .onChange(of: model.search) { _, _ in highlightedThread = nil }
+        .onAppear { preferredName = model.deps.controller?.memoryFiles?.profileField("Name") }
         .onChange(of: model.storageError) { _, error in
             if let error { AccessibilityNotification.Announcement(error).post() }
         }
@@ -95,7 +95,7 @@ struct NotchWorkspaceView: View {
         VStack(alignment: .leading, spacing: 0) {
             railHeader
             railSearch
-            railLinks
+            if !searching { railLinks }
             railThreads
             Rectangle()
                 .fill(PerryTheme.Colors.subtleSeparator)
@@ -104,13 +104,21 @@ struct NotchWorkspaceView: View {
         }
     }
 
+    private var searching: Bool {
+        !model.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func newConversation() {
+        model.search = ""
+        searchFocused = false
+        model.sidebarSelection = nil
+        composerFocused = true
+    }
+
     private var railHeader: some View {
-        Button {
-            searchFocused = false
-            model.sidebarSelection = nil
-        } label: {
+        Button(action: newConversation) {
             HStack(spacing: 8) {
-                PerryCharacter(mood: .resting, size: 20)
+                PerryCharacterView(pose: PerryCharacterPose(), size: 20)
                 Text("perry")
                     .font(PerryTheme.Scale.wordmark)
             }
@@ -134,15 +142,40 @@ struct NotchWorkspaceView: View {
                 TextField("Search…", text: $model.search)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
+                    .accessibilityLabel("Search conversations")
+                    .onSubmit {
+                        let matches = model.filteredThreads
+                        if let thread = matches.first(where: { $0.id == highlightedThread }) ?? matches.first {
+                            openThread(thread.id)
+                        }
+                    }
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                        let matches = model.filteredThreads
+                        guard !matches.isEmpty else { return .ignored }
+                        let down = key.key == .downArrow
+                        let index = matches.firstIndex { $0.id == highlightedThread } ?? (down ? -1 : matches.count)
+                        highlightedThread = matches[min(max(index + (down ? 1 : -1), 0), matches.count - 1)].id
+                        return .handled
+                    }
+                    .onExitCommand {
+                        if model.search.isEmpty { searchFocused = false }
+                        else { model.search = "" }
+                    }
+                if !model.search.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") {
+                        model.search = ""
+                        searchFocused = true
+                    }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut(searchFocused ? .cancelAction : nil)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(PerryTheme.Colors.textSecondary)
+                }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .background(PerryTheme.Colors.surface, in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-            Button {
-                searchFocused = false
-                model.sidebarSelection = nil
-                focusComposer = true
-            } label: {
+            Button(action: newConversation) {
                 Image(systemName: "square.and.pencil")
                     .font(PerryTheme.Icon.utility)
                     .frame(width: PerryTheme.Icon.hit, height: PerryTheme.Icon.hit)
@@ -173,10 +206,10 @@ struct NotchWorkspaceView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if !model.threads.isEmpty {
+                    if searching || !model.threads.isEmpty {
                         recentThreads
                     }
-                    helpersSection
+                    if !searching { helpersSection }
                 }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 10)
@@ -190,17 +223,25 @@ struct NotchWorkspaceView: View {
             .onChange(of: model.sidebarSelection) { _, selection in
                 if case .thread(let id) = selection { proxy.scrollTo(id) }
             }
+            .onChange(of: highlightedThread) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
         }
         .background {
-            Button("Search conversations") { searchFocused = true }
+            Button("Search conversations") {
+                composerFocused = false
+                searchFocused = true
+            }
                 .keyboardShortcut("f", modifiers: .command)
-                .hidden()
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
     private var recentThreads: some View {
         LazyVStack(alignment: .leading, spacing: 2) {
-            Text("Recent")
+            Text(searching ? "Conversations" : "Recent")
                 .font(PerryTheme.Scale.meta)
                 .foregroundStyle(PerryTheme.Colors.textSecondary)
                 .padding(.horizontal, 8)
@@ -208,8 +249,8 @@ struct NotchWorkspaceView: View {
             ForEach(model.filteredThreads) { thread in
                 threadRow(thread)
             }
-            if !model.search.isEmpty, model.filteredThreads.isEmpty {
-                Text("No matches for “\(model.search)”")
+            if searching, model.filteredThreads.isEmpty {
+                Text("No conversations found")
                     .font(PerryTheme.Scale.secondary)
                     .foregroundStyle(PerryTheme.Colors.textSecondary)
                     .padding(.horizontal, 8)
@@ -217,21 +258,41 @@ struct NotchWorkspaceView: View {
         }
     }
 
+    private func openThread(_ id: UUID) {
+        searchFocused = false
+        model.sidebarSelection = .thread(id)
+    }
+
     private func threadRow(_ thread: PerryThread) -> some View {
-        Button {
-            model.sidebarSelection = .thread(thread.id)
+        let busy = model.isBusy(thread.id)
+        let selected = model.sidebarSelection == .thread(thread.id)
+        return Button {
+            openThread(thread.id)
         } label: {
-            Text(thread.title.isEmpty ? "Untitled" : thread.title)
-                .font(PerryTheme.Scale.body)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background { selectionPill(model.sidebarSelection == .thread(thread.id)) }
-                .contentShape(RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
+            HStack(spacing: 7) {
+                if busy {
+                    Circle().fill(PerryTheme.Colors.accent)
+                        .frame(width: PerryTheme.Sizing.statusDot, height: PerryTheme.Sizing.statusDot)
+                        .accessibilityHidden(true)
+                }
+                Text(thread.title.isEmpty ? "Untitled" : thread.title)
+                    .font(PerryTheme.Scale.body)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background { selectionPill(selected) }
+            .overlay {
+                if highlightedThread == thread.id {
+                    RoundedRectangle(cornerRadius: PerryTheme.Radius.control).strokeBorder(PerryTheme.Colors.accent)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
         }
         .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
-        .accessibilityAddTraits(model.sidebarSelection == .thread(thread.id) ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(busy ? "Working" : "")
         .help("\(thread.title.isEmpty ? "Untitled" : thread.title)\n\(thread.updatedAt.formatted(.relative(presentation: .named)))")
     }
 
@@ -337,6 +398,13 @@ struct NotchWorkspaceView: View {
         .padding(.bottom, NotchLayout.bottomInset)
     }
 
+    private var greetingPose: PerryCharacterPose {
+        var pose = PerryCharacterPose()
+        pose.face = model.newConversationDraft.isEmpty ? .happy : .open
+        pose.gaze = CGVector(dx: 0.35, dy: 0.8)
+        return pose
+    }
+
     private var resting: some View {
         VStack(spacing: 0) {
             windowControls
@@ -345,37 +413,76 @@ struct NotchWorkspaceView: View {
 
             Spacer(minLength: 12)
 
-            VStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .center, spacing: 14) {
-                    PerryCharacter(mood: mood, size: 40)
-                        .padding(.trailing, 16)
-                        .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .center, spacing: 12) {
+                    if mood == .resting {
+                        PerryCharacterView(pose: greetingPose, size: 46)
+                    } else {
+                        PerryCharacter(mood: mood, size: 46)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(greeting)
                             .font(PerryTheme.Scale.display)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         GestureHint()
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
+                    ViewThatFits(in: .horizontal) {
+                        modeButtons(showIcons: true)
+                        modeButtons(showIcons: false)
+                    }
+                    .disabled(model.isCreatingConversation)
                     WorkspaceComposer(
                         text: Binding(
                             get: { model.newConversationDraft },
                             set: { model.updateNewDraft($0) }
                         ),
+                        placeholder: model.composerMode.prompt,
+                        sendLabel: model.composerMode.action,
                         canSend: !model.isCreatingConversation,
-                        focusOnAppear: focusComposer,
-                        onVoice: model.deps.controller.map { controller in { controller.subsystems.talkSession.startClick() } }
+                        focusOnAppear: !choosesTarget,
+                        focused: $composerFocused,
+                        onVoice: model.composerMode == .ask ? model.deps.controller.map { controller in
+                            { controller.subsystems.talkSession.startClick() }
+                        } : nil
                     ) {
                         model.onStartConversation?(model.newConversationDraft)
                     }
-                    ComposerModeChip(mode: $model.composerMode,
-                                     window: model.newConversationTarget.map(CompactTargetChooser.targetName),
-                                     chooseWindow: { choosesTarget = true },
-                                     clearWindow: { model.newConversationTarget = nil })
+                    if model.composerMode == .ask {
+                        targetButton
+                    } else {
+                        Text(model.composerMode.hint)
+                            .font(PerryTheme.Scale.secondary)
+                            .foregroundStyle(PerryTheme.Colors.textSecondary)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: PerryTheme.Icon.hit)
+                    }
                     if let notice = model.composerNotice {
                         StatusLabel(notice, .attention)
                             .font(PerryTheme.Scale.body)
+                    } else if let starter = model.starter {
+                        Button {
+                            guard model.starter == starter else { return }
+                            model.updateNewDraft(starter)
+                            composerFocused = true
+                        } label: {
+                            Label("Try “\(starter)”", systemImage: "arrow.up.right")
+                                .font(PerryTheme.Scale.secondary)
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: PerryTheme.Icon.hit)
+                        }
+                        .buttonStyle(RailRowStyle())
+                        .foregroundStyle(PerryTheme.Colors.textSecondary)
+                        .help("Put this example in the message box so you can edit it")
+                    } else if model.threads.isEmpty {
+                        Text("Shift-Return for a new line")
+                            .font(PerryTheme.Scale.secondary)
+                            .foregroundStyle(PerryTheme.Colors.textSecondary)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: PerryTheme.Icon.hit)
                     }
                 }
             }
@@ -390,6 +497,36 @@ struct NotchWorkspaceView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
+    }
+
+    private func modeButtons(showIcons: Bool) -> some View {
+        HStack(spacing: 3) {
+            ForEach(HomeModel.ComposerMode.allCases, id: \.self) { mode in
+                let selected = model.composerMode == mode
+                Button {
+                    model.composerMode = mode
+                    model.composerNotice = nil
+                    composerFocused = true
+                } label: {
+                    HStack(spacing: 6) {
+                        if showIcons {
+                            Image(systemName: mode.systemImage).imageScale(.small).accessibilityHidden(true)
+                        }
+                        Text(mode.title)
+                    }
+                    .font(PerryTheme.Scale.chip)
+                    .foregroundStyle(selected ? PerryTheme.Colors.accent : PerryTheme.Colors.textSecondary)
+                    .padding(.horizontal, 9)
+                    .frame(height: 30)
+                    .background(PerryTheme.Colors.accent.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RailRowStyle())
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(mode.hint)
+            }
+        }
+        .fixedSize()
     }
 
     private func storageErrorStrip(_ error: String) -> some View {
@@ -447,7 +584,7 @@ struct NotchWorkspaceView: View {
         }
         .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
         .keyboardShortcut(shortcut, modifiers: .command)
-        .help("\(title) (⌘\(shortcut.character))")
+        .help("\(title) (⌘\(String(shortcut.character)))")
         .accessibilityAddTraits(model.sidebarSelection == selection ? .isSelected : [])
     }
 
@@ -468,7 +605,7 @@ struct NotchWorkspaceView: View {
         case 12..<17: daypart = "afternoon"
         default: daypart = "evening"
         }
-        let name = NSFullUserName().components(separatedBy: .whitespaces).first ?? ""
+        let name = OnboardingDirector.suggestedName(saved: preferredName, fullName: NSFullUserName())
         return name.isEmpty ? "\(daypart.capitalized)." : "\(daypart.capitalized), \(name)."
     }
 
@@ -488,9 +625,11 @@ struct NotchWorkspaceView: View {
             .padding(.trailing, 14)
             .frame(height: 52)
             .background {
-                Button("Home") { model.sidebarSelection = nil }
+                Button("Home", action: newConversation)
                     .keyboardShortcut("[", modifiers: .command)
-                    .hidden()
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
 
             Rectangle()
@@ -508,30 +647,51 @@ struct NotchWorkspaceView: View {
         reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6))
     }
 
-    private var targetButton: some View {
-        let threadID: UUID? = {
-            if case .thread(let id) = model.sidebarSelection { return id }
-            return nil
-        }()
-        let target = threadID.flatMap { model.conversationTargets[$0] }
-            ?? (threadID == nil ? model.newConversationTarget : nil)
-        return Button {
-            choosesTarget = true
-        } label: {
-            Label {
-                Text(target.map(CompactTargetChooser.targetName) ?? "Window")
-            } icon: {
-                if let bundleID = target.flatMap(CompactTargetChooser.bundleID) {
-                    BrandMark(id: bundleID, name: target.map(CompactTargetChooser.applicationName), bundleID: bundleID, size: 16)
-                } else {
-                    Image(systemName: "macwindow")
-                }
-            }
-            .lineLimit(1)
+    private var currentTarget: ScreenTargetHint? {
+        if case .thread(let id) = model.sidebarSelection { return model.conversationTargets[id] }
+        return model.newConversationTarget
+    }
+
+    private func setTarget(_ target: ScreenTargetHint?) {
+        if case .thread(let id) = model.sidebarSelection {
+            model.conversationTargets[id] = target
+        } else {
+            model.newConversationTarget = target
         }
-        .buttonStyle(ChipStyle())
-        .help(target?.windowTitle ?? "Choose which window Perry can see")
-        .disabled(threadID.map { model.workingThreads.contains($0) || model.pendingQuestions[$0] != nil } ?? false)
+    }
+
+    private var targetButton: some View {
+        let target = currentTarget
+        let busy = if case .thread(let id) = model.sidebarSelection { model.isBusy(id) } else { model.isCreatingConversation }
+        return HStack(spacing: 0) {
+            Button {
+                choosesTarget = true
+            } label: {
+                HStack(spacing: 6) {
+                    if let target, let bundleID = CompactTargetChooser.bundleID(target) {
+                        BrandMark(id: bundleID, bundleID: bundleID, size: 16)
+                    } else {
+                        Image(systemName: "macwindow").accessibilityHidden(true)
+                    }
+                    Text(target.map(CompactTargetChooser.targetName) ?? "Choose window")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: PerryTheme.Icon.hit)
+                .contentShape(Rectangle())
+            }
+            .help(target?.windowTitle ?? "Choose which window Perry can see")
+            if target != nil {
+                WindowControlButton(systemImage: "xmark", label: "Remove window") { setTarget(nil) }
+            }
+        }
+        .buttonStyle(RailRowStyle())
+        .font(PerryTheme.Scale.secondary)
+        .foregroundStyle(target == nil ? PerryTheme.Colors.textSecondary : PerryTheme.Colors.accent)
+        .background(PerryTheme.Colors.accent.opacity(target == nil ? 0 : 0.1), in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control))
+        .disabled(busy)
+        .opacity(busy ? 0.6 : 1)
     }
 
     private var pageTitle: String {
@@ -556,7 +716,7 @@ struct NotchWorkspaceView: View {
         switch model.sidebarSelection {
         case .thread(let id):
             if let thread = model.threads.first(where: { $0.id == id }) {
-                HomeConversationView(thread: thread, model: model, focusComposer: true, composerAccessory: AnyView(targetButton))
+                HomeConversationView(thread: thread, model: model, focusComposer: !choosesTarget, composerAccessory: AnyView(targetButton))
                     .id(thread.id)
             } else {
                 pagePlaceholder("Pick a conversation")
@@ -613,16 +773,21 @@ struct NotchWorkspaceView: View {
 
 private struct GestureHint: View {
     var body: some View {
+        let gesture = PerryPreferences.talkGesture
         HStack(spacing: 6) {
-            Text("Hold")
-            Keycap(TalkGesture.keys)
+            switch gesture {
+            case .hold: Text("Hold")
+            case .doubleTap: Text("Double-tap")
+            case .chord: Text("Press")
+            }
+            Keycap(gesture.doubleTapModifiers?.symbols ?? gesture.keys)
             Text("to talk")
         }
         .font(PerryTheme.Scale.body)
         .foregroundStyle(PerryTheme.Colors.textSecondary)
         .lineLimit(1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(TalkGesture.talk)
+        .accessibilityLabel("\(gesture.said) to talk")
     }
 }
 
@@ -671,38 +836,5 @@ struct RailRowStyle: ButtonStyle {
                 .onHover { hovering = $0 }
                 .animation(PerryTheme.Motion.snap, value: hovering)
         }
-    }
-}
-
-private struct ComposerModeChip: View {
-    @Binding var mode: HomeModel.ComposerMode
-    var window: String?
-    var chooseWindow: () -> Void
-    var clearWindow: () -> Void
-
-    var body: some View {
-        Menu {
-            Picker("Mode", selection: $mode) {
-                ForEach(HomeModel.ComposerMode.allCases, id: \.self) { mode in
-                    Label(mode.title, systemImage: mode.systemImage).tag(mode)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            Divider()
-            Button("Share a window…", systemImage: "macwindow", action: chooseWindow)
-            if window != nil {
-                Button("Stop sharing", systemImage: "xmark", action: clearWindow)
-            }
-        } label: {
-            Label(window.map { "\(mode.title) · \($0)" } ?? mode.title, systemImage: mode.systemImage)
-                .lineLimit(1)
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(ChipStyle())
-        .fixedSize()
-        .accessibilityLabel("Mode: \(mode.title)")
-        .help("Choose whether I answer, guide you, or act")
     }
 }

@@ -40,7 +40,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Perry hears you only while you hold the talk key — it never listens in the background.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Perry transcribes what you say with Apple Speech, on this Mac, so it can answer. Nothing leaves the Mac for speech.</string>
+	<string>Perry uses on-device speech recognition to understand your spoken requests.</string>
 	<key>PerryIssuesURL</key>
 	<string>$(PERRY_ISSUES_URL)</string>
 	<key>PerryOAuthGitHubClientID</key>

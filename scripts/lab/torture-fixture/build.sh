@@ -12,6 +12,13 @@ cat > "$out/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>PerryTortureFixture</string>
 <key>CFBundleExecutable</key><string>PerryTortureFixture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>Plain text</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>NSDocumentClass</key><string>ScratchDocument</string>
+<key>LSItemContentTypes</key><array><string>public.plain-text</string></array>
+<key>LSHandlerRank</key><string>None</string>
+</dict></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 </dict></plist>
 PLIST

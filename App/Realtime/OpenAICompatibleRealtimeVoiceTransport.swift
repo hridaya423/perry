@@ -52,10 +52,7 @@ actor OpenAICompatibleRealtimeVoiceTransport: RealtimeVoiceTransport {
     func sendAudio(_ data: Data) async throws {
         guard !data.isEmpty else { return }
         inputHasAudio = true
-        try await send(payload: [
-            "type": "input_audio_buffer.append",
-            "audio": data.base64EncodedString(),
-        ])
+        try await task.send(.string(#"{"audio":""# + data.base64EncodedString() + #"","type":"input_audio_buffer.append"}"#))
     }
 
     func finishInput(tag: RealtimeVoicePacketTag, request: RealtimeVoiceResponseRequest) async throws {

@@ -23,6 +23,24 @@ final class RecommendedVoicesTests: XCTestCase {
         XCTAssertEqual(Set(voices.map(\.name)).count, voices.count)
     }
 
+    func testVoiceCatalogFillsInTheBackgroundAndSurvivesRepeatedCalls() async {
+        VoiceController.clearVoiceCaches()
+        XCTAssertFalse(VoiceController.voiceCatalogIsWarm)
+
+        VoiceController.warmVoiceCatalog()
+        VoiceController.warmVoiceCatalog()
+
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !VoiceController.voiceCatalogIsWarm, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(VoiceController.voiceCatalogIsWarm)
+        XCTAssertEqual(
+            VoiceController.availableSpeechVoices().map(\.identifier),
+            AVSpeechSynthesisVoice.speechVoices().map(\.identifier)
+        )
+    }
+
     func testNoNaturalVoiceMeansSilentNotCompact() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set("system", forKey: PerryPreferences.$speechEngine.key)

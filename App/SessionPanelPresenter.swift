@@ -3,6 +3,45 @@ import PerryOverlay
 import SwiftUI
 
 @MainActor
+final class AnswerPreview {
+    private let display: (String) -> Void
+    private let interval: Duration
+    private var next = ContinuousClock.now
+    private var pending: String?
+    private var redraw: Task<Void, Never>?
+
+    init(interval: Duration? = nil, display: @escaping (String) -> Void) {
+        self.interval = interval ?? .nanoseconds(1_000_000_000 / max(1, NSScreen.main?.maximumFramesPerSecond ?? 60))
+        self.display = display
+    }
+
+    func submit(_ text: String) {
+        guard !Task.isCancelled else { return }
+        pending = text
+        if ContinuousClock.now >= next {
+            flush()
+        } else if redraw == nil {
+            redraw = Task { [weak self, next] in
+                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+                self?.flush()
+            }
+        }
+    }
+
+    func flush() {
+        let text = pending
+        pending = nil
+        let task = redraw
+        redraw = nil
+        if let text, !Task.isCancelled {
+            next = .now + interval
+            display(text)
+        }
+        task?.cancel()
+    }
+}
+
+@MainActor
 final class SessionPanelPresenter {
     private let makeContent: () -> NSView
     private var panel: NSPanel?
@@ -195,7 +234,9 @@ extension AppController {
         case .requestingPermission:
             break
         case .listening:
-            if SpeechEngineChoice.current == .kokoro, KokoroVoice.isInstalled { KokoroHelper.shared.warm() }
+            if SpeechEngineChoice.current == .kokoro, KokoroVoice.isInstalled, VoiceController.speechIsAudible() {
+                KokoroHelper.shared.warm()
+            }
             subsystems.overlayState.buddyState = .listening
             subsystems.overlayState.voiceState = .listening
             subsystems.overlayState.taskBubbleText = nil

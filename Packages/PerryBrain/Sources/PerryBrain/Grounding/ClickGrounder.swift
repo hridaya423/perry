@@ -20,6 +20,23 @@ public struct ClickGrounder: Sendable {
     public struct Located: Equatable, Sendable {
         public var point: CGPoint
         public var confident: Bool
+        /// Set when the point is the centre of one known control, resolved without a vision call.
+        public var candidateID: String? = nil
+    }
+
+    /// One known on-screen control. `frame` is in window points, the same space as `Located.point`.
+    public struct Candidate: Equatable, Sendable {
+        public var id: String
+        public var role: String
+        public var label: String
+        public var frame: CGRect
+
+        public init(id: String, role: String, label: String, frame: CGRect) {
+            self.id = id
+            self.role = role
+            self.label = label
+            self.frame = frame
+        }
     }
 
     public enum GroundingError: Error, Equatable, LocalizedError {
@@ -39,6 +56,7 @@ public struct ClickGrounder: Sendable {
     static let samples = 2
     static let agreement = 0.03
     static let zoomFraction = 0.5
+    static let shortlistLimit = 12
 
     private let endpoint: @Sendable () async throws -> Endpoint
     private let send: @Sendable (URLRequest) async throws -> Data
@@ -53,8 +71,20 @@ public struct ClickGrounder: Sendable {
 
     public func locate(
         _ description: String, screenshot: Data, windowSize: CGSize,
-        accepts: (@Sendable (CGPoint) -> Bool)? = nil
+        accepts: (@Sendable (CGPoint) -> Bool)? = nil,
+        candidates: [Candidate] = []
     ) async throws -> Located {
+        let known = Self.usable(candidates, windowSize: windowSize)
+        if let exact = Self.exactMatch(description, in: known) {
+            return Located(point: CGPoint(x: exact.frame.midX, y: exact.frame.midY), confident: true, candidateID: exact.id)
+        }
+        let shortlist = Self.shortlist(description, in: known)
+        if !shortlist.isEmpty {
+            let server = try await endpoint()
+            if let chosen = try await choose(description, among: shortlist, all: known, windowSize: windowSize, server: server) {
+                return Located(point: CGPoint(x: chosen.frame.midX, y: chosen.frame.midY), confident: true, candidateID: chosen.id)
+            }
+        }
         guard let image = Self.decode(screenshot) else { throw GroundingError.unreadableScreenshot }
         let server = try await endpoint()
         let whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
@@ -66,6 +96,7 @@ public struct ClickGrounder: Sendable {
         var points = [first]
         for _ in 0..<Self.samples {
             points.append(try await ask(description, jpeg: overview, temperature: 0.7, server: server))
+            if Self.spread(points) > Self.agreement { break }
         }
         if Self.spread(points) <= Self.agreement {
             return Located(point: Self.windowPoint(first, in: windowSize), confident: true)
@@ -95,6 +126,124 @@ public struct ClickGrounder: Sendable {
             if let point = Self.parsePoint(lastReply) { return point }
         }
         throw GroundingError.noPoint(lastReply)
+    }
+
+    static let choosePrompt = """
+        You pick one control for a Mac user from a numbered list. Reply with one JSON object only: {"choice": n}. \
+        n is the number of the one control that matches the goal. Use 0 if none clearly matches or two could.
+        """
+
+    private func choose(
+        _ description: String, among shortlist: [Candidate], all: [Candidate], windowSize: CGSize, server: Endpoint
+    ) async throws -> Candidate? {
+        var request = URLRequest(url: server.baseURL.appendingPathComponent("chat/completions"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = server.apiKey { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try Self.chooseBody(description: description, shortlist: shortlist, windowSize: windowSize).data()
+        let reply: String
+        do {
+            let data = try JSONValue(parsing: try await send(request))
+            reply = data["choices"]?.arrayValue?.first?["message"]?["content"]?.stringValue ?? ""
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+        guard let index = Self.parseChoice(reply), (1...shortlist.count).contains(index) else { return nil }
+        let chosen = shortlist[index - 1]
+        let key = Self.normalized(chosen.label)
+        guard all.filter({ Self.normalized($0.label) == key }).count == 1 else { return nil }
+        return chosen
+    }
+
+    static func chooseBody(description: String, shortlist: [Candidate], windowSize: CGSize) -> JSONValue {
+        let lines = shortlist.enumerated().map { offset, candidate in
+            let label = candidate.label.prefix(80).map { $0.isNewline ? " " : $0 }
+            let x = Int((candidate.frame.midX / max(windowSize.width, 1) * 100).rounded())
+            let y = Int((candidate.frame.midY / max(windowSize.height, 1) * 100).rounded())
+            return "\(offset + 1). \(candidate.role) \"\(String(label))\" (x \(x)%, y \(y)%)"
+        }
+        return .object([
+            "model": .string("local"),
+            "temperature": .number(0),
+            "max_tokens": .number(12),
+            "chat_template_kwargs": .object(["enable_thinking": .bool(false)]),
+            "response_format": .object([
+                "type": .string("json_schema"),
+                "json_schema": .object([
+                    "name": .string("choice"),
+                    "schema": .object([
+                        "type": .string("object"),
+                        "properties": .object(["choice": .object(["type": .string("integer")])]),
+                        "required": .array([.string("choice")]),
+                        "additionalProperties": .bool(false),
+                    ]),
+                ]),
+            ]),
+            "messages": .array([
+                .object(["role": .string("system"), "content": .string(choosePrompt)]),
+                .object(["role": .string("user"), "content": .string("Goal: \(description.prefix(300))\nControls:\n" + lines.joined(separator: "\n"))]),
+            ]),
+        ])
+    }
+
+    static func parseChoice(_ text: String) -> Int? {
+        guard let object = try? JSONDecoder().decode([String: Int].self, from: Data(text.utf8)),
+              object.count == 1 else { return nil }
+        return object["choice"]
+    }
+
+    private static let leadingWords: Set<String> = ["the", "a", "an"]
+    private static let trailingWords: Set<String> = ["button", "icon", "link", "tab", "checkbox", "field", "item", "menu"]
+    private static let fillerWords: Set<String> = ["the", "a", "an", "in", "on", "of", "to", "for", "and", "at", "with"]
+
+    static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    /// Lower-cased words with one leading article and trailing control nouns dropped, unless that would leave nothing.
+    static func normalized(_ text: String) -> String {
+        var core = words(text)
+        while core.count > 1, let first = core.first, leadingWords.contains(first) { core.removeFirst() }
+        while core.count > 1, let last = core.last, trailingWords.contains(last) { core.removeLast() }
+        return core.joined(separator: " ")
+    }
+
+    /// Clickable, labelled, window-sized-or-smaller controls whose centre lies inside the window.
+    static func usable(_ candidates: [Candidate], windowSize: CGSize) -> [Candidate] {
+        let window = CGRect(origin: .zero, size: windowSize)
+        let limit = windowSize.width * windowSize.height / 4
+        return candidates.filter {
+            let f = $0.frame
+            return snappableRoles.contains($0.role) && f.width > 0 && f.height > 0 && f.minX.isFinite && f.minY.isFinite
+                && f.width * f.height < limit && window.contains(CGPoint(x: f.midX, y: f.midY))
+                && !words($0.label).isEmpty
+        }
+    }
+
+    /// The one control whose whole label is the description, and which no other control shares a label with.
+    static func exactMatch(_ description: String, in known: [Candidate]) -> Candidate? {
+        let wanted = normalized(description)
+        guard !wanted.isEmpty else { return nil }
+        let matches = known.filter { normalized($0.label) == wanted }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    static func shortlist(_ description: String, in known: [Candidate]) -> [Candidate] {
+        let wanted = Set(words(description).filter { !fillerWords.contains($0) && !trailingWords.contains($0) })
+        guard !wanted.isEmpty else { return [] }
+        let scored = known.compactMap { candidate -> (Candidate, Int)? in
+            let overlap = Set(words(candidate.label)).intersection(wanted).count
+            return overlap > 0 ? (candidate, overlap) : nil
+        }
+        let ordered = scored.sorted { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            if a.0.frame.minY != b.0.frame.minY { return a.0.frame.minY < b.0.frame.minY }
+            return a.0.frame.minX < b.0.frame.minX
+        }
+        return ordered.prefix(shortlistLimit).map(\.0)
     }
 
     static let systemPrompt = """

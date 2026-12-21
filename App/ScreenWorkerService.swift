@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PerryGuide
 import PerryRuntimes
@@ -32,8 +33,8 @@ struct ScreenWorkerHandle: Sendable {
     fileprivate let service: ScreenWorkerService
     fileprivate let allocation: UUID
 
-    func capture(target: ScreenTargetHint?, includeScreenshot: Bool = true) async throws -> ScreenCapturedWindow {
-        try await service.capture(target: target, includeScreenshot: includeScreenshot, allocation: allocation)
+    func capture(target: ScreenTargetHint?, purpose: WindowCapturePurpose = .interactive) async throws -> ScreenCapturedWindow {
+        try await service.capture(target: target, purpose: purpose, allocation: allocation)
     }
 
     func execute(_ action: ComputerAction) async throws -> StepResult {
@@ -48,8 +49,36 @@ struct ScreenWorkerHandle: Sendable {
         try await service.probeTarget(target, allocation: allocation)
     }
 
+    /// Starts the driver process for this worker without capturing, listing windows or checking permissions.
+    /// Safe to race a real operation and to cancel; failures are left for that operation to report.
+    /// With a `target` that names a process and bundle, also starts the live driver for it so its launch overlaps
+    /// the model wait. That driver captures nothing until `liveObserve` asks.
+    func prewarmDriver(target: ScreenTargetHint? = nil) async {
+        await service.prewarmDriver(target: target, allocation: allocation)
+    }
+
     func claimResources(_ resources: Set<BackgroundTaskResource>) async throws {
         try await service.claim(resources, allocation: allocation)
+    }
+
+    func liveAvailability() async -> ScreenLiveAvailability {
+        await service.liveAvailability(allocation: allocation)
+    }
+
+    func liveObserve(target: ScreenTargetHint?) async throws -> ScreenLiveObservation {
+        try await service.liveObserve(target: target, allocation: allocation)
+    }
+
+    func liveAct(_ actions: [ScreenLiveAction], on view: ScreenLiveViewToken, settle: ScreenLiveSettle? = nil) async throws -> ScreenLiveTurn {
+        try await service.liveAct(actions, on: view, settle: settle, allocation: allocation)
+    }
+
+    func liveStop() async {
+        await service.liveStop(allocation: allocation)
+    }
+
+    func armReaction(_ plan: PerryReactionPlan) async throws -> PerryReactionSession {
+        try await service.armReaction(plan, allocation: allocation)
     }
 
     func retire() async throws {
@@ -66,7 +95,9 @@ actor ScreenWorkerService {
 
     private struct Worker {
         let scope: ScreenWorkerScope
-        let client: AgentDesktopClient
+        var discovery: Task<CuaDriverConfiguration?, Never>?
+        var client: CuaDriverClient?
+        var live: CuaLiveController?
         var resources: Set<BackgroundTaskResource>
         var cancelOperation: @Sendable () -> Void = {}
         var operationFinished = false
@@ -75,37 +106,59 @@ actor ScreenWorkerService {
         var completion: Task<Void, Error>?
         var stopDeadline: ContinuousClock.Instant?
         var droppedActions = 0
+        var reaction = ReactionSlot.none
+        var activeMutations = 0
+        var liveMutated = false
+        var drainWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    }
+
+    private enum ReactionSlot {
+        case none
+        case arming(UUID)
+        case armed(PerryReactionSession)
     }
 
     private let serviceID = UUID()
-    private let configuration: AgentDesktopConfiguration?
-    private let fallbackSource: FallbackSource
+    private let configurationSource: ConfigurationSource
+    private let liveConfiguration: CuaLiveConfiguration
+    private let liveLauncher: CuaLiveController.Launcher?
     private var admission = Admission.accepting
     private var workers: [UUID: Worker] = [:]
     private var maintenanceCompletion: Task<Void, Never>?
+    private var healthCheck: Task<ScreenDriverHealth, Never>?
 
-    private enum FallbackSource {
+    private enum ConfigurationSource {
         case discover
         case resolved(CuaDriverConfiguration?)
     }
 
-    init() {
-        configuration = nil
-        fallbackSource = .discover
+    init(liveConfiguration: CuaLiveConfiguration = .fromEnvironment()) {
+        configurationSource = .discover
+        self.liveConfiguration = liveConfiguration
+        liveLauncher = nil
     }
 
-    init(configuration: AgentDesktopConfiguration, fallback: CuaDriverConfiguration? = nil) {
-        self.configuration = configuration
-        fallbackSource = .resolved(fallback)
+    init(
+        configuration: CuaDriverConfiguration?,
+        liveConfiguration: CuaLiveConfiguration = .fromEnvironment(),
+        liveLauncher: CuaLiveController.Launcher? = nil
+    ) {
+        configurationSource = .resolved(configuration)
+        self.liveConfiguration = liveConfiguration
+        self.liveLauncher = liveLauncher
     }
 
-    private func fallbackConfiguration() -> CuaDriverConfiguration? {
-        switch fallbackSource {
-        case .discover:
-            return CuaDriverConfiguration.discoverWithInstalledApps()
-        case .resolved(let configuration):
-            return configuration
+    private func makeLive(scope: ScreenWorkerScope, driver: CuaDriverConfiguration?) -> CuaLiveController? {
+        guard scope == .foreground || scope == .background, liveConfiguration.mode == .auto else { return nil }
+        if let liveLauncher {
+            return CuaLiveController(configuration: liveConfiguration, driverURL: nil, launcher: liveLauncher)
         }
+        guard let driver else { return nil }
+        return CuaLiveController(
+            configuration: liveConfiguration,
+            driverURL: driver.executableURL,
+            launcher: CuaLiveLauncher.make(driver: driver, supportDirectory: AppController.supportDirectory)
+        )
     }
 
     func withWorker<Value: Sendable>(
@@ -121,13 +174,10 @@ actor ScreenWorkerService {
         let allocation = UUID()
         let resources = Self.normalized(resources)
         try requireAvailable(resources, excluding: allocation)
-        let fallback = fallbackConfiguration().map {
-            CuaDriverClient(configuration: $0, allowsRestart: true, allowsForegroundInput: false)
+        workers[allocation] = Worker(scope: scope, resources: resources)
+        if scope == .foreground, case .discover = configurationSource {
+            workers[allocation]?.discovery = Self.startDiscovery()
         }
-        let client = configuration.map {
-            AgentDesktopClient(configuration: $0, allowsRestart: true, allowsForegroundInput: scope == .foreground, fallback: fallback)
-        } ?? AgentDesktopClient(allowsRestart: true, allowsForegroundInput: scope == .foreground, fallback: fallback)
-        workers[allocation] = Worker(scope: scope, client: client, resources: resources)
         let handle = ScreenWorkerHandle(service: self, allocation: allocation)
         let serviceID = serviceID
         let task = Task {
@@ -203,7 +253,20 @@ actor ScreenWorkerService {
         try await withWorkersStopped {}
     }
 
+    /// One check serves every caller that arrives while it runs. A second `.health` worker would be
+    /// refused for capacity and reported as a driver failure.
     func health() async -> ScreenDriverHealth {
+        if let healthCheck { return await healthCheck.value }
+        let check = Task {
+            let health = await self.performHealthCheck()
+            self.healthCheck = nil
+            return health
+        }
+        healthCheck = check
+        return await check.value
+    }
+
+    private func performHealthCheck() async -> ScreenDriverHealth {
         do {
             return try await withWorker(scope: .health, resources: []) { handle in
                 let client = try await self.client(for: handle.allocation)
@@ -216,7 +279,7 @@ actor ScreenWorkerService {
 
     fileprivate func claim(_ resources: Set<BackgroundTaskResource>, allocation: UUID) throws {
         try Task.checkCancellation()
-        _ = try client(for: allocation)
+        _ = try activeWorker(allocation)
         let resources = Self.normalized(resources)
         try requireAvailable(resources, excluding: allocation)
         workers[allocation]?.resources.formUnion(resources)
@@ -226,12 +289,12 @@ actor ScreenWorkerService {
 
     private func retryingRead<Value>(
         _ allocation: UUID,
-        _ read: (AgentDesktopClient) async throws -> Value
+        _ read: (CuaDriverClient) async throws -> Value
     ) async throws -> Value {
         var retriesLeft = Self.maxReadRetries
         while true {
             do {
-                return try await read(try client(for: allocation))
+                return try await read(client(for: allocation))
             } catch let error as ScreenDriverError where error == .noTargetWindow || error == .appBusy {
                 throw error
             } catch let error as ScreenDriverError where error.isRespawnableReadFailure && retriesLeft > 0 {
@@ -243,7 +306,7 @@ actor ScreenWorkerService {
         }
     }
 
-    fileprivate func capture(target hint: ScreenTargetHint?, includeScreenshot: Bool = true, allocation: UUID) async throws -> ScreenCapturedWindow {
+    fileprivate func capture(target hint: ScreenTargetHint?, purpose: WindowCapturePurpose, allocation: UUID) async throws -> ScreenCapturedWindow {
         try await retryingRead(allocation) { client in
             let sessionID = allocation.uuidString
             PerfMark.mark("guide.resolve.begin")
@@ -252,8 +315,15 @@ actor ScreenWorkerService {
             try self.claim([.application(target.bundleID)], allocation: allocation)
             PerfMark.mark("guide.state.begin")
             defer { PerfMark.mark("guide.state.end") }
-            return try await client.capture(resolvedTarget: target, sessionID: sessionID, includeScreenshot: includeScreenshot)
+            return try await client.capture(resolvedTarget: target, sessionID: sessionID, purpose: purpose)
         }
+    }
+
+    fileprivate func prewarmDriver(target: ScreenTargetHint?, allocation: UUID) async {
+        guard admission == .accepting, !Task.isCancelled,
+              let client = try? await client(for: allocation), !Task.isCancelled else { return }
+        if let target, let worker = workers[allocation], worker.retirement == nil { await worker.live?.prewarm(for: target) }
+        await client.prewarm()
     }
 
     fileprivate func probeTarget(_ hint: ScreenTargetHint?, allocation: UUID) async throws -> ScreenWindowTarget {
@@ -264,9 +334,11 @@ actor ScreenWorkerService {
 
     fileprivate func insertText(_ text: String, target hint: ScreenTargetHint, allocation: UUID) async throws -> ScreenWindowTarget {
         do {
-            let client = try client(for: allocation)
+            let client = try await client(for: allocation)
+            try beginMutation(allocation)
+            defer { endMutation(allocation) }
             let sessionID = allocation.uuidString
-            let target = try await client.resolveTarget(hint, sessionID: sessionID)
+            let target = try await client.resolveTarget(hint, sessionID: sessionID, forInsertion: true)
             try claim([.application(target.bundleID)], allocation: allocation)
             return try await client.insertText(text, resolvedTarget: target, sessionID: sessionID)
         } catch {
@@ -278,7 +350,9 @@ actor ScreenWorkerService {
     fileprivate func execute(_ action: ComputerAction, allocation: UUID) async throws -> StepResult {
         do {
             try Task.checkCancellation()
-            let client = try client(for: allocation)
+            let client = try await client(for: allocation)
+            try beginMutation(allocation)
+            defer { endMutation(allocation) }
             guard let target = await client.target(for: allocation.uuidString) else {
                 throw ScreenDriverError.targetNotFound
             }
@@ -298,20 +372,157 @@ actor ScreenWorkerService {
         }
     }
 
+    fileprivate func liveAvailability(allocation: UUID) async -> ScreenLiveAvailability {
+        guard (try? await client(for: allocation)) != nil else {
+            return .unavailable("screen control ended")
+        }
+        guard let live = workers[allocation]?.live else { return .disabled }
+        return await live.availability()
+    }
+
+    fileprivate func liveObserve(target hint: ScreenTargetHint?, allocation: UUID) async throws -> ScreenLiveObservation {
+        try Task.checkCancellation()
+        _ = try await client(for: allocation)
+        guard let live = workers[allocation]?.live else { throw ScreenLiveError.disabled }
+        try live.gate.requireOpen()
+        await live.prewarm(for: hint)
+        if let recent = await live.recentTarget(matching: hint) {
+            do {
+                return try await live.observe(target: recent, reused: true)
+            } catch ScreenLiveError.staleView {
+                try live.gate.requireOpen()
+            }
+        }
+        let target = try await retryingRead(allocation) { client in
+            try await client.resolveLiveTarget(hint, sessionID: allocation.uuidString)
+        }
+        try claim([.application(target.bundleID)], allocation: allocation)
+        return try await live.observe(target: target)
+    }
+
+    fileprivate func liveAct(_ actions: [ScreenLiveAction], on view: ScreenLiveViewToken, settle: ScreenLiveSettle?, allocation: UUID) async throws -> ScreenLiveTurn {
+        try Task.checkCancellation()
+        _ = try await client(for: allocation)
+        guard let live = workers[allocation]?.live else { throw ScreenLiveError.disabled }
+        try beginMutation(allocation)
+        defer { endMutation(allocation) }
+        workers[allocation]?.liveMutated = true
+        return try await live.act(actions, on: view, settle: settle)
+    }
+
+    private func beginMutation(_ allocation: UUID) throws {
+        guard let worker = workers[allocation], worker.retirement == nil else { throw ScreenWorkerError.retired }
+        guard case .none = worker.reaction else { throw ScreenWorkerError.resourceBusy }
+        workers[allocation]?.activeMutations += 1
+    }
+
+    private func endMutation(_ allocation: UUID) {
+        workers[allocation]?.activeMutations -= 1
+    }
+
+    fileprivate func armReaction(_ plan: PerryReactionPlan, allocation: UUID) async throws -> PerryReactionSession {
+        try Task.checkCancellation()
+        let worker = try activeWorker(allocation)
+        guard worker.activeMutations == 0, !worker.liveMutated else {
+            throw ScreenWorkerError.resourceBusy
+        }
+        guard let bundleID = NSRunningApplication(processIdentifier: plan.window.processID)?.bundleIdentifier else {
+            throw PerryReactionError.windowOwnerMismatch
+        }
+        let previous: PerryReactionSession?
+        switch worker.reaction {
+        case .arming: throw ScreenWorkerError.resourceBusy
+        case .armed(let session) where !session.isEnded: throw ScreenWorkerError.resourceBusy
+        case .armed(let session): previous = session
+        case .none: previous = nil
+        }
+        try claim([.application(bundleID)], allocation: allocation)
+        let token = UUID()
+        workers[allocation]?.reaction = .arming(token)
+        func release() {
+            if case .arming(let current)? = workers[allocation]?.reaction, current == token {
+                workers[allocation]?.reaction = .none
+            }
+        }
+        let session: PerryReactionSession
+        do {
+            if let previous { _ = await previous.finish() }
+            session = try await PerryReactionEngine().arm(plan, inert: true)
+        } catch {
+            release()
+            throw error
+        }
+        guard case .arming(let current)? = workers[allocation]?.reaction, current == token,
+              workers[allocation]?.retirement == nil, !Task.isCancelled else {
+            session.revoke(.workerRetired)
+            _ = await session.finish()
+            release()
+            throw ScreenWorkerError.retired
+        }
+        workers[allocation]?.reaction = .armed(session)
+        guard session.enable() else {
+            _ = await session.finish()
+            throw ScreenWorkerError.retired
+        }
+        return session
+    }
+
+    fileprivate func liveStop(allocation: UUID) async {
+        var session: PerryReactionSession?
+        if case .armed(let armed)? = workers[allocation]?.reaction { session = armed }
+        if case .arming? = workers[allocation]?.reaction { workers[allocation]?.reaction = .none }
+        session?.revoke(.userStop)
+        workers[allocation]?.liveMutated = false
+        _ = await session?.finish()
+        await workers[allocation]?.live?.stop()
+    }
+
     fileprivate func retire(_ allocation: UUID) async throws {
         guard workers[allocation] != nil else { throw ScreenWorkerError.retired }
         try await beginRetirement(allocation).value
     }
 
-    private func client(for allocation: UUID) throws -> AgentDesktopClient {
+    private func activeWorker(_ allocation: UUID) throws -> Worker {
         guard let worker = workers[allocation], worker.retirement == nil else {
             throw ScreenWorkerError.retired
         }
-        return worker.client
+        return worker
+    }
+
+    private func client(for allocation: UUID) async throws -> CuaDriverClient {
+        let worker = try activeWorker(allocation)
+        if let client = worker.client { return client }
+        let configuration: CuaDriverConfiguration?
+        switch configurationSource {
+        case .resolved(let resolved):
+            configuration = resolved
+        case .discover:
+            let discovery = worker.discovery ?? Self.startDiscovery()
+            workers[allocation]?.discovery = discovery
+            configuration = await discovery.value
+            let current = try activeWorker(allocation)
+            if let client = current.client { return client }
+            workers[allocation]?.discovery = nil
+        }
+        try Task.checkCancellation()
+        let client = CuaDriverClient(configuration: configuration, allowsRestart: true, allowsForegroundInput: worker.scope == .foreground)
+        workers[allocation]?.client = client
+        workers[allocation]?.live = makeLive(scope: worker.scope, driver: configuration)
+        return client
+    }
+
+    private static func startDiscovery() -> Task<CuaDriverConfiguration?, Never> {
+        Task.detached(priority: .userInitiated) {
+            CuaDriverConfiguration.discoverWithInstalledApps()
+        }
     }
 
     private func operationFinished(_ allocation: UUID) {
         workers[allocation]?.operationFinished = true
+        if let drained = workers[allocation]?.drainWaiters {
+            workers[allocation]?.drainWaiters = [:]
+            for waiter in drained.values { waiter.resume() }
+        }
         let waiter = workers[allocation]?.waiter
         workers[allocation]?.waiter = nil
         waiter?.resume()
@@ -326,7 +537,24 @@ actor ScreenWorkerService {
     private func beginRetirement(_ allocation: UUID) -> Task<Void, Error> {
         guard let worker = workers[allocation] else { return Task {} }
         if let retirement = worker.retirement { return retirement }
-        let retirement = Task { try await worker.client.retire() }
+        if case .armed(let session) = worker.reaction { session.revoke(.workerRetired) }
+        worker.live?.gate.close()
+        let armedReaction: PerryReactionSession?
+        if case .armed(let session) = worker.reaction { armedReaction = session } else { armedReaction = nil }
+        let retirement = Task {
+            async let reactionFinished = armedReaction?.finish()
+            async let liveStopped: Void? = worker.live?.stop()
+            _ = await worker.discovery?.value
+            do {
+                try await worker.client?.retire()
+            } catch {
+                _ = await liveStopped
+                _ = await reactionFinished
+                throw error
+            }
+            _ = await liveStopped
+            _ = await reactionFinished
+        }
         workers[allocation]?.stopDeadline = .now.advanced(by: .milliseconds(500))
         workers[allocation]?.retirement = retirement
         worker.cancelOperation()
@@ -340,8 +568,26 @@ actor ScreenWorkerService {
             guard let deadline = worker.stopDeadline, ContinuousClock.now < deadline else {
                 throw ScreenWorkerError.operationDidNotStop
             }
-            try await Task.sleep(until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))), clock: .continuous)
+            await awaitOperationFinished(allocation, until: deadline)
         }
+    }
+
+    /// Wakes when the operation reports it finished, or at the deadline, whichever comes first.
+    private func awaitOperationFinished(_ allocation: UUID, until deadline: ContinuousClock.Instant) async {
+        let token = UUID()
+        let timer = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            self.wakeDrainWaiter(allocation, token)
+        }
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            guard let worker = workers[allocation], !worker.operationFinished else { return waiter.resume() }
+            workers[allocation]?.drainWaiters[token] = waiter
+        }
+        timer.cancel()
+    }
+
+    private func wakeDrainWaiter(_ allocation: UUID, _ token: UUID) {
+        workers[allocation]?.drainWaiters.removeValue(forKey: token)?.resume()
     }
 
     private func completeRetirement(_ allocation: UUID) -> Task<Void, Error> {

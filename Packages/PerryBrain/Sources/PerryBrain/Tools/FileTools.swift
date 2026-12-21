@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PerryCore
 
@@ -122,24 +123,31 @@ public struct LocalWorkspaceFiles: Sendable {
             throw WorkspaceFileError("contents exceed \(Self.maximumWriteBytes) bytes")
         }
         let url = try resolve(path, create: true)
-        guard !FileManager.default.fileExists(atPath: url.path) else {
+        do {
+            try bytes.write(to: url, options: .withoutOverwriting)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
             throw WorkspaceFileError("already exists: \(path) — use files.overwrite")
         }
-        try bytes.write(to: url, options: .withoutOverwriting)
     }
 
+    /// Replaces the file and returns the text it held, for undo. Returns the existing text without rewriting when nothing changes.
     public func overwrite(path: String, contents: String) async throws -> String? {
         let bytes = Data(contents.utf8)
         guard bytes.count <= Self.maximumWriteBytes else {
             throw WorkspaceFileError("contents exceed \(Self.maximumWriteBytes) bytes")
         }
         let url = try resolve(path, create: true)
-        let exists = FileManager.default.fileExists(atPath: url.path)
-        var previous: String? = nil
-        if exists,
-           let data = try? Data(contentsOf: url),
-           data.count <= Self.maximumWriteBytes {
-            previous = String(data: data, encoding: .utf8)
+        var info = Darwin.stat()
+        let exists = lstat(url.path, &info) == 0
+        if exists, info.st_mode & S_IFMT == S_IFDIR {
+            throw WorkspaceFileError("a folder is in the way: \(path)")
+        }
+        if exists, info.st_mode & S_IFMT != S_IFREG {
+            throw WorkspaceFileError("expected a regular file: \(path)")
+        }
+        let existing = exists ? Self.stableSnapshot(of: url) : nil
+        if let existing, existing == bytes {
+            return String(data: existing, encoding: .utf8)
         }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).perry-tmp")
         try bytes.write(to: tmp, options: .atomic)
@@ -148,7 +156,24 @@ public struct LocalWorkspaceFiles: Sendable {
         } else {
             try FileManager.default.moveItem(at: tmp, to: url)
         }
-        return previous
+        return existing.flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// One bounded read of the file that is about to be replaced. Returns nil when it is too large, unreadable or changed while being read, so undo is never built from a mixed read.
+    private static func stableSnapshot(of url: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        func signature() -> (size: off_t, seconds: Int, nanos: Int)? {
+            var info = Darwin.stat()
+            guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            return (info.st_size, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
+        }
+        guard let before = signature(), before.size <= off_t(maximumWriteBytes),
+              let data = try? (handle.read(upToCount: maximumWriteBytes + 1) ?? Data()),
+              data.count == Int(before.size),
+              let after = signature(),
+              after == before else { return nil }
+        return data
     }
 
     public func makeDirectory(path: String) async throws {
@@ -271,9 +296,10 @@ public enum FileToolExecutors {
         )
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             let maxBytes = Int(call.arguments["maxBytes"]?.doubleValue ?? 256 * 1_024)
-            let result = try await backend.read(path: try FileToolExecutors.path(call), maxBytes: maxBytes)
+            let path = try FileToolExecutors.path(call)
+            let result = try await backend.read(path: path, maxBytes: maxBytes)
             return FileToolExecutors.json(call, [
-                "path": .string(try FileToolExecutors.path(call)),
+                "path": .string(path),
                 "text": .string(result.text),
                 "byteCount": .number(Double(result.byteCount)),
                 "truncated": .bool(result.truncated),

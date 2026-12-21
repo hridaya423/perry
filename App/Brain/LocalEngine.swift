@@ -35,20 +35,40 @@ final class LocalEngine {
 
     typealias Launch = (_ binary: URL, _ arguments: [String]) throws -> any LocalEngineProcess
     typealias Health = @Sendable (_ baseURL: URL) async -> Bool
+    typealias Authenticate = @Sendable (_ baseURL: URL, _ apiKey: String) async -> Bool
 
-    static let contextTokens = 32768
+    enum Pressure: Equatable, Sendable {
+        case warning
+        case critical
+    }
+
+    private struct Starting {
+        let id: UUID
+        let lane: Lane
+        let model: Model
+        let task: Task<Endpoint, Error>
+    }
+
+    nonisolated static let contextTokens = 32768
 
     private let binary: URL
     private let directory: URL
     private let launch: Launch
     private let health: Health
+    private let authenticate: Authenticate
     private let healthBudget: Duration
+    private let busyWindow: Duration
     private let freePort: () -> Int?
     private var process: (any LocalEngineProcess)?
+    private var idleDelay: Duration?
     private var idleExit: Task<Void, Never>?
-    private var starting: Task<Endpoint, Error>?
+    private var starting: Starting?
+    private var deferredEviction: Task<Void, Never>?
+    private var lastUse = ContinuousClock.now
+    private var leases = 0
     private(set) var endpoint: Endpoint?
     private(set) var lane: Lane?
+    private(set) var loaded: Model?
     private var termination: NSObjectProtocol?
 
     init(
@@ -56,14 +76,18 @@ final class LocalEngine {
         directory: URL,
         launch: @escaping Launch = LocalEngine.launchProcess,
         health: @escaping Health = LocalEngine.checkHealth,
+        authenticate: @escaping Authenticate = LocalEngine.checkAuthenticated,
         healthBudget: Duration = .seconds(90),
+        busyWindow: Duration = .seconds(30),
         freePort: @escaping () -> Int? = LocalEngine.findFreePort
     ) {
         self.binary = binary
         self.directory = directory
         self.launch = launch
         self.health = health
+        self.authenticate = authenticate
         self.healthBudget = healthBudget
+        self.busyWindow = busyWindow
         self.freePort = freePort
         termination = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.stop() }
@@ -100,14 +124,21 @@ final class LocalEngine {
     }
 
     func start(lane: Lane, model: Model, sleepIdleSeconds: Int?, exitAfterIdle: Duration?) async throws -> Endpoint {
-        if let endpoint, self.lane == lane, process?.isRunning == true {
-            noteUse(exitAfterIdle: exitAfterIdle)
-            return endpoint
+        while true {
+            if let endpoint, self.lane == lane, loaded == model, process?.isRunning == true {
+                noteUse(exitAfterIdle: exitAfterIdle)
+                return endpoint
+            }
+            guard let current = starting else { break }
+            if current.lane == lane, current.model == model { return try await current.task.value }
+            _ = try? await current.task.value
         }
-        if let starting { return try await starting.value }
-        let task = Task { try await boot(lane: lane, model: model, sleepIdleSeconds: sleepIdleSeconds, exitAfterIdle: exitAfterIdle) }
-        starting = task
-        defer { starting = nil }
+        let id = UUID()
+        let task = Task { () throws -> Endpoint in
+            defer { if starting?.id == id { starting = nil } }
+            return try await boot(lane: lane, model: model, sleepIdleSeconds: sleepIdleSeconds, exitAfterIdle: exitAfterIdle)
+        }
+        starting = Starting(id: id, lane: lane, model: model, task: task)
         return try await task.value
     }
 
@@ -127,23 +158,39 @@ final class LocalEngine {
         try? String(process.processIdentifier).write(to: pidFile, atomically: true, encoding: .utf8)
         let baseURL = URL(string: "http://127.0.0.1:\(port)")!
         let deadline = ContinuousClock.now + healthBudget
+        var delay = Duration.milliseconds(5)
         while ContinuousClock.now < deadline, process.isRunning {
             if await health(baseURL) {
+                guard await ownsServer(baseURL, key: key, process: process) else { break }
                 let endpoint = Endpoint(baseURL: baseURL.appendingPathComponent("v1"), apiKey: key)
                 self.endpoint = endpoint
                 self.lane = lane
+                loaded = model
                 noteUse(exitAfterIdle: exitAfterIdle)
                 return endpoint
             }
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: delay)
+            delay = min(delay * 2, .milliseconds(50))
         }
         stop()
         throw EngineError.unhealthy
     }
 
+    /// A ready server must also accept the per-boot key, so a foreign process that grabbed the port is never trusted.
+    private func ownsServer(_ baseURL: URL, key: String, process: any LocalEngineProcess) async -> Bool {
+        for attempt in 0..<3 {
+            guard process.isRunning else { return false }
+            if await authenticate(baseURL, key) { return true }
+            if attempt < 2 { try? await Task.sleep(for: .milliseconds(30)) }
+        }
+        return false
+    }
+
     func noteUse(exitAfterIdle: Duration?) {
+        lastUse = .now
+        idleDelay = exitAfterIdle
         idleExit?.cancel()
-        guard let exitAfterIdle else { return }
+        guard leases == 0, let exitAfterIdle else { return }
         idleExit = Task { [weak self] in
             try? await Task.sleep(for: exitAfterIdle)
             guard !Task.isCancelled else { return }
@@ -151,13 +198,62 @@ final class LocalEngine {
         }
     }
 
-    func memoryPressure() {
-        stop()
+    /// Holds the server against a warning-level eviction while `body` runs, however long it takes.
+    func withUse<T: Sendable>(_ body: @Sendable () async throws -> T) async rethrows -> T {
+        leases += 1
+        idleExit?.cancel()
+        lastUse = .now
+        defer {
+            leases -= 1
+            if leases == 0 { noteUse(exitAfterIdle: idleDelay) }
+        }
+        return try await body()
+    }
+
+    /// Critical pressure frees the weights now. A warning waits for the server to go quiet, so a running request is never cut off.
+    func memoryPressure(_ pressure: Pressure = .critical) {
+        switch pressure {
+        case .critical:
+            stop()
+        case .warning:
+            guard process != nil || starting != nil else { return }
+            evictWhenQuiet()
+        }
+    }
+
+    func pressureRelieved() {
+        deferredEviction?.cancel()
+        deferredEviction = nil
+    }
+
+    private func quietRemaining() -> Duration {
+        if starting != nil || leases > 0 { return .milliseconds(250) }
+        return max(.zero, busyWindow - (ContinuousClock.now - lastUse))
+    }
+
+    private func evictWhenQuiet() {
+        deferredEviction?.cancel()
+        deferredEviction = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let wait = self.quietRemaining()
+                if wait <= .zero {
+                    self.deferredEviction = nil
+                    self.stop()
+                    return
+                }
+                try? await Task.sleep(for: wait)
+            }
+        }
     }
 
     func stop() {
+        idleDelay = nil
         idleExit?.cancel()
         idleExit = nil
+        deferredEviction?.cancel()
+        deferredEviction = nil
+        loaded = nil
         if process?.isRunning == true { process?.terminate() }
         process = nil
         endpoint = nil
@@ -183,7 +279,7 @@ final class LocalEngine {
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func launchProcess(binary: URL, arguments: [String]) throws -> any LocalEngineProcess {
+    nonisolated static func launchProcess(binary: URL, arguments: [String]) throws -> any LocalEngineProcess {
         let process = Process()
         process.executableURL = binary
         process.arguments = arguments
@@ -193,14 +289,23 @@ final class LocalEngine {
         return process
     }
 
-    static let checkHealth: Health = { baseURL in
+    nonisolated static let checkAuthenticated: Authenticate = { baseURL, key in
+        var request = URLRequest(url: baseURL.appendingPathComponent("v1/models"))
+        request.timeoutInterval = 2
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    nonisolated static let checkHealth: Health = { baseURL in
         var request = URLRequest(url: baseURL.appendingPathComponent("health"))
         request.timeoutInterval = 1
         guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
-    static func findFreePort() -> Int? {
+    nonisolated static func findFreePort() -> Int? {
         let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard socket >= 0 else { return nil }
         defer { close(socket) }

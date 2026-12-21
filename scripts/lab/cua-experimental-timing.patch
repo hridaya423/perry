@@ -1,0 +1,438 @@
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs b/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
+index 1ca42cc68..8861fc6e4 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
+@@ -267,7 +267,7 @@ fn click_at_xy_desktop_inner(
+     // so the press goes ahead on the first read at the target. A display that
+     // updates the location later is polled up to the old 40 ms bound.
+     let started = std::time::Instant::now();
+-    let _ = cua_driver_core::input_pacing::wait_until_stable(
++    let warp_settle = cua_driver_core::input_pacing::wait_until_stable(
+         WARP_SETTLE_CAP,
+         WARP_POLL,
+         std::time::Duration::ZERO,
+@@ -275,6 +275,12 @@ fn click_at_xy_desktop_inner(
+         || started.elapsed(),
+         std::thread::sleep,
+     );
++    crate::timing::mark("hid.warp_settle", || {
++        serde_json::json!({
++            "outcome": format!("{warp_settle:?}"), "ns": crate::timing::ns(started),
++            "button": button, "count": count,
++        })
++    });
+     let result = super::keyboard::with_global_modifier_keys(modifiers, |flags| {
+         // The warp posts no mouse event, so a view that arms a control on
+         // pointer movement (Blender's buttons, other hover-gated custom views)
+@@ -292,8 +298,15 @@ fn click_at_xy_desktop_inner(
+         .map_err(|_| anyhow::anyhow!("CGEvent::new_mouse_event(move) failed"))?;
+         moved.set_flags(flags);
+         Dispatch::current().admit()?;
++        let primer_started = std::time::Instant::now();
+         dispatch_mouse_event(PostRoute::Hid, 0, &moved);
+         std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
++        crate::timing::mark("hid.primer", || {
++            serde_json::json!({
++                "planned_settle_ms": cua_driver_core::input_pacing::mouse_primer_settle().as_millis() as u64,
++                "ns": crate::timing::ns(primer_started),
++            })
++        });
+ 
+         before_down()?;
+ 
+@@ -314,8 +327,10 @@ fn click_at_xy_desktop_inner(
+             );
+             Dispatch::current().admit()?;
+             dispatch_mouse_event(PostRoute::Hid, 0, &down);
++            crate::timing::mark("hid.down_posted", || serde_json::json!({ "pair": pair_index }));
+             std::thread::sleep(cua_driver_core::input_pacing::click_gap());
+             dispatch_mouse_event(PostRoute::Hid, 0, &up);
++            crate::timing::mark("hid.up_posted", || serde_json::json!({ "pair": pair_index }));
+             if count > 1 {
+                 std::thread::sleep(cua_driver_core::input_pacing::multi_click_gap());
+             }
+@@ -583,6 +598,7 @@ fn click_at_xy_inner_if(
+         // right point. Without it the synthetic mouseDown on a backgrounded
+         // AppKit control is silently ignored.
+         Dispatch::current().admit()?;
++        let inner_started = std::time::Instant::now();
+         post_mouse_moved_primer(
+             pid,
+             &source,
+@@ -593,8 +609,20 @@ fn click_at_xy_inner_if(
+             3,
+             post_mode,
+         );
++        let primer_posted_ns = crate::timing::ns(inner_started);
+         std::thread::sleep(cua_driver_core::input_pacing::mouse_primer_settle());
+-        if !still_target() {
++        let check_started = std::time::Instant::now();
++        let still = still_target();
++        crate::timing::mark("inner.primer", || {
++            serde_json::json!({
++                "pid": pid, "window_id": wid, "post_mode": format!("{post_mode:?}"),
++                "primer_post_ns": primer_posted_ns,
++                "primer_settle_planned_ms": cua_driver_core::input_pacing::mouse_primer_settle().as_millis() as u64,
++                "primer_total_ns": crate::timing::ns(inner_started),
++                "still_target_ns": crate::timing::ns(check_started), "accepted": still,
++            })
++        });
++        if !still {
+             return Ok(false);
+         }
+ 
+@@ -622,6 +650,7 @@ fn click_at_xy_inner_if(
+                 3,
+                 post_mode,
+             );
++            crate::timing::mark("inner.down_posted", || serde_json::json!({ "pair": pair_index }));
+             // 28 ms down→up gap: an NSButton's mouseDown enters a modal
+             // tracking loop that polls for the matching mouseUp; too tight a
+             // gap can race the loop's first poll and the click is dropped.
+@@ -648,6 +677,8 @@ fn click_at_xy_inner_if(
+                 post_mode,
+             );
+ 
++            crate::timing::mark("inner.up_posted", || serde_json::json!({ "pair": pair_index }));
++
+             if count > 1 {
+                 std::thread::sleep(cua_driver_core::input_pacing::multi_click_gap());
+             }
+@@ -672,11 +703,20 @@ pub fn prepare_background_pixel_click(pid: i32, wid: u32) -> bool {
+     // current front process made the user's key window resign key, and
+     // re-activating that process afterwards did not make the window key
+     // again, so the user's typing was dropped until they clicked it.
++    let started = std::time::Instant::now();
+     let activated =
+         crate::input::skylight::activate_without_raise_with(pid as libc::pid_t, wid, false);
++    let activate_ns = crate::timing::ns(started);
+     // Match Swift's settle interval so AppKit updates its active/key-window
+     // routing before the mouseMoved + primer + target stream arrives.
+     std::thread::sleep(std::time::Duration::from_millis(50));
++    crate::timing::mark("prepare.focus_without_raise", || {
++        serde_json::json!({
++            "pid": pid, "window_id": wid, "activated": activated,
++            "activate_ns": activate_ns, "settle_planned_ms": 50,
++            "total_ns": crate::timing::ns(started),
++        })
++    });
+     activated
+ }
+ 
+@@ -1010,9 +1050,32 @@ fn post_background_click_route_plan_if(
+         );
+     };
+ 
+-    for step in route_plan {
+-        if step.is_first_target_down() && !still_target() {
+-            return Ok(false);
++    let plan_started = std::time::Instant::now();
++    crate::timing::mark("plan.begin", || {
++        let first_target = route_plan.iter().position(|s| s.is_first_target_down());
++        serde_json::json!({
++            "pid": pid, "window_id": wid,
++            "kind": if route_plan.iter().any(|s| s.phase == 1) { "chromium_primer" } else { "native_no_primer" },
++            "steps": route_plan.len(),
++            "planned_delay_total_ms": route_plan.iter().map(|s| s.delay_after_ms).sum::<u64>(),
++            "planned_delay_before_target_down_ms": first_target
++                .map(|i| route_plan[..i].iter().map(|s| s.delay_after_ms).sum::<u64>()),
++            "post_route": format!("{:?}", post_route(MousePostMode::SkyLightPreferred, skylight_available())),
++        })
++    });
++    for (index, step) in route_plan.into_iter().enumerate() {
++        if step.is_first_target_down() {
++            let check_started = std::time::Instant::now();
++            let still = still_target();
++            crate::timing::mark("plan.still_target", || {
++                serde_json::json!({ "ns": crate::timing::ns(check_started), "accepted": still })
++            });
++            if !still {
++                crate::timing::mark("plan.end", || {
++                    serde_json::json!({ "posted": false, "total_ns": crate::timing::ns(plan_started) })
++                });
++                return Ok(false);
++            }
+         }
+         let (event_type, error_label) = match step.kind {
+             ChromiumClickEventKind::Move => (CGEventType::MouseMoved, "mouseMoved"),
+@@ -1032,15 +1095,32 @@ fn post_background_click_route_plan_if(
+             CGMouseButton::Left,
+         )
+         .map_err(|_| anyhow::anyhow!("{error_label} event creation failed"))?;
++        let step_started = std::time::Instant::now();
+         stamp(&event, &step);
+         if !matches!(step.kind, ChromiumClickEventKind::Up) {
+             Dispatch::current().admit()?;
+         }
++        let post_started = std::time::Instant::now();
+         post(&event, &step);
++        let post_ns = crate::timing::ns(post_started);
++        let slept_started = std::time::Instant::now();
+         if step.delay_after_ms > 0 {
+             std::thread::sleep(std::time::Duration::from_millis(step.delay_after_ms));
+         }
++        crate::timing::mark("plan.step", || {
++            serde_json::json!({
++                "index": index, "label": error_label, "phase": step.phase,
++                "click_state": step.click_state,
++                "prep_ns": post_started.duration_since(step_started).as_nanos() as u64,
++                "post_ns": post_ns,
++                "planned_delay_ms": step.delay_after_ms,
++                "slept_ns": crate::timing::ns(slept_started),
++            })
++        });
+     }
++    crate::timing::mark("plan.end", || {
++        serde_json::json!({ "posted": true, "total_ns": crate::timing::ns(plan_started) })
++    });
+ 
+     Ok(true)
+ }
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
+index 97f7dfaf1..99c07aefc 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
+@@ -74,6 +74,8 @@ mod step_latency_bench;
+ #[cfg(target_os = "macos")]
+ pub mod terminal;
+ #[cfg(target_os = "macos")]
++pub mod timing;
++#[cfg(target_os = "macos")]
+ pub mod tools;
+ #[cfg(target_os = "macos")]
+ pub mod video_sckit;
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/timing.rs b/libs/cua-driver/rust/crates/platform-macos/src/timing.rs
+new file mode 100644
+index 000000000..07ecddb0f
+--- /dev/null
++++ b/libs/cua-driver/rust/crates/platform-macos/src/timing.rs
+@@ -0,0 +1,77 @@
++//! Perry lab: opt-in route and primer timing for macOS pixel clicks.
++//!
++//! Off unless `CUA_DRIVER_ROUTE_TIMING_LOG` names a file. When set, every mark
++//! appends one JSON line: `seq`, `click` (id of the pixel click in flight),
++//! `stage`, `mono_ns` (since the first mark of this process), `wall_ns` (Unix
++//! epoch) and `thread`, plus the stage's own fields. Marks never change
++//! delivery, ordering or pacing; a disabled mark is one atomic load.
++
++use std::io::Write;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Mutex, OnceLock};
++use std::time::{Instant, SystemTime, UNIX_EPOCH};
++
++pub const LOG_ENV: &str = "CUA_DRIVER_ROUTE_TIMING_LOG";
++
++struct Sink {
++    file: Mutex<std::fs::File>,
++    origin: Instant,
++}
++
++static SINK: OnceLock<Option<Sink>> = OnceLock::new();
++static SEQ: AtomicU64 = AtomicU64::new(0);
++static CLICK: AtomicU64 = AtomicU64::new(0);
++
++fn sink() -> Option<&'static Sink> {
++    SINK.get_or_init(|| {
++        let path = std::env::var_os(LOG_ENV).filter(|path| !path.is_empty())?;
++        let file = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(path)
++            .ok()?;
++        Some(Sink {
++            file: Mutex::new(file),
++            origin: Instant::now(),
++        })
++    })
++    .as_ref()
++}
++
++pub fn enabled() -> bool {
++    sink().is_some()
++}
++
++/// Start a new pixel click id; later marks carry it until the next call.
++pub fn begin_click() -> u64 {
++    CLICK.fetch_add(1, Ordering::SeqCst) + 1
++}
++
++/// Append one mark. `fields` runs only when logging is on and must return a
++/// JSON object.
++pub fn mark(stage: &str, fields: impl FnOnce() -> serde_json::Value) {
++    let Some(sink) = sink() else { return };
++    let mut line = serde_json::json!({
++        "seq": SEQ.fetch_add(1, Ordering::SeqCst),
++        "click": CLICK.load(Ordering::SeqCst),
++        "stage": stage,
++        "mono_ns": sink.origin.elapsed().as_nanos() as u64,
++        "wall_ns": SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .map(|d| d.as_nanos() as u64)
++            .unwrap_or_default(),
++        "thread": format!("{:?}", std::thread::current().id()),
++    });
++    if let (Some(base), serde_json::Value::Object(extra)) = (line.as_object_mut(), fields()) {
++        base.extend(extra);
++    }
++    let mut text = line.to_string();
++    text.push('\n');
++    if let Ok(mut file) = sink.file.lock() {
++        let _ = file.write_all(text.as_bytes());
++    }
++}
++
++pub fn ns(since: Instant) -> u64 {
++    since.elapsed().as_nanos() as u64
++}
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs b/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs
+index 1de361d70..91bd07a35 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs
+@@ -1641,6 +1641,13 @@ impl ClickTool {
+             // win_local_x/y: window-local logical-pixel coords used when the
+             // Chromium recipe falls back to public PID posting. Its SkyLight
+             // route uses the translated screen coordinates instead.
++            crate::timing::begin_click();
++            crate::timing::mark("click.pixel.begin", || {
++                serde_json::json!({
++                    "pid": pid, "window_id": window_id, "button": button_str,
++                    "count": count, "foreground": delivery_mode.is_foreground(),
++                })
++            });
+             let (screen_x, screen_y, win_local_x, win_local_y) = if let Some(wid) = window_id {
+                 match super::px_frame::resolve_or_refuse(wid).await {
+                     Ok(frame) => {
+@@ -1701,6 +1708,7 @@ impl ClickTool {
+                 None
+             };
+ 
++            crate::timing::mark("click.pixel.frame_and_gate", || serde_json::json!({}));
+             // Fast path: window guards, then the AX or pixel check at the
+             // point, before the cursor moves (so hover cannot change the crop).
+             let (screen_x, screen_y, win_local_x, win_local_y) = if let Some(wid) = window_id {
+@@ -1734,6 +1742,7 @@ impl ClickTool {
+                 (screen_x, screen_y, win_local_x, win_local_y)
+             };
+ 
++            crate::timing::mark("click.pixel.guard_pixel", || serde_json::json!({}));
+             // Pin the overlay above the target window BEFORE animating so
+             // the cursor is already sandwiched correctly while it glides in.
+             // Both PX deliveries below (AX hit-test and routed events) share
+@@ -1770,7 +1779,9 @@ impl ClickTool {
+                     return refusal;
+                 }
+             }
++            crate::timing::mark("click.pixel.cursor_glide.begin", || serde_json::json!({}));
+             crate::cursor::overlay::animate_cursor_to(cursor_key.clone(), screen_x, screen_y).await;
++            crate::timing::mark("click.pixel.cursor_glide.end", || serde_json::json!({}));
+             // Keep the registry in sync with the overlay (see AX path above).
+             self.state
+                 .cursor_registry
+@@ -1865,6 +1876,15 @@ impl ClickTool {
+                     })
+                 })
+                 .await;
++                crate::timing::mark("click.pixel.ax_hit_test", || {
++                    serde_json::json!({ "outcome": match &ax_result {
++                        Ok(Ok(HitTestPress::Acted)) => "acted",
++                        Ok(Ok(HitTestPress::Missed)) => "missed",
++                        Ok(Ok(HitTestPress::WebPopupItem { .. })) => "web_popup_item",
++                        Ok(Err(_)) => "error",
++                        Err(_) => "join_error",
++                    }})
++                });
+                 match ax_result {
+                     Ok(Ok(HitTestPress::Acted)) => {
+                         crate::cursor::overlay::send_command(
+@@ -1955,6 +1975,12 @@ impl ClickTool {
+                 };
+             let activation_policy =
+                 pixel_activation_policy(&button_str, fg, window_id.is_some(), route);
++            crate::timing::mark("click.pixel.route", || {
++                serde_json::json!({
++                    "route": format!("{route:?}"),
++                    "activation_policy": format!("{activation_policy:?}"),
++                })
++            });
+ 
+             // ── Focus-suppression wrap (Swift WindowChangeDetector + FocusGuard) ──
+             // A pixel click can land on a "Sign In" button that opens a sheet
+@@ -2000,6 +2026,7 @@ impl ClickTool {
+                 _ => None,
+             };
+ 
++            crate::timing::mark("click.pixel.focus_guards", || serde_json::json!({}));
+             // Restore the Swift background-click prologue that was left
+             // disconnected in the original Rust port. It makes an opaque
+             // target AppKit-active without raising/restacking its window, which
+@@ -2035,6 +2062,9 @@ impl ClickTool {
+                 false
+             };
+ 
++            crate::timing::mark("click.pixel.prologue_done", || {
++                serde_json::json!({ "focus_without_raise": focus_without_raise })
++            });
+             // Pulse only after the activation settle so it visually coincides
+             // with the real target click rather than the private focus prelude.
+             crate::cursor::overlay::send_command(
+@@ -2051,6 +2081,7 @@ impl ClickTool {
+             // button != left. Left-button path stays on the existing Chromium-
+             // routed `click_at_xy_with_window_local` for back-compat.
+             let button_kind = button_str.clone();
++            crate::timing::mark("click.pixel.dispatch.begin", || serde_json::json!({}));
+             let result = focus_guard::with_focus_suppressed(
+                 if activation_policy == PixelActivationPolicy::SuppressTarget {
+                     Some(pid)
+@@ -2158,6 +2189,9 @@ impl ClickTool {
+                 },
+             )
+             .await;
++            crate::timing::mark("click.pixel.dispatch.end", || {
++                serde_json::json!({ "ok": matches!(result, Ok(Ok(()))) })
++            });
+ 
+             if activation_policy == PixelActivationPolicy::AllowTargetWithoutRaise {
+                 restore_user_focus_after_background_pixel(
+@@ -2171,7 +2205,9 @@ impl ClickTool {
+                 .await;
+             }
+ 
++            crate::timing::mark("click.pixel.restore_done", || serde_json::json!({}));
+             let changes = super::finish_window_observation(snapshot).await;
++            crate::timing::mark("click.pixel.observation_done", || serde_json::json!({}));
+ 
+             let button_label = match (button_str.as_str(), count) {
+                 ("right", _) => "right-click",
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/tools/pixel_route.rs b/libs/cua-driver/rust/crates/platform-macos/src/tools/pixel_route.rs
+index 3fbb626f8..4fcf63ef0 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/tools/pixel_route.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/tools/pixel_route.rs
+@@ -86,6 +86,7 @@ pub(crate) async fn resolve(
+     gesture: PointerGesture,
+ ) -> Result<PixelClickRoute, ToolResult> {
+     let has_window = window_id.is_some();
++    let probe_started = std::time::Instant::now();
+     let toolkit = if !effective_foreground && has_window {
+         tokio::task::spawn_blocking(move || crate::input::pointer_toolkit::detect_for_click(pid))
+             .await
+@@ -93,7 +94,19 @@ pub(crate) async fn resolve(
+     } else {
+         (None, false)
+     };
+-    match pixel_click_route(effective_foreground, has_window, toolkit, gesture) {
++    let route = pixel_click_route(effective_foreground, has_window, toolkit, gesture);
++    crate::timing::mark("route.resolved", || {
++        serde_json::json!({
++            "route": format!("{route:?}"),
++            "event_kind": event_kind,
++            "foreground": effective_foreground,
++            "has_window": has_window,
++            "toolkit": toolkit.0.map(|t| t.name()),
++            "java_awt": toolkit.1,
++            "toolkit_probe_ns": crate::timing::ns(probe_started),
++        })
++    });
++    match route {
+         PixelClickRoute::RefuseBackground(toolkit) => {
+             Err(pointer_reading_background_refusal(pid, toolkit, event_kind))
+         }

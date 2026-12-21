@@ -53,14 +53,17 @@ struct FirstGoalBeat: View {
     @StateObject private var listener = InterviewListener()
     @AppStorage(PerryPreferences.$talkGesture.key) private var talkRaw = Gesture.defaultTalk.rawValue
     @State private var heard = ""
-    @State private var typing = false
+    @State private var draft: String?
     @State private var closing = false
+    @State private var starting = false
     @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var talk: Gesture { Gesture(rawValue: talkRaw) ?? .defaultTalk }
     private var saved: String { goal.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var typed: String { heard.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var title: String { saved.isEmpty ? "What do you want to learn first?" : "Shall we start with \(saved)?" }
+    private var typed: String { (draft ?? saved).trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var listening: Bool { listener.listening && draft == nil }
+    private var prompt: String { saved.isEmpty ? "What would you like to learn?" : "Shall we start with \(saved)?" }
 
     var body: some View {
         if closing {
@@ -77,66 +80,80 @@ struct FirstGoalBeat: View {
                 director.skip()
             }
         } else {
-            OnboardingBeatLayout(title: title, message: "\(talk.spoken) any time to talk to me.") {
+            OnboardingBeatLayout(title: "What would you like to learn?", message: listening ? "I’m listening. You can also switch to typing." : "\(talk.spoken) to talk, or type a question.") {
                 EmptyView()
             } detail: {
-                if typing {
-                    TextField("Figma auto layout, Spanish, SQL", text: $heard)
+                if listening {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform")
+                            .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
+                            .foregroundStyle(PerryTheme.Colors.accent)
+                            .accessibilityHidden(true)
+                        Text(heard.isEmpty ? (saved.isEmpty ? "Listening…" : prompt) : heard)
+                            .font(PerryTheme.Scale.input)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: 380, minHeight: 44)
+                } else {
+                    TextField("How do I use auto layout in Figma?", text: Binding(
+                        get: { draft ?? saved },
+                        set: { edit($0) }
+                    ))
                         .textFieldStyle(.plain)
                         .font(PerryTheme.Scale.input)
                         .multilineTextAlignment(.leading)
                         .focused($focused)
                         .focusEffectDisabled()
-                        .onSubmit { start(words: typed) }
+                        .accessibilityLabel("Your first question")
+                        .onSubmit { submit() }
                         .padding(.horizontal, 16)
-                        .frame(width: 360, height: 44)
+                        .frame(maxWidth: 380, minHeight: 44)
                         .background(PerryTheme.Colors.surface, in: RoundedRectangle(cornerRadius: PerryTheme.Radius.panel, style: .continuous))
-                        .overlay { RoundedRectangle(cornerRadius: PerryTheme.Radius.panel, style: .continuous).strokeBorder(PerryTheme.Colors.subtleSeparator) }
-                        .task { focused = true }
-                } else {
-                    HStack(spacing: 10) {
-                        Image(systemName: listener.listening ? "waveform" : "mic.fill")
-                            .symbolEffect(.variableColor.iterative, isActive: listener.listening)
-                            .foregroundStyle(listener.listening ? PerryTheme.Colors.accent : PerryTheme.Colors.icon)
-                        Text(typed.isEmpty ? (listener.listening ? "Listening…" : " ") : typed)
-                            .font(PerryTheme.Scale.input)
-                            .foregroundStyle(typed.isEmpty ? PerryTheme.Colors.textTertiary : PerryTheme.Colors.text)
-                            .lineLimit(3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(width: 360)
-                    .frame(minHeight: 44)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: PerryTheme.Radius.panel, style: .continuous)
+                                .strokeBorder(focused ? PerryTheme.Colors.accent : PerryTheme.Colors.subtleSeparator)
+                        }
+                        .onTapGesture { edit(draft ?? saved) }
+                        .task { if draft != nil { focused = true } }
                 }
             } actions: {
                 OnboardingFooter {
-                    if !typing {
-                        Button("Type") {
-                            listener.stop()
-                            heard = ""
-                            typing = true
-                        }
+                    if listening {
+                        Button("Type") { edit(heard.isEmpty ? saved : heard) }
                     }
                 } primary: {
-                    if !listener.listening, typing || !saved.isEmpty {
-                        Button { typing ? start(words: typed) : start(words: nil) } label: { OnboardingPrimaryLabel(title: "Start") }
+                    if !listening || !saved.isEmpty {
+                        Button(action: submit) { OnboardingPrimaryLabel(title: "Start") }
                             .buttonStyle(InkButtonStyle())
                             .controlSize(.large)
                             .keyboardShortcut(.defaultAction)
-                            .disabled(typing && typed.isEmpty)
+                            .disabled(typed.isEmpty)
                     }
                 } trailing: {
-                    Button("Not now") { closing = true }
+                    Button("Not now") { listener.stop(); closing = true }
                 }
             }
+            .disabled(starting)
             .task(id: saved) {
-                guard !typing else { return }
+                guard draft == nil else { return }
                 heard = ""
-                await say(title)
-                guard !Task.isCancelled else { return }
+                await say(prompt)
+                guard !Task.isCancelled, draft == nil, !starting, !closing else { return }
                 listener.start(onPartial: { heard = $0 }, onDone: hear)
             }
             .onDisappear { listener.stop() }
         }
+    }
+
+    private func edit(_ text: String) {
+        if draft == nil { listener.stop() }
+        draft = text
+    }
+
+    private func submit() {
+        guard !typed.isEmpty else { return }
+        start(words: typed == saved ? nil : typed)
     }
 
     private func say(_ line: String) async {
@@ -156,6 +173,7 @@ struct FirstGoalBeat: View {
     }
 
     private func start(words: String?) {
+        guard !starting, !closing else { return }
         let text: String
         let route: FirstGoal
         if let words, !words.isEmpty {
@@ -166,6 +184,7 @@ struct FirstGoalBeat: View {
             route = FirstGoal.route(saved, installedApps: installedApps)
             text = FirstGoal.request(saved: saved, route: route)
         }
+        starting = true
         listener.stop()
         Task {
             if route.needsScreen, !PerryPermissionProbe.checkScreenRecording().isUsable {

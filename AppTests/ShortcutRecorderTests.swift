@@ -119,46 +119,4 @@ final class ShortcutRecorderTests: XCTestCase {
         XCTAssertEqual(capture.state, .recording)
     }
 
-    func testRenderRecorderStates() async throws {
-        let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("build/shortcut-recorder-evidence")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        var conflict = recording()
-        conflict.flagsChanged([.function])
-        conflict.flagsChanged([])
-        var captured = recording()
-        captured.flagsChanged([.option, .rightOption])
-        captured.flagsChanged([])
-        var rejected = recording()
-        rejected.keyDown(49, modifiers: [.command])
-        let states: [(String, ShortcutCapture)] = [
-            ("idle", ShortcutCapture(saved: .defaultTalk, defaultGesture: .defaultTalk)),
-            ("recording", recording(allowsChords: false)),
-            ("captured", captured),
-            ("conflict", conflict),
-            ("rejected", rejected),
-        ]
-        for (name, capture) in states {
-            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-                let frame = NSRect(x: 0, y: 0, width: 520, height: 150)
-                let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false
-                window.appearance = NSAppearance(named: appearance)
-                let host = NSHostingView(rootView: Form {
-                    ShortcutRecorder(title: "Talk", capture: .constant(capture), presets: [.hold([.function]), .hold([.option, .rightOption]), .defaultTalk])
-                }.formStyle(.grouped))
-                window.contentView = host
-                host.frame = frame
-                window.orderFrontRegardless()
-                try await Task.sleep(for: .milliseconds(250))
-                host.layoutSubtreeIfNeeded()
-                window.displayIfNeeded()
-                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: bitmap)
-                try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                    .write(to: destination.appendingPathComponent("\(name)-\(appearance == .aqua ? "light" : "dark").png"))
-                window.close()
-            }
-        }
-    }
 }

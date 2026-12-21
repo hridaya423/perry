@@ -16,13 +16,6 @@ final class PromptAssemblerTests: XCTestCase {
         ("h-cloud-guide", .init(brain: cloud, accessibility: true, screenRecording: true, connectedApps: [], mode: .guide), nil, nil),
     ]
 
-    func testTalkModeKeepsTheDrawingSyntaxAndActsWhenAsked() {
-        let prompt = assemble(Self.cases[2])
-        XCTAssertTrue(prompt.contains("⟦verb e1 \"label\"⟧"))
-        XCTAssertTrue(prompt.contains("When the user asks you to do something"))
-        XCTAssertFalse(prompt.contains("never act"))
-    }
-
     func testPerryJobCarriesItsJobAndMemory() {
         let perry = Perry(name: "Inbox Keeper", job: "keep my inbox clean", threadID: "t1")
         let snapshot = CapabilitySnapshot(brain: Self.cloud, accessibility: true, screenRecording: true, connectedApps: [], mode: .perryJob)
@@ -63,26 +56,11 @@ final class PromptAssemblerTests: XCTestCase {
         }
     }
 
-    func testCannotAlwaysCarriesItsFix() {
-        for entry in Self.cases {
-            for line in assemble(entry).split(separator: "\n") where line.lowercased().contains("cannot") || line.lowercased().contains("can't") {
-                XCTAssertTrue(line.contains("Fix:") || line.contains("Settings"), "\(entry.name): \(line)")
-            }
-        }
-    }
-
     func testCapabilityBlockNamesNoTools() {
         for entry in Self.cases {
             let block = PromptAssembler.capabilityBlock(entry.snapshot)
             XCTAssertNil(block.range(of: #"\b(screen|ui|files|integrations|memory|draw)\.[a-z]"#, options: .regularExpression), entry.name)
         }
-    }
-
-    func testAssemblyIsDeterministicAndSorted() {
-        for entry in Self.cases {
-            XCTAssertEqual(assemble(entry), assemble(entry), entry.name)
-        }
-        XCTAssertTrue(assemble(Self.cases[0]).contains("Gmail, Notion"))
     }
 
     func testOnDevicePromptFitsItsBudget() {

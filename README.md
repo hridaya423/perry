@@ -82,6 +82,24 @@ Perry has no account and no subscription. Pick the model that does the thinking 
 
 Perry stores API keys in the macOS Keychain.
 
+## Let Claude point things out
+
+The optional [drawing server](scripts/perry-draw.mjs) gives Claude three tools over MCP. It can inspect one window, draw temporary marks and clear Perry’s drawings. It has no tool for clicking, typing or reading the clipboard.
+
+With Node.js 20 or later, run this from the repository root for Claude Code.
+
+```sh
+claude mcp add --transport stdio perry-draw -- node "$PWD/scripts/perry-draw.mjs"
+```
+
+For [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), run `node scripts/perry-draw.mjs --config`. Merge the printed `perry-draw` entry into `mcpServers` in **Settings → Developer → Edit Config**, then restart Claude. Keep the script at that path. To remove access, remove the entry and restart Claude.
+
+To try it on a Mac, open Perry and Calculator. Ask Claude to “Use Perry to circle the 7 key in Calculator (com.apple.calculator).” Each observation needs an app ID. You can also specify a window title when the app has several windows.
+
+**What Claude sees.** When you allow an observation, Perry captures the window locally. Claude gets the window title, app identifier and up to 60 controls with their labels, roles and IDs. Labels can include private text. A call with `image: true` also sends the screenshot. Leave image access off for ordinary controls. Observe again after scrolling or switching windows. The connection closes after a minute of inactivity.
+
+The server uses the `perry-mcp` helper bundled with Perry. If you installed Perry outside the default location, set `PERRY_MCP_HELPER` to the helper’s absolute path in the server environment. No API key or socket token goes in Claude’s config.
+
 ## Privacy
 
 - Screen capture runs only during a session that you start.
@@ -106,7 +124,6 @@ Building also needs Xcode.
 ```sh
 git clone https://github.com/hridaya423/perry.git && cd perry
 ./scripts/fetch-codex-runtime.sh --fetch
-./scripts/fetch-agent-desktop.sh --fetch
 ./scripts/fetch-cua-driver.sh --fetch
 ./scripts/fetch-xcodegen.sh --fetch
 build/tools/xcodegen/bin/xcodegen generate --spec project.yml
@@ -122,7 +139,9 @@ Each fetch script checks its download against the SHA-256 in `scripts/*.lock`.
 
 ## How it works
 
-Perry plans with your brain, acts through [agent-desktop](https://github.com/vercel-labs/agent-desktop), and checks the screen after each step. Each session binds to one app and one window. [cua-driver](https://github.com/trycua/cua) delivers the clicks and drags that agent-desktop misses, without moving your cursor. [PRD.md](PRD.md) has the architecture and the trust tiers. [DESIGN.md](DESIGN.md) has the visual language.
+Perry uses [cua-driver](https://github.com/trycua/cua) for desktop control. Live sessions bind to one process and check the window and view before acting. A click can return the next screenshot in the same call. When an action’s outcome is uncertain, Perry asks for a fresh view before another step. See [the latency measurements and reproduction steps](docs/perry-latency.md).
+
+[PRD.md](PRD.md) has the architecture and the trust tiers. [DESIGN.md](DESIGN.md) has the visual language.
 
 <details>
 <summary><b>Development</b></summary>

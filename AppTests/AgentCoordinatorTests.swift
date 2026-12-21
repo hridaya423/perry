@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 import PerryBrain
@@ -8,6 +9,48 @@ import PerryOverlay
 
 @MainActor
 final class AgentCoordinatorTests: XCTestCase {
+    func testCodexReadsJPEGInBothRequestAndToolResult() async throws {
+        let provider = CodexAppServerProvider(
+            process: try liveChatGPTProcess(root: directory()), models: { BrainModelCatalog.codex }
+        )
+        func card(_ number: Int) throws -> Data {
+            let image = NSImage(size: NSSize(width: 560, height: 200), flipped: false) { bounds in
+                NSColor.white.setFill()
+                bounds.fill()
+                String(number).draw(at: NSPoint(x: 40, y: 35), withAttributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 106, weight: .bold), .foregroundColor: NSColor.black
+                ])
+                return true
+            }
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+            return try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.9]))
+        }
+        let first = Int.random(in: 100000...499999)
+        let second = Int.random(in: 500000...999999)
+        let next = try card(second)
+        let request = ModelRequest(messages: [.user([
+            .text("Read the six digits in this image. Call secondCard once for a second image. Reply with the two numbers in order separated by a space."),
+            .image(data: try card(first), mimeType: "image/jpeg")
+        ])], tools: [ToolSpec(name: "secondCard", description: "Fetch the second image.",
+                            inputSchema: .object(["type": .string("object"), "properties": .object([:])]), readOnly: true)])
+        var answer = ""
+        var calls = 0
+        do {
+            for try await event in provider.stream(request, executeTool: { call in
+                ToolResult(callID: call.id, content: [.image(data: next, mimeType: "image/jpeg")])
+            }) {
+                if case .textDelta(let delta) = event { answer += delta }
+                if case .toolCall = event { calls += 1 }
+            }
+        } catch {
+            await provider.shutdown()
+            throw error
+        }
+        await provider.shutdown()
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(answer.split(whereSeparator: { !$0.isNumber }).suffix(2).map(String.init), [String(first), String(second)])
+    }
+
     private func collect(_ events: AsyncStream<AgentLoopEvent>) async -> [AgentLoopEvent] {
         var result: [AgentLoopEvent] = []
         for await event in events { result.append(event) }
@@ -235,17 +278,8 @@ final class AgentCoordinatorTests: XCTestCase {
     }
 
     func testLiveChatGPTSpatialTurnAndTextFollowUp() async throws {
-        guard ProcessInfo.processInfo.environment["PERRY_LIVE_CHATGPT_TESTS"] == "1" else {
-            throw XCTSkip("Set TEST_RUNNER_PERRY_LIVE_CHATGPT_TESTS=1 to use the signed-in account with synthetic data.")
-        }
         let root = try directory()
-        let runtime = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("CodexRuntime/bin/codex")
-        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: runtime.path))
-        let process = CodexAppServerProcess(configuration: CodexAppServerConfiguration(
-            binaryURL: runtime,
-            codexHome: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Perry/CodexRuntime"),
-            workingDirectory: root.appendingPathComponent("runtime")
-        ))
+        let process = try liveChatGPTProcess(root: root)
         let provider = CodexAppServerProvider(process: process)
         let store = ThreadStore(directory: root.appendingPathComponent("threads"))
         let observations = AgentObservationStore()
@@ -514,6 +548,7 @@ final class AgentCoordinatorTests: XCTestCase {
         let events = await collect(coordinator.run(threadID: original.id, goal: "When does the Orchid project ship?"))
         XCTAssertEqual(events.last, .finished(.completed))
         await coordinator.waitForCompletion(threadID: original.id)
+        await coordinator.waitForMaintenance(threadID: original.id)
         XCTAssertGreaterThan(provider.requests.count, 1)
         XCTAssertFalse(provider.requests.first?.system.contains("Condense earlier conversation") ?? true)
         XCTAssertTrue(provider.requests.first?.messages.contains { message in
@@ -544,6 +579,7 @@ final class AgentCoordinatorTests: XCTestCase {
         let events = await collect(coordinator.run(threadID: original.id, goal: "Continue safely"))
         XCTAssertEqual(events.last, .finished(.completed))
         await coordinator.waitForCompletion(threadID: original.id)
+        await coordinator.waitForMaintenance(threadID: original.id)
         XCTAssertGreaterThan(provider.requests.count, 1)
         XCTAssertFalse(provider.requests.first?.system.contains("Condense earlier conversation") ?? true)
         XCTAssertTrue(provider.requests.dropFirst().contains { $0.system.contains("Condense earlier conversation") })
@@ -725,5 +761,23 @@ private actor SuspendedSuggestionBackend: IntegrationBackend {
     func perform(service: String, operation: String, arguments: JSONValue) async throws -> JSONValue {
         XCTFail("Maintenance fixture must not execute integration operations")
         return .null
+    }
+}
+
+
+extension XCTestCase {
+    func liveChatGPTProcess(root: URL) throws -> CodexAppServerProcess {
+        guard ProcessInfo.processInfo.environment["PERRY_LIVE_CHATGPT_TESTS"] == "1" else {
+            throw XCTSkip("Set TEST_RUNNER_PERRY_LIVE_CHATGPT_TESTS=1 to use the signed-in account with synthetic data.")
+        }
+        let runtime = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("CodexRuntime/bin/codex")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: runtime.path))
+        return CodexAppServerProcess(configuration: CodexAppServerConfiguration(
+            binaryURL: runtime,
+            codexHome: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                ProcessInfo.processInfo.environment["PERRY_TEST_CODEX_PROFILE"] == "1" ? ".codex" : "Library/Application Support/Perry/CodexRuntime"
+            ),
+            workingDirectory: root.appendingPathComponent("runtime")
+        ))
     }
 }

@@ -285,6 +285,7 @@ extension AppController {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        PerfMark.flush()
         if GrantMonitor.reopensOnQuit { GrantMonitor.reopenAfterQuit() }
     }
 

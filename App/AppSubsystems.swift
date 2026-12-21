@@ -40,7 +40,11 @@ final class AppSubsystems {
         supportDirectory: self.storageDirectory,
         integrationBackend: self.integrationBackend,
         perryStore: self.perryStore,
-        locate: self.localBrain.clicker,
+        locate: { [weak self] description, screenshot, size, candidates, accepts in
+            guard let self else { throw LocalBrainError.noEngine }
+            let locate = await self.localBrain.clicker
+            return try await locate(description, screenshot, size, candidates, accepts)
+        },
         openSettings: { [weak app = app] in app?.openSettings($0) }
     )
 
@@ -218,6 +222,7 @@ final class AppSubsystems {
                 capture: { [unowned self] in try await self.talkCapture.capture() },
                 acceptInput: { [unowned self] in self.homeController.acceptInput($0, threadID: $1, contextKey: $2) },
                 targetHint: { [unowned app = app] in app.guideBridge.guideTargetHint() },
+                circledArea: { [unowned self] in self.spatial.selection?.axRect },
                 run: { [unowned self] input, spatial in
                     self.homeController.runSpokenTurn(input, spatial: spatial, coordinator: self.agentCoordinator)
                 },
@@ -236,6 +241,12 @@ final class AppSubsystems {
                 },
                 skill: { [unowned self] observation in
                     self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID)
+                },
+                prepareInput: { [unowned self] in
+                    if self.realtimeTalkVoice() == nil { self.talkSpeechInput.prepare() }
+                },
+                preparePlan: { [unowned self] command, context, threadID, runID in
+                    await self.agentCoordinator.prepareSpeechPlan(command, context: context, threadID: threadID, runID: runID)
                 },
                 makeClickInput: { [unowned self] onTranscript, onPartial, onLevel, onFailure in
                     let input = DictationController(onTranscript: onTranscript, onPartial: onPartial, onLevel: onLevel, onFailure: onFailure)
@@ -273,6 +284,7 @@ final class AppSubsystems {
         onHoldCommit: { [weak app = app] in
             guard app?.modifierHoldIsSteering == false else { return }
             self.talkSession.holdCommitted()
+            if self.brain.modelChoice == .local { self.localBrain.prewarm() }
         },
         onHoldEnd: { [weak app = app] in
             guard let app else { return }
@@ -321,11 +333,14 @@ final class AppSubsystems {
         )
     )
 
-    let oauthCoordinator = OAuthCoordinator()
+    private let integrationCredentials = OAuthCredentialStore()
+    lazy var oauthCoordinator = OAuthCoordinator(credentialStore: integrationCredentials)
 
     let remoteIntegrationPermissions = RemoteIntegrationPermissionStore()
 
-    lazy var integrationClient = RemoteIntegrationClient(permissionStore: self.remoteIntegrationPermissions)
+    lazy var integrationClient = RemoteIntegrationClient(
+        permissionStore: remoteIntegrationPermissions, credentialStore: integrationCredentials
+    )
 
     lazy var integrationConnections = IntegrationConnections(
         oauth: self.oauthCoordinator, client: self.integrationClient, permissions: self.remoteIntegrationPermissions
@@ -432,26 +447,29 @@ final class AppSubsystems {
         workers: self.workers, workerLease: self.foregroundWorkerLease,
         memoryContext: { [memoryStore = self.memoryStore] question in
             let config = await memoryStore.currentConfiguration()
-            let profile = AppController.supportDirectory.map {
-                MemoryFiles(directory: $0.appendingPathComponent("memory", isDirectory: true)).promptBlock()
-            }
-            let records = await memoryStore.promptContext(appBundleID: nil, query: question)
-            let text = [profile, records].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
-            return (config.enabled, text.isEmpty ? nil : text)
+            guard config.enabled else { return (false, nil) }
+            async let profile = Self.profileForPrompt(in: AppController.supportDirectory)
+            async let records = memoryStore.promptContext(appBundleID: nil, query: question)
+            let text = await [profile, records].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            return (true, text.isEmpty ? nil : text)
         },
         promptEnvironment: { [integrationBackend = self.integrationBackend] in
+            async let names = integrationBackend.connectedAppNames()
             let permissions = await PerryPermissionSnapshot.probe()
-            let apps = (try? await integrationBackend.services()) ?? []
             return PromptEnvironment(
                 accessibility: permissions.accessibility,
                 screenRecording: permissions.screenRecording.isUsable,
-                connectedApps: apps.filter(\.connected).map(\.name)
+                connectedApps: await names
             )
         },
         onTurnCompleted: { [unowned self] id, question, answer in
             self.conversationLearner.turnCompleted(threadID: id, question: question, answer: answer)
         }
     )
+
+    @concurrent private static func profileForPrompt(in directory: URL?) async -> String? {
+        directory.map { MemoryFiles(directory: $0.appendingPathComponent("memory", isDirectory: true)).promptBlock() }
+    }
 
     lazy var notchPresence: NotchPresence = {
         let presence = NotchPresence(home: self.homeController)

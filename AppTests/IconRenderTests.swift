@@ -34,47 +34,6 @@ final class IconRenderTests: XCTestCase {
         XCTAssertEqual(white, 0)
     }
 
-    func testRenderTaskAndHistoryLeads() async throws {
-        let now = Date()
-        func entry(_ outcome: TranscriptEntry.Outcome, app: String?) -> TranscriptEntry {
-            TranscriptEntry(request: "Rename the files in Downloads", appBundleID: app, summary: "Renamed 14 files.", outcome: outcome,
-                            startedAt: now, finishedAt: now, steps: [], verified: outcome == .completed ? true : nil, providerRoute: nil)
-        }
-        let view = VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                LeadDisc(systemImage: "clock", tint: PerryTheme.Colors.icon)
-                LeadSpinner()
-                LeadDisc(systemImage: "pause", tint: PerryTheme.Colors.caution)
-                LeadDisc(systemImage: "checkmark", tint: PerryTheme.Colors.success)
-                LeadDisc(systemImage: "hand.raised", tint: PerryTheme.Colors.caution)
-                LeadDisc(systemImage: "xmark", tint: PerryTheme.Colors.danger)
-                LeadDisc(systemImage: "lightbulb", tint: PerryTheme.Colors.icon)
-                LeadDisc(systemImage: "arrow.right", tint: PerryTheme.Colors.accent)
-            }
-            HStack(spacing: 14) {
-                ForEach(["notion", "slack", "linear", "github", "google-drive", "google-calendar", "google-gmail", "microsoft", "apple-calendar"], id: \.self) {
-                    BrandMark(id: $0, name: $0)
-                }
-            }
-            HStack(spacing: 18) {
-                StatusLabel("Connected", .ok)
-                StatusLabel("Needs attention", .attention)
-                StatusLabel("Failed", .failed)
-            }
-            .font(PerryTheme.Scale.body)
-            VStack(spacing: 0) {
-                HistoryRow(entry: entry(.completed, app: "com.apple.finder"), undoable: true, emphasized: false)
-                HistoryRow(entry: entry(.stopped, app: "com.example.missing"), undoable: false, emphasized: false)
-                HistoryRow(entry: entry(.failed, app: nil), undoable: false, emphasized: false)
-            }
-        }
-        .padding(20)
-        .frame(width: 520, height: 520, alignment: .topLeading)
-        .background(PerryTheme.Colors.canvas)
-        .environment(\.colorScheme, .dark)
-        try await render(view, name: "leads-gallery", size: CGSize(width: 520, height: 520))
-    }
-
     @discardableResult
     private func render<Content: View>(_ content: Content, name: String, size: CGSize) async throws -> NSBitmapImageRep {
         let destination = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

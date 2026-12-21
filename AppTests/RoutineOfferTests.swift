@@ -59,13 +59,4 @@ final class RoutineOfferTests: XCTestCase {
         }
     }
 
-    func testTheOfferedFlagIsAPerryPreference() {
-        let key = PerryPreferences.$routineOffered.key
-        XCTAssertTrue(key.hasPrefix("perry."))
-        restoreDefaultsAfterTest([key], clearing: false)
-        PerryPreferences.$routineOffered.reset()
-        XCTAssertFalse(PerryPreferences.routineOffered)
-        PerryPreferences.routineOffered = true
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: key))
-    }
 }

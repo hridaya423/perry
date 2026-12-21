@@ -371,6 +371,30 @@ final class LearnedRoutineTests: XCTestCase {
         XCTAssertEqual(keyBinding.baselineSHA256, expected)
     }
 
+    func testTypingBindsWithoutAScreenshotAndEveryOtherStepStillNeedsOne() throws {
+        let routine = try LearnedRoutine(name: "Mixed", appBundleIDs: ["com.example.app"], steps: [
+            RoutineStep(summary: "Click Save", target: saveTarget, action: .click),
+            RoutineStep(summary: "Type", target: fieldTarget, action: .typeText(.literal("x"))),
+            RoutineStep(summary: "Press return", action: .pressKey("return"))
+        ])
+        let elements = [
+            makeElement(stableID: "ax-save", role: .button, label: "Save"),
+            makeElement(stableID: "ax-search", role: .textField, label: "Search")
+        ]
+        let plan = try RoutineReplay.plan(routine: routine, observation: makeObservation(elements: elements), taskID: TaskID("t"))
+        XCTAssertEqual(plan.actions.map(RoutineReplay.bindingNeedsScreenshot), [true, false, true])
+        let withoutPixels = GuideObservation(
+            snapshot: AXSnapshot(appBundleID: "com.example.app", windowTitle: "Main", elements: elements),
+            processID: 42, windowID: 7, connectionGeneration: 3
+        )
+        let typed = try XCTUnwrap(RoutineReplay.binding(for: plan.actions[1], of: routine, in: withoutPixels))
+        XCTAssertEqual(typed.command, .typeText("x", target: .accessibilityID("ax-search")))
+        XCTAssertNil(typed.baselineSHA256)
+        XCTAssertThrowsError(try RoutineReplay.binding(for: plan.actions[0], of: routine, in: withoutPixels)) {
+            XCTAssertEqual($0 as? RoutineReplayError, .missingVisualBaseline(step: 0))
+        }
+    }
+
     func testRecordedChordBecomesAHotkeyStepThatSurvivesSaveAndReplay() throws {
         let routine = try RoutineInference.infer(
             demonstration: RecordedDemonstration(bundleID: "com.example.app", events: [

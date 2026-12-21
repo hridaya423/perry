@@ -144,9 +144,11 @@ public actor ThreadStore {
     private var cache: [UUID: PerryThread]?
     private var issues: [ReadIssue] = []
     private var directoryReadFailed = false
+    private var lastWrite: (id: UUID, bytes: Data)?
 
     public func reload() -> [PerryThread] {
         cache = nil
+        lastWrite = nil
         issues = []
         directoryReadFailed = false
         return list()
@@ -313,6 +315,14 @@ public actor ThreadStore {
         _ = try upsert(thread)
     }
 
+    public func titleFirstTurn(_ turn: PerryThread.Turn, in id: UUID, title: String) throws -> Bool {
+        guard var thread = thread(id: id), thread.turns == [turn], thread.pendingTurn == nil,
+              thread.title == Self.derivedTitle(from: turn.question), title != thread.title else { return false }
+        thread.title = title
+        _ = try upsert(thread)
+        return true
+    }
+
     public func setTitle(_ title: String, for id: UUID) throws {
         guard var t = thread(id: id) else { return }
         t.title = title
@@ -320,7 +330,7 @@ public actor ThreadStore {
     }
 
     public func setDraft(_ draft: String, for id: UUID) throws {
-        guard var t = thread(id: id) else { return }
+        guard var t = thread(id: id), t.draft != draft else { return }
         t.draft = draft
         t.updatedAt = Date()
         _ = try upsert(t)
@@ -328,6 +338,7 @@ public actor ThreadStore {
 
     public func delete(id: UUID) throws {
         loadAll()
+        if lastWrite?.id == id { lastWrite = nil }
         for version in ["legacy", "v1"] {
             let backup = directory.appendingPathComponent("migration-backups/\(id.uuidString)-\(version).json")
             do { try FileManager.default.removeItem(at: backup) }
@@ -388,10 +399,11 @@ public actor ThreadStore {
         return try decoder.decode(Record.self, from: data).conversation
     }
 
-    private func preservePreviousRecord(at file: URL) throws {
+    private func preservePreviousRecord(at file: URL, id: UUID) throws {
         let original: Data
         do { original = try Data(contentsOf: file) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return }
+        if let lastWrite, lastWrite.id == id, lastWrite.bytes == original { return }
         _ = try decodeRecord(original)
         let version = try decoder.decode(RecordVersion.self, from: original).schemaVersion
         guard version != 2 else { return }
@@ -407,12 +419,13 @@ public actor ThreadStore {
     }
 
     private func persist(_ thread: PerryThread) throws {
-        let data = try encoder.encode(Record(schemaVersion: 2, conversation: thread))
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true
         )
         let file = directory.appendingPathComponent("\(thread.id.uuidString).json")
-        try preservePreviousRecord(at: file)
+        try preservePreviousRecord(at: file, id: thread.id)
+        let data = try encoder.encode(Record(schemaVersion: 2, conversation: thread))
         try data.write(to: file, options: .atomic)
+        lastWrite = data.count <= 1_048_576 ? (thread.id, data) : nil
     }
 }

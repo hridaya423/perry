@@ -30,18 +30,34 @@ struct RedactingProvider: ProviderDecorator {
     }
 
     func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
+        stream(request, executeTool: executeTool, overlaps: { _ in false })
+    }
+
+    func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error> {
         let redactor = vaults.redactor(for: request.conversationKey)
-        let events = base.stream(Self.redacted(request, with: redactor)) { call in
+        let events = base.stream(Self.redacted(request, with: redactor), executeTool: { call in
             var result = try await executeTool(ToolCall(id: call.id, name: call.name, arguments: redactor.restore(call.arguments)))
             result.content = result.content.map { Self.redact($0, with: redactor) }
             return result
-        }
+        }, overlaps: { call in
+            overlaps(ToolCall(id: call.id, name: call.name, arguments: redactor.restore(call.arguments)))
+        })
         return Self.restoring(events, with: redactor)
     }
 
     static func redacted(_ request: ModelRequest, with redactor: Redactor) -> ModelRequest {
         var request = request
-        request.system = [redactor.redact(request.system), PersonalDetails.note].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let (stable, reference) = request.splitSystem()
+        if reference.isEmpty, !request.system.contains(ModelRequest.referenceMarker) {
+            request.system = [redactor.redact(request.system), PersonalDetails.note].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        } else {
+            let policy = [redactor.redact(stable), PersonalDetails.note].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            request.system = [policy, ModelRequest.referenceMarker, redactor.redact(reference)].filter { !$0.isEmpty }.joined(separator: "\n")
+        }
         request.messages = request.messages.map { message in
             switch message {
             case .user(let parts):

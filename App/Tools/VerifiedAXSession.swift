@@ -1,0 +1,503 @@
+import AppKit
+import ApplicationServices
+import PerryCore
+
+/// Reads and acts on one window's accessibility tree, and proves on every call that the window is still the
+/// one it was given. Every read and perform blocks on the target app, and any doubt throws instead of guessing.
+actor VerifiedAXSession {
+    enum Failure: Error, LocalizedError, Equatable {
+        case notFrontmost, windowChanged, ambiguousWindow, modalPresent
+        case truncated, timedOut, staleControl, controlChanged, unsupported, rejected, cancelled
+
+        var errorDescription: String? {
+            switch self {
+            case .notFrontmost: "The app's window is not in front."
+            case .windowChanged: "The window is not the one this task started in."
+            case .ambiguousWindow: "I can't tell this window apart from another one."
+            case .modalPresent: "A dialog, sheet or menu is open."
+            case .truncated: "The window has more on screen than I can safely read."
+            case .timedOut: "The app took too long to answer."
+            case .staleControl: "That control is from an earlier look at the window."
+            case .controlChanged: "The control changed before I could use it."
+            case .unsupported: "That action isn't supported on this control."
+            case .rejected: "The app didn't accept the action."
+            case .cancelled: "The task was cancelled."
+            }
+        }
+    }
+
+    private struct Held {
+        let element: AXUIElement
+        let control: VerifiedControl
+    }
+
+    private struct FrontWindow {
+        let pid: pid_t
+        let id: Int64
+        let bounds: CGRect
+        let name: String?
+    }
+
+    private static let messagingTimeout: Float = 0.25
+    private static let performBudget: Duration = .seconds(1)
+    private static let maxNodes = 2500
+    private static let maxDepth = 40
+    private static let maxLabelLength = 300
+    private static let maxValueLength = 2000
+    private static let tolerance: CGFloat = 2
+    private static let collectedRoles: Set<String> = [
+        "AXButton", "AXTextField", "AXTextArea", "AXStaticText", "AXCheckBox", "AXRadioButton",
+        "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXLink", "AXSlider",
+    ]
+    private static let virtualizedRoles: Set<String> = ["AXList", "AXTable", "AXOutline", "AXBrowser"]
+    private static let menuRoles: Set<String> = ["AXMenu", "AXMenuItem", "AXMenuBarItem", "AXMenuBar"]
+
+    private let spokenLabels: Bool
+    private let target: ScreenWindowTarget
+    private let running: NSRunningApplication?
+    private let app: AXUIElement
+    private static let useWindowEvents = ProcessInfo.processInfo.environment["PERRY_PLAN_AX_PRESS_ONLY"] != "1"
+    private let changes = AXAppChangeMonitor()
+    private var readMark: Int?
+    private var awaitingClick = false
+    private var generation = 0
+    private var smallContainers = Set<AXUIElement>()
+    private var held: [String: Held] = [:]
+    private var readWindow: (element: AXUIElement, frame: CGRect)?
+
+    init(target: ScreenWindowTarget, spokenLabels: Bool = false) {
+        self.spokenLabels = spokenLabels
+        self.target = target
+        running = NSRunningApplication(processIdentifier: target.processID)
+        app = AXUIElementCreateApplication(target.processID)
+        AXUIElementSetMessagingTimeout(app, Self.messagingTimeout)
+    }
+
+    func waitForPostedClick() async throws {
+        guard awaitingClick, let readMark else { return }
+        _ = await changes.wait(after: readMark, within: .milliseconds(12))
+        try Task.checkCancellation()
+    }
+
+    func waitForChange(within limit: Duration) async throws {
+        guard let readMark else {
+            // Recheck once after subscribing so a change between the read and subscription isn't missed.
+            self.readMark = changes.arm(pid: target.processID)
+            if self.readMark == nil { try await Task.sleep(for: limit) }
+            return
+        }
+        _ = await changes.wait(after: readMark, within: limit)
+        try Task.checkCancellation()
+    }
+
+    func read(valueLabels: Set<String>, budget: Duration = .seconds(2), watchForClick: Bool = false) throws -> [VerifiedControl] {
+        if watchForClick, readMark == nil { readMark = changes.arm(pid: target.processID) }
+        let deadline = ContinuousClock.now.advanced(by: budget)
+        do {
+            return try scan(valueLabels: valueLabels, deadline: deadline)
+        } catch Failure.staleControl {
+            // A control may disappear mid-walk. Restart only the read, with the original deadline.
+            PerfMark.mark("plan.scan_restarted")
+            try Self.check(deadline)
+            return try scan(valueLabels: valueLabels, deadline: deadline)
+        }
+    }
+
+    private func scan(valueLabels: Set<String>, deadline: ContinuousClock.Instant) throws -> [VerifiedControl] {
+        if readMark != nil { readMark = changes.changeCount }
+        held = [:]
+        readWindow = nil
+        generation += 1
+        let (window, frame, root) = try focusedRoot()
+
+        var found: [Held] = []
+        var nextSmall = Set<AXUIElement>()
+        var queue: [(element: AXUIElement, depth: Int, clip: CGRect)] = [(window, 0, frame)]
+        var seen: [CFHashCode: [AXUIElement]] = [:]
+        var index = 0
+        while index < queue.count {
+            try Self.check(deadline)
+            let (element, depth, clip) = queue[index]
+            index += 1
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID else { continue }
+            let node = try depth == 0 ? root : Node(element, extra: smallContainers.contains(element) ? .children : .none)
+            if node.hidden { continue }
+            let role = node.role
+            if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels) {
+                found.append(Held(element: element, control: control))
+            }
+            let children = node.children
+            if children.count <= 16 && node.needsAllChildren { nextSmall.insert(element) }
+            if children.isEmpty { continue }
+            guard depth < Self.maxDepth else { throw Failure.truncated }
+            var childClip = clip
+            if role == "AXScrollArea", let area = node.frame { childClip = clip.intersection(area) }
+            for child in children {
+                let key = CFHash(child)
+                if seen[key]?.contains(where: { CFEqual($0, child) }) == true { continue }
+                seen[key, default: []].append(child)
+                guard queue.count < Self.maxNodes else { throw Failure.truncated }
+                queue.append((child, depth + 1, childClip))
+            }
+        }
+        guard CFEqual(try verifiedWindow().window, window) else { throw Failure.windowChanged }
+        held = Dictionary(uniqueKeysWithValues: found.map { ($0.control.id, $0) })
+        smallContainers = nextSmall
+        readWindow = (window, frame)
+        return found.map(\.control)
+    }
+
+    private func focusedRoot() throws -> (window: AXUIElement, frame: CGRect, node: Node) {
+        guard let appValues = AXQuery.batch(app, [kAXFrontmostAttribute, kAXFocusedWindowAttribute]),
+              appValues[0] as? Bool == true, let window = AXQuery.element(appValues[1]) else { throw Failure.notFrontmost }
+        let root = try Node(window, extra: smallContainers.contains(window) ? .children : .none)
+        guard root.title == target.title, let frame = root.frame,
+              Self.near(frame, CGRect(x: target.x, y: target.y, width: target.width, height: target.height))
+        else { throw Failure.windowChanged }
+        return (window, frame, root)
+    }
+
+    func perform(_ action: VerifiedAction, _ control: VerifiedControl) throws {
+        let deadline = ContinuousClock.now.advanced(by: Self.performBudget)
+        guard let entry = held[control.id], entry.control == control, let (window, frame) = readWindow else {
+            throw Failure.staleControl
+        }
+        held = [:]
+        readWindow = nil
+        awaitingClick = false
+
+        switch action {
+        case .click:
+            guard control.role == "AXButton" else { throw Failure.unsupported }
+            if readMark == nil { readMark = changes.arm(pid: target.processID) }
+        case .setValue(let text):
+            guard control.role == "AXTextField", Self.isPlainText(text) else { throw Failure.unsupported }
+        }
+
+        try Self.check(deadline)
+
+        let element = entry.element
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID,
+              let current = try Node(element, extra: .window(window)).reading(id: control.id, clip: frame),
+              current == control, current.enabled else { throw Failure.controlChanged }
+
+        switch action {
+        case .click:
+            var names: CFArray?
+            guard AXUIElementCopyActionNames(element, &names) == .success,
+                  (names as? [String])?.contains(kAXPressAction) == true else { throw Failure.unsupported }
+        case .setValue:
+            var settable: DarwinBoolean = false
+            guard AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
+                  settable.boolValue else { throw Failure.unsupported }
+        }
+
+        try Self.check(deadline)
+        let last = try verifiedWindow()
+        guard CFEqual(last.window, window) else { throw Failure.windowChanged }
+
+        try Self.check(deadline)
+        let result: AXError
+        switch action {
+        case .click:
+            if try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
+            result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        case .setValue(let text):
+            result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
+        }
+        guard result == .success else { throw Failure.rejected }
+    }
+
+    // AXPress can hold its caller for 100 ms after AppKit has invoked the button handler.
+    // Returning false is permitted only before posting. Never retry an unconfirmed click.
+    private func postClick(_ element: AXUIElement, frame: CGRect, window: CGRect, deadline: ContinuousClock.Instant) throws -> Bool {
+        guard Self.useWindowEvents, PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
+              CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else { return false }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
+        let address = PerryReactionWindow(processID: target.processID, windowID: id)
+        let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
+        func event(_ type: CGEventType) -> CGEvent? {
+            PerryReactionSession.mouseEvent(type, at: point, local: local, clickState: 1, group: group,
+                                            target: address, source: source)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, CFEqual(hit, element) else { return false }
+        guard !CGEventSource.buttonState(.combinedSessionState, button: .left),
+              !CGEventSource.buttonState(.combinedSessionState, button: .right) else { throw Failure.controlChanged }
+        try Self.check(deadline)
+        if readMark != nil { readMark = changes.changeCount }
+        awaitingClick = true
+        down.postToPid(target.processID)
+        up.postToPid(target.processID)
+        return true
+    }
+
+    private func verifiedWindow(recheck: Bool = true) throws -> (window: AXUIElement, frame: CGRect) {
+        try Self.check(nil)
+        guard let running, !running.isTerminated,
+              running.bundleIdentifier == target.bundleID else { throw Failure.windowChanged }
+        guard let id = CGWindowID(exactly: target.windowID),
+              let front = Self.frontWindow(through: id, expectedPID: target.processID), front.pid == target.processID else { throw Failure.notFrontmost }
+        return try focusedWindow(checking: front, recheck: recheck)
+    }
+
+    private func focusedWindow(checking front: FrontWindow, recheck: Bool = false) throws -> (window: AXUIElement, frame: CGRect) {
+        let appNames = [kAXFrontmostAttribute, kAXFocusedWindowAttribute, kAXWindowsAttribute, kAXFocusedUIElementAttribute]
+        guard let appValues = AXQuery.batch(app, appNames), appValues[0] as? Bool == true,
+              let window = AXQuery.element(appValues[1]) else { throw Failure.notFrontmost }
+        let names = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, "AXModal", kAXChildrenAttribute]
+        guard let values = AXQuery.batch(window, names),
+              values[0] as? String == target.title,
+              let origin = LocalTalkObserver.axCGPoint(values[1]),
+              let size = LocalTalkObserver.axCGSize(values[2]) else { throw Failure.windowChanged }
+        let frame = CGRect(origin: origin, size: size)
+        guard Self.near(frame, CGRect(x: target.x, y: target.y, width: target.width, height: target.height))
+        else { throw Failure.windowChanged }
+        guard values[3] as? Bool != true else { throw Failure.modalPresent }
+        guard let windows = appValues[2] as? [AXUIElement], let children = values[4] as? [AXUIElement] else {
+            throw Failure.ambiguousWindow
+        }
+        guard front.id == target.windowID, Self.near(frame, front.bounds) else { throw Failure.windowChanged }
+        if let name = front.name, !name.isEmpty, name != target.title { throw Failure.windowChanged }
+
+        var matches = 0
+        var containsFocused = false
+        let otherNames = ["AXModal", kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute]
+        for other in windows {
+            if CFEqual(other, window) {
+                matches += 1
+                containsFocused = true
+                continue
+            }
+            guard let values = AXQuery.batch(other, otherNames) else {
+                // An auxiliary window may disappear between enumeration and inspection.
+                guard recheck else { throw Failure.ambiguousWindow }
+                let fresh = try verifiedWindow(recheck: false)
+                guard CFEqual(fresh.window, window) else { throw Failure.windowChanged }
+                return fresh
+            }
+            if values[0] as? Bool == true { throw Failure.modalPresent }
+            if (values[1] as? String ?? "") == target.title,
+               let origin = LocalTalkObserver.axCGPoint(values[2]), let size = LocalTalkObserver.axCGSize(values[3]),
+               Self.near(CGRect(origin: origin, size: size), frame) {
+                matches += 1
+            }
+        }
+        guard matches == 1, containsFocused else { throw Failure.ambiguousWindow }
+
+        if children.contains(where: { AXQuery.string($0, kAXRoleAttribute) == kAXSheetRole }) {
+            throw Failure.modalPresent
+        }
+        if let focused = AXQuery.element(appValues[3]), Self.menuRoles.contains(AXQuery.string(focused, kAXRoleAttribute) ?? "") {
+            throw Failure.modalPresent
+        }
+        return (window, frame)
+    }
+
+    private static func check(_ deadline: ContinuousClock.Instant?) throws {
+        if Task.isCancelled { throw Failure.cancelled }
+        if let deadline, ContinuousClock.now >= deadline { throw Failure.timedOut }
+    }
+
+    private static func near(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+            && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
+    }
+
+    struct LocalPreparation: Sendable {
+        let window: ScreenWindowTarget
+        let session: VerifiedAXSession
+        let callID: String
+        let values: [String: String]
+    }
+
+    struct ClickScan: Sendable {
+        fileprivate let session: VerifiedAXSession
+        fileprivate let controls: [VerifiedControl]
+        fileprivate let captured: ContinuousClock.Instant
+
+        var isFresh: Bool { captured.duration(to: .now) < .milliseconds(200) }
+
+        func match(_ command: VerifiedPlanCompiler.Compiled, target: ScreenTargetHint) -> LocalPreparation? {
+            guard isFresh, session.target.hint == target,
+                  command.intent.edits.isEmpty, command.intent.click != nil,
+                  command.intent.isReady(in: controls, spokenLabels: true) else { return nil }
+            return LocalPreparation(window: session.target, session: session, callID: command.call.id, values: [:])
+        }
+    }
+
+    @concurrent static func scanClick(hint: ScreenTargetHint) async -> ClickScan? {
+        guard let session = foregroundSession(hint, id: UUID(), spokenLabels: true),
+              let controls = try? await session.read(valueLabels: [], budget: .milliseconds(20), watchForClick: true) else { return nil }
+        return ClickScan(session: session, controls: controls, captured: .now)
+    }
+
+    private static func foregroundSession(_ hint: ScreenTargetHint, id sessionID: UUID, spokenLabels: Bool) -> VerifiedAXSession? {
+        guard !Task.isCancelled, let bundle = hint.bundleID, let pid = hint.processID, let number = hint.windowID,
+              let id = CGWindowID(exactly: number), NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == bundle,
+              let front = frontWindow(through: id, expectedPID: pid), front.pid == pid, front.id == number,
+              let title = front.name ?? hint.windowTitle, !title.isEmpty,
+              hint.windowTitle == nil || hint.windowTitle == title,
+              !TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundle, title: title)) else { return nil }
+        let bounds = front.bounds
+        let target = ScreenWindowTarget(
+            bundleID: bundle, processID: pid, windowID: number, connectionGeneration: 0, sessionID: sessionID.uuidString,
+            title: title, x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height,
+            zIndex: nil, isOnScreen: true, isOnCurrentSpace: true
+        )
+        return VerifiedAXSession(target: target, spokenLabels: spokenLabels)
+    }
+
+    @concurrent static func prepare(_ command: VerifiedPlanCompiler.Compiled, hint: ScreenTargetHint, runID: UUID, spokenLabels: Bool = false) async -> LocalPreparation? {
+        PerfMark.write("plan.prepare", runID: runID)
+        defer { PerfMark.write("plan.prepared", runID: runID) }
+        guard let session = foregroundSession(hint, id: runID, spokenLabels: spokenLabels) else {
+            PerfMark.write("plan.prepare_failed.window", runID: runID)
+            return nil
+        }
+        let intent = command.intent
+        let fields = Set(intent.edits.map(\.label))
+        let controls: [VerifiedControl]
+        do {
+            controls = try await session.read(valueLabels: fields, budget: .milliseconds(20), watchForClick: intent.click != nil)
+        } catch {
+            if let failure = error as? Failure { PerfMark.write("plan.prepare_failed.\(failure)", runID: runID) }
+            return nil
+        }
+        guard intent.isReady(in: controls, spokenLabels: spokenLabels) else {
+            PerfMark.write("plan.prepare_failed.unready", runID: runID)
+            return nil
+        }
+        var values: [String: String] = [:]
+        for label in fields {
+            values[label] = controls.first { $0.matches(label, spoken: spokenLabels) }?.value
+        }
+        return LocalPreparation(window: session.target, session: session, callID: command.call.id, values: values)
+    }
+
+    static func isFrontWindow(pid: pid_t, windowID: Int64) -> Bool {
+        guard let id = CGWindowID(exactly: windowID), let front = frontWindow(through: id, expectedPID: pid) else { return false }
+        return front.id == windowID && front.pid == pid
+    }
+
+    private static func frontWindow(through id: CGWindowID, expectedPID: pid_t) -> FrontWindow? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow, .excludeDesktopElements], id)
+        for window in (list as? [[String: Any]]) ?? [] {
+            guard window[kCGWindowIsOnscreen as String] as? Bool == true,
+                  window[kCGWindowLayer as String] as? Int == 0,
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = (window[kCGWindowBounds as String] as? NSDictionary)
+                      .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
+                  bounds.width > 1, bounds.height > 1,
+                  let pid = window[kCGWindowOwnerPID as String] as? pid_t,
+                  let id = window[kCGWindowNumber as String] as? Int64 else { continue }
+            // WindowManager owns layer-zero decorations even when another app has focus.
+            if pid != expectedPID, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.WindowManager" { continue }
+            return FrontWindow(pid: pid, id: id, bounds: bounds, name: window[kCGWindowName as String] as? String)
+        }
+        return nil
+    }
+
+    private static func isPlainText(_ text: String) -> Bool {
+        text.utf16.count <= maxValueLength && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
+
+    private static func text(_ element: AXUIElement, _ attribute: String) -> String? {
+        guard let value = AXQuery.string(element, attribute), value.utf16.count <= maxLabelLength,
+              value.contains(where: { !$0.isWhitespace }) else { return nil }
+        return value
+    }
+
+    private struct Node {
+        private static let attributes = [
+            kAXRoleAttribute, kAXSubroleAttribute, kAXHiddenAttribute, kAXEnabledAttribute,
+            kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+            kAXPlaceholderValueAttribute, kAXVisibleChildrenAttribute, kAXTitleUIElementAttribute
+        ]
+        let element: AXUIElement
+        let role: String
+        let values: [Any]
+
+        // Prior size selects which attributes to ask for. Never reuse the previous children.
+        private static let withChildren = attributes + [kAXChildrenAttribute]
+
+        private static let withWindow = attributes + [kAXWindowAttribute]
+        enum Extra { case none, children, window(AXUIElement) }
+
+        init(_ element: AXUIElement, extra: Extra) throws {
+            let attributes: [String]
+            switch extra {
+            case .none: attributes = Self.attributes
+            case .children: attributes = Self.withChildren
+            case .window: attributes = Self.withWindow
+            }
+            guard let values = AXQuery.batch(element, attributes),
+                  let role = values[0] as? String else { throw Failure.staleControl }
+            self.element = element
+            self.role = role
+            if case .window(let expected) = extra {
+                guard let container = AXQuery.element(values[Self.attributes.count]) ?? AXQuery.element(element, kAXWindowAttribute),
+                      CFEqual(container, expected) else { throw Failure.controlChanged }
+                self.values = Array(values.prefix(Self.attributes.count))
+            } else {
+                self.values = values
+            }
+        }
+
+        var needsAllChildren: Bool {
+            !(values[9] is [AXUIElement]) && !virtualizedRoles.contains(role)
+        }
+
+        var children: [AXUIElement] {
+            if let visible = values[9] as? [AXUIElement] { return visible }
+            if virtualizedRoles.contains(role) { return [] }
+            if values.count == Self.withChildren.count {
+                if let all = values[11] as? [AXUIElement] { return all }
+                let raw = values[11] as CFTypeRef
+                var error = AXError.success
+                if CFGetTypeID(raw) == AXValueGetTypeID(),
+                   AXValueGetValue(raw as! AXValue, .axError, &error),
+                   error == .noValue || error == .attributeUnsupported { return [] }
+            }
+            return AXQuery.elements(element, kAXChildrenAttribute)
+        }
+
+        var title: String? { values[6] as? String }
+        var hidden: Bool { values[2] as? Bool == true }
+        var frame: CGRect? {
+            guard let point = LocalTalkObserver.axCGPoint(values[4]),
+                  let size = LocalTalkObserver.axCGSize(values[5]) else { return nil }
+            return CGRect(origin: point, size: size)
+        }
+
+        private func label() -> String? {
+            for index in [6, 7] {
+                if let text = values[index] as? String, !text.isEmpty { return text }
+            }
+            if role == "AXStaticText" { return text(element, kAXValueAttribute) }
+            if let title = AXQuery.element(values[10]) {
+                return text(title, kAXValueAttribute) ?? text(title, kAXTitleAttribute)
+            }
+            return values[8] as? String
+        }
+
+        func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false) -> VerifiedControl? {
+            guard !hidden, collectedRoles.contains(role), let frame, !frame.isEmpty, clip.intersects(frame),
+                  let label = label(), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
+            let subrole = values[1] as? String ?? ""
+            let plain = role == "AXTextField" && subrole.isEmpty
+            let reported = role == "AXTextField" && !plain ? "AXTextField." + subrole : role
+            return VerifiedControl(
+                id: id, role: reported, label: label,
+                value: plain && (valueLabels?.contains { $0 == label || (spokenLabels && $0.caseInsensitiveCompare(label) == .orderedSame) } ?? true) ? AXQuery.string(element, kAXValueAttribute) : nil,
+                enabled: (values[3] as? Bool) == true && clip.contains(frame), frame: frame)
+        }
+    }
+}

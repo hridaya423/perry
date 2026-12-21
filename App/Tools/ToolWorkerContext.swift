@@ -6,6 +6,10 @@ struct ToolWorkerContext: Sendable {
     let lease: ForegroundWorkerLease?
     let observations: AgentObservationStore
 
+    func holdsRunWorker(runID: UUID) -> Bool {
+        lease?.worker(for: runID) != nil
+    }
+
     func withWorker<Value: Sendable>(
         runID: UUID,
         resources: Set<BackgroundTaskResource> = [],

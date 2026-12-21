@@ -489,9 +489,12 @@ final class SessionController: ObservableObject {
         tier: TrustTier = .green,
         reversible: Bool = true,
         index: Int = 0,
-        startedAt: Date = Date()
+        startedAt: Date = Date(),
+        finished: Bool = false
     ) throws {
-        guard case .executing(var execution) = state, execution.lifecycle == .running else {
+        guard case .executing(var execution) = state,
+              execution.lifecycle == .running
+                || (finished && [.paused, .stopping, .verifying].contains(execution.lifecycle)) else {
             throw IllegalSessionTransitionError(state: state, operation: "record execution step")
         }
         guard index >= 0 else {

@@ -9,19 +9,25 @@ struct HomeConversationView: View {
     @ObservedObject var model: HomeModel
     var focusComposer = false
     var composerAccessory: AnyView?
+    @FocusState private var composerFocused: Bool
 
-    private var isWorking: Bool {
-        model.workingThreads.contains(thread.id) || model.pendingQuestions[thread.id] != nil
+    private var isWorking: Bool { model.isBusy(thread.id) }
+    private var compact: Bool { composerAccessory == nil }
+    private var needsReview: Bool { thread.pendingTurn != nil && !isWorking }
+    private var placeholder: String {
+        if needsReview { return "Review the task before sending" }
+        return isWorking ? "Ask a follow-up. I’ll send it next." : "Ask a follow-up"
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     let turns = model.displayedTurns(for: thread)
                     ForEach(turns.indices, id: \.self) { index in
                         let turn = turns[index]
-                        VStack(alignment: .leading, spacing: 14) {
+                        let latest = index == turns.count - 1
+                        VStack(alignment: .leading, spacing: 12) {
                             Text(turn.question)
                                 .font(PerryTheme.Scale.body)
                                 .textSelection(.enabled)
@@ -37,7 +43,10 @@ struct HomeConversationView: View {
                             if let reason = turn.failureReason {
                                 StatusLabel(reason, .attention)
                                     .font(PerryTheme.Scale.body)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(PerryTheme.Colors.textSecondary)
+                            }
+                            if !latest || !isWorking {
+                                answerActions(turn, latest: latest)
                             }
                         }
                     }
@@ -55,21 +64,23 @@ struct HomeConversationView: View {
                             remove: { model.onRemoveWaitingInput?(thread.id, $0) }
                         )
                     }
-                    if thread.pendingTurn != nil && !isWorking {
+                    if needsReview {
                         VStack(alignment: .leading, spacing: 12) {
-                            Label("I stopped before finishing. Check the app for changes before you continue. I’ll not repeat the task on my own.", systemImage: "pause.circle")
+                            Label("I stopped before finishing. Check the app for changes before you continue. I won’t restart this task on my own.", systemImage: "pause.circle")
                                 .font(PerryTheme.Scale.body)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(PerryTheme.Colors.textSecondary)
                             Button("Mark as reviewed") { model.onResolveInterrupted?(thread.id) }
+                                .buttonStyle(InkButtonStyle(.secondary))
+                                .controlSize(.small)
                         }
                     }
                 }
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(20)
+                .padding(compact ? 12 : 20)
                 .background(ConversationScrollObservation(
                     position: model.conversationPositions[thread.id] ?? .init(),
-                    onScroll: { model.conversationPositions[thread.id] = $0 }
+                    onScroll: { model.recordScroll($0, in: thread.id) }
                 ))
             }
             .transaction { transaction in
@@ -80,20 +91,24 @@ struct HomeConversationView: View {
             .onChange(of: model.pendingQuestions[thread.id]) { _, question in
                 if question != nil { model.conversationPositions[thread.id] = .init() }
             }
-            VStack(alignment: .leading, spacing: 12) {
+            .overlay(alignment: .bottomTrailing) {
                 if model.conversationPositions[thread.id]?.followsLatest == false {
-                    HStack {
-                        Spacer()
-                        Button("Latest", systemImage: "arrow.down") {
-                            model.conversationPositions[thread.id] = .init()
-                        }
-                        .buttonStyle(InkButtonStyle(.secondary))
+                    Button("Latest", systemImage: "arrow.down") {
+                        model.conversationPositions[thread.id] = .init()
                     }
+                    .buttonStyle(InkButtonStyle(.secondary))
+                    .controlSize(.small)
+                    .background(PerryTheme.Colors.canvas, in: Capsule())
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 4)
                 }
+            }
+            VStack(alignment: .leading, spacing: compact ? 6 : 8) {
                 if let queued = model.queuedFollowUps[thread.id], !queued.isEmpty {
                     QueuedFollowUpsView(
                         items: queued,
                         paused: model.pausedQueues.contains(thread.id),
+                        compact: compact,
                         sendNow: { model.sendQueuedNow(threadID: thread.id, id: $0) },
                         remove: { model.removeQueued(threadID: thread.id, id: $0) }
                     )
@@ -106,6 +121,7 @@ struct HomeConversationView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Stop", systemImage: "stop.fill") { model.stop(threadID: thread.id) }
+                            .buttonStyle(InkButtonStyle(.secondary))
                             .controlSize(.small)
                             .disabled(model.stoppingThreads.contains(thread.id))
                     }
@@ -120,9 +136,12 @@ struct HomeConversationView: View {
                         get: { model.draft(for: thread) },
                         set: { model.draftChanged(threadID: thread.id, draft: $0) }
                     ),
-                    placeholder: isWorking ? "Ask a follow-up. I’ll send it next." : "Ask a follow-up",
-                    canSend: isWorking || thread.pendingTurn == nil,
+                    placeholder: placeholder,
+                    sendLabel: isWorking ? "Queue message" : "Send",
+                    lineLimit: compact ? 2 : (model.queuedFollowUps[thread.id]?.isEmpty == false ? 3 : 6),
+                    canSend: !needsReview,
                     focusOnAppear: focusComposer,
+                    focused: $composerFocused,
                     onVoice: isWorking || thread.pendingTurn != nil ? nil : model.deps.controller.map { controller in
                         {
                             model.sidebarSelection = .thread(thread.id)
@@ -138,20 +157,55 @@ struct HomeConversationView: View {
                 }
             }
             .frame(maxWidth: 680)
-            .padding(20)
+            .padding(.horizontal, compact ? 12 : 20)
+            .padding(.top, 8)
+            .padding(.bottom, compact ? 6 : 12)
         }
+    }
+
+    private func answerActions(_ turn: PerryThread.Turn, latest: Bool) -> some View {
+        HStack(spacing: 4) {
+            if !turn.answer.isEmpty {
+                CopyButton(text: turn.answer, label: "Copy answer")
+            }
+            if latest, model.canSuggest(in: thread) {
+                if turn.failureReason != nil || turn.outcome == .failed || model.threadErrors[thread.id] != nil {
+                    suggestion("Edit question", prompt: turn.question)
+                } else if !turn.answer.isEmpty, turn.outcome == nil || turn.outcome == .completed {
+                    let next = ConversationAnswer.followUp(for: turn.answer)
+                    suggestion(next.label, prompt: next.prompt)
+                    suggestion("Next steps", prompt: "What should I do next?")
+                }
+            }
+        }
+        .padding(.leading, -6)
+    }
+
+    private func suggestion(_ label: String, prompt: String) -> some View {
+        Button {
+            model.suggest(prompt, in: thread.id)
+            composerFocused = true
+        } label: {
+            Text(label)
+                .font(PerryTheme.Scale.secondary)
+                .foregroundStyle(PerryTheme.Colors.accent)
+                .padding(.horizontal, 6)
+                .frame(minHeight: PerryTheme.Icon.hit)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RailRowStyle())
+        .help(prompt)
+        .accessibilityHint("Edit this message before sending")
     }
 }
 
 struct QueuedFollowUpsView: View {
     let items: [HomeModel.QueuedFollowUp]
     let paused: Bool
+    var compact = false
     let sendNow: (UUID) -> Void
     let remove: (UUID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    static let visibleRows = 4
-    private static let scrollHeight = CGFloat(160)
 
     static func actionLabel(_ verb: String, for text: String) -> String {
         let words = text.split(whereSeparator: \.isWhitespace)
@@ -163,14 +217,14 @@ struct QueuedFollowUpsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(paused ? "Up next · paused" : "Up next")
+            Text(paused ? "Up next (\(items.count)) · paused" : "Up next (\(items.count))")
                 .font(PerryTheme.Scale.meta)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel(paused ? "Up next, paused" : "Up next")
                 .accessibilityAddTraits(.isHeader)
-            if items.count > Self.visibleRows {
+            if items.count > (compact ? 1 : 2) {
                 ScrollView { rows }
-                    .frame(height: Self.scrollHeight)
+                    .frame(height: compact ? 42 : 84)
             } else {
                 rows
             }
@@ -365,6 +419,19 @@ private struct ConversationScrollObservation: NSViewRepresentable {
 }
 
 struct ConversationAnswer: View {
+    static func followUp(for text: String) -> (label: String, prompt: String) {
+        if text.contains("```") {
+            return ("Explain code", "Explain this code step by step.")
+        }
+        if text.range(of: #"(?m)^\s*(?:[-*+]|\d+[.)])\s+"#, options: .regularExpression) != nil {
+            return ("Make checklist", "Turn that into a checklist.")
+        }
+        if text.utf8.count >= 400 {
+            return ("Shorten", "Summarize that in three sentences.")
+        }
+        return ("Show example", "Give me a concrete example.")
+    }
+
     enum Part: Equatable {
         case text(AttributedString)
         case code(String)
@@ -477,37 +544,52 @@ struct ConversationAnswer: View {
 
 private struct CodeBlock: View {
     let code: String
-    @State private var copied = false
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Text(code)
-                .font(PerryTheme.Scale.code)
-                .lineSpacing(2)
-                .fixedSize()
-                .padding(.vertical, 12)
-                .padding(.leading, 14)
-                .padding(.trailing, 72)
+        VStack(alignment: .trailing, spacing: 4) {
+            CopyButton(text: code, label: "Copy code")
+                .padding(.trailing, 4)
+            ScrollView(.horizontal) {
+                Text(code)
+                    .font(PerryTheme.Scale.code)
+                    .lineSpacing(2)
+                    .fixedSize()
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(PerryTheme.Colors.veil(0.06), in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-        .overlay(alignment: .topTrailing) {
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code, forType: .string)
-                copied = true
-            } label: {
-                Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                    .font(PerryTheme.Scale.secondary)
-                    .foregroundStyle(PerryTheme.Colors.textSecondary)
-            }
-            .buttonStyle(.borderless)
-            .padding(8)
-            .task(id: copied) {
-                guard copied else { return }
-                try? await Task.sleep(for: .seconds(1.5))
-                copied = false
-            }
+    }
+}
+
+private struct CopyButton: View {
+    let text: String
+    let label: String
+    @State private var feedback: String?
+
+    var body: some View {
+        Button {
+            let board = NSPasteboard.general
+            board.clearContents()
+            let message = board.setString(text, forType: .string) ? "Copied" : "Couldn’t copy"
+            feedback = message
+            AccessibilityNotification.Announcement(message).post()
+        } label: {
+            Label(feedback ?? "Copy", systemImage: feedback == "Copied" ? "checkmark" : "doc.on.doc")
+                .font(PerryTheme.Scale.secondary)
+                .foregroundStyle(PerryTheme.Colors.textSecondary)
+                .padding(.horizontal, 6)
+                .frame(minHeight: PerryTheme.Icon.hit)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RailRowStyle())
+        .accessibilityLabel(feedback ?? label)
+        .help(label)
+        .task(id: feedback) {
+            guard feedback != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { feedback = nil }
         }
     }
 }

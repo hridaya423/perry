@@ -26,8 +26,10 @@ final class BrainController: ObservableObject {
         get { selectedModel }
         set {
             guard acceptsSetup else { return }
+            let changed = selectedModel != newValue
             selectedModel = newValue
             defaults.set(newValue.rawValue, forKey: PerryPreferences.$modelChoice.key)
+            if changed { warmSelectedCodex() }
         }
     }
 
@@ -272,9 +274,22 @@ final class BrainController: ObservableObject {
         return (png, digits)
     }
 
+    func warmSelectedCodex() {
+        guard acceptsSetup, modelChoice == .chatGPT, account != .signedOut, let codex else { return }
+        Task.detached(priority: .userInitiated) { await codex.warm() }
+    }
+
+    private func refreshAccount(generation: UUID) async {
+        guard acceptsSetup, setupGeneration == generation, modelChoice == .chatGPT, !Task.isCancelled else { return }
+        let status = await codex?.account.status() ?? .unknown
+        guard acceptsSetup, setupGeneration == generation, modelChoice == .chatGPT, !Task.isCancelled else { return }
+        account = status
+    }
+
     func refresh() async {
         guard acceptsSetup else { return }
         let generation = setupGeneration
+        async let accountRefresh: Void = refreshAccount(generation: generation)
         let discovered = await discoverLocalModels()
         guard acceptsSetup, setupGeneration == generation, !Task.isCancelled else { return }
         localModels = discovered
@@ -283,11 +298,7 @@ final class BrainController: ObservableObject {
             if case .checked(let model, _) = state { return localModels.contains(model) }
             return true
         }
-        if modelChoice == .chatGPT {
-            let status = await codex?.account.status() ?? .unknown
-            guard acceptsSetup, setupGeneration == generation, !Task.isCancelled else { return }
-            account = status
-        }
+        await accountRefresh
     }
 
     func checkLocalModel(_ model: LocalModel) {
@@ -368,10 +379,11 @@ final class BrainController: ObservableObject {
         guard acceptsSetup else { throw CancellationError() }
         let usesDirect = scope == nil || scope == .direct
         let profile = usesDirect ? activeProfile : nil
-        let bundled = bundledLocal()
+        let usesLocal = scope == nil || scope == .local
+        let bundled = usesLocal ? bundledLocal() : nil
         let profileKey = try profile.flatMap { try readCredential($0.keyAccount) }
         let appleAvailable: Bool
-        if #available(macOS 26, *) {
+        if usesLocal, #available(macOS 26, *) {
             appleAvailable = AppleFoundationModelProvider.isAvailable
         } else {
             appleAvailable = false
@@ -383,7 +395,7 @@ final class BrainController: ObservableObject {
         }
         let configuration = RoutingConfiguration(
             profile: profile, profileKey: profileKey, profileCapabilities: profileCapabilities,
-            acpAgent: scope == nil || scope == .acp ? acpAgent : nil, localModels: localModels,
+            acpAgent: scope == nil || scope == .acp ? acpAgent : nil, localModels: usesLocal ? localModels : [],
             bundledLocalID: bundled?.id,
             localCapabilities: localChecks.compactMapValues { state in
                 if case .checked(_, let result) = state, result.text == .passed { return result.capabilities }
@@ -627,7 +639,7 @@ final class BrainController: ObservableObject {
                 result.append(profile.preset.makeProvider(
                     id: profile.providerID, displayName: profile.displayName, baseURL: profile.baseURL, key: key,
                     models: profile.models, capabilities: configuration.profileCapabilities ?? [.vision, .tools, .streaming],
-                    transport: transport
+                    transport: transport, mark: { PerfMark.markDynamic($0) }
                 ))
             }
         }
@@ -647,7 +659,8 @@ final class BrainController: ObservableObject {
             id: model.id, displayName: "\(model.name) (on this Mac)", baseURL: model.baseURL,
             models: BrainModelDefaults(fast: model.name, deep: model.name),
             capabilities: capabilities, transport: transport,
-            contextWindow: { _ in try await LocalServerDiscovery(timeout: 2).loadedContextWindow(for: model) }
+            contextWindow: { _ in try await LocalServerDiscovery(timeout: 2).loadedContextWindow(for: model) },
+            mark: { PerfMark.markDynamic($0) }
         )
     }
 
@@ -685,7 +698,7 @@ final class BrainController: ObservableObject {
             stderrLogURL: home.appendingPathComponent("app-server-stderr.log")
         )), models: { [key = PerryPreferences.$chatGPTModel.key] in
             Self.models(chosen: defaults.string(forKey: key), otherwise: BrainModelCatalog.codex)
-        })
+        }, mark: { PerfMark.markDynamic($0) })
     }
 
 #if DEBUG

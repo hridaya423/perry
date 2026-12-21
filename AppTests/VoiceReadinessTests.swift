@@ -93,6 +93,72 @@ final class VoiceReadinessTests: XCTestCase {
         XCTAssertEqual(overlayState.buddyState, .blocked)
     }
 
+    func testSteeringDictationWarmsTheVoiceOnlyAfterCaptureStarts() async {
+        let permission = PermissionStub()
+        var captureStarted = false
+        var warms = 0
+        controller.requestDictationPermission = { await permission.request() }
+        controller.startDictationCapture = { captureStarted = true }
+        controller.warmSpeechOutput = {
+            XCTAssertTrue(captureStarted, "warming the voice must not sit in front of the microphone")
+            warms += 1
+        }
+
+        controller.beginDictation(steering: true)
+        let permissionRequested = await eventually { await permission.requestCount == 1 }
+        XCTAssertTrue(permissionRequested)
+        XCTAssertEqual(warms, 0)
+
+        await permission.resolve(true)
+        let warmed = await eventually { warms == 1 }
+        XCTAssertTrue(warmed)
+    }
+
+    func testTextDictationNeverWarmsTheVoice() async {
+        var captureCalls = 0
+        var warms = 0
+        controller.requestDictationPermission = { true }
+        controller.startDictationCapture = { captureCalls += 1 }
+        controller.warmSpeechOutput = { warms += 1 }
+
+        controller.beginDictation(insertsWithoutPrefix: true)
+
+        let captureStarted = await eventually { captureCalls == 1 }
+        XCTAssertTrue(captureStarted)
+        XCTAssertEqual(warms, 0)
+    }
+
+    func testDeniedPermissionNeverWarmsTheVoice() async {
+        var warms = 0
+        controller.requestDictationPermission = { false }
+        controller.warmSpeechOutput = { warms += 1 }
+
+        controller.beginDictation(steering: true)
+
+        let denialReported = await eventually {
+            self.statuses.contains("The microphone is off. Type your message instead.")
+        }
+        XCTAssertTrue(denialReported)
+        XCTAssertEqual(warms, 0)
+    }
+
+    func testSpokenRequestWarmsTheVoiceBeforeItIsDispatched() {
+        var events: [String] = []
+        let dispatching = VoiceController(
+            overlayState: PerryCursorState(),
+            workers: ScreenWorkerService(),
+            notifier: ReadinessNotifier(),
+            supportDirectory: { nil },
+            hooks: VoiceController.Hooks(dispatch: { text, _ in events.append("dispatch \(text ?? "")") })
+        )
+        dispatching.warmSpeechOutput = { events.append("warm") }
+
+        dispatching.handleTranscript("what is on my calendar")
+        dispatching.handleTranscript("")
+
+        XCTAssertEqual(events, ["warm", "dispatch what is on my calendar", "dispatch "])
+    }
+
     func testReleaseBeforePermissionResultDoesNotClaimListening() async {
         let permission = PermissionStub()
         var captureCalls = 0
