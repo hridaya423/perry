@@ -1,0 +1,254 @@
+[
+  {
+    "absoluteString" : "file:///",
+    "appended" : "file:///a%20b/c",
+    "appendedDirectory" : "file:///d/",
+    "input" : "/",
+    "isDirectory" : false,
+    "path" : "/",
+    "standardizedPath" : "/"
+  },
+  {
+    "absoluteString" : "file:///",
+    "appended" : "file:///a%20b/c",
+    "appendedDirectory" : "file:///d/",
+    "input" : "/",
+    "isDirectory" : true,
+    "path" : "/",
+    "standardizedPath" : "/"
+  },
+  {
+    "absoluteString" : "file:///tmp/a%20b",
+    "appended" : "file:///tmp/a%20b/a%20b/c",
+    "appendedDirectory" : "file:///tmp/a%20b/d/",
+    "input" : "/tmp/a b",
+    "isDirectory" : false,
+    "path" : "/tmp/a b",
+    "standardizedPath" : "/tmp/a b"
+  },
+  {
+    "absoluteString" : "file:///tmp/a%20b/",
+    "appended" : "file:///tmp/a%20b/a%20b/c",
+    "appendedDirectory" : "file:///tmp/a%20b/d/",
+    "input" : "/tmp/a b",
+    "isDirectory" : true,
+    "path" : "/tmp/a b",
+    "standardizedPath" : "/tmp/a b"
+  },
+  {
+    "absoluteString" : "file:///x/%2541",
+    "appended" : "file:///x/%2541/a%20b/c",
+    "appendedDirectory" : "file:///x/%2541/d/",
+    "input" : "/x/%41",
+    "isDirectory" : false,
+    "path" : "/x/%41",
+    "standardizedPath" : "/x/%41"
+  },
+  {
+    "absoluteString" : "file:///x/%2541/",
+    "appended" : "file:///x/%2541/a%20b/c",
+    "appendedDirectory" : "file:///x/%2541/d/",
+    "input" : "/x/%41",
+    "isDirectory" : true,
+    "path" : "/x/%41",
+    "standardizedPath" : "/x/%41"
+  },
+  {
+    "absoluteString" : "file:///x/a%23b%3Fc",
+    "appended" : "file:///x/a%23b%3Fc/a%20b/c",
+    "appendedDirectory" : "file:///x/a%23b%3Fc/d/",
+    "input" : "/x/a#b?c",
+    "isDirectory" : false,
+    "path" : "/x/a#b?c",
+    "standardizedPath" : "/x/a#b?c"
+  },
+  {
+    "absoluteString" : "file:///x/a%23b%3Fc/",
+    "appended" : "file:///x/a%23b%3Fc/a%20b/c",
+    "appendedDirectory" : "file:///x/a%23b%3Fc/d/",
+    "input" : "/x/a#b?c",
+    "isDirectory" : true,
+    "path" : "/x/a#b?c",
+    "standardizedPath" : "/x/a#b?c"
+  },
+  {
+    "absoluteString" : "file:///x/%5B%5D%7B%7D%7C%5E%60%22%3C%3E",
+    "appended" : "file:///x/%5B%5D%7B%7D%7C%5E%60%22%3C%3E/a%20b/c",
+    "appendedDirectory" : "file:///x/%5B%5D%7B%7D%7C%5E%60%22%3C%3E/d/",
+    "input" : "/x/[]{}|^`\"<>",
+    "isDirectory" : false,
+    "path" : "/x/[]{}|^`\"<>",
+    "standardizedPath" : "/x/[]{}|^`\"<>"
+  },
+  {
+    "absoluteString" : "file:///x/%5B%5D%7B%7D%7C%5E%60%22%3C%3E/",
+    "appended" : "file:///x/%5B%5D%7B%7D%7C%5E%60%22%3C%3E/a%20b/c",
+    "appendedDirectory" : "file:///x/%5B%5D%7B%7D%7C%5E%60%22%3C%3E/d/",
+    "input" : "/x/[]{}|^`\"<>",
+    "isDirectory" : true,
+    "path" : "/x/[]{}|^`\"<>",
+    "standardizedPath" : "/x/[]{}|^`\"<>"
+  },
+  {
+    "absoluteString" : "file:///x/./y/../z",
+    "appended" : "file:///x/./y/../z/a%20b/c",
+    "appendedDirectory" : "file:///x/./y/../z/d/",
+    "input" : "/x/./y/../z",
+    "isDirectory" : false,
+    "path" : "/x/./y/../z",
+    "standardizedPath" : "/x/z"
+  },
+  {
+    "absoluteString" : "file:///x/./y/../z/",
+    "appended" : "file:///x/./y/../z/a%20b/c",
+    "appendedDirectory" : "file:///x/./y/../z/d/",
+    "input" : "/x/./y/../z",
+    "isDirectory" : true,
+    "path" : "/x/./y/../z",
+    "standardizedPath" : "/x/z"
+  },
+  {
+    "absoluteString" : "file:///x//y",
+    "appended" : "file:///x//y/a%20b/c",
+    "appendedDirectory" : "file:///x//y/d/",
+    "input" : "/x//y",
+    "isDirectory" : false,
+    "path" : "/x//y",
+    "standardizedPath" : "/x/y"
+  },
+  {
+    "absoluteString" : "file:///x//y/",
+    "appended" : "file:///x//y/a%20b/c",
+    "appendedDirectory" : "file:///x//y/d/",
+    "input" : "/x//y",
+    "isDirectory" : true,
+    "path" : "/x//y",
+    "standardizedPath" : "/x/y"
+  },
+  {
+    "absoluteString" : "file:///x/~!$&'()*+,;=:@",
+    "appended" : "file:///x/~!$&'()*+,;=:@/a%20b/c",
+    "appendedDirectory" : "file:///x/~!$&'()*+,;=:@/d/",
+    "input" : "/x/~!$&'()*+,;=:@",
+    "isDirectory" : false,
+    "path" : "/x/~!$&'()*+,;=:@",
+    "standardizedPath" : "/x/~!$&'()*+,;=:@"
+  },
+  {
+    "absoluteString" : "file:///x/~!$&'()*+,;=:@/",
+    "appended" : "file:///x/~!$&'()*+,;=:@/a%20b/c",
+    "appendedDirectory" : "file:///x/~!$&'()*+,;=:@/d/",
+    "input" : "/x/~!$&'()*+,;=:@",
+    "isDirectory" : true,
+    "path" : "/x/~!$&'()*+,;=:@",
+    "standardizedPath" : "/x/~!$&'()*+,;=:@"
+  },
+  {
+    "absoluteString" : "file:///x/%7F%09",
+    "appended" : "file:///x/%7F%09/a%20b/c",
+    "appendedDirectory" : "file:///x/%7F%09/d/",
+    "input" : "/x/\t",
+    "isDirectory" : false,
+    "path" : "/x/\t",
+    "standardizedPath" : "/x/\t"
+  },
+  {
+    "absoluteString" : "file:///x/%7F%09/",
+    "appended" : "file:///x/%7F%09/a%20b/c",
+    "appendedDirectory" : "file:///x/%7F%09/d/",
+    "input" : "/x/\t",
+    "isDirectory" : true,
+    "path" : "/x/\t",
+    "standardizedPath" : "/x/\t"
+  },
+  {
+    "absoluteString" : "file:///x/%F0%9F%98%80",
+    "appended" : "file:///x/%F0%9F%98%80/a%20b/c",
+    "appendedDirectory" : "file:///x/%F0%9F%98%80/d/",
+    "input" : "/x/😀",
+    "isDirectory" : false,
+    "path" : "/x/😀",
+    "standardizedPath" : "/x/😀"
+  },
+  {
+    "absoluteString" : "file:///x/%F0%9F%98%80/",
+    "appended" : "file:///x/%F0%9F%98%80/a%20b/c",
+    "appendedDirectory" : "file:///x/%F0%9F%98%80/d/",
+    "input" : "/x/😀",
+    "isDirectory" : true,
+    "path" : "/x/😀",
+    "standardizedPath" : "/x/😀"
+  },
+  {
+    "absoluteString" : "file:///x/trailing",
+    "appended" : "file:///x/trailing/a%20b/c",
+    "appendedDirectory" : "file:///x/trailing/d/",
+    "input" : "/x/trailing/",
+    "isDirectory" : false,
+    "path" : "/x/trailing",
+    "standardizedPath" : "/x/trailing"
+  },
+  {
+    "absoluteString" : "file:///x/trailing/",
+    "appended" : "file:///x/trailing/a%20b/c",
+    "appendedDirectory" : "file:///x/trailing/d/",
+    "input" : "/x/trailing/",
+    "isDirectory" : true,
+    "path" : "/x/trailing",
+    "standardizedPath" : "/x/trailing"
+  },
+  {
+    "absoluteString" : "file:///x/.hidden",
+    "appended" : "file:///x/.hidden/a%20b/c",
+    "appendedDirectory" : "file:///x/.hidden/d/",
+    "input" : "/x/.hidden",
+    "isDirectory" : false,
+    "path" : "/x/.hidden",
+    "standardizedPath" : "/x/.hidden"
+  },
+  {
+    "absoluteString" : "file:///x/.hidden/",
+    "appended" : "file:///x/.hidden/a%20b/c",
+    "appendedDirectory" : "file:///x/.hidden/d/",
+    "input" : "/x/.hidden",
+    "isDirectory" : true,
+    "path" : "/x/.hidden",
+    "standardizedPath" : "/x/.hidden"
+  },
+  {
+    "absoluteString" : "file:///x/..",
+    "appended" : "file:///x/../a%20b/c",
+    "appendedDirectory" : "file:///x/../d/",
+    "input" : "/x/..",
+    "isDirectory" : false,
+    "path" : "/x/..",
+    "standardizedPath" : "/"
+  },
+  {
+    "absoluteString" : "file:///x/../",
+    "appended" : "file:///x/../a%20b/c",
+    "appendedDirectory" : "file:///x/../d/",
+    "input" : "/x/..",
+    "isDirectory" : true,
+    "path" : "/x/..",
+    "standardizedPath" : "/"
+  },
+  {
+    "absoluteString" : "file:///x/a%5Cb",
+    "appended" : "file:///x/a%5Cb/a%20b/c",
+    "appendedDirectory" : "file:///x/a%5Cb/d/",
+    "input" : "/x/a\\b",
+    "isDirectory" : false,
+    "path" : "/x/a\\b",
+    "standardizedPath" : "/x/a\\b"
+  },
+  {
+    "absoluteString" : "file:///x/a%5Cb/",
+    "appended" : "file:///x/a%5Cb/a%20b/c",
+    "appendedDirectory" : "file:///x/a%5Cb/d/",
+    "input" : "/x/a\\b",
+    "isDirectory" : true,
+    "path" : "/x/a\\b",
+    "standardizedPath" : "/x/a\\b"
+  }
+]

@@ -1,0 +1,13 @@
+{
+ "state": "approval-orange",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "focused",
+    "content": null
+   }
+  }
+ }
+}

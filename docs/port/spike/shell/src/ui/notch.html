@@ -1,0 +1,192 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --canvas: #1B1B1A; --text: #F5F2EA; --text2: #A6A59F; --text3: #8B8A85; --icon: #D2D0C9; --eye: #F4F1E8; --accent: #9CCBB6; --sep: #343432; }
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); }
+  svg#stage { position: absolute; inset: 0; width: 876px; height: 568px; }
+  #lift { transition: opacity 0.16s ease-out; opacity: 0; }
+  body.open #lift { opacity: 1; }
+  #eyes { position: absolute; left: 438px; top: 15px; display: flex; gap: 8px; transform: translate(-50%, -50%); transition: opacity 0.08s linear; }
+  body.open #eyes { opacity: 0; }
+  .eye { width: 7px; height: 12px; border-radius: 99px; background: var(--eye); box-shadow: 0 0 6px rgba(156, 203, 182, 0.3); transform: scaleY(var(--lid, 1)); transition: transform 0.075s ease-in-out, width 0.2s ease-in-out, height 0.2s ease-in-out, background 0.2s; }
+  body.listening .eye { width: 8px; height: 14px; background: var(--accent); box-shadow: 0 0 6px rgba(156, 203, 182, 0.55); }
+  #content { position: absolute; inset: 0; opacity: 0; transform: translateY(-8px); transition: opacity 0.10s ease-out, transform 0.10s ease-out; pointer-events: none; }
+  body.shown #content { opacity: 1; transform: none; transition: opacity 0.16s ease-out 0.04s, transform 0.16s ease-out 0.04s; pointer-events: auto; }
+  .pane { position: absolute; top: 0; left: 50%; transform: translateX(-50%); display: none; }
+  body[data-mode="peek"] #peek, body[data-mode="work"] #work { display: block; }
+  #peek { width: 480px; height: 200px; }
+  #peek .stack { position: absolute; top: 40px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; }
+  #peek h1 { margin: 12px 0 0; font: 600 20px/26px Georgia, "Times New Roman", serif; letter-spacing: -0.1px; }
+  #peek p { margin: 6px 0 0; font-size: 12px; line-height: 16px; color: var(--text2); }
+  .foot { position: absolute; right: 24px; bottom: 16px; display: flex; gap: 2px; }
+  .ib { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--icon); }
+  .ib:hover { background: rgba(255, 255, 255, 0.05); }
+  .ib svg { width: 14px; height: 14px; }
+  #work { width: 780px; height: 520px; }
+  #work .rail { position: absolute; left: 18px; top: 42px; bottom: 16px; width: 184px; border-right: 1px solid var(--sep); }
+  #work .brand { font: 600 18px/24px "Segoe UI Variable Display", "Segoe UI", sans-serif; padding: 0 8px 14px; }
+  #work .item { font: 600 13px/32px "Segoe UI", sans-serif; padding: 0 10px; border-radius: 8px; color: var(--text2); }
+  #work .item.sel { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+  #work .main { position: absolute; left: 220px; right: 18px; top: 42px; bottom: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #work .main h2 { font: 600 26px/32px Georgia, serif; margin: 0 0 18px; }
+  #work .composer { width: 420px; height: 44px; border-radius: 22px; background: #252524; border: 1px solid var(--sep); color: var(--text3); font-size: 15px; line-height: 44px; padding: 0 18px; box-sizing: border-box; }
+</style>
+</head>
+<body data-mode="closed">
+<svg id="stage" viewBox="0 0 876 568">
+  <defs>
+    <linearGradient id="crown" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="568">
+      <stop offset="0" stop-color="#000"/><stop offset="0.0704" stop-color="#000"/><stop offset="0.2113" stop-color="#1B1B1A"/><stop offset="1" stop-color="#1B1B1A"/>
+    </linearGradient>
+    <linearGradient id="rim" gradientUnits="objectBoundingBox" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity="0.16"/>
+    </linearGradient>
+    <filter id="liftf" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#000" flood-opacity="0.28"/>
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <path id="lift" fill="#000" filter="url(#liftf)"/>
+  <path id="shape" fill="url(#crown)"/>
+  <path id="rimp" fill="none" stroke="url(#rim)" stroke-width="1"/>
+</svg>
+<div id="eyes"><div class="eye"></div><div class="eye"></div></div>
+<div id="content">
+  <div class="pane" id="peek">
+    <div class="stack">
+      <div id="char"></div>
+      <h1>Hold Ctrl Alt and ask me anything</h1>
+      <p>Double-tap Ctrl to type</p>
+    </div>
+    <div class="foot">
+      <div class="ib" title="Apps"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="1.5" width="4.5" height="4.5" rx="1"/><rect x="8" y="1.5" width="4.5" height="4.5" rx="1"/><rect x="1.5" y="8" width="4.5" height="4.5" rx="1"/><rect x="8" y="8" width="4.5" height="4.5" rx="1"/></svg></div>
+      <div class="ib" title="Settings"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="7" cy="7" r="2"/><path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M2.8 11.2l1.4-1.4M9.8 4.2l1.4-1.4"/></svg></div>
+      <div class="ib" title="Open Perry"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M8.5 2h3.5v3.5M12 2L8 6M5.5 12H2V8.5M2 12l4-4"/></svg></div>
+    </div>
+  </div>
+  <div class="pane" id="work">
+    <div class="rail">
+      <div class="brand">Perry</div>
+      <div class="item sel">Home</div><div class="item">Tasks</div><div class="item">Routines</div><div class="item">Files</div><div class="item">History</div>
+    </div>
+    <div class="main"><h2>What should we do?</h2><div class="composer">Ask Perry anything</div></div>
+  </div>
+</div>
+<script type="module">
+import { characterSVG, Spring } from './character.js';
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+document.getElementById('char').innerHTML = characterSVG(30);
+
+const CX = 438;
+const CLOSED = { w: 120, h: 30, t: 6, b: 14 };
+const SIZES = { peek: { w: 480, h: 200 }, work: { w: 780, h: 520 } };
+const W = new Spring(CLOSED.w), H = new Spring(CLOSED.h), T = new Spring(CLOSED.t), B = new Spring(CLOSED.b);
+const springs = [W, H, T, B];
+let mode = 'closed', pinned = false, hovering = false, dwell = 0, tuck = 0, raf = 0, last = 0;
+
+const path = (w, h, t, b) => {
+  const L = CX - w / 2, R = CX + w / 2;
+  return `M${L - t} 0 Q${L} 0 ${L} ${t} L${L} ${h - b} Q${L} ${h} ${L + b} ${h} L${R - b} ${h} Q${R} ${h} ${R} ${h - b} L${R} ${t} Q${R} 0 ${R + t} 0 Z`;
+};
+const els = ['shape', 'rimp', 'lift'].map((id) => document.getElementById(id));
+const content = document.getElementById('content');
+function paint() {
+  const d = path(W.x, H.x, T.x, B.x);
+  for (const e of els) e.setAttribute('d', d);
+  content.style.clipPath = `path('${d}')`;
+}
+function frame(ts) {
+  const dt = last ? (ts - last) / 1000 : 1 / 60;
+  last = ts;
+  let moving = false;
+  for (const s of springs) moving = s.step(dt) || moving;
+  paint();
+  if (moving) raf = requestAnimationFrame(frame);
+  else { raf = 0; last = 0; for (const s of springs) s.set(s.t); paint(); }
+}
+const kick = () => { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } };
+
+function sendShape(w, h, t, pad) {
+  const shape = [CX - w / 2 - t, 0, w + 2 * t, h];
+  const zone = [shape[0] - pad, 0, shape[2] + 2 * pad, h + pad];
+  invoke('set_shape', { shape, zone, dpr: devicePixelRatio });
+}
+
+function animateTo(w, h, t, b, response, damping) {
+  W.to(w, response, damping); H.to(h, response, damping); T.to(t, response, damping); B.to(b, response, damping);
+  kick();
+}
+
+function open(m) {
+  const s = SIZES[m];
+  const from = mode;
+  mode = m;
+  document.body.dataset.mode = m;
+  document.body.classList.add('open', 'shown');
+  const [r, z] = from === 'closed' ? [0.36, 0.78] : [0.32, 0.90];
+  animateTo(s.w, s.h, 18, 22, r, z);
+  sendShape(s.w, s.h, 18, 0);
+}
+function close() {
+  if (mode === 'closed') return;
+  pinned = false;
+  document.body.classList.remove('shown');
+  setTimeout(() => {
+    mode = 'closed';
+    document.body.dataset.mode = 'closed';
+    document.body.classList.remove('open');
+    const sw = hovering ? 6 : 0, sh = hovering ? 4 : 0;
+    animateTo(CLOSED.w + sw, CLOSED.h + sh, CLOSED.t, CLOSED.b, 0.30, 0.95);
+    sendShape(CLOSED.w + 6, CLOSED.h + 4, CLOSED.t, 6);
+  }, 100);
+}
+
+const eyes = document.getElementById('eyes');
+function swell(on) {
+  if (mode !== 'closed') return;
+  const [r, z] = on ? [0.30, 0.72] : [0.26, 0.95];
+  animateTo(CLOSED.w + (on ? 6 : 0), CLOSED.h + (on ? 4 : 0), CLOSED.t, CLOSED.b, r, z);
+  eyes.style.transition = `opacity 0.08s linear, transform ${on ? 0.3 : 0.26}s cubic-bezier(.3,1.3,.5,1)`;
+  eyes.style.transform = on ? 'translate(calc(-50% - 2px), calc(-50% + 3px)) scale(1.12)' : 'translate(-50%, -50%)';
+}
+
+listen('hover', ({ payload }) => {
+  hovering = payload;
+  if (payload) {
+    clearTimeout(tuck);
+    swell(true);
+    if (mode === 'closed') dwell = setTimeout(() => open('peek'), 180);
+  } else {
+    clearTimeout(dwell);
+    swell(false);
+    if (mode === 'peek' && !pinned) tuck = setTimeout(close, 350);
+  }
+});
+listen('cmd', ({ payload }) => {
+  if (payload === 'peek') { pinned = true; open('peek'); }
+  else if (payload === 'work') { pinned = true; open('work'); }
+  else if (payload === 'toggle-work') { if (mode === 'work') close(); else { pinned = true; open('work'); } }
+  else if (payload === 'close') close();
+  else if (payload === 'noblink') { clearTimeout(blinkTimer); blinkTimer = -1; }
+});
+listen('talk', ({ payload }) => document.body.classList.toggle('listening', payload === 'down'));
+
+function blink() {
+  const lids = document.querySelectorAll('.eye');
+  const once = (cb) => { lids.forEach((e) => e.style.setProperty('--lid', 0.08)); setTimeout(() => { lids.forEach((e) => e.style.setProperty('--lid', 1)); cb && setTimeout(cb, 105); }, 75); };
+  if (mode === 'closed') Math.random() < 0.15 ? once(() => once()) : once();
+  if (blinkTimer !== -1) blinkTimer = setTimeout(blink, 3200 + Math.random() * 4300);
+}
+let blinkTimer = setTimeout(blink, 3200);
+
+await invoke('fit_notch', { dpr: devicePixelRatio });
+paint();
+sendShape(CLOSED.w + 6, CLOSED.h + 4, CLOSED.t, 6);
+requestAnimationFrame(() => requestAnimationFrame(() => invoke('painted')));
+</script>
+</body>
+</html>

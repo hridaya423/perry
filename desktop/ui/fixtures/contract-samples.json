@@ -1,0 +1,938 @@
+{
+  "ShellEvent": [
+    {
+      "type": "talk_key_down"
+    },
+    {
+      "type": "talk_hold_committed"
+    },
+    {
+      "type": "talk_key_up"
+    },
+    {
+      "type": "talk_hold_cancelled"
+    },
+    {
+      "type": "barge_in"
+    },
+    {
+      "type": "type_gesture"
+    },
+    {
+      "type": "dictate_begin",
+      "steering": true
+    },
+    {
+      "type": "dictate_finish"
+    },
+    {
+      "type": "dictate_cancel"
+    },
+    {
+      "type": "open_hotkey"
+    },
+    {
+      "type": "toggle_notch"
+    },
+    {
+      "type": "escape"
+    },
+    {
+      "type": "circle_begin",
+      "point": {
+        "x": 12.5,
+        "y": 40.0
+      }
+    },
+    {
+      "type": "circle_move",
+      "point": {
+        "x": 12.5,
+        "y": 40.0
+      }
+    },
+    {
+      "type": "circle_end",
+      "point": {
+        "x": 12.5,
+        "y": 40.0
+      }
+    },
+    {
+      "type": "pointer_moved",
+      "screen": "text",
+      "point": {
+        "x": 12.5,
+        "y": 40.0
+      }
+    },
+    {
+      "type": "global_click",
+      "point": {
+        "x": 12.5,
+        "y": 40.0
+      }
+    },
+    {
+      "type": "peek_open",
+      "row": "perry.setup"
+    },
+    {
+      "type": "peek_expand"
+    },
+    {
+      "type": "peek_settings"
+    },
+    {
+      "type": "peek_apps"
+    },
+    {
+      "type": "peek_back"
+    },
+    {
+      "type": "show_interaction"
+    },
+    {
+      "type": "collapse_notch"
+    },
+    {
+      "type": "show_workspace"
+    },
+    {
+      "type": "open_conversation"
+    },
+    {
+      "type": "measure_entry",
+      "id": "00000000-0000-0000-0000-0000000000a1",
+      "height": 2.0
+    },
+    {
+      "type": "dismiss_current"
+    },
+    {
+      "type": "notch_answer",
+      "entry_id": "00000000-0000-0000-0000-0000000000a1",
+      "answer": {
+        "kind": "dialog_action",
+        "index": 0
+      }
+    },
+    {
+      "type": "task_pause"
+    },
+    {
+      "type": "task_resume"
+    },
+    {
+      "type": "task_stop"
+    },
+    {
+      "type": "task_retry"
+    },
+    {
+      "type": "task_steer",
+      "text": "text"
+    },
+    {
+      "type": "task_take_over"
+    },
+    {
+      "type": "toggle_strip_expanded"
+    },
+    {
+      "type": "guide_done"
+    },
+    {
+      "type": "guide_back"
+    },
+    {
+      "type": "guide_skip"
+    },
+    {
+      "type": "guide_repoint"
+    },
+    {
+      "type": "guide_select_marker",
+      "index": 1
+    },
+    {
+      "type": "guide_choose_input",
+      "index": 1
+    },
+    {
+      "type": "guide_take_over"
+    },
+    {
+      "type": "guide_stop"
+    },
+    {
+      "type": "routine_stop_recording"
+    },
+    {
+      "type": "routine_discard"
+    },
+    {
+      "type": "routine_save"
+    },
+    {
+      "type": "routine_save_and_try"
+    },
+    {
+      "type": "routine_run"
+    },
+    {
+      "type": "routine_edit",
+      "name": "text",
+      "parameterized": [
+        0,
+        2
+      ],
+      "values": [
+        [
+          "name",
+          "value"
+        ]
+      ]
+    },
+    {
+      "type": "routine_toggle_recording"
+    },
+    {
+      "type": "routine_run_library",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "routine_remove",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "click_start",
+      "for_reply": true
+    },
+    {
+      "type": "click_send_now"
+    },
+    {
+      "type": "click_finish_listening"
+    },
+    {
+      "type": "click_reset"
+    },
+    {
+      "type": "click_cancel"
+    },
+    {
+      "type": "new_draft_changed",
+      "text": "text"
+    },
+    {
+      "type": "start_conversation",
+      "text": "text"
+    },
+    {
+      "type": "send",
+      "thread": "00000000-0000-0000-0000-0000000000a1",
+      "text": "text"
+    },
+    {
+      "type": "draft_changed",
+      "thread": "00000000-0000-0000-0000-0000000000a1",
+      "text": "text"
+    },
+    {
+      "type": "stop",
+      "thread": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "send_queued_now",
+      "thread": "00000000-0000-0000-0000-0000000000a1",
+      "id": "00000000-0000-0000-0000-0000000000b2"
+    },
+    {
+      "type": "remove_queued",
+      "thread": "00000000-0000-0000-0000-0000000000a1",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "resolve_interrupted",
+      "thread": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "restore_waiting_input",
+      "thread": "00000000-0000-0000-0000-0000000000a1",
+      "input": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "remove_waiting_input",
+      "thread": "00000000-0000-0000-0000-0000000000a1",
+      "input": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "retry_input_save",
+      "input": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "discard_unsaved_input",
+      "input": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "forget_memory",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "select_perry",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "suggestion_act",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "suggestion_adjust",
+      "id": "00000000-0000-0000-0000-0000000000a1",
+      "body": "text"
+    },
+    {
+      "type": "suggestion_dismiss",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "search_changed",
+      "text": "text"
+    },
+    {
+      "type": "select",
+      "selection": {
+        "kind": "thread",
+        "id": "00000000-0000-0000-0000-0000000000a1"
+      }
+    },
+    {
+      "type": "composer_mode",
+      "mode": "guide"
+    },
+    {
+      "type": "scroll",
+      "thread": "00000000-0000-0000-0000-0000000000a1",
+      "position": {
+        "offset": 120.0,
+        "follows_latest": false
+      }
+    },
+    {
+      "type": "open_home"
+    },
+    {
+      "type": "close_home"
+    },
+    {
+      "type": "target_chooser_refresh"
+    },
+    {
+      "type": "choose_target",
+      "target": {
+        "bundle_id": "notepad.exe",
+        "process_id": 4242,
+        "window_id": 7,
+        "window_title": "Untitled - Notepad"
+      }
+    },
+    {
+      "type": "bg_queue",
+      "goal": "text"
+    },
+    {
+      "type": "bg_pause",
+      "id": "text"
+    },
+    {
+      "type": "bg_resume",
+      "id": "text"
+    },
+    {
+      "type": "bg_resume_all"
+    },
+    {
+      "type": "bg_cancel",
+      "id": "text"
+    },
+    {
+      "type": "bg_discard",
+      "id": "text"
+    },
+    {
+      "type": "bg_approve",
+      "id": "text",
+      "revision": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "bg_deny",
+      "id": "text",
+      "revision": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "bg_approve_workspace",
+      "id": "text",
+      "revision": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "bg_undo",
+      "id": "text"
+    },
+    {
+      "type": "wake"
+    },
+    {
+      "type": "dismiss"
+    },
+    {
+      "type": "toggle_session"
+    },
+    {
+      "type": "show_whats_new"
+    },
+    {
+      "type": "whats_new_done"
+    },
+    {
+      "type": "run_onboarding",
+      "force": true
+    },
+    {
+      "type": "open_onboarding_settings"
+    },
+    {
+      "type": "open_settings",
+      "page": "text"
+    },
+    {
+      "type": "refresh_permissions"
+    },
+    {
+      "type": "refresh_brain"
+    },
+    {
+      "type": "refresh_setup_states"
+    },
+    {
+      "type": "refresh_skills"
+    },
+    {
+      "type": "open_skills_folder"
+    },
+    {
+      "type": "set_skill_enabled",
+      "id": "com.apple.TextEdit",
+      "enabled": false
+    },
+    {
+      "type": "add_replacement",
+      "spoken": "perry dot dev",
+      "replacement": "perry.dev"
+    },
+    {
+      "type": "remove_replacement",
+      "spoken": "perry dot dev"
+    },
+    {
+      "type": "add_pronunciation",
+      "written": "Siobhan",
+      "spoken": "Shi-vawn"
+    },
+    {
+      "type": "remove_pronunciation",
+      "written": "Siobhan"
+    },
+    {
+      "type": "say_pronunciation",
+      "written": "Siobhan"
+    },
+    {
+      "type": "connect_calendar"
+    },
+    {
+      "type": "quit"
+    },
+    {
+      "type": "export_diagnostics"
+    },
+    {
+      "type": "export_activity_log"
+    },
+    {
+      "type": "request_complete_erasure"
+    },
+    {
+      "type": "onb_start",
+      "resume": true
+    },
+    {
+      "type": "onb_skip"
+    },
+    {
+      "type": "onb_accept_name",
+      "name": "text"
+    },
+    {
+      "type": "onb_back"
+    },
+    {
+      "type": "onb_close"
+    },
+    {
+      "type": "onb_grant",
+      "pane": "text"
+    },
+    {
+      "type": "onb_introduce_access"
+    },
+    {
+      "type": "onb_refresh_permissions"
+    },
+    {
+      "type": "onb_begin_first_task",
+      "goal": "text"
+    },
+    {
+      "type": "onb_choose_brain",
+      "choosing": true
+    },
+    {
+      "type": "iv_confirm_pronunciation"
+    },
+    {
+      "type": "iv_say_name"
+    },
+    {
+      "type": "iv_answer",
+      "text": "text"
+    },
+    {
+      "type": "iv_choose_import",
+      "service": "Claude"
+    },
+    {
+      "type": "iv_allow_import",
+      "allowed": true
+    },
+    {
+      "type": "iv_cancel_import"
+    },
+    {
+      "type": "iv_suspend_import"
+    },
+    {
+      "type": "iv_confirm_summary"
+    },
+    {
+      "type": "iv_correct",
+      "text": "text"
+    },
+    {
+      "type": "iv_draft",
+      "text": "text"
+    },
+    {
+      "type": "iv_toggle_note",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "perm_drag_began"
+    },
+    {
+      "type": "perm_drag_ended",
+      "accepted": true
+    },
+    {
+      "type": "perm_reopen_settings"
+    },
+    {
+      "type": "perm_restart"
+    },
+    {
+      "type": "perm_close"
+    },
+    {
+      "type": "set_model_choice",
+      "choice": "claudeCode"
+    },
+    {
+      "type": "set_acp_agent",
+      "agent": {
+        "id": "gemini",
+        "name": "Gemini",
+        "command": "gemini --acp",
+        "arguments": [],
+        "environment": {}
+      }
+    },
+    {
+      "type": "add_profile",
+      "profile": {
+        "id": "p1",
+        "preset_id": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "m",
+        "fast_model": null,
+        "key_account": "p1",
+        "has_key": false
+      },
+      "key": "text"
+    },
+    {
+      "type": "remove_profile",
+      "id": "text"
+    },
+    {
+      "type": "set_active_profile",
+      "id": "text"
+    },
+    {
+      "type": "check_profile",
+      "id": "text"
+    },
+    {
+      "type": "check_local_model",
+      "id": "text"
+    },
+    {
+      "type": "cancel_local_check",
+      "id": "text"
+    },
+    {
+      "type": "choose_local_offer",
+      "id": "text"
+    },
+    {
+      "type": "sign_in_chat_gpt"
+    },
+    {
+      "type": "cancel_sign_in"
+    },
+    {
+      "type": "sign_out"
+    },
+    {
+      "type": "install_kokoro"
+    },
+    {
+      "type": "list_profile_models",
+      "preset_id": "openrouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "key": "text"
+    },
+    {
+      "type": "load_acp_registry"
+    },
+    {
+      "type": "install_acp_agent",
+      "id": "text"
+    },
+    {
+      "type": "connector_add",
+      "name": "text",
+      "endpoint": {
+        "kind": "command",
+        "line": "npx server"
+      },
+      "secret": {
+        "kind": "environment",
+        "name": "TOKEN"
+      },
+      "secret_value": null
+    },
+    {
+      "type": "connector_reconnect",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "connector_remove",
+      "id": "00000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "type": "integration_sign_in",
+      "service_id": "text",
+      "client_id": "client",
+      "client_secret": "secret"
+    },
+    {
+      "type": "integration_test",
+      "service_id": "text"
+    },
+    {
+      "type": "integration_preview",
+      "service_id": "text",
+      "action_id": "recent"
+    },
+    {
+      "type": "integration_set_writes",
+      "service_id": "text",
+      "enabled": true
+    },
+    {
+      "type": "integration_disconnect",
+      "service_id": "text"
+    },
+    {
+      "type": "cancel_authorization"
+    },
+    {
+      "type": "set_preference",
+      "key": "perry.sounds.enabled",
+      "value": false
+    },
+    {
+      "type": "update_gesture",
+      "role": "text",
+      "gesture": "text"
+    },
+    {
+      "type": "shortcut_recorders_shown"
+    },
+    {
+      "type": "shortcut_recorders_hidden"
+    },
+    {
+      "type": "shortcut_record_toggle",
+      "role": "talk"
+    },
+    {
+      "type": "shortcut_choose_preset",
+      "role": "dictate",
+      "gesture": "hold:fn"
+    },
+    {
+      "type": "shortcut_use_anyway",
+      "role": "wake"
+    },
+    {
+      "type": "shortcut_pick_another",
+      "role": "type"
+    },
+    {
+      "type": "shortcut_error_dismissed"
+    },
+    {
+      "type": "shortcut_check_begin"
+    },
+    {
+      "type": "shortcut_check_cancel"
+    },
+    {
+      "type": "voice_key_get",
+      "service": "elevenLabs"
+    },
+    {
+      "type": "voice_key_submit",
+      "text": "text"
+    },
+    {
+      "type": "voice_key_stop"
+    },
+    {
+      "type": "voice_key_remove",
+      "service": "openAI"
+    },
+    {
+      "type": "voice_select",
+      "id": "af_heart"
+    },
+    {
+      "type": "voice_preview",
+      "voice_id": "af_heart"
+    },
+    {
+      "type": "realtime_key_save",
+      "key": "key"
+    },
+    {
+      "type": "mic_meter_start",
+      "device_id": 3
+    },
+    {
+      "type": "mic_meter_stop"
+    },
+    {
+      "type": "window_shown",
+      "kind": "permission_helper"
+    },
+    {
+      "type": "window_hidden",
+      "kind": "permission_helper"
+    },
+    {
+      "type": "scale_changed",
+      "device_pixel_ratio": 2.0
+    },
+    {
+      "type": "displays_changed"
+    },
+    {
+      "type": "measure_peek",
+      "height": 2.0
+    },
+    {
+      "type": "measure_onboarding",
+      "height": 2.0
+    },
+    {
+      "type": "set_memory_enabled",
+      "enabled": true
+    },
+    {
+      "type": "set_memory_category",
+      "category": "preference",
+      "enabled": false
+    },
+    {
+      "type": "set_profile_field",
+      "field": "Name",
+      "value": "text"
+    },
+    {
+      "type": "import_memory_notes",
+      "text": "text"
+    },
+    {
+      "type": "erase_memory"
+    },
+    {
+      "type": "dismiss_memory_error"
+    },
+    {
+      "type": "list_files"
+    },
+    {
+      "type": "open_file",
+      "path": "text"
+    },
+    {
+      "type": "reveal_file",
+      "path": "text"
+    },
+    {
+      "type": "open_files_folder"
+    },
+    {
+      "type": "check_for_updates"
+    },
+    {
+      "type": "set_up_local_brain"
+    }
+  ],
+  "NotchCard": [
+    {
+      "kind": "activity_strip"
+    },
+    {
+      "kind": "guide_controls"
+    },
+    {
+      "kind": "intent_card",
+      "title": "Send the report",
+      "detail": null,
+      "tier": "orange",
+      "target_summary": "Mail",
+      "required_phrase": null,
+      "approve_label": "Send",
+      "always_allow_label": "Always allow sending",
+      "reversible": false
+    },
+    {
+      "kind": "dialog",
+      "title": "Disconnect?",
+      "message": "m",
+      "cancel_title": "Cancel",
+      "actions": [
+        {
+          "title": "Disconnect",
+          "role": "destructive"
+        }
+      ],
+      "confirms_on_return": false
+    },
+    {
+      "kind": "task_question",
+      "prompt": "Which report?",
+      "choices": [
+        "Monthly",
+        "Annual"
+      ]
+    },
+    {
+      "kind": "routine_review"
+    },
+    {
+      "kind": "routine_offer"
+    },
+    {
+      "kind": "voice"
+    },
+    {
+      "kind": "background_approval",
+      "record_id": "bg-1",
+      "revision": "00000000-0000-0000-0000-0000000000a1"
+    }
+  ],
+  "NotchAnswer": [
+    {
+      "kind": "approve"
+    },
+    {
+      "kind": "approve_typed",
+      "phrase": "/tmp/report.txt"
+    },
+    {
+      "kind": "deny"
+    },
+    {
+      "kind": "always_allow"
+    },
+    {
+      "kind": "cancel"
+    },
+    {
+      "kind": "show_me"
+    },
+    {
+      "kind": "not_now"
+    },
+    {
+      "kind": "dialog_action",
+      "index": 1
+    },
+    {
+      "kind": "choose",
+      "index": 2
+    }
+  ],
+  "UiCommand": [
+    {
+      "kind": "focus_composer"
+    },
+    {
+      "kind": "focus_search"
+    },
+    {
+      "kind": "scroll_to_latest"
+    },
+    {
+      "kind": "focus_steering_field"
+    },
+    {
+      "kind": "focus_phrase_field"
+    }
+  ],
+  "MenuItem": [
+    {
+      "kind": "action",
+      "id": "settings",
+      "title": "Settings…",
+      "enabled": true,
+      "key_equivalent": ","
+    },
+    {
+      "kind": "separator"
+    }
+  ]
+}

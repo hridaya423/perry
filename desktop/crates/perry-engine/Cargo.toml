@@ -1,0 +1,62 @@
+[package]
+name = "perry-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+testing = ["perry-platform/testing", "perry-drivers/testing"]
+lab = []
+
+[[bin]]
+name = "perry-engine-cua-fake"
+path = "../perry-drivers/src/bin/perry-cua-fake.rs"
+required-features = ["testing"]
+test = false
+doc = false
+
+[[bin]]
+name = "perry-engine-brain-fake"
+path = "../perry-brain/src/bin/perry-brain-fake.rs"
+required-features = ["testing"]
+test = false
+doc = false
+
+[dependencies]
+perry-contract.workspace = true
+perry-overlay.workspace = true
+perry-platform.workspace = true
+perry-core.workspace = true
+perry-runtimes.workspace = true
+perry-brain.workspace = true
+perry-guide.workspace = true
+perry-drivers.workspace = true
+perry-voice.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros", "net", "io-util"] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2"] }
+sha2 = "0.10"
+url = "2"
+unicode-segmentation = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect"] }
+base64 = "0.22"
+rand = "0.9"
+
+[dev-dependencies]
+perry-engine = { path = ".", features = ["testing"] }
+perry-platform = { workspace = true, features = ["testing"] }
+perry-drivers = { workspace = true, features = ["testing"] }
+proptest = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros", "test-util"] }
+tempfile = "3"
+
+[lints]
+workspace = true

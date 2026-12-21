@@ -1,0 +1,345 @@
+[
+  {
+    "name" : "fold",
+    "parameters" : [
+
+    ],
+    "steps" : [
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "quarterly report that is long"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"quarterly report that is…\" into Search",
+        "target" : {
+          "label" : "Search",
+          "role" : "textField",
+          "subrole" : "AXSearchField"
+        }
+      },
+      {
+        "action" : {
+          "click" : {
+
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Click Save",
+        "target" : {
+          "label" : "Save",
+          "role" : "button"
+        }
+      }
+    ]
+  },
+  {
+    "name" : "withheld",
+    "parameters" : [
+      [
+        "text1",
+        "What should I type into Search?"
+      ],
+      [
+        "text2",
+        "What should I type into Save?"
+      ]
+    ],
+    "steps" : [
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "parameter" : {
+                "name" : "text1",
+                "prompt" : "What should I type into Search?"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type what you choose into Search",
+        "target" : {
+          "label" : "Search",
+          "role" : "textField",
+          "subrole" : "AXSearchField"
+        }
+      },
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "parameter" : {
+                "name" : "text2",
+                "prompt" : "What should I type into Save?"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type what you choose into Save",
+        "target" : {
+          "label" : "Save",
+          "role" : "button"
+        }
+      }
+    ]
+  },
+  {
+    "name" : "merge",
+    "parameters" : [
+
+    ],
+    "steps" : [
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "hello world"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"hello world\" into Search",
+        "target" : {
+          "label" : "Search",
+          "role" : "textField",
+          "subrole" : "AXSearchField"
+        }
+      },
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "elsewhere"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"elsewhere\" into Save",
+        "target" : {
+          "label" : "Save",
+          "role" : "button"
+        }
+      },
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "xy"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"xy\""
+      }
+    ]
+  },
+  {
+    "name" : "keys",
+    "parameters" : [
+
+    ],
+    "steps" : [
+      {
+        "action" : {
+          "click" : {
+
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Click Save",
+        "target" : {
+          "label" : "Save",
+          "role" : "button"
+        }
+      },
+      {
+        "action" : {
+          "pressKey" : {
+            "_0" : "return"
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Press return"
+      },
+      {
+        "action" : {
+          "hotkey" : {
+            "key" : "s",
+            "modifiers" : [
+              "command",
+              "shift"
+            ]
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Press Command-Shift-S"
+      },
+      {
+        "action" : {
+          "hotkey" : {
+            "key" : "tab",
+            "modifiers" : [
+              "option"
+            ]
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Press Option-tab"
+      },
+      {
+        "action" : {
+          "hotkey" : {
+            "key" : "é",
+            "modifiers" : [
+
+            ]
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Press É"
+      }
+    ]
+  },
+  {
+    "name" : "mixed",
+    "parameters" : [
+
+    ],
+    "steps" : [
+      {
+        "action" : {
+          "click" : {
+
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Click button",
+        "target" : {
+          "role" : "button"
+        }
+      },
+      {
+        "action" : {
+          "click" : {
+
+          }
+        },
+        "requiresHuman" : true,
+        "summary" : "Click something I could not identify"
+      },
+      {
+        "action" : {
+          "doubleClick" : {
+
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Double-click Save",
+        "target" : {
+          "label" : "Save",
+          "role" : "button"
+        }
+      },
+      {
+        "action" : {
+          "click" : {
+
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Click Search",
+        "target" : {
+          "label" : "Search",
+          "role" : "textField",
+          "subrole" : "AXSearchField"
+        }
+      },
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "into other"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"into other\" into Save",
+        "target" : {
+          "label" : "Save",
+          "role" : "button"
+        }
+      }
+    ]
+  },
+  {
+    "name" : "clipped",
+    "parameters" : [
+
+    ],
+    "steps" : [
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "123456789012345678901234"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"123456789012345678901234\""
+      },
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "1234567890123456789012345"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"123456789012345678901234…\" into Search",
+        "target" : {
+          "label" : "Search",
+          "role" : "textField",
+          "subrole" : "AXSearchField"
+        }
+      },
+      {
+        "action" : {
+          "typeText" : {
+            "_0" : {
+              "literal" : {
+                "_0" : "ééééééééééééééééééééééééé"
+              }
+            }
+          }
+        },
+        "requiresHuman" : false,
+        "summary" : "Type \"éééééééééééééééééééééééé…\" into Save",
+        "target" : {
+          "label" : "Save",
+          "role" : "button"
+        }
+      }
+    ]
+  }
+]

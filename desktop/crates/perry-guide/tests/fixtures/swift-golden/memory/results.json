@@ -1,0 +1,16 @@
+{
+  "accepted" : [
+    true,
+    true,
+    true,
+    false,
+    true
+  ],
+  "contextFinder" : "- [pastSession] line one\r\nline \"two\"\n- [preference · com.apple.finder] sorts by name\n- [aboutYou] Manager is Priya",
+  "contextLimit0" : null,
+  "contextLimit1" : "- [aboutYou] Manager is Priya",
+  "contextNone" : "- [pastSession] line one\r\nline \"two\"\n- [aboutYou] Manager is Priya",
+  "recallPreference" : [
+    "sorts by name"
+  ]
+}

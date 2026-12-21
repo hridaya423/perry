@@ -1,0 +1,33 @@
+[package]
+name = "perry-drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+testing = []
+
+[dependencies]
+perry-core.workspace = true
+perry-runtimes.workspace = true
+perry-guide.workspace = true
+perry-platform.workspace = true
+perry-brain.workspace = true
+futures = "0.3"
+tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "time", "macros", "process", "io-util"] }
+serde_json = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+tokio-util = "0.7"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+perry-platform = { workspace = true, features = ["testing"] }
+perry-drivers = { path = ".", features = ["testing"] }
+tempfile = "3"
+
+[lints]
+workspace = true

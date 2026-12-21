@@ -1,0 +1,130 @@
+[
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stderr" : "Logged in using ChatGPT\n"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stderr" : "Logged in using access token\n"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stderr" : "Logged in using an API key - ***\n"
+  },
+  {
+    "exitCode" : 1,
+    "status" : {
+      "explanation" : "authentication is missing",
+      "isUsable" : false
+    },
+    "stderr" : "Not logged in\n"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : ""
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "Not logged in"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "not really logged in"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "Logged in using an API key - "
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "Logged in using ChatGPT\nNot logged in"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "Logged in using ChatGPT\nLogged in using ChatGPT"
+  },
+  {
+    "exitCode" : 1,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "Logged in using ChatGPT"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stderr" : "  Logged in using ChatGPT  \r\n\n"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stderr" : "warning: x\nLogged in using ChatGPT\n"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "Logged in using ChatGPT Not logged in"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "logged in using chatgpt"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Codex returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stderr" : "Logged in using an API key - ́"
+  }
+]

@@ -1,0 +1,45 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "workspace"
+   }
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "sidebar_selection": {
+    "kind": "settings"
+   }
+  },
+  "settings": {
+   "preferences": {
+    "settings_tab": "general"
+   }
+  }
+ }
+}

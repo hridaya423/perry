@@ -1,0 +1,50 @@
+[
+  {
+    "name" : "write-ok",
+    "result" : "ok"
+  },
+  {
+    "name" : "write-other-workspace",
+    "result" : "plan:invalid(\"action claims a workspace outside this executor\\'s binding\")"
+  },
+  {
+    "name" : "write-no-workspace",
+    "result" : "plan:invalid(\"action claims a workspace outside this executor\\'s binding\")"
+  },
+  {
+    "name" : "click-unsupported",
+    "result" : "plan:invalid(\"operation computer is not supported by this executor\")"
+  },
+  {
+    "name" : "click-ok",
+    "result" : "ok"
+  },
+  {
+    "name" : "slack-unconfigured",
+    "result" : "plan:invalid(\"action writes through an unconfigured integration account\")"
+  },
+  {
+    "name" : "slack-ok",
+    "result" : "ok"
+  },
+  {
+    "name" : "registered",
+    "result" : "plan:invalid(\"registered commands have no executor\")"
+  },
+  {
+    "name" : "slow-default-bound",
+    "result" : "plan:invalid(\"action timeout exceeds the 600s bound\")"
+  },
+  {
+    "name" : "slow-fractional-bound",
+    "result" : "plan:invalid(\"action timeout exceeds the 30s bound\")"
+  },
+  {
+    "name" : "idempotent-reversible",
+    "result" : "ok"
+  },
+  {
+    "name" : "ask-ok",
+    "result" : "plan:invalid(\"action timeout exceeds the 600s bound\")"
+  }
+]

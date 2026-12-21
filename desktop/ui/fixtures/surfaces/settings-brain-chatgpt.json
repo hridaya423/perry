@@ -1,0 +1,158 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "workspace"
+   }
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "sidebar_selection": {
+    "kind": "settings"
+   }
+  },
+  "settings": {
+   "preferences": {
+    "settings_tab": "brain"
+   },
+   "screen_status": "Screen control is ready."
+  },
+  "brain": {
+   "selected_model": "chatGPT",
+   "profiles": [
+    {
+     "id": "A1111111-1111-1111-1111-111111111111",
+     "preset_id": "openai",
+     "base_url": "https://api.openai.com",
+     "model": "gpt-5",
+     "fast_model": "gpt-5-mini",
+     "key_account": "brain.profile.A1111111-1111-1111-1111-111111111111",
+     "has_key": true
+    },
+    {
+     "id": "B2222222-2222-2222-2222-222222222222",
+     "preset_id": "openai",
+     "base_url": "https://api.openai.com",
+     "model": "gpt-4.1",
+     "fast_model": null,
+     "key_account": "brain.profile.B2222222-2222-2222-2222-222222222222",
+     "has_key": false
+    }
+   ],
+   "active_profile_id": "A1111111-1111-1111-1111-111111111111",
+   "profile_checks": [
+    {
+     "id": "A1111111-1111-1111-1111-111111111111",
+     "check": {
+      "kind": "checked",
+      "model": "gpt-5",
+      "result": {
+       "text": {
+        "kind": "passed"
+       },
+       "vision": {
+        "kind": "passed"
+       },
+       "tools": {
+        "kind": "failed",
+        "message": "No tool calls came back."
+       }
+      }
+     }
+    }
+   ],
+   "profile_models": {
+    "preset_id": "openai",
+    "base_url": "https://api.openai.com",
+    "loading": false,
+    "models": [
+     "gpt-5",
+     "gpt-5-mini",
+     "gpt-4.1"
+    ],
+    "error": null
+   },
+   "setup_states": [
+    {
+     "choice": "chatGPT",
+     "state": {
+      "kind": "ready",
+      "detail": "Plus"
+     }
+    },
+    {
+     "choice": "claudeCode",
+     "state": {
+      "kind": "not_installed"
+     }
+    },
+    {
+     "choice": "acp",
+     "state": {
+      "kind": "not_installed"
+     }
+    }
+   ],
+   "installed_agents": [
+    {
+     "id": "cursor",
+     "name": "Cursor",
+     "command": "cursor-agent",
+     "arguments": [
+      "acp"
+     ],
+     "environment": {}
+    }
+   ],
+   "runtime_commands": [
+    {
+     "name": "ChatGPT",
+     "status": "Signed in with ChatGPT",
+     "ready": true,
+     "sign_in_here": false,
+     "sign_in": null,
+     "sign_out": null
+    },
+    {
+     "name": "Claude Code",
+     "status": "Installed, not signed in",
+     "ready": false,
+     "sign_in_here": false,
+     "sign_in": "claude login",
+     "sign_out": "claude logout"
+    }
+   ],
+   "account": {
+    "kind": "signed_in",
+    "email": "sam@example.com",
+    "plan": "Plus"
+   },
+   "runtime_summary": "I found 2 coding agents."
+  }
+ }
+}

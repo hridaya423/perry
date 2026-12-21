@@ -1,0 +1,40 @@
+[package]
+name = "perry-runtimes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+perry-core.workspace = true
+perry-platform.workspace = true
+serde = "1"
+unicode-normalization = "0.1"
+caseless = "0.2"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+regex = "1"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+tokio-util = "0.7"
+
+[features]
+test-fixture = []
+
+[[bin]]
+name = "perry-runtimes-fixture"
+path = "src/bin/perry-runtimes-fixture.rs"
+required-features = ["test-fixture"]
+test = false
+doctest = false
+
+[dev-dependencies]
+perry-runtimes = { path = ".", features = ["test-fixture"] }
+perry-platform = { workspace = true, features = ["testing"] }
+proptest = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "test-util"] }
+
+[lints]
+workspace = true

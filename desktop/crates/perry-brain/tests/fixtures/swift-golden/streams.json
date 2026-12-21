@@ -1,0 +1,163 @@
+{
+  "anthropic-error" : [
+    "error:malformed|anthropic|overloaded"
+  ],
+  "anthropic-malformed" : [
+    "error:malformed|anthropic|tool_use input was not valid JSON"
+  ],
+  "anthropic-maxtokens" : [
+    "text:cut",
+    "usage:15,99",
+    "done:maxTokens"
+  ],
+  "anthropic-status-400" : [
+    "error:http(400)|anthropic|HTTP 400: model not found"
+  ],
+  "anthropic-status-401" : [
+    "error:unauthenticated|anthropic|HTTP 401: bad key"
+  ],
+  "anthropic-status-429" : [
+    "error:rateLimited|anthropic|HTTP 429: slow down"
+  ],
+  "anthropic-status-500" : [
+    "error:http(500)|anthropic|HTTP 500: upstream broke"
+  ],
+  "anthropic-text" : [
+    "text:Hello",
+    "text: there",
+    "usage:15,6",
+    "done:endTurn"
+  ],
+  "anthropic-toolcall" : [
+    "tool:toolu_1|get_weather|{\"city\":\"Paris\"}",
+    "usage:15,18",
+    "done:toolUse"
+  ],
+  "anthropic-two-toolcalls" : [
+    "tool:toolu_a|get_weather|{\"city\":\"Paris\"}",
+    "tool:toolu_b|get_time|{\"tz\":\"UTC\"}",
+    "usage:15,22",
+    "done:toolUse"
+  ],
+  "chat-length" : [
+    "text:trunc",
+    "done:maxTokens"
+  ],
+  "chat-malformed" : [
+    "error:malformed|openrouter|tool call arguments were not valid JSON"
+  ],
+  "chat-text" : [
+    "text:",
+    "text:Hello",
+    "text: there",
+    "usage:9,4",
+    "done:endTurn"
+  ],
+  "chat-toolcall" : [
+    "tool:call_1|get_weather|{\"city\":\"Paris\"}",
+    "done:toolUse"
+  ],
+  "chat-two-toolcalls" : [
+    "tool:call_a|get_weather|{\"city\":\"Paris\"}",
+    "tool:call_b|get_time|{\"tz\":\"UTC\"}",
+    "done:toolUse"
+  ],
+  "gemini-error" : [
+    "error:malformed|gemini|backend exploded"
+  ],
+  "gemini-maxtokens" : [
+    "text:cut",
+    "done:maxTokens"
+  ],
+  "gemini-status-400" : [
+    "error:http(400)|gemini|HTTP 400: model not found"
+  ],
+  "gemini-status-401" : [
+    "error:unauthenticated|gemini|HTTP 401: bad key"
+  ],
+  "gemini-status-429" : [
+    "error:rateLimited|gemini|HTTP 429: slow down"
+  ],
+  "gemini-status-500" : [
+    "error:http(500)|gemini|HTTP 500: upstream broke"
+  ],
+  "gemini-text" : [
+    "text:Hello",
+    "usage:10,5",
+    "text: there",
+    "done:endTurn"
+  ],
+  "gemini-toolcall" : [
+    "usage:10,5",
+    "tool:get_weather|get_weather|{\"city\":\"Paris\"}",
+    "done:toolUse"
+  ],
+  "gemini-two-toolcalls" : [
+    "tool:get_weather|get_weather|{\"city\":\"Paris\"}",
+    "tool:get_time|get_time|{\"tz\":\"UTC\"}",
+    "done:toolUse"
+  ],
+  "ollama-status-400" : [
+    "error:http(400)|ollama|HTTP 400: model not found"
+  ],
+  "ollama-status-401" : [
+    "error:unauthenticated|ollama|HTTP 401: bad key"
+  ],
+  "ollama-status-429" : [
+    "error:rateLimited|ollama|HTTP 429: slow down"
+  ],
+  "ollama-status-500" : [
+    "error:http(500)|ollama|HTTP 500: upstream broke"
+  ],
+  "openai-error" : [
+    "error:malformed|openai|backend exploded"
+  ],
+  "openai-malformed" : [
+    "error:malformed|openai|tool call broken has malformed arguments"
+  ],
+  "openai-maxtokens" : [
+    "text:partial",
+    "done:maxTokens"
+  ],
+  "openai-status-400" : [
+    "error:http(400)|openai|HTTP 400: model not found"
+  ],
+  "openai-status-401" : [
+    "error:unauthenticated|openai|HTTP 401: bad key"
+  ],
+  "openai-status-429" : [
+    "error:rateLimited|openai|HTTP 429: slow down"
+  ],
+  "openai-status-500" : [
+    "error:http(500)|openai|HTTP 500: upstream broke"
+  ],
+  "openai-text" : [
+    "text:Hello",
+    "text: there",
+    "usage:12,7",
+    "done:endTurn"
+  ],
+  "openai-toolcall" : [
+    "tool:call_1|get_weather|{\"city\":\"Paris\"}",
+    "usage:40,11",
+    "done:toolUse"
+  ],
+  "openai-two-toolcalls" : [
+    "tool:call_a|get_weather|{\"city\":\"Paris\"}",
+    "tool:call_b|get_time|{\"tz\":\"UTC\"}",
+    "usage:50,20",
+    "done:toolUse"
+  ],
+  "openrouter-status-400" : [
+    "error:http(400)|openrouter|HTTP 400: model not found"
+  ],
+  "openrouter-status-401" : [
+    "error:unauthenticated|openrouter|HTTP 401: bad key"
+  ],
+  "openrouter-status-429" : [
+    "error:rateLimited|openrouter|HTTP 429: slow down"
+  ],
+  "openrouter-status-500" : [
+    "error:http(500)|openrouter|HTTP 500: upstream broke"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "file-parent" : "other:execution error: typed workspace path contains an unavailable directory",
+  "file-parent-directory" : "other:execution error: typed workspace path contains an unavailable directory",
+  "link-parent" : "other:execution error: typed workspace path contains an unavailable directory",
+  "link-parent-directory" : "other:execution error: typed workspace path contains an unavailable directory",
+  "linked-plan" : "other:execution error: typed workspace does not match runtime binding",
+  "linked-runtime" : "ok",
+  "missing-parent" : "other:execution error: typed workspace path contains an unavailable directory"
+}

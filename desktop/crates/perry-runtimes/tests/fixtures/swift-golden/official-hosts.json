@@ -1,0 +1,38 @@
+[
+  {
+    "host" : "api.openai.com",
+    "provider" : "openAI"
+  },
+  {
+    "host" : "API.OPENAI.COM",
+    "provider" : "openAI"
+  },
+  {
+    "host" : "api.anthropic.com",
+    "provider" : "anthropic"
+  },
+  {
+    "host" : "generativelanguage.googleapis.com",
+    "provider" : "gemini"
+  },
+  {
+    "host" : "openrouter.ai",
+    "provider" : "openRouter"
+  },
+  {
+    "host" : "openrouter.ai.evil.com",
+    "provider" : null
+  },
+  {
+    "host" : "api.openai.com.",
+    "provider" : null
+  },
+  {
+    "host" : "",
+    "provider" : null
+  },
+  {
+    "host" : "Api.Anthropic.Com",
+    "provider" : "anthropic"
+  }
+]

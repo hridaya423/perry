@@ -1,0 +1,224 @@
+[
+  {
+    "actions" : [
+      {
+        "approval" : "action",
+        "command" : {
+          "moveToTrash" : {
+            "path" : "reports/q3.txt"
+          }
+        },
+        "postcondition" : {
+          "trashedItem" : "identity"
+        },
+        "summary" : "Move the created file “reports/q3.txt” to the workspace trash"
+      },
+      {
+        "approval" : "action",
+        "command" : {
+          "moveToTrash" : {
+            "path" : "reports"
+          }
+        },
+        "postcondition" : {
+          "trashedItem" : "identity"
+        },
+        "summary" : "Move the empty directory “reports” to the workspace trash"
+      }
+    ],
+    "descriptions" : [
+      "Move the empty directory “reports” to the workspace trash",
+      "Move the created file “reports/q3.txt” to the workspace trash"
+    ],
+    "name" : "folder-and-file"
+  },
+  {
+    "actions" : [
+      {
+        "approval" : "action",
+        "command" : {
+          "rename" : {
+            "destination" : "b.txt",
+            "path" : "c.txt"
+          }
+        },
+        "postcondition" : {
+          "renamedItem" : "identity"
+        },
+        "summary" : "Rename “c.txt” back to “b.txt”"
+      },
+      {
+        "approval" : "action",
+        "command" : {
+          "rename" : {
+            "destination" : "a.txt",
+            "path" : "b.txt"
+          }
+        },
+        "postcondition" : {
+          "renamedItem" : "identity"
+        },
+        "summary" : "Rename “b.txt” back to “a.txt”"
+      }
+    ],
+    "descriptions" : [
+      "Rename “b.txt” back to “a.txt”",
+      "Rename “c.txt” back to “b.txt”"
+    ],
+    "name" : "rename-chain"
+  },
+  {
+    "actions" : [
+      {
+        "approval" : "action",
+        "command" : {
+          "restoreFromTrash" : {
+            "destination" : "gone.txt",
+            "entryName" : "Perry-entry"
+          }
+        },
+        "postcondition" : {
+          "renamedItem" : "identity"
+        },
+        "summary" : "Restore “gone.txt” from the workspace trash"
+      }
+    ],
+    "descriptions" : [
+      "Restore “gone.txt” from the workspace trash"
+    ],
+    "name" : "trash"
+  },
+  {
+    "actions" : [
+      {
+        "approval" : "action",
+        "command" : {
+          "moveToTrash" : {
+            "path" : "c.txt"
+          }
+        },
+        "postcondition" : {
+          "trashedItem" : "identity"
+        },
+        "summary" : "Move the restored item “c.txt” back to the workspace trash"
+      }
+    ],
+    "descriptions" : [
+      "Move the restored item “c.txt” back to the workspace trash"
+    ],
+    "name" : "restored"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “c.txt” to the workspace trash"
+    ],
+    "error" : "undo:conflicted(\"“c.txt” changed since Perry created it\")",
+    "name" : "changed-size"
+  },
+  {
+    "descriptions" : [
+      "Move the empty directory “reports” to the workspace trash"
+    ],
+    "error" : "undo:conflicted(\"“reports” is no longer empty\")",
+    "name" : "not-empty"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “missing.txt” to the workspace trash"
+    ],
+    "error" : "undo:conflicted(\"the created file is no longer there\")",
+    "name" : "missing-file"
+  },
+  {
+    "descriptions" : [
+      "Move the empty directory “c.txt” to the workspace trash"
+    ],
+    "error" : "undo:conflicted(\"the created directory is no longer there\")",
+    "name" : "dir-is-file"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “reports” to the workspace trash"
+    ],
+    "error" : "undo:conflicted(\"“reports” is no longer a regular file\")",
+    "name" : "file-is-dir"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “../escape.txt” to the workspace trash"
+    ],
+    "error" : "undo:notUndoable(\"the receipt path is not a safe workspace-relative path\")",
+    "name" : "traversal"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “/etc/passwd” to the workspace trash"
+    ],
+    "error" : "undo:notUndoable(\"the receipt path is not a safe workspace-relative path\")",
+    "name" : "absolute"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “reports/./q3.txt” to the workspace trash"
+    ],
+    "error" : "undo:notUndoable(\"the receipt path is not a safe workspace-relative path\")",
+    "name" : "dot"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “reports//q3.txt” to the workspace trash"
+    ],
+    "error" : "undo:notUndoable(\"the receipt path is not a safe workspace-relative path\")",
+    "name" : "empty-component"
+  },
+  {
+    "descriptions" : [
+      "Move the created file “c.txt/” to the workspace trash"
+    ],
+    "error" : "undo:notUndoable(\"the receipt path is not a safe workspace-relative path\")",
+    "name" : "trailing-slash"
+  },
+  {
+    "descriptions" : [
+      null
+    ],
+    "error" : "undo:notUndoable(\"receipts without verified identity cannot be undone\")",
+    "name" : "legacy"
+  },
+  {
+    "descriptions" : [
+      "Restore “gone.txt” from the workspace trash"
+    ],
+    "error" : "undo:notUndoable(\"the receipt\\'s Trash entry name is unsafe\")",
+    "name" : "bad-entry"
+  },
+  {
+    "descriptions" : [
+      "Restore “gone.txt” from the workspace trash"
+    ],
+    "error" : "undo:notUndoable(\"the receipt\\'s Trash entry name is unsafe\")",
+    "name" : "dotdot-entry"
+  },
+  {
+    "descriptions" : [
+      "Restore “c.txt” from the workspace trash"
+    ],
+    "error" : "undo:conflicted(\"the restore location is now occupied by something else\")",
+    "name" : "occupied"
+  },
+  {
+    "descriptions" : [
+      "Rename “c.txt” back to “a.txt”"
+    ],
+    "error" : "undo:conflicted(\"the renamed item changed identity since Perry acted\")",
+    "name" : "wrong-identity"
+  },
+  {
+    "descriptions" : [
+      "Rename “c.txt” back to “z.txt”",
+      "Move the created file “z.txt” to the workspace trash"
+    ],
+    "error" : "undo:conflicted(\"the created file is no longer there\")",
+    "name" : "vacated-then-occupied"
+  }
+]

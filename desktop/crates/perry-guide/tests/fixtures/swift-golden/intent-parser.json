@@ -1,0 +1,208 @@
+[
+  {
+    "input" : "show me how to tag files",
+    "output" : {
+      "goal" : "how to tag files",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "teach me the export flow",
+    "output" : {
+      "goal" : "the export flow",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "how do I rename a clip",
+    "output" : {
+      "goal" : "rename a clip",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "how do i i rename",
+    "output" : {
+      "goal" : "rename",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "How do I: export",
+    "output" : {
+      "goal" : "export",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "show me everything for exporting",
+    "output" : {
+      "goal" : "for exporting",
+      "kind" : "showEverything"
+    }
+  },
+  {
+    "input" : "Perry, do the weekly backup",
+    "output" : {
+      "goal" : "the weekly backup",
+      "kind" : "doTask"
+    }
+  },
+  {
+    "input" : "stop",
+    "output" : {
+      "kind" : "dismiss"
+    }
+  },
+  {
+    "input" : "cancel",
+    "output" : {
+      "kind" : "dismiss"
+    }
+  },
+  {
+    "input" : "Dismiss",
+    "output" : {
+      "kind" : "dismiss"
+    }
+  },
+  {
+    "input" : "",
+    "output" : {
+      "kind" : "notAGuideRequest"
+    }
+  },
+  {
+    "input" : "   ",
+    "output" : {
+      "kind" : "notAGuideRequest"
+    }
+  },
+  {
+    "input" : "what a lovely day",
+    "output" : {
+      "kind" : "notAGuideRequest"
+    }
+  },
+  {
+    "input" : "help me write a poem",
+    "output" : {
+      "kind" : "notAGuideRequest"
+    }
+  },
+  {
+    "input" : "show me",
+    "output" : {
+      "goal" : "show me",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "show me   ",
+    "output" : {
+      "goal" : "show me",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "Show Me: ::  x  ",
+    "output" : {
+      "goal" : "x",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "do this for me",
+    "output" : {
+      "goal" : "do this for me",
+      "kind" : "doTask"
+    }
+  },
+  {
+    "input" : "take over the import",
+    "output" : {
+      "goal" : "the import",
+      "kind" : "doTask"
+    }
+  },
+  {
+    "input" : "paint it all",
+    "output" : {
+      "goal" : "paint it all",
+      "kind" : "showEverything"
+    }
+  },
+  {
+    "input" : "show all steps please",
+    "output" : {
+      "goal" : "please",
+      "kind" : "showEverything"
+    }
+  },
+  {
+    "input" : "guide me\tthrough",
+    "output" : {
+      "goal" : "through",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "  STOP  ",
+    "output" : {
+      "kind" : "dismiss"
+    }
+  },
+  {
+    "input" : "stop it",
+    "output" : {
+      "kind" : "notAGuideRequest"
+    }
+  },
+  {
+    "input" : "show meeverything",
+    "output" : {
+      "goal" : "everything",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "ŞHOW ME how",
+    "output" : {
+      "kind" : "notAGuideRequest"
+    }
+  },
+  {
+    "input" : "show me ",
+    "output" : {
+      "goal" : "show me",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "how do I I",
+    "output" : {
+      "goal" : "I",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "how do ii x",
+    "output" : {
+      "goal" : "x",
+      "kind" : "guide"
+    }
+  },
+  {
+    "input" : "perry, do\n",
+    "output" : {
+      "goal" : "perry, do",
+      "kind" : "doTask"
+    }
+  },
+  {
+    "input" : "show mé x",
+    "output" : {
+      "kind" : "notAGuideRequest"
+    }
+  }
+]

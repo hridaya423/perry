@@ -1,0 +1,26 @@
+[
+  {
+    "defaultBaseURL" : "https://api.openai.com",
+    "displayName" : "OpenAI",
+    "raw" : "openAI",
+    "runtimeID" : "direct.openai"
+  },
+  {
+    "defaultBaseURL" : "https://api.anthropic.com",
+    "displayName" : "Anthropic",
+    "raw" : "anthropic",
+    "runtimeID" : "direct.anthropic"
+  },
+  {
+    "defaultBaseURL" : "https://generativelanguage.googleapis.com",
+    "displayName" : "Gemini",
+    "raw" : "gemini",
+    "runtimeID" : "direct.gemini"
+  },
+  {
+    "defaultBaseURL" : "https://openrouter.ai/api",
+    "displayName" : "OpenRouter",
+    "raw" : "openRouter",
+    "runtimeID" : "direct.openrouter"
+  }
+]

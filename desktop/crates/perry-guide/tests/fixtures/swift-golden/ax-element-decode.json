@@ -1,0 +1,157 @@
+[
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"label\":\"Name\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "label" : "Name",
+      "role" : "textField",
+      "sensitivity" : "unknown",
+      "stableID" : "f1"
+    }
+  },
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"label\":null,\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"sensitivity\":\"totally-fine\"}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "role" : "textField",
+      "sensitivity" : "unknown",
+      "stableID" : "f1"
+    }
+  },
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"sensitivity\":3,\"value\":\"v\"}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "role" : "textField",
+      "sensitivity" : "unknown",
+      "stableID" : "f1"
+    }
+  },
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"sensitivity\":\"ordinary\",\"value\":\"v\"}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "role" : "textField",
+      "sensitivity" : "ordinary",
+      "stableID" : "f1",
+      "value" : "v"
+    }
+  },
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"sensitivity\":\"ordinary\",\"value\":null}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "role" : "textField",
+      "sensitivity" : "ordinary",
+      "stableID" : "f1"
+    }
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"sensitivity\":\"ordinary\",\"value\":5}"
+  },
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"sensitivity\":\"secure\",\"value\":5}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "role" : "textField",
+      "sensitivity" : "secure",
+      "stableID" : "f1"
+    }
+  },
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"textField\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"sensitivity\":null,\"value\":\"v\"}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "role" : "textField",
+      "sensitivity" : "unknown",
+      "stableID" : "f1"
+    }
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"stableID\":\"f1\",\"role\":\"window\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"stableID\":\"f1\",\"role\":\"button\",\"frame\":{\"x\":0,\"y\":0,\"width\":100},\"isActionable\":true}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"stableID\":\"f1\",\"role\":\"button\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24}}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"stableID\":\"f1\",\"role\":\"button\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":1}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"stableID\":\"f1\",\"role\":\"button\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"label\":7}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"stableID\":\"f1\",\"role\":\"button\",\"frame\":{\"x\":\"0\",\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true}"
+  },
+  {
+    "input" : "{\"stableID\":\"f1\",\"role\":\"button\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true,\"rawRole\":\"AXButton\",\"subrole\":null,\"extra\":[1]}",
+    "output" : {
+      "frame" : {
+        "height" : 24,
+        "width" : 100,
+        "x" : 0,
+        "y" : 0
+      },
+      "isActionable" : true,
+      "rawRole" : "AXButton",
+      "role" : "button",
+      "sensitivity" : "unknown",
+      "stableID" : "f1"
+    }
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"role\":\"button\",\"frame\":{\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"isActionable\":true}"
+  }
+]

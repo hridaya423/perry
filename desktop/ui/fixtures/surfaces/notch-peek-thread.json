@@ -1,0 +1,73 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "peek",
+    "content": null
+   },
+   "peeking": true,
+   "peek_thread": "11111111-1111-1111-1111-111111111111"
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "threads": [
+    {
+     "id": "11111111-1111-1111-1111-111111111111",
+     "title": "Summarize the launch thread",
+     "created_at": 1762900000.0,
+     "updated_at": 1762900300.0,
+     "perry_id": null,
+     "source_service_id": null,
+     "waiting_inputs": [],
+     "draft": "",
+     "is_busy": false,
+     "displayed_turns": [
+      {
+       "question": "Summarize what the team decided about the launch date.",
+       "answer": "The team moved the launch to **Thursday, 20 November**.\n\n- Maya owns the press note.\n- Design ships the final screenshots on Monday.\n- QA signs off on Wednesday.",
+       "at": 1762900300.0,
+       "answer_parts": [
+        {
+         "kind": "text",
+         "text": "The team moved the launch to **Thursday, 20 November**.\n\n- Maya owns the press note.\n- Design ships the final screenshots on Monday.\n- QA signs off on Wednesday."
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "filtered_threads": [
+    "11111111-1111-1111-1111-111111111111"
+   ],
+   "sidebar_selection": {
+    "kind": "thread",
+    "id": "11111111-1111-1111-1111-111111111111"
+   }
+  }
+ }
+}

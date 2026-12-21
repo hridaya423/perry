@@ -1,0 +1,306 @@
+{
+  "authErrors" : [
+    "I couldn’t find how to sign in to this server.",
+    "This server’s sign-in lacks a protection I require.",
+    "This server doesn’t let me register myself, so I can’t sign in.",
+    "The server refused to register me.",
+    "The sign-in reply didn’t match my request, so I ignored it.",
+    "The sign-in reply didn’t match my request, so I ignored it.",
+    "Sign-in was cancelled.",
+    "The server didn’t accept the sign-in.",
+    "Sign in again to keep using this server.",
+    "I couldn’t save the refreshed sign-in to your Keychain. Reconnect this server to keep it.",
+    "I couldn’t open your browser.",
+    "Sign-in timed out."
+  ],
+  "chunks" : [
+    [
+      [
+        "Hello there."
+      ],
+      [
+        "How are you?",
+        "I'm fine!"
+      ],
+      "Thanks"
+    ],
+    [
+      [
+        "Dr.",
+        "Smith went to Washington."
+      ],
+      "He said hi."
+    ],
+    [
+      [
+        "Numbers like 3.14 stay whole."
+      ],
+      [
+
+      ],
+      "Yes."
+    ],
+    [
+      [
+
+      ],
+      "No terminal punctuation"
+    ],
+    [
+      [
+        "Line one",
+        "Line two",
+        "Line three."
+      ],
+      [
+
+      ],
+      "Next…"
+    ]
+  ],
+  "describe" : {
+    "anthropic-network" : "I can’t reach Anthropic. Check your internet connection.",
+    "apple-notConfigured" : "raw message",
+    "claude-code-unavailable" : "raw message",
+    "codex-unauthenticated" : "ChatGPT isn’t signed in. Connect it in Settings > Brain.",
+    "gemini-http(503)" : "Google Gemini had a server problem (error 503). Try again in a moment.",
+    "local-malformed" : "raw message",
+    "ollama-cancelled" : "raw message",
+    "openai-rateLimited" : "OpenAI is out of requests. Try again later, or choose another brain in Settings > Brain.",
+    "openai-unauthenticated" : "OpenAI didn’t accept your key. Check it in Settings > Brain.",
+    "openrouter-http(404)" : "OpenRouter turned this request down (error 404). Try again, or choose another brain in Settings > Brain."
+  },
+  "json" : [
+    "\"a\\/b \\\"q\\\" \\\\ tab\\t nl\\n cr\\r \\u0001    é 😀\"",
+    "1",
+    "1.5",
+    "-0.25",
+    "1e+20",
+    "123456789012",
+    "0.1",
+    "true",
+    "null",
+    "[1,\"x\",{},[]]",
+    "{\"A\":\"upper\",\"a\":{\"y\":[false],\"z\":null},\"b\":2}"
+  ],
+  "markup" : [
+    [
+      {
+        "commands" : [
+
+        ],
+        "text" : "Look here"
+      },
+      {
+        "commands" : [
+
+        ],
+        "text" : " and  there."
+      },
+      {
+        "commands" : [
+
+        ],
+        "finish" : true,
+        "text" : ""
+      }
+    ],
+    [
+      {
+        "commands" : [
+
+        ],
+        "text" : "Broken  id"
+      },
+      {
+        "commands" : [
+
+        ],
+        "text" : "  verb"
+      },
+      {
+        "commands" : [
+
+        ],
+        "finish" : true,
+        "text" : ""
+      }
+    ],
+    [
+      {
+        "commands" : [
+
+        ],
+        "text" : "Split "
+      },
+      {
+        "commands" : [
+
+        ],
+        "text" : ""
+      },
+      {
+        "commands" : [
+
+        ],
+        "text" : " done"
+      },
+      {
+        "commands" : [
+
+        ],
+        "finish" : true,
+        "text" : ""
+      }
+    ],
+    [
+      {
+        "commands" : [
+
+        ],
+        "text" : "Unclosed "
+      },
+      {
+        "commands" : [
+
+        ],
+        "finish" : true,
+        "text" : "⟦point:e1"
+      }
+    ],
+    [
+      {
+        "commands" : [
+
+        ],
+        "text" : "Plain text only."
+      },
+      {
+        "commands" : [
+
+        ],
+        "finish" : true,
+        "text" : ""
+      }
+    ]
+  ],
+  "prompts" : {
+    "followUp" : "You are getting to know a new user. You asked: \"What apps do you use?\" They said: \"Notes\"\nIf their answer mentions something specific worth one short follow-up, write that question in at most 12 words, friendly and plain.\nNever ask about health, money, family or anything private. If nothing is worth asking, reply NONE.\nReply with the question or NONE only.",
+    "import" : "The user pasted what another assistant remembers about them. Turn it into short facts in third person, at most 12 facts.\nKeep work, projects, people, tools, preferences and interests. Skip secrets, health and money details, and anything about the other assistant.\nReply with JSON only: {\"facts\": [{\"text\": \"short fact\", \"kind\": \"profile|preference|person|project|event\", \"subject\": \"one or two words\", \"days\": null}]}\n\nNotes:\n- prefers mornings\n- name: Ada",
+    "memory" : "You keep a short memory about the user of a Mac assistant. Read one exchange and list only new, lasting facts about the user.\nKeep: their name, role, projects, people they work with, tools they rely on, preferences about how to answer, dates that matter.\nSkip: anything about the assistant, one-off requests, general knowledge, secrets such as passwords or keys, health or money details, and facts already known.\nMark project and event facts with how many days they stay true.\nReply with JSON only: {\"facts\": [{\"text\": \"short fact in third person\", \"kind\": \"profile|preference|person|project|event\", \"subject\": \"one or two words naming what it is about\", \"days\": number or null}]}\nReply {\"facts\": []} when nothing new is worth keeping, which is most of the time.\n\nAlready known:\n- Lives in Paris\n- Likes tea\n\nUser: What do you do?\nAssistant: I teach piano / music theory.",
+    "memoryNoKnown" : "You keep a short memory about the user of a Mac assistant. Read one exchange and list only new, lasting facts about the user.\nKeep: their name, role, projects, people they work with, tools they rely on, preferences about how to answer, dates that matter.\nSkip: anything about the assistant, one-off requests, general knowledge, secrets such as passwords or keys, health or money details, and facts already known.\nMark project and event facts with how many days they stay true.\nReply with JSON only: {\"facts\": [{\"text\": \"short fact in third person\", \"kind\": \"profile|preference|person|project|event\", \"subject\": \"one or two words naming what it is about\", \"days\": number or null}]}\nReply {\"facts\": []} when nothing new is worth keeping, which is most of the time.\n\nAlready known:\n(nothing)\n\nUser: Hobbies?\nAssistant: Climbing",
+    "profile" : "Turn these interview answers into short profile facts. Use the person's own words, at most six words per fact. Start each fact with a capital letter and write app names the way their makers do, such as GitHub or Figma. Leave a fact null or empty when its answer was skipped or says nothing. Do not guess.\nReply with JSON only, exactly this shape: {\"work\": string or null, \"apps\": [string], \"learningGoal\": string or null}\n\nQ: What do you do?\nA: I design chips.\n\nQ: Which apps?\nA: (skipped)\n\nQ: Learning?\nA: Rust",
+    "reaction" : "You asked: \"What do you do?\" They answered: \"I design chips.\"\nAcknowledge one thing they said in a plain sentence of at most 8 words. Start with a capital letter, end with a period and write app names the way their makers do. Do not add facts. No question, no emoji, no exclamation mark.\nReply with the reaction only."
+  },
+  "redaction" : {
+    "0" : {
+      "redacted" : "Email ⟨EMAIL_2⟩ or ⟨EMAIL_1⟩ today.",
+      "restored" : "Email ada@example.com or ada.l+x@mail.example.org today."
+    },
+    "1" : {
+      "redacted" : "Call ⟨PHONE_2⟩ or ⟨PHONE_1⟩.",
+      "restored" : "Call +1 (555) 123-4567 or 020 7946 0958."
+    },
+    "2" : {
+      "redacted" : "⟨PERSON_1⟩ met ⟨PERSON_1⟩ again.",
+      "restored" : "Ada Lovelace met Ada Lovelace again."
+    },
+    "3" : {
+      "redacted" : "Card ⟨CARD_1⟩ and IBAN ⟨IBAN_1⟩.",
+      "restored" : "Card 4111 1111 1111 1111 and IBAN GB82 WEST 1234 5698 7654 32."
+    },
+    "4" : {
+      "redacted" : "Nothing personal here.",
+      "restored" : "Nothing personal here."
+    },
+    "hiddenCount" : 7,
+    "note" : "Some personal details in this conversation are replaced by placeholders such as ⟨PERSON_1⟩ or ⟨EMAIL_1⟩. Use each placeholder exactly as written, including in tool arguments. Never guess the real value.",
+    "value" : "{\"n\":1,\"to\":\"⟨EMAIL_2⟩\"}"
+  },
+  "secret" : [
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    false,
+    true
+  ],
+  "speech" : {
+    "0-plain" : "Visit example dot com now.",
+    "0-spelled" : "Visit example dot com now.",
+    "1-plain" : "It costs 3.50 dollars and 12 percent more in 2024.",
+    "1-spelled" : "It costs three point five dollars and twelve percent more in twenty twenty-four.",
+    "2-plain" : "Bold and _italic_ with code and # Heading.",
+    "2-spelled" : "Bold and _italic_ with code and # Heading.",
+    "3-plain" : "item one. item two. first.",
+    "3-spelled" : "item one. item two. first.",
+    "4-plain" : "Call 555-123-4567 or email ada@example.com.",
+    "4-spelled" : "Call five hundred fifty-five-one hundred twenty-three-four thousand five hundred sixty-seven or email ada@example.com.",
+    "5-plain" : "The year 1999 and 2005 and 10:30 AM.",
+    "5-spelled" : "The year nineteen ninety-nine and two thousand five and ten:thirty AM.",
+    "6-plain" : "Version 2.0.1 of file.txt.",
+    "6-spelled" : "Version 2.0.1 of file.txt.",
+    "7-plain" : "Pay $3.5x or 5 thousand dollars. or 1,200.50 million dollars today; v1.2 and 3.14 and 1,000,000 and 12,34.",
+    "7-spelled" : "Pay $3.5x or five thousand dollars. or 1,200.50 million dollars today; v1.2 and three point one four and one million and 12,34.",
+    "8-plain" : "Use for example this, that is that, and so on. but not x.e.g. or 4etc. or 2e.g. here.",
+    "8-spelled" : "Use for example this, that is that, and so on. but not x.e.g. or 4etc. or 2e.g. here.",
+    "9-plain" : "In 1999.5 or 2024a or a2024 or 2024_x or 07:45 or 3/4 or 1.5.",
+    "9-spelled" : "In one thousand nine hundred ninety-nine point five or 2024a or a2024 or 2024_x or seven:forty-five or three/four or one point five.",
+    "10-plain" : "Numbers ５ and ٣ and 10th and 3rd place.",
+    "10-spelled" : "Numbers ５ and ٣ and 10th and 3rd place.",
+    "stream" : [
+      "**Hel.",
+      "lo** wor.",
+      "ld. 42 items."
+    ]
+  },
+  "sse" : [
+    [
+      {
+        "data" : "one",
+        "event" : null
+      }
+    ],
+    [
+      {
+        "data" : "a\nb",
+        "event" : "message"
+      },
+      {
+        "data" : "c",
+        "event" : null,
+        "finish" : true
+      }
+    ],
+    [
+      {
+        "data" : "no space",
+        "event" : null
+      }
+    ],
+    [
+      {
+        "data" : "data",
+        "event" : null
+      },
+      {
+        "data" : " two spaces",
+        "event" : null
+      }
+    ],
+    [
+      {
+        "data" : "{\"x\":1}",
+        "event" : null,
+        "finish" : true
+      }
+    ]
+  ]
+}

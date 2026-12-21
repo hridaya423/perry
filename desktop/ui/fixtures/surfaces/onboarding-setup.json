@@ -1,0 +1,19 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "onboarding",
+    "content": null
+   }
+  },
+  "home": {
+   "onboarding_active": true
+  },
+  "onboarding": {
+   "beat": "brain"
+  }
+ }
+}

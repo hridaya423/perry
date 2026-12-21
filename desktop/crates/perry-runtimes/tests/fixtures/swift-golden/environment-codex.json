@@ -1,0 +1,17 @@
+{
+  "CODEX_HOME" : "/tmp/perry codex",
+  "DISABLE_AUTOUPDATER" : "1",
+  "HOME" : "/Users/test",
+  "HTTP_PROXY" : "http://proxy",
+  "HTTPS_PROXY" : "https://proxy",
+  "LANG" : "en_US.UTF-8",
+  "LC_ALL" : "C",
+  "LOGNAME" : "test",
+  "NO_PROXY" : "localhost",
+  "PATH" : "/usr/bin:/bin:/usr/sbin:/sbin",
+  "SHELL" : "/bin/zsh",
+  "SSL_CERT_DIR" : "/d",
+  "SSL_CERT_FILE" : "/c",
+  "TMPDIR" : "/tmp/x",
+  "USER" : "test"
+}

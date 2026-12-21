@@ -1,0 +1,104 @@
+{
+  "anthropic-deep" : {
+    "body" : "{\"max_tokens\":1000,\"messages\":[{\"content\":[{\"text\":\"Weather in Paris? 😀\",\"type\":\"text\"},{\"source\":{\"data\":\"iVBORwECAw==\",\"media_type\":\"image\\/png\",\"type\":\"base64\"},\"type\":\"image\"}],\"role\":\"user\"},{\"content\":[{\"text\":\"Checking.\",\"type\":\"text\"},{\"id\":\"call_1\",\"input\":{\"city\":\"Paris \\/é \\\"q\\\"\",\"days\":3},\"name\":\"get_weather\",\"type\":\"tool_use\"}],\"role\":\"assistant\"},{\"content\":[{\"content\":[{\"text\":\"sunny, 21°C\",\"type\":\"text\"}],\"is_error\":false,\"tool_use_id\":\"call_1\",\"type\":\"tool_result\"}],\"role\":\"user\"},{\"content\":[{\"text\":\"And tomorrow?\",\"type\":\"text\"}],\"role\":\"user\"}],\"model\":\"claude-sonnet-5-5\",\"stream\":true,\"system\":\"Be brief. ✓\",\"tools\":[{\"description\":\"Look up weather\",\"input_schema\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"name\":\"get_weather\"},{\"description\":\"Read a file\",\"input_schema\":{\"type\":\"object\"},\"name\":\"files.read\"}]}",
+    "headers" : {
+      "Accept" : "application/json",
+      "anthropic-version" : "2023-06-01",
+      "Content-Type" : "application/json",
+      "x-api-key" : "test-key"
+    },
+    "method" : "POST",
+    "url" : "https://api.anthropic.com/v1/messages"
+  },
+  "anthropic-fast" : {
+    "body" : "{\"max_tokens\":4096,\"messages\":[{\"content\":[{\"text\":\"hi\",\"type\":\"text\"}],\"role\":\"user\"}],\"model\":\"claude-haiku-5-5\",\"stream\":true}",
+    "headers" : {
+      "Accept" : "application/json",
+      "anthropic-version" : "2023-06-01",
+      "Content-Type" : "application/json",
+      "x-api-key" : "test-key"
+    },
+    "method" : "POST",
+    "url" : "https://api.anthropic.com/v1/messages"
+  },
+  "gemini-deep" : {
+    "body" : "{\"contents\":[{\"parts\":[{\"text\":\"Weather in Paris? 😀\"},{\"inline_data\":{\"data\":\"iVBORwECAw==\",\"mime_type\":\"image\\/png\"}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Checking.\"},{\"functionCall\":{\"args\":{\"city\":\"Paris \\/é \\\"q\\\"\",\"days\":3},\"name\":\"get_weather\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"call_1\",\"response\":{\"result\":\"sunny, 21°C\"}}},{\"text\":\"And tomorrow?\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":1000},\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief. ✓\"}]},\"tools\":[{\"functionDeclarations\":[{\"description\":\"Look up weather\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},{\"description\":\"Read a file\",\"name\":\"files.read\",\"parameters\":{\"type\":\"object\"}}]}]}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Content-Type" : "application/json",
+      "x-goog-api-key" : "test-key"
+    },
+    "method" : "POST",
+    "url" : "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+  },
+  "gemini-fast" : {
+    "body" : "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":4096}}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Content-Type" : "application/json",
+      "x-goog-api-key" : "test-key"
+    },
+    "method" : "POST",
+    "url" : "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+  },
+  "ollama-deep" : {
+    "body" : "{\"max_tokens\":1000,\"messages\":[{\"content\":\"Be brief. ✓\",\"role\":\"system\"},{\"content\":[{\"text\":\"Weather in Paris? 😀\",\"type\":\"text\"},{\"image_url\":{\"url\":\"data:image\\/png;base64,iVBORwECAw==\"},\"type\":\"image_url\"}],\"role\":\"user\"},{\"content\":\"Checking.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"city\\\":\\\"Paris \\\\\\/é \\\\\\\"q\\\\\\\"\\\",\\\"days\\\":3}\",\"name\":\"get_weather\"},\"id\":\"call_1\",\"index\":0,\"type\":\"function\"}]},{\"content\":\"sunny, 21°C\",\"role\":\"tool\",\"tool_call_id\":\"call_1\"},{\"content\":[{\"text\":\"And tomorrow?\",\"type\":\"text\"}],\"role\":\"user\"}],\"model\":\"local-deep\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tools\":[{\"function\":{\"description\":\"Look up weather\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"description\":\"Read a file\",\"name\":\"files.read\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}]}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Authorization" : "Bearer test-key",
+      "Content-Type" : "application/json"
+    },
+    "method" : "POST",
+    "url" : "http://127.0.0.1:11434/v1/chat/completions"
+  },
+  "ollama-fast" : {
+    "body" : "{\"max_tokens\":4096,\"messages\":[{\"content\":[{\"text\":\"hi\",\"type\":\"text\"}],\"role\":\"user\"}],\"model\":\"local-fast\",\"stream\":true,\"stream_options\":{\"include_usage\":true}}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Authorization" : "Bearer test-key",
+      "Content-Type" : "application/json"
+    },
+    "method" : "POST",
+    "url" : "http://127.0.0.1:11434/v1/chat/completions"
+  },
+  "openai-deep" : {
+    "body" : "{\"input\":[{\"content\":[{\"text\":\"Weather in Paris? 😀\",\"type\":\"input_text\"},{\"image_url\":\"data:image\\/png;base64,iVBORwECAw==\",\"type\":\"input_image\"}],\"role\":\"user\",\"type\":\"message\"},{\"content\":[{\"text\":\"Checking.\",\"type\":\"output_text\"}],\"role\":\"assistant\",\"type\":\"message\"},{\"arguments\":\"{\\\"city\\\":\\\"Paris \\\\\\/é \\\\\\\"q\\\\\\\"\\\",\\\"days\\\":3}\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"type\":\"function_call\"},{\"call_id\":\"call_1\",\"output\":\"sunny, 21°C\",\"type\":\"function_call_output\"},{\"content\":[{\"text\":\"And tomorrow?\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"instructions\":\"Be brief. ✓\",\"max_output_tokens\":1000,\"model\":\"gpt-5\",\"stream\":true,\"tools\":[{\"description\":\"Look up weather\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"},{\"description\":\"Read a file\",\"name\":\"files.read\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}]}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Authorization" : "Bearer test-key",
+      "Content-Type" : "application/json"
+    },
+    "method" : "POST",
+    "url" : "https://api.openai.com/v1/responses"
+  },
+  "openai-fast" : {
+    "body" : "{\"input\":[{\"content\":[{\"text\":\"hi\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"max_output_tokens\":4096,\"model\":\"gpt-5-mini\",\"stream\":true}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Authorization" : "Bearer test-key",
+      "Content-Type" : "application/json"
+    },
+    "method" : "POST",
+    "url" : "https://api.openai.com/v1/responses"
+  },
+  "openrouter-deep" : {
+    "body" : "{\"max_tokens\":1000,\"messages\":[{\"content\":\"Be brief. ✓\",\"role\":\"system\"},{\"content\":[{\"text\":\"Weather in Paris? 😀\",\"type\":\"text\"},{\"image_url\":{\"url\":\"data:image\\/png;base64,iVBORwECAw==\"},\"type\":\"image_url\"}],\"role\":\"user\"},{\"content\":\"Checking.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"city\\\":\\\"Paris \\\\\\/é \\\\\\\"q\\\\\\\"\\\",\\\"days\\\":3}\",\"name\":\"get_weather\"},\"id\":\"call_1\",\"index\":0,\"type\":\"function\"}]},{\"content\":\"sunny, 21°C\",\"role\":\"tool\",\"tool_call_id\":\"call_1\"},{\"content\":[{\"text\":\"And tomorrow?\",\"type\":\"text\"}],\"role\":\"user\"}],\"model\":\"openai\\/gpt-5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tools\":[{\"function\":{\"description\":\"Look up weather\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"},{\"function\":{\"description\":\"Read a file\",\"name\":\"files.read\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}]}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Authorization" : "Bearer test-key",
+      "Content-Type" : "application/json"
+    },
+    "method" : "POST",
+    "url" : "https://openrouter.ai/api/v1/chat/completions"
+  },
+  "openrouter-fast" : {
+    "body" : "{\"max_tokens\":4096,\"messages\":[{\"content\":[{\"text\":\"hi\",\"type\":\"text\"}],\"role\":\"user\"}],\"model\":\"openai\\/gpt-5-mini\",\"stream\":true,\"stream_options\":{\"include_usage\":true}}",
+    "headers" : {
+      "Accept" : "application/json",
+      "Authorization" : "Bearer test-key",
+      "Content-Type" : "application/json"
+    },
+    "method" : "POST",
+    "url" : "https://openrouter.ai/api/v1/chat/completions"
+  }
+}

@@ -1,0 +1,35 @@
+{
+ "state": "running",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "current": "66666666-6666-6666-6666-666666666666",
+   "layout_mode": {
+    "kind": "focused",
+    "content": null
+   },
+   "entries": [
+    {
+     "id": "66666666-6666-6666-6666-666666666666",
+     "priority": "activity",
+     "title": null,
+     "card": {
+      "kind": "activity_strip"
+     },
+     "preserves_workspace": false,
+     "content_height": null
+    }
+   ]
+  },
+  "activity": {
+   "title": "Preparing meeting notes",
+   "detail": "Writing the outline",
+   "progress": 0.5,
+   "is_expanded": true,
+   "tier": null,
+   "steps": [],
+   "started_at": null
+  }
+ }
+}

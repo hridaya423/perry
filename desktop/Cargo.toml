@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+perry-platform = { path = "crates/perry-platform" }
+perry-core = { path = "crates/perry-core" }
+perry-runtimes = { path = "crates/perry-runtimes" }
+perry-brain = { path = "crates/perry-brain" }
+perry-guide = { path = "crates/perry-guide" }
+perry-overlay = { path = "crates/perry-overlay" }
+perry-contract = { path = "crates/perry-contract" }
+perry-drivers = { path = "crates/perry-drivers" }
+perry-voice = { path = "crates/perry-voice" }
+perry-engine = { path = "crates/perry-engine" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[workspace.metadata.blaze.sandbox]
+unsandboxed-build-scripts = ["ort-sys", "sherpa-onnx-sys"]

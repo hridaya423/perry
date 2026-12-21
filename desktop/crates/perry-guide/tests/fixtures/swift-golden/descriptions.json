@@ -1,0 +1,78 @@
+{
+  "coordinator" : [
+    [
+      "This task is already saved. Refresh the task list before trying again.",
+      "duplicateID(x)"
+    ],
+    [
+      "The saved-task limit has been reached. Finish or discard a task before adding another.",
+      "capacityReached"
+    ],
+    [
+      "The task identifier is invalid. Create a new task.",
+      "invalidID"
+    ],
+    [
+      "This task is no longer saved. Refresh the task list.",
+      "notFound(x)"
+    ],
+    [
+      "The saved task position does not match its plan. Review the task before continuing.",
+      "invalidCheckpoint(nextStepIndex: 1, stepCount: 2)"
+    ],
+    [
+      "The task cannot perform this action in its current state. Refresh the task list and review its status.",
+      "invalidTransition(id: x, state: PerryGuide.TaskLifecycleState.paused)"
+    ],
+    [
+      "The approval does not match the pending action. Review the current action before approving it.",
+      "invalidApproval(id: x, stepID: \"s\")"
+    ],
+    [
+      "Cannot queue typed action 'a\"b': why. The current executor supports only action-scoped UTF-8 file creation up to 8 MiB.",
+      "unsupportedExecutableAction(actionID: a\"b, reason: \"why\")"
+    ],
+    [
+      "reason",
+      "persistenceFailed(\"reason\")"
+    ]
+  ],
+  "journal" : [
+    "completedIndexMismatch(expected: 1, actual: 2)",
+    "currentAfterCompletedPlan",
+    "duplicateAttempt(00000000-0000-4000-8000-000000000001)",
+    "checkpointMismatch(expected: PerryGuide.TaskCheckpoint(nextStepIndex: 1, inFlightStepID: Optional(\"a\"), suspendedStepID: nil), actual: PerryGuide.TaskCheckpoint(nextStepIndex: 0, inFlightStepID: nil, suspendedStepID: nil))",
+    "legacyMissingPrefix(index: 1)",
+    "invalidLegacyJournal"
+  ],
+  "planner" : [
+    "Perry couldn’t point at that control safely, so it stopped.",
+    "That window is protected, so Perry will not guide inside it.",
+    "Perry got a step it couldn’t use, so it stopped. Try again.",
+    "b",
+    "Perry finished explaining. It didn’t check that the task is done.",
+    "p"
+  ],
+  "replay" : [
+    "this routine belongs to a different app than the observed window",
+    "the routine's window could not be identified",
+    "step 1's control is no longer on screen",
+    "step 3's control matches more than one element",
+    "the routine needs a value for \"q\"x\"",
+    "step 2 could not capture a visual baseline",
+    "the routine has no executable steps",
+    "step 4 uses a shortcut Perry cannot press"
+  ],
+  "store" : [
+    "unsupported task persistence version 9",
+    "task persistence contains 2 tasks, maximum is 1",
+    "task persistence contains duplicate task ID d",
+    "task persistence contains terminal task t",
+    "task i has invalid persisted state: why"
+  ],
+  "undo" : [
+    "n",
+    "c",
+    "f"
+  ]
+}

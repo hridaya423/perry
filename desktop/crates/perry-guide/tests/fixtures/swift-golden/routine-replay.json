@@ -1,0 +1,813 @@
+[
+  {
+    "bindings" : [
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "click" : {
+            "_0" : {
+              "accessibilityID" : {
+                "_0" : "ax-save"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "doubleClick" : {
+            "_0" : {
+              "accessibilityID" : {
+                "_0" : "ax-save"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : null,
+        "command" : {
+          "typeText" : {
+            "_0" : "quarterly é\n",
+            "target" : {
+              "accessibilityID" : {
+                "_0" : "ax-search"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : null,
+        "command" : {
+          "typeText" : {
+            "_0" : "invoices",
+            "target" : {
+              "accessibilityID" : {
+                "_0" : "ax-search"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "pressKey" : {
+            "_0" : "return",
+            "modifiers" : [
+
+            ]
+          }
+        }
+      },
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "hotkey" : {
+            "key" : "s",
+            "modifiers" : [
+              "command",
+              "shift"
+            ]
+          }
+        }
+      },
+      null
+    ],
+    "name" : "full",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-0",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "click" : {
+                  "_0" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-save"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Click Save",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-1",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "doubleClick" : {
+                  "_0" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-save"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Double-click it",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-2",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "typeText" : {
+                  "_0" : "quarterly é\n",
+                  "target" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-search"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "elementValue" : {
+              "_0" : "quarterly é\n"
+            }
+          },
+          "summary" : "Type",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-3",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "typeText" : {
+                  "_0" : "invoices",
+                  "target" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-search"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "elementValue" : {
+              "_0" : "invoices"
+            }
+          },
+          "summary" : "Ask",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-4",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "pressKey" : {
+                  "_0" : "return",
+                  "modifiers" : [
+
+                  ]
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Press return",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-5",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "hotkey" : {
+                  "key" : "s",
+                  "modifiers" : [
+                    "command",
+                    "shift"
+                  ]
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Press Command-Shift-S",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "action",
+          "id" : "routine-step-7",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "askUser" : {
+              "choices" : [
+                "Done"
+              ],
+              "prompt" : "Your turn: Do it yourself"
+            }
+          },
+          "postcondition" : {
+            "answered" : {
+
+            }
+          },
+          "summary" : "Do it yourself",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "Save a \"report\"",
+      "planID" : "PLAN",
+      "requestedScopes" : [
+        "computerControl"
+      ],
+      "schemaVersion" : 1,
+      "taskID" : "t"
+    },
+    "stepIndexes" : [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      7
+    ]
+  },
+  {
+    "error" : "replay:missingParameter(\"q\")",
+    "name" : "missing-parameter"
+  },
+  {
+    "error" : "replay:wrongApplication",
+    "name" : "wrong-app"
+  },
+  {
+    "bindings" : [
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "click" : {
+            "_0" : {
+              "accessibilityID" : {
+                "_0" : "ax-save"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "doubleClick" : {
+            "_0" : {
+              "accessibilityID" : {
+                "_0" : "ax-save"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : null,
+        "command" : {
+          "typeText" : {
+            "_0" : "quarterly é\n",
+            "target" : {
+              "accessibilityID" : {
+                "_0" : "ax-search"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : null,
+        "command" : {
+          "typeText" : {
+            "_0" : "x",
+            "target" : {
+              "accessibilityID" : {
+                "_0" : "ax-search"
+              }
+            }
+          }
+        }
+      },
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "pressKey" : {
+            "_0" : "return",
+            "modifiers" : [
+
+            ]
+          }
+        }
+      },
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "hotkey" : {
+            "key" : "s",
+            "modifiers" : [
+              "command",
+              "shift"
+            ]
+          }
+        }
+      },
+      null
+    ],
+    "name" : "second-bundle",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-0",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "click" : {
+                  "_0" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-save"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Click Save",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-1",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "doubleClick" : {
+                  "_0" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-save"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Double-click it",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-2",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "typeText" : {
+                  "_0" : "quarterly é\n",
+                  "target" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-search"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "elementValue" : {
+              "_0" : "quarterly é\n"
+            }
+          },
+          "summary" : "Type",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-3",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "typeText" : {
+                  "_0" : "x",
+                  "target" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-search"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "elementValue" : {
+              "_0" : "x"
+            }
+          },
+          "summary" : "Ask",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-4",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "pressKey" : {
+                  "_0" : "return",
+                  "modifiers" : [
+
+                  ]
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Press return",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-5",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "hotkey" : {
+                  "key" : "s",
+                  "modifiers" : [
+                    "command",
+                    "shift"
+                  ]
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Press Command-Shift-S",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "action",
+          "id" : "routine-step-7",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "askUser" : {
+              "choices" : [
+                "Done"
+              ],
+              "prompt" : "Your turn: Do it yourself"
+            }
+          },
+          "postcondition" : {
+            "answered" : {
+
+            }
+          },
+          "summary" : "Do it yourself",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "Save a \"report\"",
+      "planID" : "PLAN",
+      "requestedScopes" : [
+        "computerControl"
+      ],
+      "schemaVersion" : 1,
+      "taskID" : "t"
+    },
+    "stepIndexes" : [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      7
+    ]
+  },
+  {
+    "error" : "replay:windowIdentityUnavailable",
+    "name" : "no-window"
+  },
+  {
+    "error" : "replay:windowIdentityUnavailable",
+    "name" : "big-window"
+  },
+  {
+    "error" : "replay:missingVisualBaseline(step: 0)",
+    "name" : "no-shot"
+  },
+  {
+    "bindings" : [
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "click" : {
+            "_0" : {
+              "accessibilityID" : {
+                "_0" : "ax-raw"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "name" : "raw-role",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-0",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "click" : {
+                  "_0" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-raw"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Click Raw",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "Raw",
+      "planID" : "PLAN",
+      "requestedScopes" : [
+        "computerControl"
+      ],
+      "schemaVersion" : 1,
+      "taskID" : "t"
+    },
+    "stepIndexes" : [
+      0
+    ]
+  },
+  {
+    "bindings" : [
+      {
+        "baseline" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503",
+        "command" : {
+          "click" : {
+            "_0" : {
+              "accessibilityID" : {
+                "_0" : "ax-save"
+              }
+            }
+          }
+        }
+      },
+      {
+        "error" : "replay:targetNotFound(step: 1)"
+      }
+    ],
+    "name" : "deferred",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-0",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "click" : {
+                  "_0" : {
+                    "accessibilityID" : {
+                      "_0" : "ax-save"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Click Save",
+          "timeout" : 30
+        },
+        {
+          "approvalRequirement" : "plan",
+          "id" : "routine-step-1",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "computer" : {
+              "command" : {
+                "click" : {
+                  "_0" : {
+                    "accessibilityID" : {
+                      "_0" : "deferred-step-1"
+                    }
+                  }
+                }
+              },
+              "window" : {
+                "bundleID" : "com.example.app",
+                "connectionGeneration" : 3,
+                "processID" : 42,
+                "windowID" : 7
+              }
+            }
+          },
+          "postcondition" : {
+            "visualChange" : {
+              "baselineSHA256" : "3e9783471a2437fc19f051fbb58d0c4aa645e3b2532d9e4542a467ccbc108503"
+            }
+          },
+          "summary" : "Click Gone",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "Defer",
+      "planID" : "PLAN",
+      "requestedScopes" : [
+        "computerControl"
+      ],
+      "schemaVersion" : 1,
+      "taskID" : "t"
+    },
+    "stepIndexes" : [
+      0,
+      1
+    ]
+  },
+  {
+    "error" : "replay:targetNotFound(step: 0)",
+    "name" : "first-missing"
+  },
+  {
+    "error" : "replay:noExecutableSteps",
+    "name" : "only-wait"
+  },
+  {
+    "error" : "replay:unsupportedShortcut(step: 0)",
+    "name" : "hyper"
+  },
+  {
+    "error" : "plan:invalid(\"unsupported key or duplicate modifier\")",
+    "name" : "bad-key"
+  },
+  {
+    "error" : "replay:targetNotFound(step: 0)",
+    "name" : "untargeted-click"
+  }
+]

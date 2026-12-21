@@ -1,0 +1,45 @@
+== default
+{"first_paint_ms":922.23828125,"hook":{"key_events":0,"mouse_moves":0,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+    "avg_cpu_pct_core":  0.758,
+    "max_ws_mb":  345.2,
+    "max_private_mb":  160.5,
+    "max_private_ws_mb":  80.6,
+    "last_private_ws_mb":  78.6,
+{"first_paint_ms":922.23828125,"hook":{"key_events":0,"mouse_moves":0,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+bye
+== low
+{"first_paint_ms":404.869140625,"hook":{"key_events":0,"mouse_moves":0,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+    "avg_cpu_pct_core":  0.711,
+    "max_ws_mb":  312.5,
+    "max_private_mb":  163.6,
+    "max_private_ws_mb":  74.3,
+    "last_private_ws_mb":  42.8,
+{"first_paint_ms":404.869140625,"hook":{"key_events":0,"mouse_moves":972,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+bye
+== nogpu
+{"first_paint_ms":422.568359375,"hook":{"key_events":0,"mouse_moves":467,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+    "avg_cpu_pct_core":  0.526,
+    "max_ws_mb":  316.3,
+    "max_private_mb":  101.8,
+    "max_private_ws_mb":  64.4,
+    "last_private_ws_mb":  61.4,
+reset
+a on 1 monitors exstyle=0x80c0138
+    "avg_cpu_pct_core":  9.32,
+    "max_ws_mb":  420.2,
+    "max_private_mb":  143.9,
+    "max_private_ws_mb":  89.3,
+    "last_private_ws_mb":  89.3,
+{"a-0":{"fps":60.00114895817154,"frames":5640,"hz":60.0,"late_frames_gt_1_5x":0,"max_ms":16.80000000000291,"missed_vblanks_est":0.0,"p50_ms":16.69999999999709,"p95_ms":16.70000000001164,"p99_ms":16.80000000000291,"seconds":93.9982}}
+a off
+{"first_paint_ms":422.568359375,"hook":{"key_events":0,"mouse_moves":3942,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+bye
+== nogpu-low
+{"first_paint_ms":358.900390625,"hook":{"key_events":0,"mouse_moves":868,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+    "avg_cpu_pct_core":  0.583,
+    "max_ws_mb":  286.8,
+    "max_private_mb":  102.7,
+    "max_private_ws_mb":  59,
+    "last_private_ws_mb":  34.7,
+{"first_paint_ms":358.900390625,"hook":{"key_events":0,"mouse_moves":1000,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
+bye

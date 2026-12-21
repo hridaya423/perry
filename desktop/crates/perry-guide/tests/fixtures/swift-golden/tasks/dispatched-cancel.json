@@ -1,0 +1,75 @@
+{
+  "tasks" : [
+    {
+      "executionPlan" : {
+        "actions" : [
+          {
+            "approvalRequirement" : "action",
+            "id" : "write",
+            "idempotency" : "nonIdempotent",
+            "operation" : {
+              "transform" : {
+                "command" : {
+                  "createUTF8File" : {
+                    "contents" : "  é\r\n\t🍐\n  ",
+                    "path" : "one.txt"
+                  }
+                },
+                "workspace" : "file:\/\/\/var\/folders\/w9\/p_fpb3_x05n45_bt9_3wp5hw0000gn\/T\/perry-golden-guide-A76057F9-47BB-4967-83B0-5BEAF0E89FAE\/workspace\/"
+              }
+            },
+            "postcondition" : {
+              "fileContents" : {
+                "_0" : "  é\r\n\t🍐\n  "
+              }
+            },
+            "summary" : "Create one.txt",
+            "timeout" : 30
+          }
+        ],
+        "goal" : "Write \"one\"",
+        "planID" : "00000000-0000-4000-8000-000000000040",
+        "requestedScopes" : [
+          "workspaceWrite"
+        ],
+        "schemaVersion" : 1,
+        "taskID" : "task-one"
+      },
+      "id" : "task-one",
+      "inFlightStepID" : "write",
+      "intent" : "cancel",
+      "nextStepIndex" : 0,
+      "planKind" : "executable",
+      "recoveryDisposition" : "current",
+      "revision" : "C746F264-A0BF-4E68-8F7D-AB8A49381177",
+      "state" : "running",
+      "workspaceJournal" : {
+        "completed" : [
+
+        ],
+        "current" : {
+          "dispatched" : {
+            "_0" : {
+              "actionIndex" : 0,
+              "grant" : {
+                "expiresAt" : 816083246.97355,
+                "id" : "969F13C6-2886-40F5-AFE1-88697FE85A04",
+                "issuedAt" : 816082946.97355,
+                "planDigest" : "f8daefcc0a3c42e007d50774445f1af401e70e9416844b2c4bad200da349090b",
+                "planID" : "00000000-0000-4000-8000-000000000040",
+                "scope" : {
+                  "action" : {
+                    "_0" : "write"
+                  }
+                },
+                "taskID" : "task-one"
+              },
+              "id" : "BF67A8FD-478C-4E04-AAA3-24FCC7FF9BBD"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "version" : 5
+}

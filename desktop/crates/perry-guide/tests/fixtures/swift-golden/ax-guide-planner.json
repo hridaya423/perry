@@ -1,0 +1,2073 @@
+[
+  {
+    "fresh" : {
+      "instruction" : "this one Tags, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "goal" : "tag a file",
+    "goalWords" : [
+      "file",
+      "tag"
+    ],
+    "later" : {
+      "instruction" : "next one Tags, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Tags, the button",
+        "b2"
+      ],
+      [
+        "next one Share, the button",
+        "b1"
+      ],
+      [
+        "next one Preview, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"compose a symphony\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "compose a symphony",
+    "goalWords" : [
+      "compose",
+      "symphony"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "walk me through this window",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one Tags, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ],
+      [
+        "next one Tags, the button",
+        "b2"
+      ],
+      [
+        "next one Preview, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"export the files as pdf\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "export the files as pdf",
+    "goalWords" : [
+      "export",
+      "files",
+      "pdf"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"text\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "text",
+    "goalWords" : [
+      "text"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "show everything",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one Tags, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ],
+      [
+        "next one Tags, the button",
+        "b2"
+      ],
+      [
+        "next one Preview, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "Share tags",
+    "goalWords" : [
+      "share",
+      "tags"
+    ],
+    "later" : {
+      "instruction" : "next one Tags, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ],
+      [
+        "next one Tags, the button",
+        "b2"
+      ],
+      [
+        "next one Preview, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "the and for",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one Tags, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ],
+      [
+        "next one Tags, the button",
+        "b2"
+      ],
+      [
+        "next one Preview, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"files\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "files",
+    "goalWords" : [
+      "files"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"menu\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "menu",
+    "goalWords" : [
+      "menu"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"EXPORT\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "EXPORT",
+    "goalWords" : [
+      "export"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"item\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "item",
+    "goalWords" : [
+      "item"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "button",
+    "goalWords" : [
+      "button"
+    ],
+    "later" : {
+      "instruction" : "next one Tags, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ],
+      [
+        "next one Tags, the button",
+        "b2"
+      ],
+      [
+        "next one Preview, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 0\" that matches \"fields field\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "fields field",
+    "goalWords" : [
+      "field",
+      "fields"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 0
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"tag a file\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "tag a file",
+    "goalWords" : [
+      "file",
+      "tag"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"compose a symphony\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "compose a symphony",
+    "goalWords" : [
+      "compose",
+      "symphony"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "walk me through this window",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ]
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"export the files as pdf\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "export the files as pdf",
+    "goalWords" : [
+      "export",
+      "files",
+      "pdf"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"text\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "text",
+    "goalWords" : [
+      "text"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "show everything",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ]
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "Share tags",
+    "goalWords" : [
+      "share",
+      "tags"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ]
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "the and for",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ]
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"files\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "files",
+    "goalWords" : [
+      "files"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"menu\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "menu",
+    "goalWords" : [
+      "menu"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"EXPORT\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "EXPORT",
+    "goalWords" : [
+      "export"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"item\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "item",
+    "goalWords" : [
+      "item"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Share, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "button",
+    "goalWords" : [
+      "button"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+      [
+        "this one Share, the button",
+        "b1"
+      ]
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 1\" that matches \"fields field\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "fields field",
+    "goalWords" : [
+      "field",
+      "fields"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 1
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Tags, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "tag a file",
+    "goalWords" : [
+      "file",
+      "tag"
+    ],
+    "later" : {
+      "instruction" : "next one Tag Editor, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Tags, the button",
+        "b1"
+      ],
+      [
+        "next one Tag Editor, the button",
+        "b2"
+      ],
+      [
+        "next one tags, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"compose a symphony\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "compose a symphony",
+    "goalWords" : [
+      "compose",
+      "symphony"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Tags, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "walk me through this window",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one Tag Editor, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Tags, the button",
+        "b1"
+      ],
+      [
+        "next one Tag Editor, the button",
+        "b2"
+      ],
+      [
+        "next one tags, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"export the files as pdf\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "export the files as pdf",
+    "goalWords" : [
+      "export",
+      "files",
+      "pdf"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"text\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "text",
+    "goalWords" : [
+      "text"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Tags, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "show everything",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one Tag Editor, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Tags, the button",
+        "b1"
+      ],
+      [
+        "next one Tag Editor, the button",
+        "b2"
+      ],
+      [
+        "next one tags, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Tags, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "Share tags",
+    "goalWords" : [
+      "share",
+      "tags"
+    ],
+    "later" : {
+      "instruction" : "next one Tag Editor, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Tags, the button",
+        "b1"
+      ],
+      [
+        "next one Tag Editor, the button",
+        "b2"
+      ],
+      [
+        "next one tags, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Tags, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "the and for",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one Tag Editor, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Tags, the button",
+        "b1"
+      ],
+      [
+        "next one Tag Editor, the button",
+        "b2"
+      ],
+      [
+        "next one tags, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"files\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "files",
+    "goalWords" : [
+      "files"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"menu\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "menu",
+    "goalWords" : [
+      "menu"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"EXPORT\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "EXPORT",
+    "goalWords" : [
+      "export"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"item\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "item",
+    "goalWords" : [
+      "item"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Tags, the button",
+      "kind" : "step",
+      "target" : "b1",
+      "wait" : true
+    },
+    "goal" : "button",
+    "goalWords" : [
+      "button"
+    ],
+    "later" : {
+      "instruction" : "next one Tag Editor, the button",
+      "kind" : "step",
+      "target" : "b2",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Tags, the button",
+        "b1"
+      ],
+      [
+        "next one Tag Editor, the button",
+        "b2"
+      ],
+      [
+        "next one tags, the button",
+        "b3"
+      ]
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 2\" that matches \"fields field\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "fields field",
+    "goalWords" : [
+      "field",
+      "fields"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 2
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "goal" : "tag a file",
+    "goalWords" : [
+      "file",
+      "tag"
+    ],
+    "later" : {
+      "instruction" : "next one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 3\" that matches \"compose a symphony\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "compose a symphony",
+    "goalWords" : [
+      "compose",
+      "symphony"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "goal" : "walk me through this window",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Export as PDF, the button",
+      "kind" : "step",
+      "target" : "t",
+      "wait" : true
+    },
+    "goal" : "export the files as pdf",
+    "goalWords" : [
+      "export",
+      "files",
+      "pdf"
+    ],
+    "later" : {
+      "instruction" : "next one Export as PDF, the button",
+      "kind" : "step",
+      "target" : "t",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Export as PDF, the button",
+        "t"
+      ],
+      [
+        "next one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 3\" that matches \"text\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "text",
+    "goalWords" : [
+      "text"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "goal" : "show everything",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 3\" that matches \"Share tags\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "Share tags",
+    "goalWords" : [
+      "share",
+      "tags"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "goal" : "the and for",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "goal" : "files",
+    "goalWords" : [
+      "files"
+    ],
+    "later" : {
+      "instruction" : "next one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "goal" : "menu",
+    "goalWords" : [
+      "menu"
+    ],
+    "later" : {
+      "instruction" : "next one File, the menu",
+      "kind" : "step",
+      "target" : "m",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Export…, the menu item",
+      "kind" : "step",
+      "target" : "i",
+      "wait" : true
+    },
+    "goal" : "EXPORT",
+    "goalWords" : [
+      "export"
+    ],
+    "later" : {
+      "instruction" : "next one Export…, the menu item",
+      "kind" : "step",
+      "target" : "i",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ],
+      [
+        "next one File, the menu",
+        "m"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Export…, the menu item",
+      "kind" : "step",
+      "target" : "i",
+      "wait" : true
+    },
+    "goal" : "item",
+    "goalWords" : [
+      "item"
+    ],
+    "later" : {
+      "instruction" : "next one Export…, the menu item",
+      "kind" : "step",
+      "target" : "i",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Export…, the menu item",
+        "i"
+      ],
+      [
+        "next one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export as PDF, the button",
+        "t"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Export as PDF, the button",
+      "kind" : "step",
+      "target" : "t",
+      "wait" : true
+    },
+    "goal" : "button",
+    "goalWords" : [
+      "button"
+    ],
+    "later" : {
+      "instruction" : "next one Export as PDF, the button",
+      "kind" : "step",
+      "target" : "t",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Export as PDF, the button",
+        "t"
+      ],
+      [
+        "next one File, the menu",
+        "m"
+      ],
+      [
+        "next one Export…, the menu item",
+        "i"
+      ]
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 3\" that matches \"fields field\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "fields field",
+    "goalWords" : [
+      "field",
+      "fields"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 3
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"tag a file\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "tag a file",
+    "goalWords" : [
+      "file",
+      "tag"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"compose a symphony\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "compose a symphony",
+    "goalWords" : [
+      "compose",
+      "symphony"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "goal" : "walk me through this window",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one, the button",
+        "x"
+      ],
+      [
+        "next one Text Field Label, the text field",
+        "y"
+      ]
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"export the files as pdf\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "export the files as pdf",
+    "goalWords" : [
+      "export",
+      "files",
+      "pdf"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Text Field Label, the text field",
+      "kind" : "step",
+      "target" : "y",
+      "wait" : true
+    },
+    "goal" : "text",
+    "goalWords" : [
+      "text"
+    ],
+    "later" : {
+      "instruction" : "next one Text Field Label, the text field",
+      "kind" : "step",
+      "target" : "y",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Text Field Label, the text field",
+        "y"
+      ],
+      [
+        "next one, the button",
+        "x"
+      ]
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "goal" : "show everything",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one, the button",
+        "x"
+      ],
+      [
+        "next one Text Field Label, the text field",
+        "y"
+      ]
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"Share tags\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "Share tags",
+    "goalWords" : [
+      "share",
+      "tags"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "goal" : "the and for",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "instruction" : "next one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one, the button",
+        "x"
+      ],
+      [
+        "next one Text Field Label, the text field",
+        "y"
+      ]
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"files\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "files",
+    "goalWords" : [
+      "files"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"menu\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "menu",
+    "goalWords" : [
+      "menu"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"EXPORT\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "EXPORT",
+    "goalWords" : [
+      "export"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 4\" that matches \"item\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "item",
+    "goalWords" : [
+      "item"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "goal" : "button",
+    "goalWords" : [
+      "button"
+    ],
+    "later" : {
+      "instruction" : "next one, the button",
+      "kind" : "step",
+      "target" : "x",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one, the button",
+        "x"
+      ],
+      [
+        "next one Text Field Label, the text field",
+        "y"
+      ]
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "this one Text Field Label, the text field",
+      "kind" : "step",
+      "target" : "y",
+      "wait" : true
+    },
+    "goal" : "fields field",
+    "goalWords" : [
+      "field",
+      "fields"
+    ],
+    "later" : {
+      "instruction" : "next one Text Field Label, the text field",
+      "kind" : "step",
+      "target" : "y",
+      "wait" : true
+    },
+    "path" : [
+      [
+        "this one Text Field Label, the text field",
+        "y"
+      ],
+      [
+        "next one, the button",
+        "x"
+      ]
+    ],
+    "snapshot" : 4
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"tag a file\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "tag a file",
+    "goalWords" : [
+      "file",
+      "tag"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"compose a symphony\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "compose a symphony",
+    "goalWords" : [
+      "compose",
+      "symphony"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"walk me through this window\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "walk me through this window",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"export the files as pdf\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "export the files as pdf",
+    "goalWords" : [
+      "export",
+      "files",
+      "pdf"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"text\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "text",
+    "goalWords" : [
+      "text"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"show everything\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "show everything",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"Share tags\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "Share tags",
+    "goalWords" : [
+      "share",
+      "tags"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"the and for\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "the and for",
+    "goalWords" : [
+
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"files\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "files",
+    "goalWords" : [
+      "files"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"menu\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "menu",
+    "goalWords" : [
+      "menu"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"EXPORT\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "EXPORT",
+    "goalWords" : [
+      "export"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"item\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "item",
+    "goalWords" : [
+      "item"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"button\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "button",
+    "goalWords" : [
+      "button"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  },
+  {
+    "fresh" : {
+      "instruction" : "I can't see a control in \"W 5\" that matches \"fields field\". Click the control yourself, or describe the one you mean and I’ll watch for it.",
+      "kind" : "step",
+      "target" : "verbal",
+      "wait" : true
+    },
+    "goal" : "fields field",
+    "goalWords" : [
+      "field",
+      "fields"
+    ],
+    "later" : {
+      "kind" : "blocked",
+      "reason" : "Perry couldn’t find the control for the next step, so it stopped."
+    },
+    "path" : [
+
+    ],
+    "snapshot" : 5
+  }
+]
