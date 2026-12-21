@@ -26,10 +26,17 @@ final class CommandRouter {
 
     func route(commandText: String?, voiceTaskScope: UUID? = nil) {
         guard let host else { return }
-        switch Self.decide(commandText, state: host.sessionController.state, voiceTaskScope: voiceTaskScope) {
+        let pointer = host.subsystems.voice.takeSteerPointer()
+        let route = Self.decide(commandText, state: host.sessionController.state, voiceTaskScope: voiceTaskScope)
+        if voiceTaskScope == nil, route != .dismiss, let commandText, !host.sessionController.state.isAskingSession,
+           host.subsystems.taskSteering.handle(commandText, pointer: pointer) { return }
+        switch route {
         case .showPanel: host.showPanel()
         case .status(let status): host.sessionStatus = status
-        case .steer(let text): host.subsystems.foreground.steer(text)
+        case .steer(let text):
+            if !host.subsystems.taskSteering.handle(text, pointer: pointer, explicit: true) {
+                host.subsystems.foreground.steer(text, context: pointer.context)
+            }
         case .dismiss: host.dismiss()
         case .askInGuide(let request, let full): continueAskInGuide(request: request, full: full)
         case .ask(let question): host.ask(question: question)

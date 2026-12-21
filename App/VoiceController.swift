@@ -18,6 +18,7 @@ final class VoiceController: NSObject, ObservableObject {
         var sessionIsIdle: () -> Bool = { false }
         var wakeListeningChanged: (Bool) -> Void = { _ in }
         var executingTaskID: () -> UUID? = { nil }
+        var observeForSteering: () async -> GuideObservation? = { nil }
     }
 
     let overlayState: PerryCursorState
@@ -37,6 +38,11 @@ final class VoiceController: NSObject, ObservableObject {
     private var realtimeCommandDispatched = false
     private var dictationAttemptID: UUID?
     var dictationScopedTaskID: UUID?
+    private var steerTracer: PointerTraceRecorder?
+    private var steerTrace: [TraceSample] = []
+    private var steerWords: [SpokenWord] = []
+    private var steerElements: [ObservedElement] = []
+    private var steerObservation: Task<Void, Never>?
     var dictationInsertsWithoutPrefix = false
     var dictationWorkerTask: Task<Void, Never>?
     var dictationInsertionID: UUID?
@@ -117,6 +123,12 @@ final class VoiceController: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.voiceInvocation.id == invocationID else { return }
                 self.handleDetectedLanguage(identifier)
+            }
+        },
+        onWords: { [weak self] words in
+            Task { @MainActor [weak self] in
+                guard let self, self.steerObservation != nil else { return }
+                self.steerWords = words
             }
         }
     )
@@ -206,6 +218,8 @@ final class VoiceController: NSObject, ObservableObject {
         overlayState.buddyState = .idle
         voiceInvocation.begin()
         dictationScopedTaskID = steering ? hooks.executingTaskID() : nil
+        discardSteerPointer()
+        if dictationScopedTaskID != nil { startSteerPointer() }
         let frontmostApplication = NSWorkspace.shared.frontmostApplication
         dictationTargetApplication = frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
             ? nil
@@ -309,7 +323,38 @@ final class VoiceController: NSObject, ObservableObject {
         }
     }
 
+    private func startSteerPointer() {
+        let tracer = PointerTraceRecorder.live()
+        tracer.start()
+        steerTracer = tracer
+        steerObservation = Task { @MainActor [weak self] in
+            guard let observation = await self?.hooks.observeForSteering(), !Task.isCancelled,
+                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            self?.steerElements = observation.observedElements
+        }
+    }
+
+    private func discardSteerPointer() {
+        _ = steerTracer?.stop()
+        steerTracer = nil
+        steerObservation?.cancel()
+        steerObservation = nil
+        steerTrace = []
+        steerWords = []
+        steerElements = []
+    }
+
+    /// The pointer bindings of the steering hold that just ended, if there was one.
+    func takeSteerPointer() -> SteerPointer {
+        defer { discardSteerPointer() }
+        return SteerPointer.read(words: steerWords, trace: steerTracer?.stop() ?? steerTrace, elements: steerElements, window: SteerPointer.liveWindow)
+    }
+
     func finishDictation() {
+        if let steerTracer {
+            steerTrace = steerTracer.stop()
+            self.steerTracer = nil
+        }
         voiceInvocation.finishInput()
         dictationAttemptID = nil
         dictationSpeechEndedAt = DispatchTime.now().uptimeNanoseconds
@@ -326,6 +371,7 @@ final class VoiceController: NSObject, ObservableObject {
     }
 
     func cancelInput() {
+        discardSteerPointer()
         voiceInvocation.cancel()
         dictationAttemptID = nil
         dictationScopedTaskID = nil

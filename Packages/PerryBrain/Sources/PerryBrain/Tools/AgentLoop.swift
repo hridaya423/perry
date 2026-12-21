@@ -31,6 +31,10 @@ public actor AgentLoop {
     private static let maxConcurrentReads = 6
 
     private var steerQueue: [String] = []
+    private var steerCount = 0
+    private var dispatching = 0
+    private var cutModelCall: (@Sendable () -> Void)?
+    private var nativeExchanges: [(call: ToolCall, result: ToolResult)] = []
     private var pauseRequested = false
     private var interrupted = false
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
@@ -41,17 +45,21 @@ public actor AgentLoop {
     private var toolCallsAtLastText = 0
 
     public init(provider: any ModelProvider, host: PerryToolHost, budgets: Budgets = .init(), paused: Bool = false,
-                initialToolNames: Set<String>? = nil) {
-        self.initialToolNames = initialToolNames
+                initialToolNames: Set<String>? = nil, steers: [String] = []) {
+        self.initialToolNames = steers.isEmpty ? initialToolNames : nil
+        steerQueue = steers
         self.provider = CachedContextWindowProvider(provider)
         self.host = host
         self.budgets = budgets
         pauseRequested = paused
     }
 
+    /// Cancels the model call in flight and drops its unstarted tool calls. A tool already being dispatched finishes first.
     public func steer(_ text: String) {
         initialToolNames = nil
         steerQueue.append(text)
+        steerCount += 1
+        cutSupersededModelCall()
     }
     public func pause() { pauseRequested = true }
     public func resume() {
@@ -66,6 +74,13 @@ public actor AgentLoop {
         loopTask?.cancel()
         cancelRunningReads()
         wakePauseWaiters()
+    }
+
+    /// A provider that runs tools itself does so inside its model call, so that call stays open until no tool is dispatching.
+    private func cutSupersededModelCall() {
+        guard !steerQueue.isEmpty, !provider.executesTools || dispatching == 0 else { return }
+        cutModelCall?()
+        cutModelCall = nil
     }
 
     private func cancelRunningReads() {
@@ -146,7 +161,7 @@ public actor AgentLoop {
            availableNames.contains(prepared.call.name) {
             do {
                 let result = try await executeTool(prepared.call, context: context, allowedTools: availableNames,
-                                                   deadline: deadline, sink: sink)
+                                                   deadline: deadline, epoch: steerCount, sink: sink)
                 guard !interrupted, !Task.isCancelled else { finish(.interrupted); return }
                 // A failed verification can follow a successful press. Never replay it through the model.
                 guard !result.isError else {
@@ -172,17 +187,18 @@ public actor AgentLoop {
 
         while true {
             if Task.isCancelled || interrupted { finish(.interrupted); return }
-            let steers = drainSteers()
-            for steer in steers {
-                messages.append(.user([.text(steer)]))
-                sink.yield(.note("steer: \(steer)"))
-            }
             if pauseRequested {
                 sink.yield(.note("paused after \(toolCallCount) tool calls"))
                 await suspendUntilResumed()
                 if Task.isCancelled || interrupted { finish(.interrupted); return }
                 sink.yield(.note("resumed"))
             }
+            for steer in drainSteers() {
+                messages.append(.user([.text(steer)]))
+                sink.yield(.note("steer: \(steer)"))
+            }
+            let epoch = steerCount
+            nativeExchanges.removeAll()
             if Date() > deadline { finish(.budgetTime); return }
 
             let tools = initialToolNames.map { names in available.filter { names.contains($0.name) } } ?? available
@@ -197,6 +213,7 @@ public actor AgentLoop {
             func runCalls() async -> AgentFinish? {
                 messages.append(.assistant(text: text, toolCalls: calls))
                 var reads = early
+                var answered = 0
                 func settle(_ count: Int) async throws {
                     for read in reads.prefix(count) {
                         let result = try await read.value
@@ -204,17 +221,19 @@ public actor AgentLoop {
                         try Task.checkCancellation()
                         if interrupted { throw CancellationError() }
                         messages.append(.toolResult(callID: result.callID, content: result.content, isError: result.isError))
+                        answered += 1
                     }
                     reads.removeFirst(min(count, reads.count))
                 }
                 do {
                     for call in calls.dropFirst(early.count) {
+                        if steerCount != epoch { break }
                         if allowedTools.contains(call.name), host.canRunWithoutConsentOrSideEffects(call, context: context) {
                             if reads.count >= Self.maxConcurrentReads { try await settle(1) }
-                            reads.append(startRead(call, context: context, allowedTools: allowedTools, deadline: deadline, sink: sink))
+                            reads.append(startRead(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink))
                         } else {
                             try await settle(reads.count)
-                            let result = try await executeTool(call, context: context, allowedTools: allowedTools, deadline: deadline, sink: sink)
+                            let result = try await executeTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
                             if let receipt, calls.count == 1, toolCallCount == 1, !result.isError,
                                !pauseRequested, steerQueue.isEmpty,
                                let text = await receipt(call, result) {
@@ -227,13 +246,19 @@ public actor AgentLoop {
                                 }
                             }
                             messages.append(.toolResult(callID: result.callID, content: result.content, isError: result.isError))
+                            answered += 1
                         }
                     }
                     try await settle(reads.count)
+                } catch is Superseded {
+                    cancelRunningReads()
                 } catch let stopped as ToolExecutionStopped {
                     return stopped.reason
                 } catch {
                     return .interrupted
+                }
+                for call in calls.dropFirst(answered) {
+                    messages.append(.toolResult(callID: call.id, content: [.text(Self.supersededResult)], isError: true))
                 }
                 runningReads.removeAll()
                 return nil
@@ -252,18 +277,43 @@ public actor AgentLoop {
             do {
                 let capacity = try await provider.contextWindow(for: tier)
                 try Task.checkCancellation()
+                if steerCount != epoch { continue }
                 Self.trimStaleObservations(&messages, slack: provider.capabilities.contains(.local) ? 0 : Self.cacheFriendlyImageSlack)
                 let request = try ModelRequest(system: system, messages: messages, tools: tools, tier: tier, conversationKey: context.threadID).reservingOutput(in: capacity)
                 let host = self.host
                 let nativeReceipt = provider.id == .codex && provider.executesTools && !context.unattended ? receipt : nil
                 let stream = provider.stream(request, executeTool: { call in
-                    try await self.executeTool(call, context: context, allowedTools: allowedTools, deadline: deadline,
-                                               sink: sink, nativeReceipt: nativeReceipt)
+                    do {
+                        return try await self.executeTool(call, context: context, allowedTools: allowedTools, deadline: deadline,
+                                                          epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)
+                    } catch is Superseded {
+                        // A thrown error would end the provider's turn and cancel any action it is still dispatching.
+                        return .text(call.id, Self.supersededResult, isError: true)
+                    }
                 }, overlaps: { call in
                     allowedTools.contains(call.name) && host.canRunWithoutConsentOrSideEffects(call, context: context)
                 })
-                for try await event in stream {
+                let (events, relay) = AsyncThrowingStream<ModelEvent, Error>.makeStream()
+                let pump = Task {
+                    do {
+                        for try await event in stream { relay.yield(event) }
+                        relay.finish()
+                    } catch {
+                        relay.finish(throwing: error)
+                    }
+                }
+                relay.onTermination = { _ in pump.cancel() }
+                cutModelCall = {
+                    relay.finish()
+                    pump.cancel()
+                }
+                defer {
+                    cutModelCall = nil
+                    pump.cancel()
+                }
+                for try await event in events {
                     if Task.isCancelled { finish(.interrupted); return }
+                    if steerCount != epoch, !provider.executesTools || dispatching == 0 { break }
                     if stopReason != nil { continue }
                     switch event {
                     case .textDelta(let delta):
@@ -275,7 +325,7 @@ public actor AgentLoop {
                         if earlyOpen {
                             if early.count < Self.maxConcurrentReads, allowedTools.contains(call.name),
                                host.canRunWithoutConsentOrSideEffects(call, context: context) {
-                                early.append(startRead(call, context: context, allowedTools: allowedTools, deadline: deadline, sink: sink))
+                                early.append(startRead(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink))
                             } else {
                                 earlyOpen = false
                             }
@@ -305,18 +355,30 @@ public actor AgentLoop {
             } catch let stopped as ToolExecutionStopped {
                 finish(stopped.reason)
                 return
-            } catch is CancellationError {
-                finish(.interrupted)
-                return
             } catch {
                 if Task.isCancelled || interrupted { finish(.interrupted); return }
-                let detail = (error as? ModelProviderError).map(Self.describe) ?? error.localizedDescription
-                finish(.providerError(executed ? "The model connection failed after tools ran. Check their results before retrying. " + detail : detail))
-                return
+                if steerCount == epoch {
+                    if error is CancellationError { finish(.interrupted); return }
+                    let detail = (error as? ModelProviderError).map(Self.describe) ?? error.localizedDescription
+                    finish(.providerError(executed ? "The model connection failed after tools ran. Check their results before retrying. " + detail : detail))
+                    return
+                }
             }
 
-            if Task.isCancelled { finish(.interrupted); return }
+            if Task.isCancelled || interrupted { finish(.interrupted); return }
             if executed { continue }
+            if steerCount != epoch {
+                cancelRunningReads()
+                if !nativeExchanges.isEmpty {
+                    messages.append(.assistant(text: text, toolCalls: nativeExchanges.map(\.call)))
+                    for exchange in nativeExchanges {
+                        messages.append(.toolResult(callID: exchange.result.callID, content: exchange.result.content, isError: exchange.result.isError))
+                    }
+                } else if !text.isEmpty {
+                    messages.append(.assistant(text: text, toolCalls: []))
+                }
+                continue
+            }
             guard calls.isEmpty, stopReason == .endTurn else {
                 finish(.failed("The model stopped before completing its response. Review any earlier changes before retrying."))
                 return
@@ -330,10 +392,6 @@ public actor AgentLoop {
                     finish(.failed("This Perry asked for confirmation during a scheduled run, and nobody was there to answer. Rewrite its job so it can act on its own, or choose a model that can use tools in Settings."))
                     return
                 }
-            }
-            if !steerQueue.isEmpty {
-                if !text.isEmpty { messages.append(.assistant(text: text, toolCalls: [])) }
-                continue
             }
             finish(.completed)
             return
@@ -406,6 +464,9 @@ public actor AgentLoop {
         ) != nil
     }
 
+    private struct Superseded: Error {}
+    private static let supersededResult = "Not run: the user sent a correction first."
+
     private struct ToolExecutionStopped: Error {
         let reason: AgentFinish
     }
@@ -421,10 +482,11 @@ public actor AgentLoop {
         context: ToolContext,
         allowedTools: Set<String>,
         deadline: Date,
+        epoch: Int,
         sink: AsyncStream<AgentLoopEvent>.Continuation,
         nativeReceipt: CompletionReceipt? = nil
     ) async throws -> ToolResult {
-        let result = try await runTool(call, context: context, allowedTools: allowedTools, deadline: deadline, sink: sink)
+        let result = try await runTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
         sink.yield(.toolCallFinished(result))
         try Task.checkCancellation()
         if let nativeReceipt, !result.isError, result.callID == call.id,
@@ -446,10 +508,11 @@ public actor AgentLoop {
         context: ToolContext,
         allowedTools: Set<String>,
         deadline: Date,
+        epoch: Int,
         sink: AsyncStream<AgentLoopEvent>.Continuation
     ) -> Task<ToolResult, Error> {
         let task = Task {
-            let result = try await self.runTool(call, context: context, allowedTools: allowedTools, deadline: deadline, sink: sink)
+            let result = try await self.runTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
             try Task.checkCancellation()
             return result
         }
@@ -462,6 +525,7 @@ public actor AgentLoop {
         context: ToolContext,
         allowedTools: Set<String>,
         deadline: Date,
+        epoch: Int,
         sink: AsyncStream<AgentLoopEvent>.Continuation
     ) async throws -> ToolResult {
         try Task.checkCancellation()
@@ -476,6 +540,7 @@ public actor AgentLoop {
             if interrupted { throw CancellationError() }
             sink.yield(.note("resumed"))
         }
+        guard steerCount == epoch else { throw Superseded() }
         if Date() > deadline { throw ToolExecutionStopped(reason: .budgetTime) }
         guard toolCallCount < budgets.maxToolCalls else { throw ToolExecutionStopped(reason: .budgetToolCalls) }
         toolCallCount += 1
@@ -483,14 +548,19 @@ public actor AgentLoop {
         var context = context
         context.checkContinuation = { [weak self] in
             guard let self else { throw CancellationError() }
-            try await self.checkContinuation(deadline: deadline)
+            try await self.checkContinuation(deadline: deadline, epoch: epoch)
         }
-        return await host.handle(call, context: context)
+        dispatching += 1
+        let result = await host.handle(call, context: context)
+        dispatching -= 1
+        if provider.executesTools { nativeExchanges.append((call, result)) }
+        cutSupersededModelCall()
+        return result
     }
 
-    private func checkContinuation(deadline: Date) throws {
+    private func checkContinuation(deadline: Date, epoch: Int) throws {
         try Task.checkCancellation()
-        guard !interrupted, !pauseRequested, Date() <= deadline else { throw CancellationError() }
+        guard !interrupted, !pauseRequested, steerCount == epoch, Date() <= deadline else { throw CancellationError() }
     }
 
     private func suspendUntilResumed() async {

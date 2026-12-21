@@ -117,6 +117,7 @@ final class AgentCoordinator: ObservableObject {
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var pausedThreads: Set<UUID> = []
     private var steeredThreads: Set<UUID> = []
+    private var pendingSteers: [UUID: [String]] = [:]
     private var maintenance: [UUID: Maintenance] = [:]
 
     init(
@@ -274,6 +275,7 @@ final class AgentCoordinator: ObservableObject {
                 tasks[request.threadID] = nil
                 pausedThreads.remove(request.threadID)
                 steeredThreads.remove(request.threadID)
+                pendingSteers[request.threadID] = nil
                 runningThreads.remove(request.threadID)
                 if let deferred { scheduleMaintenance(deferred, threadID: request.threadID) }
             }
@@ -336,8 +338,15 @@ final class AgentCoordinator: ObservableObject {
 
     func steer(_ text: String, threadID: UUID) {
         if tasks[threadID] != nil { steeredThreads.insert(threadID) }
-        let loop = loops[threadID]
-        Task { await loop?.steer(text) }
+        guard let loop = loops[threadID] else {
+            if tasks[threadID] != nil { pendingSteers[threadID, default: []].append(text) }
+            return
+        }
+        Task { await loop.steer(text) }
+    }
+
+    func observedTarget(runID: UUID) -> ScreenTargetHint? {
+        observations.target(runID: runID)
     }
 
     func pause(threadID: UUID) {
@@ -609,7 +618,7 @@ final class AgentCoordinator: ObservableObject {
             }
         }
         let loop = AgentLoop(provider: selected, host: host, paused: pausedThreads.contains(threadID),
-                             initialToolNames: initialTools)
+                             initialToolNames: initialTools, steers: pendingSteers.removeValue(forKey: threadID) ?? [])
         loops[threadID] = loop
         PerfMark.mark("agent.loop.created")
         var parts: [ModelContentPart] = [.text(goal)]
@@ -739,7 +748,7 @@ final class AgentCoordinator: ObservableObject {
         guard !Task.isCancelled, !pausedThreads.contains(threadID), FirstEvidence.usable(observed) else { return (messages, true) }
 
         var exchanges: [(call: ToolCall, result: ToolResult)] = [(observe, observed)]
-        if PreparedAct.enabledInEnvironment,
+        if PreparedAct.enabledInEnvironment, !steeredThreads.contains(threadID),
            host.spec(named: SearchSelectExecutor.name)?.tier == .yellow,
            observations.snapshot(runID: runID)?.window?.bundleID == "com.apple.finder",
            let select = GoalReceipt.directSelection(goal: goal) {

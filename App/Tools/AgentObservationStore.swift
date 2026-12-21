@@ -139,6 +139,12 @@ final class AgentObservationStore: @unchecked Sendable {
         return contexts[runID]?.snapshot
     }
 
+    func target(runID: UUID) -> ScreenTargetHint? {
+        lock.lock()
+        defer { lock.unlock() }
+        return contexts[runID]?.target
+    }
+
     func consumeWindow(_ window: ScreenWindowTarget, runID: UUID) -> Bool {
         lock.lock()
         defer { lock.unlock() }

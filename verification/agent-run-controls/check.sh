@@ -8,7 +8,7 @@ TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/v${TLA_VERSION}/tl
 TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 JAR="${REPO_ROOT}/build/tools/tla/${TLA_VERSION}/tla2tools.jar"
 OUT="${REPO_ROOT}/build/evidence/verification/agent-run-controls"
-INVARIANTS="PauseReachesLoop ReportCountsEveryAction StopIsHonest"
+INVARIANTS="PauseReachesLoop ReportCountsEveryAction StopIsHonest NoToolFromBeforeASteer"
 KNOWN_VIOLATIONS=""
 
 die() {

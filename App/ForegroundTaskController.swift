@@ -43,6 +43,10 @@ final class ForegroundTaskController: ObservableObject {
     private var doStartTask: Task<Void, Never>?
     private var foregroundActivityGeneration = UUID()
     private var observedForegroundTaskID: UUID?
+    private var places = SteerPlaces()
+    private var corrections = PendingCorrections()
+    private var ended: (goal: String, state: SteerRouter.State, at: Date)?
+    private static let endedTaskMemory: TimeInterval = 600
 
     let activityStripState = AgentActivityStripState()
     let activityStripID = UUID()
@@ -98,6 +102,8 @@ final class ForegroundTaskController: ObservableObject {
             if observedForegroundTaskID != execution.taskID {
                 foregroundActivityGeneration = UUID()
                 observedForegroundTaskID = execution.taskID
+                places = SteerPlaces()
+                ended = nil
             }
         case .invoking:
             break
@@ -315,6 +321,8 @@ final class ForegroundTaskController: ObservableObject {
 
         let threadID = conversationID ?? UUID()
         activeRun = AgentRunHandle(coordinator: coordinator, threadID: threadID)
+        places.add(target)
+        corrections = PendingCorrections()
         let runID = UUID()
         workerLease.set(worker, for: runID)
         defer {
@@ -356,6 +364,7 @@ final class ForegroundTaskController: ObservableObject {
                 }
                 stepIndex += 1
             case .toolCallFinished(let result):
+                places.add(coordinator.observedTarget(runID: runID))
                 let first = result.content.compactMap({ part -> String? in
                     if case .text(let text) = part { return text.components(separatedBy: .newlines).first }
                     return nil
@@ -376,7 +385,7 @@ final class ForegroundTaskController: ObservableObject {
                     }
                 }
             case .note(let note):
-                hooks.setStatus(note)
+                hooks.setStatus(corrections.applied(note: note) ? "Applied your correction." : note)
             case .draw(let command):
                 overlayState.apply(command)
             case .finished:
@@ -386,6 +395,14 @@ final class ForegroundTaskController: ObservableObject {
         preview.flush()
         let finish: AgentFinish = Task.isCancelled ? .interrupted : result.finish
         if Task.isCancelled { coordinator.stop(threadID: threadID) }
+        ended = (goal, finish == .completed ? .finished : .stopped, Date())
+        defer {
+            if let unread = corrections.unread {
+                corrections = PendingCorrections()
+                hooks.setStatus("The task ended before it read \(unread).")
+                voice.speak("The task ended before it read your correction.")
+            }
+        }
         guard executionIsCurrent(taskUUID) else {
             return .blocked(reason: "the execution session changed")
         }
@@ -503,20 +520,45 @@ final class ForegroundTaskController: ObservableObject {
         await activeRun?.stop().value
     }
 
-    func steer(_ instruction: String) {
-        guard !handoffToHuman else { return }
+    var steerCandidate: SteerRouter.Candidate? {
+        if case .executing(let execution) = sessionController.state {
+            var places = places
+            if let bundleID = execution.appBundleID { places.bundleIDs.insert(bundleID) }
+            let state: SteerRouter.State = execution.lifecycle == .stopping ? .stopped : .running
+            return places.candidate(id: Self.steerID, goal: execution.goal, state: state)
+        }
+        guard let ended, Date().timeIntervalSince(ended.at) < Self.endedTaskMemory else { return nil }
+        return places.candidate(id: Self.steerID, goal: ended.goal, state: ended.state)
+    }
+
+    static let steerID = "foreground"
+
+    func steer(_ instruction: String, context: String = "") {
         let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard case .executing(let execution) = sessionController.state,
-              execution.lifecycle == .running || execution.lifecycle == .paused,
-              let activeRun else { return }
-        activeRun.steer(trimmed)
+        func refuse(_ reason: String) {
+            let message = "\(reason), so I didn’t send “\(trimmed)”."
+            hooks.setStatus(message)
+            voice.speak(message)
+        }
+        guard !handoffToHuman else { return refuse("You’re doing this step. Choose Resume first") }
+        guard case .executing(let execution) = sessionController.state, let activeRun else {
+            return refuse("That task has ended")
+        }
+        guard execution.lifecycle == .running || execution.lifecycle == .paused else {
+            return refuse("I can’t take direction right now")
+        }
+        let paused = execution.lifecycle == .paused
+        guard !paused || activeRun.continuesInPlace else { return refuse("That task is paused. Resume it first") }
+        let sent = PendingCorrections.message(trimmed, context: context)
+        activeRun.steer(sent)
         if activeRun.continuesInPlace {
-            hooks.setStatus("Steering: \(trimmed)")
+            corrections.add(sent: sent, said: trimmed)
+            hooks.setStatus("Steering: \(trimmed)" + (paused ? ". I’ll use it when you resume." : ""))
             return
         }
         guard sessionController.transition({ try sessionController.setExecutionPhase(.paused) }) else { return }
-        handoffGoal = "\(execution.goal) — user steered: \(trimmed)"
+        handoffGoal = "\(execution.goal) — user steered: \(sent)"
         handoffToHuman = true
         hooks.setStatus("Replanning with your instruction…")
         activeRun.pause()
