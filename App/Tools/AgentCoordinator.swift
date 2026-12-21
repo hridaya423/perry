@@ -212,7 +212,9 @@ final class AgentCoordinator: ObservableObject {
                 threadID: threadID, goal: goal, runID: runID,
                 perryID: kind.perryID, target: target, waitingInputID: waitingInputID, receipt: receipt
             )
+            let undo = AppUndoObserver(runID: runID, goal: goal, host: host)
             let sink: Sink = { event in
+                undo.observe(event)
                 continuation.yield(event)
                 if case .finished = event {
                     finished.set()
@@ -442,6 +444,10 @@ final class AgentCoordinator: ObservableObject {
         let spatial = kind.spatial
         let routeTier = kind.tier
         let mode = kind.promptMode(perryThread: thread.perryID != nil)
+        if !kind.unattended, let undo = AppUndoRequest(goal) {
+            await undoTurn(undo, turn: turn, request: request, surface: kind.surface, sink: sink)
+            return
+        }
         if mode == .chat || mode == .talk, PromptAssembler.isCapabilityQuestion(goal) {
             let brain = try? await provider(RouteRequirement(capabilities: [.streaming], tier: routeTier))
             try Task.checkCancellation()
@@ -669,6 +675,26 @@ final class AgentCoordinator: ObservableObject {
         } else {
             await consume(loop, system: system, messages: messages, context: context, tier: tier, markupValidIDs: markupValidIDs, turn: turn, sink: sink)
         }
+    }
+
+    private func undoTurn(
+        _ undo: AppUndoRequest, turn: Turn, request: TurnRequest, surface: ToolSurface, sink: @escaping Sink
+    ) async {
+        switch AppUndoTurn(undo) {
+        case .answer(let answer):
+            turn.answer = answer
+            sink(.textDelta(answer))
+            turn.finish = .completed
+        case .run(let run):
+            let loop = AgentLoop(provider: AppUndoProvider(), host: AppUndoTurn.host(for: run),
+                                 paused: pausedThreads.contains(request.threadID))
+            loops[request.threadID] = loop
+            let context = ToolContext(surface: surface, runID: request.runID, threadID: request.threadID.uuidString,
+                                      approve: AppUndoTurn.approve(run))
+            await consume(loop, system: "", messages: [.user([.text(request.goal)])], context: context,
+                          tier: .fast, turn: turn, sink: sink)
+        }
+        turn.receipt = turn.answer
     }
 
     static func speechPlan(_ spatial: SpatialContext, goal: String) -> VerifiedPlanCompiler.Compiled? {

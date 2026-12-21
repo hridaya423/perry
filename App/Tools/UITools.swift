@@ -573,6 +573,15 @@ private struct UIToolExecutor: ToolExecutor {
         let onActuation = onActuation
         let observations = worker.observations
         let targetPID = await targetProcessID(plan.bundleID, observations: observations, runID: context.runID)
+        let element = call.arguments["elementID"]?.stringValue.flatMap {
+            observations.resolveElement($0, runID: context.runID)
+        }
+        let touched = AppUndoCapture.Step(
+            operation: plan.operation,
+            point: plan.actuation.map { CGPoint(x: $0.x, y: $0.y) }
+                ?? element.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) },
+            label: plan.actuationLabel ?? element?.label
+        )
         let live: LiveRoute?
         switch liveState(plan.operation, observations: observations, runID: context.runID, holdsRunWorker: worker.holdsRunWorker(runID: context.runID)) {
         case .legacy: live = nil
@@ -580,7 +589,8 @@ private struct UIToolExecutor: ToolExecutor {
         case .needsObserve: return .text(call.id, liveNeedsObserve(definition.name), isError: true)
         case .rejected(let reason): return .text(call.id, "\(definition.name): \(reason)", isError: true)
         }
-        return try await worker.withWorker(runID: context.runID, resources: targetResources(plan.bundleID)) { handle in
+        return try await recordingUndo([touched], pid: targetPID, runID: context.runID) {
+            try await worker.withWorker(runID: context.runID, resources: targetResources(plan.bundleID)) { handle in
             try Task.checkCancellation()
             try await requireFrontmost(engagedPID)
             if let live {
@@ -607,7 +617,22 @@ private struct UIToolExecutor: ToolExecutor {
             }
             guard plan.reportsWindow else { return .text(call.id, result.message, isError: !result.success) }
             return await verifiedResult(call, result, worker: handle, observations: observations, runID: context.runID, located: plan.note, settle: settle)
+            }
         }
+    }
+}
+
+private func recordingUndo(
+    _ steps: [AppUndoCapture.Step], pid: pid_t?, runID: UUID, _ body: () async throws -> ToolResult
+) async throws -> ToolResult {
+    let capture = AppUndoCapture(steps, pid: pid)
+    do {
+        let result = try await body()
+        capture.record(runID: runID, succeeded: !result.isError)
+        return result
+    } catch {
+        capture.record(runID: runID, succeeded: false)
+        throw error
     }
 }
 
@@ -747,7 +772,12 @@ private struct UIStepsExecutor: ToolExecutor {
         if live != nil, onActuation != nil, !context.unattended, planned.filter(\.guardsFocus).count > 1 {
             return .text(call.id, "ui.steps: this view checks focus after every click or key, which a live batch can't do, so I sent nothing. Use ui.click and ui.key one at a time, or put one click or key in the batch.", isError: true)
         }
-        return try await worker.withWorker(runID: context.runID, resources: targetResources(bundleID)) { [planned] handle in
+        let touched = planned.map {
+            AppUndoCapture.Step(operation: $0.operation,
+                                point: $0.target?.point.map { CGPoint(x: $0.x, y: $0.y) }, label: $0.target?.label)
+        }
+        return try await recordingUndo(touched, pid: targetPID, runID: context.runID) {
+            try await worker.withWorker(runID: context.runID, resources: targetResources(bundleID)) { [planned] handle in
             if let live {
                 try Task.checkCancellation()
                 if onActuation != nil, planned.contains(where: \.guardsFocus) { try await requireFrontmost(targetPID) }
@@ -799,6 +829,7 @@ private struct UIStepsExecutor: ToolExecutor {
             }
             guard let last else { return .text(call.id, "ui.steps: needs 1 to 20 steps", isError: true) }
             return await verifiedResult(call, last, worker: handle, observations: observations, runID: context.runID, settle: settle)
+            }
         }
     }
 

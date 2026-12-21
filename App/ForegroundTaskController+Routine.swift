@@ -121,6 +121,11 @@ extension ForegroundTaskController {
             typedExecutor: typedExecutor
         )
         await runJournal?.settle()
+        let runID = UUID()
+        AppActionJournal.shared.begin(run: runID, goal: routine.name)
+        AppActionJournal.shared.record(
+            AppActionEntry(appName: "", summary: "the routine “\(routine.name)”", change: .irreversible), run: runID
+        )
         return .finished(outcome, headline: headline(for: outcome, routine: routine, trace: trace))
     }
 
