@@ -240,12 +240,14 @@ final class ScreenWorkerProcessTests: XCTestCase {
             _ = await host.handle(ToolCall(id: "observe", name: "screen.observe", arguments: .object(["bundleID": .string("fixture.shared")])), context: context)
             let steps: JSONValue = .array([
                 .object(["action": .string("click"), "elementID": .string("e1")]),
+                .object(["action": .string("click"), "elementID": .string("e1")]),
                 .object(["action": .string("key"), "key": .string("Return")]),
             ])
             let result = await host.handle(ToolCall(id: "steps", name: "ui.steps", arguments: .object(["steps": steps])), context: context)
             XCTAssertFalse(result.isError, "\(result)")
         }
-        XCTAssertEqual(driver.calls(named: "click").count, 1, "\(driver.calls())")
+        XCTAssertEqual(driver.calls(named: "click").map { $0.arguments["post_action_wait"] as? String }, ["none", nil],
+                       "only a click followed by another click may skip Cua's window report")
         XCTAssertEqual(driver.calls(named: "press_key").first?.key, "return", "\(driver.calls())")
         XCTAssertTrue(driver.calls(named: "run_steps").isEmpty, "an attended run sends each step on its own")
     }

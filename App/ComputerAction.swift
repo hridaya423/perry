@@ -72,6 +72,13 @@ struct ComputerAction: Sendable, Equatable {
             }
         }
 
+        /// Cua holds each action about 95 ms to report new windows. Between two clicks on controls from
+        /// the same look, the later click still reports them.
+        func skipsWindowReport(before next: Operation?) -> Bool {
+            guard case .click(let target) = self, case .click(let following) = next else { return false }
+            return target.id != nil && following.id != nil
+        }
+
         var defaultMessage: String {
             switch self {
             case .click: return "Clicked it."
@@ -92,6 +99,7 @@ struct ComputerAction: Sendable, Equatable {
     let operation: Operation
     let expectedWindow: ExecutableAction.WindowIdentity?
     var requiresSnapshotToken = false
+    var skipsWindowReport = false
 
     init(stepID: String, operation: Operation, expectedWindow: ExecutableAction.WindowIdentity? = nil, requiresSnapshotToken: Bool = false) {
         self.requiresSnapshotToken = requiresSnapshotToken

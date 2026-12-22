@@ -816,7 +816,9 @@ private struct UIStepsExecutor: ToolExecutor {
                 }
                 let result: StepResult
                 do {
-                    result = try await handle.execute(ComputerAction(stepID: "\(call.id)-\(index)", operation: step.operation, expectedWindow: expectedWindow))
+                    var action = ComputerAction(stepID: "\(call.id)-\(index)", operation: step.operation, expectedWindow: expectedWindow)
+                    action.skipsWindowReport = step.operation.skipsWindowReport(before: index + 1 < planned.count ? planned[index + 1].operation : nil)
+                    result = try await handle.execute(action)
                 } catch let error as ScreenDriverError where error == .targetMismatch {
                     settle?.release()
                     return .text(call.id, windowChanged(Self.name, step: index + 1), isError: true)

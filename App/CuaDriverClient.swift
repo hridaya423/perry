@@ -36,6 +36,7 @@ private struct DriverArguments: Encodable {
     var maxElements: Int?
     var timeoutMs: Int?
     var treeFormat: String?
+    var postActionWait: String?
 }
 
 private struct RunStepsArguments: Encodable {
@@ -485,7 +486,7 @@ actor CuaDriverClient {
                   let id = action.operation.target?.id,
                   id.hasPrefix("\(snapshot):") else { throw ScreenDriverError.staleTarget }
         }
-        let output = try await perform(action.operation, state: state, sessionID: sessionID, allowRetarget: !action.requiresSnapshotToken)
+        let output = try await perform(action.operation, state: state, sessionID: sessionID, allowRetarget: !action.requiresSnapshotToken, skipsWindowReport: action.skipsWindowReport)
         return StepResult(
             stepID: action.stepID,
             success: true,
@@ -1019,7 +1020,7 @@ actor CuaDriverClient {
         return arguments
     }
 
-    private func perform(_ operation: ComputerAction.Operation, state: CuaSessionState, sessionID: String, allowRetarget: Bool) async throws -> CuaToolOutput {
+    private func perform(_ operation: ComputerAction.Operation, state: CuaSessionState, sessionID: String, allowRetarget: Bool, skipsWindowReport: Bool) async throws -> CuaToolOutput {
         if case .steps(let operations) = operation {
             var steps: [RunStepsArguments.Step] = []
             for operation in operations {
@@ -1047,7 +1048,8 @@ actor CuaDriverClient {
         if let renamed = try await renamedInFinder(operation, state: state, sessionID: sessionID) {
             return renamed
         }
-        let call = try await request(for: operation, state: state, sessionID: sessionID)
+        var call = try await request(for: operation, state: state, sessionID: sessionID)
+        if skipsWindowReport { call.arguments.postActionWait = "none" }
         do {
             return try await callTool(call.tool, call.arguments, generation: state.generation)
         } catch let error as ScreenDriverError where error.isStaleTarget {
