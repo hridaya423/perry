@@ -25,6 +25,15 @@ final class AgentLoopTests: XCTestCase {
         events.compactMap { if case .finished(let f) = $0 { return f }; return nil }.last
     }
 
+    func testOnlyTheFirstCallOfAReplyHasSeenEveryEarlierResult() async {
+        func click(_ id: String) -> ModelEvent { .toolCall(ToolCall(id: id, name: "ui.click", arguments: .object([:]))) }
+        let (loop, _, _, executor) = makeLoop([
+            [click("a"), click("b"), .done(.toolUse)], [click("c"), .done(.toolUse)], [.textDelta("Done."), .done(.endTurn)],
+        ])
+        _ = await collect(loop.run(system: "", messages: [.user([.text("go")])], context: context))
+        XCTAssertEqual(executor.contexts.map(\.sawLatestResult), [true, false, true])
+    }
+
     func testTextModelReceivesNoToolsAndCannotDispatchAnUnexpectedCall() async {
         let call = ToolCall(id: "unexpected", name: "files.write", arguments: .object([:]))
         let provider = ScriptedProvider(responses: [[.toolCall(call), .done(.toolUse)]], capabilities: [.streaming])
@@ -685,6 +694,50 @@ final class AgentLoopSteerTests: XCTestCase {
             .toolResult(callID: "p", content: [.text("stopped")], isError: true),
             .user([.text("no, that one")]),
         ])
+    }
+
+    private func twoClicks() -> (ScriptedProvider, RecordingExecutor) {
+        func click(_ id: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: "ui.click", arguments: .object([:]))), .done(.toolUse)] }
+        return (ScriptedProvider(responses: [click("1"), click("2"), [.textDelta("Looked again."), .done(.endTurn)]]),
+                RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:]))))
+    }
+
+    func testAProvenLaterActionEndsTheTaskWithoutAnotherModelCall() async {
+        let (provider, executor) = twoClicks()
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        var events: [AgentLoopEvent] = []
+        for await event in loop.run(system: "s", messages: [], context: context, receipt: { call, _, isFirst in
+            XCTAssertEqual(isFirst, call.id == "1")
+            return call.id == "2" ? "Opened Sound." : nil
+        }) { events.append(event) }
+        XCTAssertEqual(provider.requests.count, 2)
+        XCTAssertEqual(executor.callCount, 2)
+        XCTAssertEqual(events.last, .finished(.completed))
+        XCTAssertTrue(events.contains { if case .textDelta(let text) = $0 { text.contains("Opened Sound.") } else { false } })
+    }
+
+    func testStopWhileALaterActionIsBeingProvenIsNeverReportedAsDone() async {
+        let (provider, executor) = twoClicks()
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        var events: [AgentLoopEvent] = []
+        for await event in loop.run(system: "s", messages: [], context: context, receipt: { call, _, _ in
+            guard call.id == "2" else { return nil }
+            await loop.interrupt()
+            return "Opened Sound."
+        }) { events.append(event) }
+        XCTAssertEqual(events.last, .finished(.interrupted))
+        XCTAssertFalse(events.contains { if case .textDelta(let text) = $0 { text.contains("Opened Sound.") } else { false } })
+    }
+
+    func testASteerWhileALaterActionIsBeingProvenKeepsTheTaskOpen() async {
+        let (provider, executor) = twoClicks()
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        for await _ in loop.run(system: "s", messages: [], context: context, receipt: { call, _, _ in
+            guard call.id == "2" else { return nil }
+            await loop.steer("and mute it")
+            return "Opened Sound."
+        }) {}
+        XCTAssertEqual(provider.requests.count, 3)
     }
 
     func testSteerWaitingBeforeTheRunIsInTheFirstRequest() async {

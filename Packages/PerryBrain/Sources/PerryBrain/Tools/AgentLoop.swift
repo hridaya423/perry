@@ -91,7 +91,8 @@ public actor AgentLoop {
 
     public private(set) var verifiedReceipt: String?
     public typealias PreparedCall = (call: ToolCall, receipt: String)
-    public typealias CompletionReceipt = @Sendable (ToolCall, ToolResult) async -> String?
+    /// Returns what to tell the user when a call has finished their whole request. `isFirst` is true for the run's first call.
+    public typealias CompletionReceipt = @Sendable (_ call: ToolCall, _ result: ToolResult, _ isFirst: Bool) async -> String?
 
     public nonisolated func run(
         system: String,
@@ -234,10 +235,12 @@ public actor AgentLoop {
                             reads.append(startRead(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink))
                         } else {
                             try await settle(reads.count)
+                            var context = context
+                            context.sawLatestResult = call.id == calls.first?.id
                             let result = try await executeTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
-                            if let receipt, calls.count == 1, toolCallCount == 1, !result.isError,
+                            if let receipt, calls.count == 1, !result.isError,
                                !pauseRequested, steerQueue.isEmpty,
-                               let text = await receipt(call, result) {
+                               let text = await receipt(call, result, toolCallCount == 1) {
                                 try Task.checkCancellation()
                                 if interrupted { throw CancellationError() }
                                 if !pauseRequested, steerQueue.isEmpty {
@@ -490,12 +493,13 @@ public actor AgentLoop {
         let result = try await runTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
         sink.yield(.toolCallFinished(result))
         try Task.checkCancellation()
+        let count = toolCallCount
         if let nativeReceipt, !result.isError, result.callID == call.id,
-           toolCallCount == 1, !interrupted, !pauseRequested, steerQueue.isEmpty,
-           let text = await nativeReceipt(call, result) {
+           dispatching == 0, !interrupted, !pauseRequested, steerQueue.isEmpty,
+           let text = await nativeReceipt(call, result, count == 1) {
             try Task.checkCancellation()
             if interrupted { throw CancellationError() }
-            if toolCallCount == 1, !pauseRequested, steerQueue.isEmpty {
+            if toolCallCount == count, dispatching == 0, !pauseRequested, steerQueue.isEmpty {
                 throw VerifiedToolCompletion(call: call, result: result, text: text)
             }
         }

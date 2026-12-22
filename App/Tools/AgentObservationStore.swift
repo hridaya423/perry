@@ -18,7 +18,20 @@ final class AgentObservationStore: @unchecked Sendable {
         var sourceScreenshotData: Data?
         /// The control list the model last saw for this live view, so the next view can send only what changed.
         var liveOutline: String?
+        var liveRows: LiveRows?
+        /// Names of the numbered controls in this live view. The numbers mean nothing in any other view.
+        var liveNames: [Int: String] = [:]
+        /// The model has seen no earlier live view, so a number without a view can only mean this one.
+        var isFirstLive = false
         var localPlan: VerifiedAXSession.LocalPreparation?
+
+        /// The control an id like 3:12 names, only if this is still the view the model read it from. A bare 12 names
+        /// no view, so it counts only when the model can have read it nowhere else.
+        func liveControl(_ id: String, sawLatest: Bool) -> (row: Int, name: String)? {
+            guard let live, let number = LiveRows.number(id),
+                  number.view.map({ $0 == Int64(live.id) }) ?? (sawLatest || isFirstLive) else { return nil }
+            return liveNames[number.row].map { (number.row, $0) }
+        }
 
         func clickCandidates(bundleID: String?) -> [ClickGrounder.Candidate] {
             guard treeComplete, !liveDropped, live == nil, let window, window.isOnScreen, window.isOnCurrentSpace,
@@ -77,6 +90,7 @@ final class AgentObservationStore: @unchecked Sendable {
     private struct Context {
         var target: ScreenTargetHint?
         var snapshot: Snapshot?
+        var finished: (callID: String, text: String)?
     }
 
     private var contexts: [UUID: Context] = [:]
@@ -151,6 +165,20 @@ final class AgentObservationStore: @unchecked Sendable {
         guard let snapshot = contexts[runID]?.snapshot, !snapshot.liveDropped, snapshot.window == window else { return false }
         contexts[runID] = Context(target: window.hint)
         return true
+    }
+
+    /// Records that an action did everything the user asked, proven by the window itself. The next observation clears it.
+    func markFinished(callID: String, text: String, runID: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        contexts[runID]?.finished = (callID, text)
+    }
+
+    func finishedText(callID: String, runID: UUID) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let finished = contexts[runID]?.finished, finished.callID == callID else { return nil }
+        return finished.text
     }
 
     func remove(runID: UUID) {

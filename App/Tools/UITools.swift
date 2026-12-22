@@ -99,6 +99,9 @@ private struct UIPlanRequest: Sendable {
     let runID: UUID
     let observations: AgentObservationStore
     let locate: LocateTarget?
+    let sawLatest: Bool
+
+    var namesTarget: Bool { ["elementID", "x", "y", "label", "describe"].contains { (arguments[$0] ?? .null) != .null } }
 }
 
 private struct ToolResolutionError: Error {
@@ -128,8 +131,7 @@ private struct UIToolDefinition: Sendable {
                 guard let text = arguments["text"]?.stringValue else {
                     return .failure(ToolResolutionError(message: "missing text"))
                 }
-                let focused = !["elementID", "x", "y", "label", "describe"].contains { arguments[$0] != nil }
-                if focused {
+                if !request.namesTarget {
                     return .success(UIPlan(
                         operation: .typeText(text: text, target: nil),
                         bundleID: arguments["bundleID"]?.stringValue
@@ -150,7 +152,7 @@ private struct UIToolDefinition: Sendable {
             name: "ui.setValue",
             description: "Replace an element's whole value in one step: a native text field's text, a pop-up menu's chosen item, a slider or stepper. On a Finder file name (not being edited) it renames the file; give the full new name with its extension. Not for web pages: for a web input, click it and use ui.type; for a web dropdown, click it, then pick with ui.key (down, return), because setting it directly makes macOS ask the user for Automation access.",
             schema: objectSchema([
-                "elementID": .object(["type": .string("string"), "description": .string("Compact element id from screen.observe, like e12")]),
+                "elementID": .object(["type": .string("string"), "description": .string("From the latest screen.observe: an id like e12 from elements, or for a control in controls the view number and its bracket number, like 3:12")]),
                 "value": .object(["type": .string("string")]),
                 "bundleID": .object(["type": .string("string"), "description": .string("App to claim and target")]),
             ], required: ["elementID", "value"]),
@@ -160,13 +162,10 @@ private struct UIToolDefinition: Sendable {
                       let value = request.arguments["value"]?.stringValue else {
                     return .failure(ToolResolutionError(message: "needs elementID and value"))
                 }
-                guard let element = request.observations.resolveElement(elementID, runID: request.runID) else {
-                    return .failure(staleElement(elementID))
+                return await resolveTarget(request).map { resolved in
+                    UIPlan(operation: .setValue(value: value, target: .element(id: resolved.target.id ?? elementID, label: resolved.target.label, point: nil)),
+                           bundleID: resolved.bundleID)
                 }
-                return .success(UIPlan(
-                    operation: .setValue(value: value, target: .element(id: element.id, label: element.label.nilIfEmpty, point: nil)),
-                    bundleID: request.observations.snapshot(runID: request.runID)?.window?.bundleID
-                ))
             }
         ),
         UIToolDefinition(
@@ -182,14 +181,14 @@ private struct UIToolDefinition: Sendable {
                     return .failure(ToolResolutionError(message: "direction must be up/down/left/right"))
                 }
                 let amount = request.arguments["amount"]?.doubleValue.map { Int($0) } ?? 3
-                let resolved = try? await resolveTarget(request).get()
-                return .success(UIPlan(
+                let target = request.namesTarget ? await resolveTarget(request).map(Optional.some) : .success(nil)
+                return target.map { resolved in UIPlan(
                     operation: .scroll(direction: direction, amount: amount, by: nil, target: resolved.map { windowPixels($0.target, request) }),
                     bundleID: resolved?.bundleID,
                     actuation: resolved?.target.point,
                     actuationLabel: resolved?.target.label,
                     note: resolved?.note
-                ))
+                ) }
             }
         ),
         UIToolDefinition(
@@ -198,21 +197,21 @@ private struct UIToolDefinition: Sendable {
             schema: objectSchema([
                 "key": .object(["type": .string("string")]),
                 "modifiers": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
-            ], required: ["key"], target: true),
+            ].merging(finishSchemaProperties) { own, _ in own }, required: ["key"], target: true),
             headline: { $0.map { "Press \($0)?" } ?? "Press a key?" },
             plan: { request in
                 guard let key = request.arguments["key"]?.stringValue else {
                     return .failure(ToolResolutionError(message: "missing key"))
                 }
                 let modifiers = request.arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue)
-                let resolved = try? await resolveTarget(request).get()
-                return .success(UIPlan(
+                let target = request.namesTarget ? await resolveTarget(request).map(Optional.some) : .success(nil)
+                return target.map { resolved in UIPlan(
                     operation: .pressKey(key: key.lowercased(), modifiers: modifiers, target: resolved.map { windowPixels($0.target, request) }),
                     bundleID: resolved?.bundleID,
                     actuation: resolved?.target.point,
                     actuationLabel: resolved?.target.label,
                     note: resolved?.note
-                ))
+                ) }
             }
         ),
         UIToolDefinition(
@@ -273,7 +272,7 @@ private struct UIToolDefinition: Sendable {
         UIToolDefinition(
             name: kind.rawValue,
             description: "\(verb) an element, a point, or a described target without moving the user's cursor. Prefer elementID from screen.observe; use describe for targets missing from the element list.",
-            schema: objectSchema([:], target: true),
+            schema: objectSchema(finishSchemaProperties, target: true),
             headline: headline,
             plan: { request in
                 await resolveTarget(request, exactButton: kind == .click).map { resolved in
@@ -294,12 +293,17 @@ private struct UIToolDefinition: Sendable {
 private let directions = ["up", "down", "left", "right"]
 
 private let targetSchemaProperties: [String: JSONValue] = [
-    "elementID": .object(["type": .string("string"), "description": .string("Compact element id from screen.observe, like e12")]),
+    "elementID": .object(["type": .string("string"), "description": .string("From the latest screen.observe: an id like e12 from elements, or for a control in controls the view number and its bracket number, like 3:12")]),
     "x": .object(["type": .string("number"), "description": .string("Pixel in the latest screen.observe screenshot, from its top-left corner; used when elementID is absent")]),
     "y": .object(["type": .string("number")]),
     "label": .object(["type": .string("string"), "description": .string("Accessible label text to match")]),
     "describe": .object(["type": .string("string"), "description": .string("When the target has no element id: describe it for this Mac's click model. Quote its visible text or name its icon, say where it is relative to nearby controls, and say what it does, e.g. \"gear icon at the top right of the sidebar, opens the action menu\".")]),
     "bundleID": .object(["type": .string("string"), "description": .string("App to claim and target")]),
+]
+
+private let finishSchemaProperties: [String: JSONValue] = [
+    "doneWhen": .object(["type": .string("string"), "description": .string("For the last call a request needs, when it finishes everything the user asked: exact text that is not in the window yet and will be once it worked, like the new pane's title or the new value. Perry looks for it, tells the user what you put in say, and ends the task without asking you again. Leave out if anything is left to do or to read back, or if you are not sure.")]),
+    "say": .object(["type": .string("string"), "description": .string("With doneWhen: one short sentence telling the user it is done")]),
 ]
 
 private func objectSchema(_ properties: [String: JSONValue], required: [String] = [], target: Bool = false) -> JSONValue {
@@ -328,7 +332,13 @@ private func resolveTarget(_ request: UIPlanRequest, exactButton: Bool = false) 
     let args = request.arguments
     let observations = request.observations
     if let elementID = args["elementID"]?.stringValue {
+        if let snapshot = observations.snapshot(runID: request.runID), let control = snapshot.liveControl(elementID, sawLatest: request.sawLatest) {
+            return .success(ResolvedTarget(target: .element(id: String(control.row), label: control.name.nilIfEmpty, point: nil), bundleID: snapshot.window?.bundleID))
+        }
         guard let element = observations.resolveElement(elementID, runID: request.runID) else {
+            if let live = observations.liveView(runID: request.runID), LiveRows.number(elementID) != nil {
+                return .failure(ToolResolutionError(message: "\(elementID) is not from the current view, which is \(live.id). Numbers change after every action, so find the control in view \(live.id) and write it as \(live.id):number"))
+            }
             return .failure(staleElement(elementID))
         }
         return .success(ResolvedTarget(
@@ -555,7 +565,7 @@ private struct UIToolExecutor: ToolExecutor {
     }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
-        let request = UIPlanRequest(arguments: call.arguments, runID: context.runID, observations: worker.observations, locate: locate)
+        let request = UIPlanRequest(arguments: call.arguments, runID: context.runID, observations: worker.observations, locate: locate, sawLatest: context.sawLatestResult)
         let plan: UIPlan
         switch await definition.plan(request) {
         case .success(let built): plan = built
@@ -600,7 +610,7 @@ private struct UIToolExecutor: ToolExecutor {
                 return try await LiveToolRoute.perform(
                     callID: call.id, name: definition.name,
                     message: [plan.note, plan.operation.defaultMessage].compactMap { $0 }.joined(separator: "\n"),
-                    actions: live.actions, settle: plan.reportsWindow ? LiveToolRoute.settle(for: plan.operation) : nil,
+                    actions: live.actions, finish: FinishClaim(call.arguments), settle: plan.reportsWindow ? LiveToolRoute.settle(for: plan.operation) : nil,
                     token: live.token, handle: handle, observations: observations, runID: context.runID
                 )
             }
@@ -731,7 +741,7 @@ private struct UIStepsExecutor: ToolExecutor {
                         "required": .array([.string("action")]),
                     ]),
                 ]),
-            ], required: ["steps"]),
+            ].merging(finishSchemaProperties) { own, _ in own }, required: ["steps"]),
             tier: .yellow,
             surfaces: [.agent],
             requiredCapabilities: [.tools, .vision]
@@ -744,7 +754,7 @@ private struct UIStepsExecutor: ToolExecutor {
         }
         var planned: [PlannedStep] = []
         for (index, step) in steps.enumerated() {
-            let request = UIPlanRequest(arguments: step, runID: context.runID, observations: worker.observations, locate: nil)
+            let request = UIPlanRequest(arguments: step, runID: context.runID, observations: worker.observations, locate: nil, sawLatest: context.sawLatestResult)
             switch await plannedStep(request) {
             case .success(let next): planned.append(next)
             case .failure(let error): return .text(call.id, "ui.steps: step \(index + 1): \(error.message)", isError: true)
@@ -786,7 +796,7 @@ private struct UIStepsExecutor: ToolExecutor {
                 }
                 return try await LiveToolRoute.perform(
                     callID: call.id, name: Self.name, message: batch.defaultMessage,
-                    actions: live.actions, settle: LiveToolRoute.settle(for: batch),
+                    actions: live.actions, finish: FinishClaim(call.arguments), settle: LiveToolRoute.settle(for: batch),
                     token: live.token, handle: handle, observations: observations, runID: context.runID
                 )
             }
@@ -838,9 +848,12 @@ private struct UIStepsExecutor: ToolExecutor {
     private func plannedStep(_ request: UIPlanRequest) async -> Result<PlannedStep, ToolResolutionError> {
         let step = request.arguments
         let targeted = step["elementID"] != nil || (step["x"] != nil && step["y"] != nil)
-        let resolved: ResolvedTarget? = targeted ? try? await resolveTarget(request).get() : nil
-        if targeted, resolved == nil {
-            return .failure(ToolResolutionError(message: "element \(step["elementID"]?.stringValue ?? "at x/y") is stale or unknown — run screen.observe again"))
+        var resolved: ResolvedTarget?
+        if targeted {
+            switch await resolveTarget(request) {
+            case .success(let target): resolved = target
+            case .failure(let error): return .failure(error)
+            }
         }
         let pointer = resolved.map { windowPixels($0.target, request) }
         func planned(_ operation: ComputerAction.Operation) -> Result<PlannedStep, ToolResolutionError> {

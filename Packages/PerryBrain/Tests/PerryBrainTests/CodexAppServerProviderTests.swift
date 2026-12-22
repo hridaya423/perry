@@ -527,7 +527,7 @@ final class CodexAppServerProviderTests: XCTestCase {
         let events = try await withTimeout {
             var events: [AgentLoopEvent] = []
             for await event in first.run(system: "Weather", messages: history, context: context,
-                                         receipt: { _, _ in "Verified locally." }) { events.append(event) }
+                                         receipt: { _, _, _ in "Verified locally." }) { events.append(event) }
             return events
         }
         XCTAssertEqual(events.last, .finished(.completed))
@@ -557,7 +557,7 @@ final class CodexAppServerProviderTests: XCTestCase {
         let events = try await withTimeout {
             var events: [AgentLoopEvent] = []
             for await event in loop.run(system: "Weather", messages: [.user([.text("Paris?")])],
-                                        context: ToolContext(surface: .agent), receipt: { _, _ in
+                                        context: ToolContext(surface: .agent), receipt: { _, _, _ in
                 await loop.interrupt()
                 return "Verified locally."
             }) { events.append(event) }

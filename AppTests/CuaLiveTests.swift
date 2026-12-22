@@ -1137,4 +1137,107 @@ final class CuaLiveTests: XCTestCase {
         let guide = try await service.withWorker(scope: .guide, resources: []) { await $0.liveAvailability() }
         XCTAssertEqual(guide, .disabled, "only run workers get a live session")
     }
+
+    /// Runs one click through the live tool route and returns what the model is told and what Perry would tell the user.
+    private func liveClick(_ after: JSONValue, finish: JSONValue = .object([:])) async throws -> (result: ToolResult, finished: String?) {
+        let channel = FakeLiveChannel()
+        let live = controller(channel)
+        let first = try await observed(live, channel)
+        let store = AgentObservationStore(), run = UUID()
+        _ = LiveToolRoute.present(first, observations: store, runID: run)
+        await channel.enqueue(after)
+        let turn = try await live.act([.click(.point(x: 5, y: 6))], on: first.token)
+        let result = LiveToolRoute.report(
+            turn, callID: "c", name: "ui.click", message: "Clicked.", finish: FinishClaim(finish),
+            before: store.snapshot(runID: run)?.liveRows, observations: store, runID: run
+        )
+        return (result, store.finishedText(callID: "c", runID: run))
+    }
+
+    private let clicked = "1. click sent"
+    private let done = JSONValue.object(["doneWhen": .string("Sound output"), "say": .string("Opened Sound.")])
+
+    func testARowNumberOnlyWorksInTheViewItWasReadFrom() async throws {
+        let channel = FakeLiveChannel()
+        let live = controller(channel)
+        let first = try await observed(live, channel)
+        let store = AgentObservationStore(), run = UUID()
+        _ = LiveToolRoute.present(first, observations: store, runID: run)
+        let shown = try XCTUnwrap(store.snapshot(runID: run))
+        let (row, name) = try XCTUnwrap(shown.liveNames.first)
+        for id in ["\(row)", "[\(row)]", "\(first.token.id):\(row)", "\(first.token.id):[\(row)]"] {
+            XCTAssertEqual(shown.liveControl(id, sawLatest: false)?.name, name, id)
+        }
+        for id in ["e\(row)", "99", "\(first.token.id):99", "\(first.token.id + 1):\(row)", "-1", "", "1:2:3"] {
+            XCTAssertNil(shown.liveControl(id, sawLatest: false), id)
+        }
+
+        await channel.enqueue(liveReply(view: first.token.id + 1, outline: "- [\(row)] AXButton \"Delete\"", requested: 1, attempted: 1, completed: 1, text: [clicked]))
+        let turn = try await live.act([.click(.row(row))], on: first.token)
+        _ = LiveToolRoute.present(try XCTUnwrap(turn.next), observations: store, runID: run)
+        let next = try XCTUnwrap(store.snapshot(runID: run))
+        XCTAssertNil(next.liveControl("\(row)", sawLatest: false), "the same number is a different control now")
+        XCTAssertNil(next.liveControl("\(first.token.id):\(row)", sawLatest: true))
+        XCTAssertEqual(next.liveControl("\(row)", sawLatest: true)?.name, "Delete")
+        XCTAssertEqual(next.liveControl("\(first.token.id + 1):\(row)", sawLatest: false)?.name, "Delete")
+
+        store.dropLiveView(runID: run)
+        XCTAssertNil(store.snapshot(runID: run)?.liveControl("\(first.token.id + 1):\(row)", sawLatest: false))
+
+        let size = CGSize(width: 400, height: 300)
+        XCTAssertEqual(try LiveToolRoute.actions(for: .click(.element(id: "4", label: "OK", point: nil)), viewSize: size), [.click(.row(4))])
+        XCTAssertThrowsError(try LiveToolRoute.actions(for: .click(.element(id: "e4", label: "OK", point: nil)), viewSize: size))
+    }
+
+    func testAnUnconfirmedClickIsAnErrorOnlyWhenTheWindowLooksTheSame() async throws {
+        let same = try await liveClick(liveReply(view: 2, requested: 1, attempted: 1, completed: 1, text: [clicked]), finish: done)
+        XCTAssertTrue(same.result.isError)
+        XCTAssertNil(same.finished)
+        let moved = "- [4] button \"OK\" @(3,4) 20x10\n- [9] text field \"Name\""
+        let shifted = try await liveClick(liveReply(view: 2, outline: moved, requested: 1, attempted: 1, completed: 1, text: [clicked]))
+        XCTAssertTrue(shifted.result.isError, "new row numbers and positions are not a change")
+        let changed = try await liveClick(liveReply(view: 2, outline: "- [0] AXHeading \"Sound output\"", requested: 1, attempted: 1, completed: 1, text: [clicked]))
+        XCTAssertFalse(changed.result.isError)
+        XCTAssertNil(changed.finished, "the model did not say it was done")
+        guard case .text(let told)? = changed.result.content.first else { return XCTFail("no text") }
+        XCTAssertTrue(told.contains("not proof"))
+        XCTAssertTrue(told.contains("\"confirmed\":false"))
+    }
+
+    func testATaskEndsOnlyWhenWhatTheModelPromisedAppears() async throws {
+        let heading = "- [0] button \"OK\"\n- [2] AXHeading \"Sound output\""
+        let proven = try await liveClick(liveReply(view: 2, outline: heading, requested: 1, attempted: 1, completed: 1, text: [clicked]), finish: done)
+        XCTAssertEqual(proven.finished, "Opened Sound.")
+        for (outline, why) in [
+            ("- [0] AXHeading \"Display\"", "something else appeared"),
+            ("- [0] AXHeading \"Sound outputs\"", "part of a longer word"),
+            ("- [0] AXSheet \"Sound output\"\n- [1] button \"Allow\"", "a dialog wants an answer"),
+        ] {
+            let open = try await liveClick(liveReply(view: 2, outline: outline, requested: 1, attempted: 1, completed: 1, text: [clicked]), finish: done)
+            XCTAssertNil(open.finished, why)
+        }
+        let cut = try await liveClick(liveReply(
+            view: 2, outline: heading, requested: 1, attempted: 1, completed: 1, text: [clicked, "Partial accessibility context."]
+        ), finish: done)
+        XCTAssertNil(cut.finished, "a cut list can show old rows as new")
+        let elsewhere = try await liveClick(liveReply(view: 2, window: 8, outline: heading, requested: 1, attempted: 1, completed: 1, text: [clicked]), finish: done)
+        XCTAssertNil(elsewhere.finished, "another window came forward")
+        let stopped = try await liveClick(liveReply(view: 2, outline: heading, requested: 1, attempted: 1, completed: 0, text: ["1. click error"], isError: true), finish: done)
+        XCTAssertNil(stopped.finished)
+    }
+
+    func testTextThatWasAlreadyThereProvesNothing() {
+        let before = LiveRows(windowID: 1, title: "Settings", outline: "- [1] AXRow \"Sound\"\n- [2] AXRow \"Display\"")
+        let clock = LiveRows(windowID: 1, title: "Settings", outline: "- [1] AXRow \"Sound\"\n- [2] AXRow \"Display\"\n- static = \"10:42\"")
+        XCTAssertFalse(clock.proves("Sound", since: before))
+        XCTAssertTrue(LiveRows(windowID: 1, title: "Sound", outline: "- [1] AXRow \"Sound\"\n- [2] AXRow \"Display\"").proves("sound", since: before))
+        XCTAssertTrue(LiveRows(windowID: 1, title: "Settings", outline: "- [1] AXRow \"Sound\" (selected)").proves("Sound", since: before))
+    }
+
+    func testAFinishClaimNeedsBothHalves() {
+        XCTAssertNil(FinishClaim(.object(["doneWhen": .string("Sound")])))
+        XCTAssertNil(FinishClaim(.object(["say": .string("Done.")])))
+        XCTAssertNil(FinishClaim(.object(["doneWhen": .string(" "), "say": .string("Done.")])))
+        XCTAssertNotNil(FinishClaim(done))
+    }
 }

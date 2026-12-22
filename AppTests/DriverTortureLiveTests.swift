@@ -1257,7 +1257,7 @@ final class VerifiedPlanLiveTests: XCTestCase {
                 let system = "The foreground form has already been observed. Use ui.verifiedPlan once with \(expectedActions) steps in order. \(reference)"
                 let receipt: AgentLoop.CompletionReceipt?
                 if env["PERRY_PLAN_BASELINE"] == "1" { receipt = nil }
-                else { receipt = { call, result in GoalReceipt.verifiedPlan(goal: goal, call: call, result: result) } }
+                else { receipt = { call, result, _ in GoalReceipt.verifiedPlan(goal: goal, call: call, result: result) } }
                 phases.withLock { $0.removeAll(keepingCapacity: true) }
                 dispatches.withLock { $0.removeAll(keepingCapacity: true) }
                 let start = ContinuousClock.now

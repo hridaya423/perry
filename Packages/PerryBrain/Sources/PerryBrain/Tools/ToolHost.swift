@@ -30,6 +30,8 @@ public struct ToolContext: Sendable {
     public var redConfirmed: Bool
     public var approve: (@Sendable (ToolCall, ToolSpec) async -> ToolApproval)?
     public var unattended: Bool
+    /// True only when the model had seen every earlier result before it wrote this call.
+    public internal(set) var sawLatestResult = false
     public internal(set) var checkContinuation: @Sendable () async throws -> Void = { try Task.checkCancellation() }
 
     public init(

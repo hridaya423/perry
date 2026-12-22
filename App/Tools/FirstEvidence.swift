@@ -90,7 +90,7 @@ enum FirstEvidence {
 enum GoalReceipt {
     static func verifiedPlan(goal: String, call: ToolCall, result: ToolResult) -> String? {
         guard call.name == VerifiedPlanTool.name, !result.isError, result.callID == call.id,
-              goal.utf8.count <= 2048, let plan = try? VerifiedPlan(wire: call.arguments) else { return nil }
+              goal.utf8.count <= 2048, let plan = try? VerifiedPlan(wire: .object(["steps": call.arguments["steps"] ?? .null])) else { return nil }
         return plan.receipt(matching: goal)
     }
 

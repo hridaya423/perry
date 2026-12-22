@@ -22,13 +22,15 @@ struct VerifiedPlanTool: ToolExecutor {
             Each step is an array of strings. Use exact unique labels.
             ["set","Field","old","new"] checks the old text, writes and verifies. Use "" for empty.
             ["click","Button","New label"] requires the new label to appear. ["wait","Label"] waits for it.
+            If the steps do everything the user asked, put one short sentence for the user in say: Perry ends the task
+            once every step is verified. Leave it out if anything is left to do or read back.
             No secrets, submissions, destructive actions or switching windows. On failure observe again before continuing.
             """,
             inputSchema: .object([
                 "type": .string("object"), "additionalProperties": .bool(false),
                 "properties": .object(["steps": .object([
                     "type": .string("array"), "items": step, "minItems": .number(1), "maxItems": .number(12)
-                ])]),
+                ]), "say": .object(["type": .string("string")])]),
                 "required": .array([.string("steps")])
             ]),
             tier: .yellow, surfaces: [.agent], requiredCapabilities: [.tools, .vision]
@@ -49,7 +51,7 @@ struct VerifiedPlanTool: ToolExecutor {
         if let local, local.callID != call.id || local.window != target {
             return .text(call.id, "The prepared request changed. Observe again.", isError: true)
         }
-        let plan = try VerifiedPlan(wire: call.arguments).boundForExecution(to: local?.values ?? [:])
+        let plan = try VerifiedPlan(wire: .object(["steps": call.arguments["steps"] ?? .null])).boundForExecution(to: local?.values ?? [:])
         guard !plan.isQuickPress || local != nil else {
             return .text(call.id, "Unknown step. Use set, click or wait.", isError: true)
         }
@@ -97,6 +99,9 @@ struct VerifiedPlanTool: ToolExecutor {
             })
             try Task.checkCancellation()
             PerfMark.write("plan.verified", runID: runID)
+            if local == nil, let say = FinishClaim.sentence(call.arguments) {
+                store.markFinished(callID: call.id, text: say, runID: runID)
+            }
             return .text(call.id, "Verified all \(count) steps in order. Observe again before using element IDs.")
         }
     }

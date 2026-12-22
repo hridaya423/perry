@@ -836,10 +836,15 @@ final class AgentCoordinator: ObservableObject {
         let runID = context.runID
         let threadID = context.threadID.flatMap(UUID.init(uuidString:))
         let receipt: AgentLoop.CompletionReceipt?
-        if let receiptGoal, let threadID {
-            receipt = { @MainActor [weak self] call, result in
+        if !context.unattended, let threadID {
+            receipt = { @MainActor [weak self] call, result, isFirst in
                 guard let self, !self.steeredThreads.contains(threadID), !self.pausedThreads.contains(threadID),
                       !Task.isCancelled else { return nil }
+                if let finished = self.observations.finishedText(callID: call.id, runID: runID) {
+                    PerfMark.write("agent.finished_by_window", runID: runID)
+                    return finished
+                }
+                guard isFirst, let receiptGoal else { return nil }
                 return GoalReceipt.selection(goal: receiptGoal, call: call, result: result)
                     ?? GoalReceipt.verifiedPlan(goal: receiptGoal, call: call, result: result)
             }

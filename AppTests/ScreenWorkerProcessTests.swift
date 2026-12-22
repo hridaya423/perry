@@ -143,7 +143,15 @@ final class ScreenWorkerProcessTests: XCTestCase {
             XCTAssertFalse(unconfirmed.isError, "\(unconfirmed)")
             let result = await host.handle(ToolCall(id: "type", name: "ui.type", arguments: .object(["bundleID": .string("fixture.shared"), "text": .string("cedar-a.txt")])), context: context)
             XCTAssertFalse(result.isError, "\(result)")
+            for name in ["ui.key", "ui.scroll"] {
+                let lost = await host.handle(ToolCall(id: name, name: name, arguments: .object([
+                    "key": .string("delete"), "direction": .string("down"), "elementID": .string("e999"),
+                ].filter { name == "ui.key" ? $0.key != "direction" : $0.key != "key" })), context: context)
+                XCTAssertTrue(lost.isError, "a target that is gone must not become whatever has focus: \(lost)")
+            }
         }
+        XCTAssertTrue(driver.calls(named: "press_key").isEmpty)
+        XCTAssertTrue(driver.calls(named: "scroll").isEmpty)
         let typed = try XCTUnwrap(driver.calls(named: "type_text").last)
         XCTAssertNil(typed.elementToken, "text goes only to the focused field")
         XCTAssertNil(typed.x)

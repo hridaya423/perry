@@ -39,10 +39,10 @@ enum LiveToolRoute {
             guard let target else { return .insert(text) }
             return .type(try control(target, viewSize), text: text)
         case .setValue(let value, let target):
-            guard case .label(let label, nil) = target else { throw LiveToolRouteError.unsupported }
-            let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { throw LiveToolRouteError.unsupported }
-            return .set(.name(name), value: value)
+            switch target {
+            case .label(_, nil), .element(_, _, nil): return .set(try control(target, viewSize), value: value)
+            default: throw LiveToolRouteError.unsupported
+            }
         case .scroll(let direction, let amount, let unit, let target):
             guard unit == nil || unit == .line, scrollAmounts.contains(amount),
                   let live = ScreenLiveAction.Direction(rawValue: direction.rawValue) else { throw LiveToolRouteError.unsupported }
@@ -92,8 +92,9 @@ enum LiveToolRoute {
             let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { throw LiveToolRouteError.unsupported }
             return .name(name)
-        case .element(_, _, nil):
-            throw LiveToolRouteError.unsupported
+        case .element(let id, _, nil):
+            guard let row = LiveRows.number(id)?.row else { throw LiveToolRouteError.unsupported }
+            return .row(row)
         }
     }
 
@@ -153,7 +154,10 @@ enum LiveToolRoute {
                 imageSize: size,
                 driverScale: window.width > 0 ? size.width / window.width : 1,
                 live: view.token,
-                liveOutline: outline
+                liveOutline: outline,
+                liveRows: LiveRows(view),
+                liveNames: LiveRows.names(in: view.outline),
+                isFirstLive: previous.map { $0.live == nil && !$0.liveDropped } ?? true
             ),
             runID: runID
         )
@@ -161,7 +165,7 @@ enum LiveToolRoute {
             "app": .string(view.target.bundleID),
             "window": .string(view.target.title),
             "onScreen": .bool(view.target.isOnScreen),
-            "coordinates": .string("x, y are pixels in the screenshot below, from its top-left corner; ui tools take the same pixels, or a label for an exact control name"),
+            "coordinates": .string("x, y are pixels in the screenshot below, from its top-left corner; ui tools take the same pixels, a label for an exact control name, or as elementID this view and the number a control has in brackets, like \(view.token.id):12"),
             "live": .bool(true),
             "elements": .array([]),
         ]
@@ -187,12 +191,14 @@ enum LiveToolRoute {
         name: String,
         message: String,
         actions: [ScreenLiveAction],
+        finish: FinishClaim? = nil,
         settle: ScreenLiveSettle?,
         token: ScreenLiveViewToken,
         handle: ScreenWorkerHandle,
         observations: AgentObservationStore,
         runID: UUID
     ) async throws -> ToolResult {
+        let before = observations.snapshot(runID: runID)?.liveRows
         observations.dropLiveView(runID: runID)
         let turn: ScreenLiveTurn
         do {
@@ -209,13 +215,25 @@ enum LiveToolRoute {
                 return .text(callID, "\(name): \(error.localizedDescription)", isError: true)
             }
         }
+        return report(turn, callID: callID, name: name, message: message, finish: finish, before: before, observations: observations, runID: runID)
+    }
+
+    /// `before` is the control list the action started from.
+    static func report(
+        _ turn: ScreenLiveTurn, callID: String, name: String, message: String, finish: FinishClaim?, before: LiveRows?,
+        observations: AgentObservationStore, runID: UUID
+    ) -> ToolResult {
         let next = turn.next.flatMap { present($0, observations: observations, runID: runID) }
         let summary = turn.summary
-        let outcome = "\noutcome: " + render(outcomeSummary(turn, next: turn.next, presented: next != nil))
+        let after = next == nil ? nil : turn.next.map(LiveRows.init)
+        let changed = before.map { before in after.map { $0 != before } ?? false } ?? false
+        let outcome = "\noutcome: " + render(outcomeSummary(turn, next: turn.next, presented: next != nil, changed: changed))
         switch turn.outcome {
         case .completed:
             var text: String
-            if turn.sentUnconfirmed {
+            if turn.sentUnconfirmed, changed {
+                text = "\(name): sent, and the window changed. The change is not proof on its own, so check it is the one you wanted."
+            } else if turn.sentUnconfirmed {
                 text = "\(name): sent, but I can't confirm it worked. Check the window below before repeating anything."
             } else {
                 text = message
@@ -226,7 +244,14 @@ enum LiveToolRoute {
             } else {
                 text += "\nThe window after this action is below; it is the current view, so act on it directly."
             }
-            return ToolResult(callID: callID, content: [.text(text + outcome)] + (next ?? []), isError: turn.sentUnconfirmed)
+            if let finish, let before, let after {
+                if after.proves(finish.expect, since: before) {
+                    observations.markFinished(callID: callID, text: finish.say, runID: runID)
+                } else {
+                    text += "\ndoneWhen was not seen, so the task is still open."
+                }
+            }
+            return ToolResult(callID: callID, content: [.text(text + outcome)] + (next ?? []), isError: turn.sentUnconfirmed && !changed)
         case .notSent:
             return ToolResult(callID: callID, content: [.text("\(name): I sent nothing. \(summary)\nRun screen.observe again." + outcome)] + (next ?? []), isError: true)
         case .stoppedBeforeNext:
@@ -240,7 +265,7 @@ enum LiveToolRoute {
 
     /// The same facts as the sentence above in a form a model can key on: what happened, to which window, at which
     /// view, and what was left undone. `confirmed` is true only when every sent step was read back.
-    static func outcomeSummary(_ turn: ScreenLiveTurn, next: ScreenLiveObservation?, presented: Bool) -> JSONValue {
+    static func outcomeSummary(_ turn: ScreenLiveTurn, next: ScreenLiveObservation?, presented: Bool, changed: Bool = false) -> JSONValue {
         let status: String
         switch turn.outcome {
         case .completed: status = turn.sentUnconfirmed ? "sentUnconfirmed" : "confirmed"
@@ -265,6 +290,7 @@ enum LiveToolRoute {
             "unconfirmedSteps": indices { $0 == .sentUnconfirmed },
             "refusedSteps": indices { $0 == .refused || $0 == .failed },
             "freshView": .bool(presented),
+            "controlsDiffer": .bool(changed),
         ]
         if let next {
             fields["target"] = .object(["app": .string(next.target.bundleID), "window": .string(next.target.title)])
@@ -303,5 +329,82 @@ enum LiveToolRoute {
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(value), let string = String(data: data, encoding: .utf8) else { return "{}" }
         return string
+    }
+}
+
+/// What the model says will be on screen once its action has done everything the user asked, and what to tell the user then.
+struct FinishClaim: Equatable, Sendable {
+    let expect: String
+    let say: String
+
+    init?(_ arguments: JSONValue) {
+        guard let say = Self.sentence(arguments),
+              let expect = arguments["doneWhen"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              expect.count >= 2, expect.utf8.count <= 160, !expect.contains(where: \.isNewline) else { return nil }
+        self.expect = expect
+        self.say = say
+    }
+
+    static func sentence(_ arguments: JSONValue) -> String? {
+        guard let say = arguments["say"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !say.isEmpty, say.utf8.count <= 240 else { return nil }
+        return say
+    }
+}
+
+/// The control list of one live view without row numbers and positions, which move when nothing else does.
+struct LiveRows: Equatable, Sendable {
+    let windowID: Int64
+    let title: String
+    let rows: Set<String>
+    /// A cut list can bring old rows into view that look new, so only the title counts then.
+    let isWhole: Bool
+
+    init(_ view: ScreenLiveObservation) {
+        self.init(windowID: view.target.windowID, title: view.target.title, outline: view.outline, partial: view.partial)
+    }
+
+    init(windowID: Int64, title: String, outline: String, partial: Bool = false) {
+        self.windowID = windowID
+        self.title = title
+        rows = Set(outline.split(separator: "\n").map {
+            $0.replacing(#/ ?\[\d+\]/#, with: "").replacing(#/ @\(-?\d+, ?-?\d+\)(?: \d+x\d+)?/#, with: "").trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.isEmpty })
+        isWhole = !partial
+    }
+
+    /// A numbered control: 3:12 is row 12 of view 3. A bare 12 or [12] names no view.
+    static func number(_ id: String) -> (view: Int64?, row: Int)? {
+        guard let match = id.wholeMatch(of: #/(?:([0-9]{1,9}):)?\[?([0-9]{1,5})\]?/#), let row = Int(match.2) else { return nil }
+        return (match.1.flatMap { Int64($0) }, row)
+    }
+
+    static func names(in outline: String) -> [Int: String] {
+        var names: [Int: String] = [:]
+        for line in outline.split(separator: "\n") {
+            guard let row = line.firstMatch(of: #/^\s*- \[([0-9]{1,5})\] [^"]*(?:"([^"]*)")?/#), let number = Int(row.1) else { continue }
+            names[number] = row.2.map(String.init) ?? ""
+        }
+        return names
+    }
+
+    /// True when `text` is on screen now, in a row or title that was not there before, and nothing else took over the window.
+    func proves(_ text: String, since before: LiveRows) -> Bool {
+        guard windowID == before.windowID else { return false }
+        let added = rows.subtracting(before.rows)
+        guard !added.contains(where: { $0.firstMatch(of: #/^- (?:AX)?(?:Sheet|Dialog|Alert)\b/#.ignoresCase()) != nil }) else { return false }
+        if title != before.title, Self.has(text, in: title) { return true }
+        return isWhole && before.isWhole && added.contains { Self.has(text, in: $0) }
+    }
+
+    private static func has(_ text: String, in row: String) -> Bool {
+        var from = row.startIndex
+        while let found = row.range(of: text, options: [.caseInsensitive, .widthInsensitive], range: from..<row.endIndex) {
+            let before = found.lowerBound == row.startIndex ? nil : row[row.index(before: found.lowerBound)]
+            let after = found.upperBound == row.endIndex ? nil : row[found.upperBound]
+            if ![before, after].contains(where: { $0.map { $0.isLetter || $0.isNumber } == true }) { return true }
+            from = row.index(after: found.lowerBound)
+        }
+        return false
     }
 }
