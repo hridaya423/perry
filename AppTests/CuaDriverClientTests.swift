@@ -485,6 +485,24 @@ final class CuaDriverClientTests: XCTestCase {
         XCTAssertEqual(generation, capture.target.connectionGeneration)
     }
 
+    func testPerryTakesItsOwnPictureOnceTheDriversHaveHung() async throws {
+        let recorder = NativeCaptureRecorder(image: NativeWindowImage(data: Data([7, 8, 9]), mimeType: "image/jpeg"))
+        let client = makeClient(windowImageCapture: recorder.capture)
+        CuaDriverClient.driverPicturesHang.withLock { $0 = true }
+        addTeardownBlock {
+            CuaDriverClient.driverPicturesHang.withLock { $0 = false }
+            await client.shutdown()
+        }
+
+        let capture = try await client.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "own-picture")
+
+        XCTAssertEqual(capture.screenshotData, Data([7, 8, 9]))
+        XCTAssertEqual(capture.snapshotID, "snapshot-1", "the driver still names the controls")
+        let stateRequests = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
+        XCTAssertEqual(stateRequests.count, 1)
+        XCTAssertTrue(stateRequests[0].contains("\"include_screenshot\":false"), "asking the driver for a picture would hang again")
+    }
+
     func testDriverCaptureStaysUnchangedWithoutANativeCapturer() async throws {
         let client = makeClient()
         addTeardownBlock { await client.shutdown() }

@@ -88,7 +88,8 @@ struct OnePlan: Equatable, Sendable {
             default: say = text.utf8.count <= 240 ? text : nil
             }
         }
-        guard !steps.isEmpty || (mayBeDone && say != nil), steps.count <= Self.maxSteps, say.map(Self.admitsFailure) != true else { return nil }
+        // "Say no" means that there is no way to do it, not something to tell the user.
+        guard !["no", "no."].contains(say?.lowercased()), !steps.isEmpty || (mayBeDone && say != nil), steps.count <= Self.maxSteps, say.map(Self.admitsFailure) != true else { return nil }
         self.init(steps: steps, say: say)
     }
 

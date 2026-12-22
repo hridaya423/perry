@@ -20,7 +20,7 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(NamedStepsTool.parse("type \"Ada\" into \"Name\""), [.press("Name"), .type("Ada")])
         XCTAssertEqual(NamedStepsTool.parse("key cmd+b"), [.key("cmd+b")])
         XCTAssertEqual(NamedStepsTool.parse("key Return"), [.key("Return")])
-        for wrong in ["key b", "key banana", "key hyper+x", "", "press", "scroll down", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
+        for wrong in ["key banana", "key hyper+x", "", "press", "scroll down", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
     }
 
     func testWhatTheModelTypesIsAllowedButSecretsAreNot() {
@@ -54,7 +54,29 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(Keys.parse("Down Arrow")?.name, "down")
         XCTAssertEqual(Keys.parse("page down")?.name, "pagedown")
         XCTAssertEqual(flags("Escape"), [])
-        XCTAssertNil(Keys.parse("shift+a"), "a capital letter is text")
+        XCTAssertEqual(flags("shift+a"), .maskShift, "Blender adds things with this")
+        XCTAssertEqual(Keys.parse("7")?.name, "7")
+        XCTAssertEqual(Keys.parse("Numpad7")?.name, "numpad7")
+        XCTAssertEqual(Keys.parse("num 7")?.name, "numpad7")
+        XCTAssertEqual(Keys.parse("F3")?.name, "f3")
+        XCTAssertEqual(Keys.parse("cmd++")?.name, "=")
+        XCTAssertEqual(Keys.parse("cmd+-")?.name, "-")
+        XCTAssertNil(Keys.parse("hello"))
+        XCTAssertNil(Keys.parse("cmd"))
+        XCTAssertEqual(["delete", "cmd+x", "cmd+v", "Return", "a"].filter { Keys.parse($0)?.erases != true }, [])
+        XCTAssertEqual(["cmd+c", "cmd+b", "down", "F3", "Escape"].filter { Keys.parse($0)?.erases == true }, [])
+    }
+
+    func testALineBreakEscapedTwiceIsStillALineBreak() {
+        XCTAssertEqual(NamedStepsTool.parse(#"type "12\n30\n8""#), [.type("12\n30\n8")])
+        XCTAssertEqual(NamedStepsTool.parse(#"type print("a\nb")"#), [.type(#"print("a\nb")"#)])
+    }
+
+    func testQuotesEscapedTwiceAreStillQuotes() {
+        XCTAssertEqual(NamedStepsTool.parse(#"type "display dialog \"hello there\"""#), [.type(#"display dialog "hello there""#)])
+        XCTAssertEqual(NamedStepsTool.parse(#"type "say \"a \\\"b\\\" c\"""#), [.type(#"say "a \"b\" c""#)])
+        XCTAssertEqual(NamedStepsTool.parse(#"type display dialog "hello""#), [.type(#"display dialog "hello""#)])
+        XCTAssertEqual(NamedStepsTool.parse(#"type "a \ b""#), [.type(#"a \ b"#)])
     }
 
     func testTheModelIsToldWhatTheDocumentSays() {
@@ -88,5 +110,16 @@ final class NamedStepsToolTests: XCTestCase {
     func testMenuNamesIgnoreTheEllipsis() {
         XCTAssertEqual(MenuCommand.key("Export as PDF…"), MenuCommand.key("export as pdf..."))
         XCTAssertNotEqual(MenuCommand.key("Save"), MenuCommand.key("Save As…"))
+    }
+
+    func testASignThatNeedsShiftIsFoundOnItsKey() throws {
+        let plain = try XCTUnwrap(Keys.key(for: "b")), sign = try XCTUnwrap(Keys.key(for: ">"))
+        XCTAssertTrue(plain.1.isEmpty)
+        XCTAssertTrue(sign.1.contains(.maskShift))
+    }
+
+    func testAnExtraFieldDoesNotRefuseTheWholeCall() {
+        let call = JSONValue.object(["steps": .array([.string("press Save")]), "doneWhen": .string("Saved")])
+        XCTAssertNil(PerryToolHost.validate(call, against: NamedStepsTool.schema.inputSchema))
     }
 }

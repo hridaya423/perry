@@ -13,7 +13,6 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
     private let models: @Sendable () -> BrainModelDefaults?
     private let mark: @Sendable (String) -> Void
     private var spares: [Spare] = []
-    private static let sparesKept = 2
     private let supportsDynamicTools: Bool
     private let passesJPEGImages: Bool
     private let lock = NSLock()
@@ -45,6 +44,18 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         private var barrier: Task<Void, Never>?
         private var reads: [Task<Void, Never>] = []
         private var marked: Set<String> = []
+        private var unanswered = 0
+
+        /// Runs a call knowing whether the model had every earlier answer when it made this one.
+        func enqueueArrived(overlapping: Bool, _ operation: @escaping @Sendable () async -> Void) {
+            let hasSeenAll = toolLock.withLock { defer { unanswered += 1 }; return unanswered == 0 }
+            ToolContext.$arrivedAfterLatestResult.withValue(hasSeenAll) {
+                enqueueTool(overlapping: overlapping) { [self] in
+                    await operation()
+                    toolLock.withLock { unanswered -= 1 }
+                }
+            }
+        }
 
         /// Authorized reads start together, capped at `maxConcurrentReads`. Any other call waits for every earlier
         /// call and holds back every later one, so writes keep the order the model issued them in.
@@ -146,26 +157,30 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         await monitor(connection)
     }
 
-    /// The first turn of a thread is about half a second slower when the thread has only just been opened. Two are kept,
-    /// because a guess made just before the user stops talking uses one.
+    /// The first turn of a thread is about half a second slower when the thread has only just been opened, and about one
+    /// in forty then waits half a minute for its first word. Two are kept for a plan, because a guess made just before the
+    /// user stops talking uses one.
     public func prepare(for request: ModelRequest) async {
-        let system = request.stableSystem
-        guard request.tools.isEmpty, let connection = try? await process.connection() else { return }
+        guard let connection = try? await process.connection() else { return }
         await monitor(connection)
+        let kind = kind(of: request), hasTools = !request.tools.isEmpty
         let missing = lock.withLock { () -> Int in
-            spares.removeAll { $0.system != system || $0.connection !== connection }
-            let missing = Self.sparesKept - spares.count - opening
-            opening += max(missing, 0)
+            spares.removeAll { spare in
+                spare.connection !== connection || spare.opened.duration(to: .now) > Self.spareLife
+                    || (spare.kind != kind && spare.kind.tools.isEmpty == !hasTools)
+            }
+            let missing = (hasTools ? 1 : 2) - spares.count { $0.kind == kind } - opening[hasTools, default: 0]
+            opening[hasTools, default: 0] += max(missing, 0)
             return missing
         }
         guard missing > 0 else { return }
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<missing {
                 group.addTask { [self] in
-                    let threadID = try? await startThread(request, system: system, wireNames: [], connection: connection)
+                    let threadID = try? await startThread(request, system: kind.system, wireNames: wireNames(request), connection: connection)
                     lock.withLock {
-                        opening -= 1
-                        if let threadID { spares.append(Spare(system: system, threadID: threadID, connection: connection)) }
+                        opening[hasTools, default: 0] -= 1
+                        if let threadID { spares.append(Spare(kind: kind, threadID: threadID, connection: connection)) }
                     }
                 }
             }
@@ -173,15 +188,32 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
     }
 
     private struct Spare {
-        let system: String, threadID: String, connection: JSONRPCConnection
+        struct Kind: Equatable {
+            let system: String, tools: [ToolSpec], model: String?, effort: String?
+        }
+
+        let kind: Kind, threadID: String, connection: JSONRPCConnection, opened = ContinuousClock.now
     }
 
-    private var opening = 0
+    private static let spareLife: Duration = .seconds(300)
+    private var opening: [Bool: Int] = [:]
 
-    private func takeSpare(for request: ModelRequest, system: String, connection: JSONRPCConnection) -> String? {
-        guard request.tools.isEmpty else { return nil }
+    private func kind(of request: ModelRequest) -> Spare.Kind {
+        Spare.Kind(system: request.stableSystem, tools: request.tools, model: models()?.model(for: request.tier), effort: Self.effort(for: request.tier))
+    }
+
+    private static func effort(for tier: ModelTier) -> String? { tier == .fast ? "none" : nil }
+
+    private func wireNames(_ request: ModelRequest) -> [String] {
+        supportsDynamicTools ? request.tools.enumerated().map { Self.wireName(index: $0.offset, name: $0.element.name) } : []
+    }
+
+    private func takeSpare(for request: ModelRequest, connection: JSONRPCConnection) -> String? {
+        let kind = kind(of: request)
         let threadID = lock.withLock { () -> String? in
-            guard let index = spares.firstIndex(where: { $0.system == system && $0.connection === connection }) else { return nil }
+            guard let index = spares.firstIndex(where: {
+                $0.kind == kind && $0.connection === connection && $0.opened.duration(to: .now) < Self.spareLife
+            }) else { return nil }
             return spares.remove(at: index).threadID
         }
         if threadID != nil, request.minimalReasoning { Task { await prepare(for: request) } }
@@ -253,7 +285,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         context.overlaps = overlaps
         var registered = false
         defer { if !registered { context.cleanup() } }
-        let wireNames = supportsDynamicTools ? request.tools.enumerated().map { Self.wireName(index: $0.offset, name: $0.element.name) } : []
+        let wireNames = wireNames(request)
         for (wire, tool) in zip(wireNames, request.tools) { context.toolNames[wire] = tool.name }
 
         let tail = Task.detached(priority: .userInitiated) { [self] in try prepareTail(request.messages.last, context: context) }
@@ -293,7 +325,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 consumed = min(existing.consumed, max(request.messages.count - 1, 0))
                 referenceInput = delta.text.isEmpty ? nil : delta.text
             } else {
-                if let ready = takeSpare(for: request, system: stableSystem, connection: connection) {
+                if let ready = takeSpare(for: request, connection: connection) {
                     threadID = ready
                 } else {
                     threadID = try await startThread(request, system: stableSystem, wireNames: wireNames, connection: connection)
@@ -347,6 +379,9 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
             "baseInstructions": .string("You are Perry, an assistant that works on the person’s Mac."),
             "developerInstructions": .string(instructions),
         ]
+        // The thread warms up for the model and effort it is opened with, and starts over if its first turn asks for others.
+        if let model = models()?.model(for: request.tier) { threadParams["model"] = .string(model) }
+        if let effort = Self.effort(for: request.tier) { threadParams["config"] = .object(["model_reasoning_effort": .string(effort)]) }
         if hasTools {
             threadParams["dynamicTools"] = .array(zip(wireNames, request.tools).map { wire, tool in
                 .object([
@@ -398,9 +433,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         if let model = models()?.model(for: request.tier) {
             turnParams["model"] = .string(model)
         }
-        if request.tier == .fast {
-            turnParams["effort"] = .string("none")
-        }
+        if let effort = Self.effort(for: request.tier) { turnParams["effort"] = .string(effort) }
         mark("codex.turn.send")
         let result = try await connection.request("turn/start", params: .object(turnParams))
         mark("codex.turn.accepted")
@@ -615,7 +648,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 return
             }
             let overlapping = Self.toolCall(in: request, for: context).map(context.overlaps) ?? false
-            context.enqueueTool(overlapping: overlapping) { [weak self] in await self?.handleToolCall(request, on: connection) }
+            context.enqueueArrived(overlapping: overlapping) { [weak self] in await self?.handleToolCall(request, on: connection) }
         case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
             _ = try? await respond(request, on: connection, result: .object(["decision": .string("decline")]))
         case "execCommandApproval", "applyPatchApproval":

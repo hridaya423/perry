@@ -45,6 +45,7 @@ private struct ScreenObserveExecutor: ToolExecutor {
         let bundleID = call.arguments["bundleID"]?.stringValue
         let windowTitle = call.arguments["windowTitle"]?.stringValue
         let observations = worker.observations
+        if windowTitle == nil { await followFront(bundleID, observations: observations, context: context) }
         let hint = try observations.prepareCapture(runID: context.runID, bundleID: bundleID, windowTitle: windowTitle)
         let resources: Set<BackgroundTaskResource> = bundleID.map { [.application($0.lowercased())] } ?? []
 
@@ -52,10 +53,10 @@ private struct ScreenObserveExecutor: ToolExecutor {
             let inspection = call == FirstEvidence.call(runID: context.runID, inspection: true)
             let purpose: WindowCapturePurpose = inspection ? .guide
                 : call == FirstEvidence.call(runID: context.runID) ? .firstEvidence : .interactive
-            var content = try await observeWindow(
-                worker: handle, hint: hint, observations: observations, runID: context.runID,
-                useLive: !inspection && worker.holdsRunWorker(runID: context.runID), purpose: purpose
-            )
+            let useLive = !inspection && worker.holdsRunWorker(runID: context.runID)
+            var content = purpose == .interactive && windowTitle == nil
+                ? try await observeSettled(handle, hint: hint, observations: observations, context: context, useLive: useLive)
+                : try await observeWindow(worker: handle, hint: hint, observations: observations, runID: context.runID, useLive: useLive, purpose: purpose)
             if context.surface == .agent,
                let skill = skills?.promptContext(for: observations.snapshot(runID: context.runID)?.window?.bundleID) {
                 content.append(.text(skill))
@@ -80,6 +81,9 @@ private struct ScreenDesktopExecutor: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         let observations = worker.observations
+        if worker.holdsRunWorker(runID: context.runID), !observations.isLiveOff(runID: context.runID) {
+            return ToolResult(callID: call.id, content: try await observeFront(worker: worker, context: context))
+        }
         let hint = try observations.prepareCapture(runID: context.runID)
         return try await worker.withWorker(runID: context.runID) { handle in
             let captured = try await handle.capture(target: hint, purpose: .preview)
@@ -128,7 +132,13 @@ private struct ScreenZoomExecutor: ToolExecutor {
         let bundleID = args["bundleID"]?.stringValue
         let observations = worker.observations
 
-        if let cached = observations.snapshot(runID: context.runID),
+        // A picture from before the last action shows what used to be there, and the driver's live view takes a new one fastest.
+        if observations.snapshot(runID: context.runID)?.live == nil, worker.holdsRunWorker(runID: context.runID), !observations.isLiveOff(runID: context.runID) {
+            if bundleID == nil || bundleID?.caseInsensitiveCompare(observations.target(runID: context.runID)?.bundleID ?? "") == .orderedSame {
+                _ = try? await observeFront(worker: worker, context: context)
+            }
+        }
+        if let cached = observations.snapshot(runID: context.runID), !cached.liveDropped,
            let shot = cached.sourceScreenshotData ?? cached.screenshotData,
            let window = cached.window,
            bundleID == nil || bundleID!.caseInsensitiveCompare(window.bundleID) == .orderedSame,
@@ -207,6 +217,50 @@ private struct ClipboardReadExecutor: ToolExecutor {
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         let text = await MainActor.run { NSPasteboard.general.string(forType: .string) }
         return .text(call.id, text ?? "(clipboard has no text)")
+    }
+}
+
+/// Follows the app being worked in to the window it has in front now: the one an earlier look found may have closed since.
+private func followFront(_ bundleID: String?, observations: AgentObservationStore, context: ToolContext, within limit: Duration = .milliseconds(1500)) async {
+    guard !context.unattended else { return }
+    let target = observations.target(runID: context.runID)
+    guard let wanted = bundleID ?? target?.bundleID, await EnvironmentProbe.frontmostTarget().bundleID?.caseInsensitiveCompare(wanted) == .orderedSame,
+          let front = await NamedStepsTool.front(nil, context.runID, within: limit), front.windowID != target?.windowID else { return }
+    observations.setTarget(front, runID: context.runID)
+}
+
+/// Looks again when the window changed while it was being looked at, which only means that it hadn't settled.
+private func observeSettled(
+    _ handle: ScreenWorkerHandle, hint: ScreenTargetHint, observations: AgentObservationStore, context: ToolContext, useLive: Bool
+) async throws -> [ModelContentPart] {
+    var hint = hint, triesLeft = context.unattended ? 0 : 3
+    while true {
+        do {
+            if useLive, !observations.isLiveOff(runID: context.runID), triesLeft > 0 {
+                if let live = try await LiveToolRoute.observe(worker: handle, hint: hint, observations: observations, runID: context.runID) { return live }
+                guard !observations.isLiveOff(runID: context.runID), await handle.liveAvailability().isAvailable else {
+                    triesLeft = 0
+                    continue
+                }
+            } else {
+                return try await observeWindow(worker: handle, hint: hint, observations: observations, runID: context.runID, useLive: useLive)
+            }
+        } catch let error as ScreenDriverError where triesLeft > 0 && [.noTargetWindow, .targetMismatch, .staleTarget].contains(error) {}
+        triesLeft -= 1
+        PerfMark.write("observe.again", runID: context.runID)
+        try await Task.sleep(for: .milliseconds(120))
+        await followFront(hint.bundleID, observations: observations, context: context, within: .milliseconds(200))
+        hint = try observations.prepareCapture(runID: context.runID)
+    }
+}
+
+/// The window in front with its picture, ready for ui.steps.
+func observeFront(worker: ToolWorkerContext, context: ToolContext) async throws -> [ModelContentPart] {
+    let observations = worker.observations
+    await followFront(nil, observations: observations, context: context)
+    let hint = try observations.prepareCapture(runID: context.runID)
+    return try await worker.withWorker(runID: context.runID) { handle in
+        try await observeSettled(handle, hint: hint, observations: observations, context: context, useLive: worker.holdsRunWorker(runID: context.runID))
     }
 }
 

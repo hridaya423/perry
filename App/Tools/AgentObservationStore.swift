@@ -33,6 +33,11 @@ final class AgentObservationStore: @unchecked Sendable {
             return liveNames[number.row].map { (number.row, $0) }
         }
 
+        func liveControl(named name: String) -> (row: Int, name: String)? {
+            guard live != nil, LiveRows.number(name) == nil, let row = liveOutline.flatMap({ LiveRows.row(named: name, in: $0) }) else { return nil }
+            return (row, liveNames[row] ?? name)
+        }
+
         func clickCandidates(bundleID: String?) -> [ClickGrounder.Candidate] {
             guard treeComplete, !liveDropped, live == nil, let window, window.isOnScreen, window.isOnCurrentSpace,
                   bundleID == nil || bundleID == window.bundleID, let bounds = windowBoundsAX,
@@ -95,14 +100,32 @@ final class AgentObservationStore: @unchecked Sendable {
 
     private var contexts: [UUID: Context] = [:]
     private var generations: [UUID: Int] = [:]
+    private var errands: [UUID: Errand] = [:]
     private var liveOff: Set<UUID> = []
     private let lock = NSLock()
 
     func setTarget(_ target: ScreenTargetHint, runID: UUID) {
         lock.lock()
         defer { lock.unlock() }
-        contexts[runID] = Context(target: target)
+        // The last picture of this window still says where things are, though what it shows may have changed.
+        if var snapshot = contexts[runID]?.snapshot, snapshot.live != nil || snapshot.liveDropped, snapshot.window?.windowID == target.windowID {
+            snapshot.live = nil
+            snapshot.liveDropped = true
+            contexts[runID] = Context(target: target, snapshot: snapshot)
+        } else {
+            contexts[runID] = Context(target: target)
+        }
     }
+
+    func begin(_ request: String, seesPictures: Bool, runID: UUID) {
+        lock.withLock { errands[runID] = Errand(request: request, seesPictures: seesPictures) }
+    }
+
+    func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
+
+    func did(_ receipt: String, runID: UUID) { lock.withLock { _ = errands[runID]?.done.append(receipt) } }
+
+    func wrote(_ text: String, runID: UUID) { lock.withLock { _ = errands[runID]?.typed.append(text) } }
 
     func prepareCapture(runID: UUID, bundleID: String? = nil, windowTitle: String? = nil) throws -> ScreenTargetHint {
         lock.lock()
@@ -168,10 +191,17 @@ final class AgentObservationStore: @unchecked Sendable {
     }
 
     /// Records that an action did everything the user asked, proven by the window itself. The next observation clears it.
-    func markFinished(callID: String, text: String, runID: UUID) {
+    /// When part of the request is still open it records nothing, and returns what to tell the model.
+    @discardableResult
+    func markFinished(callID: String, text: String, afterActing: Bool = false, runID: UUID) -> String? {
         lock.lock()
         defer { lock.unlock() }
+        if let objection = errands[runID]?.objection(to: text, afterActing: afterActing) {
+            PerfMark.write("agent.held_open", runID: runID)
+            return objection
+        }
         contexts[runID]?.finished = (callID, text)
+        return nil
     }
 
     func finishedText(callID: String, runID: UUID) -> String? {
@@ -185,6 +215,7 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.lock()
         contexts[runID] = nil
         generations[runID] = nil
+        errands[runID] = nil
         liveOff.remove(runID)
         lock.unlock()
         shadow.endRun(runID: runID)

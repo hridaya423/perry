@@ -24,6 +24,11 @@ struct RedactingProvider: ProviderDecorator {
     let base: any ModelProvider
     let vaults: RedactionVaults
 
+    /// What is prepared has to be word for word what is sent.
+    func prepare(for request: ModelRequest) async {
+        await base.prepare(for: Self.redacted(request, with: vaults.redactor(for: request.conversationKey)))
+    }
+
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
         let redactor = vaults.redactor(for: request.conversationKey)
         return Self.restoring(base.stream(Self.redacted(request, with: redactor)), with: redactor)

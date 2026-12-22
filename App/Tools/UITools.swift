@@ -325,19 +325,19 @@ private struct ResolvedTarget {
 }
 
 private func staleElement(_ elementID: String) -> ToolResolutionError {
-    ToolResolutionError(message: "element \(elementID) is stale or unknown — run screen.observe again")
+    ToolResolutionError(message: "element \(elementID) is stale or unknown")
 }
 
 private func resolveTarget(_ request: UIPlanRequest, exactButton: Bool = false) async -> Result<ResolvedTarget, ToolResolutionError> {
     let args = request.arguments
     let observations = request.observations
     if let elementID = args["elementID"]?.stringValue {
-        if let snapshot = observations.snapshot(runID: request.runID), let control = snapshot.liveControl(elementID, sawLatest: request.sawLatest) {
+        if let snapshot = observations.snapshot(runID: request.runID), let control = snapshot.liveControl(elementID, sawLatest: request.sawLatest) ?? snapshot.liveControl(named: elementID) {
             return .success(ResolvedTarget(target: .element(id: String(control.row), label: control.name.nilIfEmpty, point: nil), bundleID: snapshot.window?.bundleID))
         }
         guard let element = observations.resolveElement(elementID, runID: request.runID) else {
             if let live = observations.liveView(runID: request.runID), LiveRows.number(elementID) != nil {
-                return .failure(ToolResolutionError(message: "\(elementID) is not from the current view, which is \(live.id). Numbers change after every action, so find the control in view \(live.id) and write it as \(live.id):number"))
+                return .failure(ToolResolutionError(message: "\(elementID) is not from the current view. Numbers change after every action"))
             }
             return .failure(staleElement(elementID))
         }
@@ -596,7 +596,10 @@ private struct UIToolExecutor: ToolExecutor {
         switch liveState(plan.operation, observations: observations, runID: context.runID, holdsRunWorker: worker.holdsRunWorker(runID: context.runID)) {
         case .legacy: live = nil
         case .live(let route): live = route
-        case .needsObserve: return .text(call.id, liveNeedsObserve(definition.name), isError: true)
+        case .needsObserve: return await freshView(call, definition.name, worker: worker, context: context)
+        case .keys:
+            guard !context.unattended, let steps = NamedKeys.steps(plan.operation) else { return await freshView(call, definition.name, worker: worker, context: context) }
+            return try await NamedStepsTool(worker: worker).run(steps, call: NamedKeys.call(call), context: context, isAtCursor: true)
         case .rejected(let reason): return .text(call.id, "\(definition.name): \(reason)", isError: true)
         }
         return try await recordingUndo([touched], pid: targetPID, runID: context.runID) {
@@ -655,6 +658,8 @@ private enum LiveState {
     case legacy
     case live(LiveRoute)
     case needsObserve
+    /// Plain keys and most shortcuts are ones the live driver has no word for. Perry presses those itself.
+    case keys
     case rejected(String)
 }
 
@@ -672,13 +677,45 @@ private func liveState(
     } catch LiveToolRouteError.outsideView {
         return .rejected("a point is outside the screenshot, so I sent nothing. Use x and y inside it.")
     } catch {
+        if NamedKeys.steps(operation) != nil { return .keys }
         observations.disableLive(runID: runID)
         return .needsObserve
     }
 }
 
-private func liveNeedsObserve(_ name: String) -> String {
-    "\(name): this view can't do that, and I sent nothing. Run screen.observe again, then retry."
+/// Actions that only press keys or type where the cursor is, as steps Perry can do without the driver.
+private enum NamedKeys {
+    static func steps(_ operation: ComputerAction.Operation) -> [OnePlan.Step]? {
+        switch operation {
+        case .steps(let operations):
+            let steps = operations.compactMap(Self.steps)
+            return steps.count == operations.count ? steps.flatMap(\.self) : nil
+        case .typeText(let text, nil): return [.type(text)]
+        case .pressKey(let key, let modifiers, nil): return chord((modifiers ?? []) + [key])
+        case .hotkey(let keys, nil): return chord(keys)
+        default: return nil
+        }
+    }
+
+    /// Without `say`: what these calls promise to see in the window is for the model to check in the picture that comes back.
+    static func call(_ call: ToolCall) -> ToolCall {
+        ToolCall(id: call.id, name: call.name, arguments: .object(call.arguments.objectValue?.filter { $0.key == "replaces" } ?? [:]))
+    }
+
+    private static func chord(_ keys: [String]) -> [OnePlan.Step]? {
+        let name = keys.joined(separator: "+")
+        return Keys.parse(name) == nil ? nil : [.key(name)]
+    }
+}
+
+/// The model's view was out of date, so it gets the current one instead of being sent to ask for it.
+private func freshView(
+    _ call: ToolCall, _ name: String, reason: String = "the window has changed since the view you used", worker: ToolWorkerContext, context: ToolContext
+) async -> ToolResult {
+    guard let seen = try? await observeFront(worker: worker, context: context) else {
+        return .text(call.id, "\(name): \(reason), and I sent nothing. Run screen.observe, then retry.", isError: true)
+    }
+    return ToolResult(callID: call.id, content: [.text("\(name): \(reason), so I sent nothing. This is the window now. Use its numbers and pixels.")] + seen, isError: true)
 }
 
 private enum UIStepsError: LocalizedError {
@@ -741,6 +778,7 @@ private struct UIStepsExecutor: ToolExecutor {
                         "required": .array([.string("action")]),
                     ]),
                 ]),
+                "replaces": .object(["type": .string("boolean"), "description": .string("true only if the user asked for words that are already there to be changed or removed")]),
             ].merging(finishSchemaProperties) { own, _ in own }, required: ["steps"]),
             tier: .yellow,
             surfaces: [.agent],
@@ -752,13 +790,18 @@ private struct UIStepsExecutor: ToolExecutor {
         guard let steps = call.arguments["steps"]?.arrayValue, !steps.isEmpty, steps.count <= 20 else {
             return .text(call.id, "ui.steps: needs 1 to 20 steps", isError: true)
         }
+        if !context.unattended, worker.holdsRunWorker(runID: context.runID), !worker.observations.isLiveOff(runID: context.runID),
+           let stale = await refresh(steps, call: call, context: context) { return stale }
         var planned: [PlannedStep] = []
         for (index, step) in steps.enumerated() {
             let request = UIPlanRequest(arguments: step, runID: context.runID, observations: worker.observations, locate: nil, sawLatest: context.sawLatestResult)
             switch await plannedStep(request) {
             case .success(let next): planned.append(next)
-            case .failure(let error): return .text(call.id, "ui.steps: step \(index + 1): \(error.message)", isError: true)
+            case .failure(let error): return await freshView(call, Self.name, reason: "step \(index + 1): \(error.message)", worker: worker, context: context)
             }
+        }
+        if !context.unattended, call.arguments["replaces"]?.boolValue != true, let objection = losesText(planned.map(\.operation), context: context) {
+            return .text(call.id, "ui.steps: I sent nothing: \(objection)", isError: true)
         }
         for step in planned {
             worker.observations.shadow.ordinary(
@@ -772,15 +815,14 @@ private struct UIStepsExecutor: ToolExecutor {
         let targetPID = await targetProcessID(bundleID, observations: observations, runID: context.runID)
         let expectedWindow = observedWindow(call.arguments["bundleID"]?.stringValue, observations: observations, runID: context.runID)
         let batch = ComputerAction.Operation.steps(planned.map(\.operation))
+        if !context.unattended, observations.liveView(runID: context.runID) != nil,
+           let result = try await splitAtKeys(planned, call: call, context: context) { return result }
         let live: LiveRoute?
         switch liveState(batch, observations: observations, runID: context.runID, holdsRunWorker: worker.holdsRunWorker(runID: context.runID)) {
         case .legacy: live = nil
         case .live(let route): live = route
-        case .needsObserve: return .text(call.id, liveNeedsObserve(Self.name), isError: true)
+        case .needsObserve, .keys: return await freshView(call, Self.name, worker: worker, context: context)
         case .rejected(let reason): return .text(call.id, "\(Self.name): \(reason)", isError: true)
-        }
-        if live != nil, onActuation != nil, !context.unattended, planned.filter(\.guardsFocus).count > 1 {
-            return .text(call.id, "ui.steps: this view checks focus after every click or key, which a live batch can't do, so I sent nothing. Use ui.click and ui.key one at a time, or put one click or key in the batch.", isError: true)
         }
         let touched = planned.map {
             AppUndoCapture.Step(operation: $0.operation,
@@ -843,6 +885,84 @@ private struct UIStepsExecutor: ToolExecutor {
             return await verifiedResult(call, last, worker: handle, observations: observations, runID: context.runID, settle: settle)
             }
         }
+    }
+
+    /// Reading by name leaves no view to act in. Pixels from the last picture still hold if the window is the same one at the same
+    /// size, and control numbers never do.
+    private func refresh(_ steps: [JSONValue], call: ToolCall, context: ToolContext) async -> ToolResult? {
+        let observations = worker.observations
+        let before = observations.snapshot(runID: context.runID)
+        guard before?.live == nil, before?.index.entries.isEmpty != false else { return nil }
+        guard let seen = try? await observeFront(worker: worker, context: context), let now = observations.snapshot(runID: context.runID), now.live != nil else { return nil }
+        PerfMark.write("steps.refreshed", runID: context.runID)
+        let usesPixels = steps.contains { ($0["x"] ?? .null) != .null }, usesNumbers = steps.contains { $0["elementID"]?.stringValue.map { LiveRows.number($0) != nil } == true }
+        let isSame = before?.window?.windowID == now.window?.windowID && before?.imageSize == now.imageSize
+        guard usesNumbers || (usesPixels && !isSame) else { return nil }
+        return ToolResult(callID: call.id, content: [.text("ui.steps: the window has changed since the view you used, so I sent nothing. This is the window now. Use its numbers and pixels.")] + seen, isError: true)
+    }
+
+    /// The driver does the steps up to the first typing, or key it has no word for, and Perry does the keys and typing from there. A click
+    /// may still be opening the document, and Perry waits for it where the driver refuses.
+    private func splitAtKeys(_ planned: [PlannedStep], call: ToolCall, context: ToolContext) async throws -> ToolResult? {
+        let before = worker.observations.snapshot(runID: context.runID)
+        guard let size = before?.imageSize, let split = planned.indices.first(where: { index in
+            let operation = planned[index].operation
+            guard NamedKeys.steps(operation) != nil else { return false }
+            if case .typeText = operation { return true }
+            return (try? LiveToolRoute.actions(for: operation, viewSize: size)) == nil
+        }) else { return nil }
+        let keys = planned[split...].prefix { NamedKeys.steps($0.operation) != nil }, left = planned.count - split - keys.count
+        if split > 0 {
+            var first = call.arguments.objectValue ?? [:]
+            first["steps"] = .array(Array((first["steps"]?.arrayValue ?? []).prefix(split)))
+            for name in ["say", "doneWhen"] { first[name] = nil }
+            let result = try await run(ToolCall(id: call.id, name: call.name, arguments: .object(first)), context: context)
+            // A click on a canvas changes nothing anyone can read, and the keys after it are why it was made.
+            guard !result.isError || result.content.contains(where: { if case .text(let text) = $0 { text.contains(#""status":"sentUnconfirmed""#) } else { false } }) else { return result }
+        }
+        let result = try await NamedStepsTool(worker: worker).run(
+            keys.compactMap { NamedKeys.steps($0.operation) }.flatMap(\.self), call: NamedKeys.call(call), context: context, screenIsChanging: split > 0, isAtCursor: true)
+        if left == 0, !result.isError, let finish = FinishClaim(call.arguments), let before = before?.liveRows,
+           worker.observations.snapshot(runID: context.runID)?.liveRows?.proves(finish.expect, since: before) == true,
+           let objection = worker.observations.markFinished(callID: call.id, text: finish.say, runID: context.runID) {
+            return ToolResult(callID: call.id, content: [.text(objection)] + result.content)
+        }
+        guard left > 0 else { return result }
+        let rest = Array((call.arguments.objectValue?["steps"]?.arrayValue ?? []).suffix(left)), now = worker.observations.snapshot(runID: context.runID)
+        // Places in a picture still hold while the window is the same one at the same size. Numbers belong to the view they came from.
+        if !result.isError, rest.count == left, now?.window?.windowID == before?.window?.windowID, now?.imageSize == before?.imageSize,
+           !rest.contains(where: { ($0["elementID"] ?? .null) != .null }) {
+            var next = call.arguments.objectValue ?? [:]
+            next["steps"] = .array(rest)
+            let last = try await run(ToolCall(id: call.id, name: call.name, arguments: .object(next)), context: context)
+            return ToolResult(callID: call.id, content: [.text("The first \(planned.count - left) steps were done. Then, for the last \(left):")] + last.content, isError: last.isError)
+        }
+        return ToolResult(callID: call.id, content: [.text("The last \(left) \(left == 1 ? "step was" : "steps were") not sent, because the window may have changed. Use the view below for them.")] + result.content, isError: result.isError)
+    }
+
+    /// Selecting everything and typing, or setting a text box, takes away what the box held.
+    private func losesText(_ operations: [ComputerAction.Operation], context: ToolContext) -> String? {
+        let observations = worker.observations, errand = observations.errand(runID: context.runID)
+        var isAllSelected = false
+        for (index, operation) in operations.enumerated() {
+            switch operation {
+            case .hotkey(let keys, nil) where ["cmd+a", "command+a"].contains(keys.joined(separator: "+")): isAllSelected = true
+            case .pressKey("a", let modifiers?, nil) where modifiers.contains(where: ["cmd", "command"].contains): isAllSelected = true
+            case .typeText(_, nil), .pressKey(_, _, nil), .hotkey(_, nil):
+                let erases = NamedKeys.steps(operation)?.contains { if case .key(let name) = $0 { Keys.parse(name)?.erases == true } else { true } } == true
+                guard erases else { continue }
+                let pid = observations.snapshot(runID: context.runID)?.window?.processID ?? observations.target(runID: context.runID)?.processID
+                // A click earlier in the batch moves the cursor, so what is selected now says nothing.
+                let text = isAllSelected ? CursorText.document(pid) : index == 0 ? CursorText.selection(pid) : nil
+                if let objection = errand.objection(toLosing: text) { return objection }
+                isAllSelected = false
+            case .setValue(_, let target), .typeText(_, let target?):
+                guard let row = target.id.flatMap(LiveRows.number)?.row, let outline = observations.snapshot(runID: context.runID)?.liveOutline else { continue }
+                if let objection = errand.objection(toLosing: LiveRows.document(row, in: outline)) { return objection }
+            default: isAllSelected = false
+            }
+        }
+        return nil
     }
 
     private func plannedStep(_ request: UIPlanRequest) async -> Result<PlannedStep, ToolResolutionError> {

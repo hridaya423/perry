@@ -245,9 +245,14 @@ final class EnvironmentProbe {
     static func frontmostTarget() -> ScreenTargetHint {
         let application = NSWorkspace.shared.frontmostApplication
         let windows = WindowList.copy([.optionOnScreenOnly])
-        let window = windows?.first {
+        let own = windows?.filter {
             ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier
                 && ($0[kCGWindowLayer as String] as? Int) == 0 && !isAdornment($0)
+        } ?? []
+        // A list hanging from a box, or a window that is still opening, can lie over the window it belongs to and has no title.
+        var window = own.first
+        if own.count > 1, (window?[kCGWindowName as String] as? String ?? "").isEmpty, let pid = application?.processIdentifier, let focused = focusedWindowID(pid) {
+            window = own.first { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value == focused } ?? window
         }
         return ScreenTargetHint(
             bundleID: application?.bundleIdentifier,
@@ -255,6 +260,13 @@ final class EnvironmentProbe {
             windowID: (window?[kCGWindowNumber as String] as? NSNumber)?.int64Value,
             windowTitle: window?[kCGWindowName as String] as? String
         )
+    }
+
+    private nonisolated static func focusedWindowID(_ pid: pid_t) -> Int64? {
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        return AXQuery.element(app, kAXFocusedWindowAttribute).flatMap(AXQuery.windowID)
     }
 
     func targetWindow(for context: ScreenContext) -> WindowContext? {

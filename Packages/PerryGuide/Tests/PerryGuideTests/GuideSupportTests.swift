@@ -79,6 +79,15 @@ final class GuideIntentParserTests: XCTestCase {
         )
     }
 
+    func testShowingEverythingInAnAppIsNotALesson() {
+        for text in ["Show me everything as a list rather than big icons", "show me everything in Downloads", "show me everything I’ve saved", "show me everything that’s running"] {
+            XCTAssertEqual(GuideIntentParser.parse(text), .notAGuideRequest, text)
+        }
+        for text in ["show me everything", "Show me everything, please", "show me everything I need to do", "show all steps"] {
+            guard case .showEverything = GuideIntentParser.parse(text) else { return XCTFail(text) }
+        }
+    }
+
     func testDoTrigger() {
         XCTAssertEqual(GuideIntentParser.parse("Perry, do the weekly backup"), .doTask(goal: "the weekly backup"))
     }

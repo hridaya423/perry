@@ -6,59 +6,83 @@ enum Keys {
     struct Press: Equatable, Sendable {
         let name: String
         let flags: UInt64
+
+        /// Whatever is selected goes when one of these is pressed in a document.
+        var erases: Bool {
+            let isCommand = CGEventFlags(rawValue: flags).contains(.maskCommand)
+            return ["delete", "backspace", "forwarddelete"].contains(name) || (isCommand ? ["x", "v"].contains(name) : name.count == 1 || ["return", "enter", "tab", "space"].contains(name))
+        }
+
+        /// What the shortcut does to selected words, in every app that has such words.
+        var style: String? { CGEventFlags(rawValue: flags) == .maskCommand ? ["b": "bold", "i": "italic", "u": "underline"][name] : nil }
     }
 
     private static let named: [String: Int] = [
         "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "escape": kVK_Escape, "esc": kVK_Escape, "space": kVK_Space,
         "delete": kVK_Delete, "backspace": kVK_Delete, "forwarddelete": kVK_ForwardDelete, "up": kVK_UpArrow, "down": kVK_DownArrow,
         "left": kVK_LeftArrow, "right": kVK_RightArrow, "home": kVK_Home, "end": kVK_End, "pageup": kVK_PageUp, "pagedown": kVK_PageDown,
-    ]
+        "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6, "f7": kVK_F7, "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10,
+        "f11": kVK_F11, "f12": kVK_F12,
+    ].merging(numberPad) { key, _ in key }
+    private static let numberPad = Dictionary(uniqueKeysWithValues: [
+        kVK_ANSI_Keypad0, kVK_ANSI_Keypad1, kVK_ANSI_Keypad2, kVK_ANSI_Keypad3, kVK_ANSI_Keypad4, kVK_ANSI_Keypad5, kVK_ANSI_Keypad6, kVK_ANSI_Keypad7,
+        kVK_ANSI_Keypad8, kVK_ANSI_Keypad9,
+    ].enumerated().map { ("numpad\($0)", $1) })
     private static let modifiers: [String: CGEventFlags] = [
         "cmd": .maskCommand, "command": .maskCommand, "⌘": .maskCommand, "shift": .maskShift, "⇧": .maskShift,
         "option": .maskAlternate, "alt": .maskAlternate, "opt": .maskAlternate, "⌥": .maskAlternate, "ctrl": .maskControl, "control": .maskControl, "⌃": .maskControl,
     ]
 
-    /// "Return", "cmd+shift+s". A lone letter is text, not a key.
+    /// "Return", "cmd+shift+s", "F3", and "7" for apps that take plain keys as commands.
     static func parse(_ text: String) -> Press? {
-        var parts = text.lowercased().split(whereSeparator: { "+- ".contains($0) }).map(String.init)
+        let text = text.lowercased().trimmingCharacters(in: .whitespaces)
+        var parts = text.split(whereSeparator: { "+- ".contains($0) }).map(String.init)
+        // "cmd++" zooms in, and so does the key it shares.
+        if let sign = text.last, "+-".contains(sign) { parts.append(sign == "+" ? "=" : "-") }
         guard var key = parts.popLast() else { return nil }
         if key == "arrow", let direction = parts.popLast() { key = direction }
-        if ["page", "forward"].contains(parts.last) { key = (parts.popLast() ?? "") + key }
+        if ["page", "forward", "numpad"].contains(parts.last) { key = (parts.popLast() ?? "") + key }
+        if ["num", "keypad"].contains(parts.last), key.count == 1 { (key, _) = ("numpad" + key, parts.popLast()) }
         var flags: CGEventFlags = []
         for part in parts {
             guard let flag = modifiers[part] else { return nil }
             flags.insert(flag)
         }
-        guard named[key] != nil || (key.count == 1 && !flags.subtracting(.maskShift).isEmpty) else { return nil }
+        guard named[key] != nil || key.count == 1 else { return nil }
+        if numberPad[key] != nil { flags.insert(.maskNumericPad) }
         return Press(name: key, flags: flags.rawValue)
     }
 
     static func send(_ press: Press, to pid: pid_t) -> Bool {
-        guard mayType(to: pid), let code = named[press.name].map(CGKeyCode.init) ?? code(for: press.name),
+        guard mayType(to: pid), let (code, extra) = key(for: press.name),
               let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] {
-            event.flags = CGEventFlags(rawValue: press.flags)
+            event.flags = CGEventFlags(rawValue: press.flags).union(extra)
             event.postToPid(pid)
         }
         return true
     }
 
     /// Where typing goes in an editor that draws its own text. A list or a button would take each letter as a command.
-    private static let canvases: Set<String> = [kAXSplitGroupRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole, kAXLayoutAreaRole, kAXWindowRole]
-    private static let maxLength = 200
+    private static let canvases: Set<String> = [kAXSplitGroupRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole, kAXLayoutAreaRole, kAXWindowRole, "AXTextArea"]
+    private static let maxLength = 600
 
     /// False when nothing was sent.
     static func type(_ text: String, to pid: pid_t, bundleID: String) async throws -> Bool {
         guard mayType(to: pid), !NativeDocumentInput.terminals.contains(bundleID), (1...maxLength).contains(text.count),
-              !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains), let source = CGEventSource(stateID: .privateState) else { return false }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.1)
-        guard let focus = AXQuery.element(app, kAXFocusedUIElementAttribute), canvases.contains(AXQuery.string(focus, kAXRoleAttribute) ?? "") else { return false }
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }), let source = CGEventSource(stateID: .privateState) else { return false }
+        guard canvases.contains(cursorRole(pid) ?? "") else { return false }
         for character in text {
             try Task.checkCancellation()
             guard mayType(to: pid) else { throw ScreenDriverError.targetMismatch }
+            // In a spreadsheet these move to the next cell, which only the real keys do.
+            if let key = ["\n": "return", "\t": "tab"][character] {
+                _ = send(Press(name: key, flags: 0), to: pid)
+                try await Task.sleep(for: .milliseconds(30))
+                continue
+            }
             let units = Array(String(character).utf16)
             for isDown in [true, false] {
                 guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) else { continue }
@@ -71,14 +95,27 @@ enum Keys {
         return true
     }
 
+    static func cursorRole(_ pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        return AXQuery.element(app, kAXFocusedUIElementAttribute).flatMap { AXQuery.string($0, kAXRoleAttribute) }
+    }
+
     private static func mayType(to pid: pid_t) -> Bool {
         CGPreflightPostEventAccess() && !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
-    /// Letters sit on different keys in different layouts.
-    private static func code(for character: String) -> CGKeyCode? {
-        (0..<CGKeyCode(50)).first { code in
-            CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true).flatMap(NSEvent.init(cgEvent:))?.charactersIgnoringModifiers?.lowercased() == character
+    /// Letters sit on different keys in different layouts, and some signs, like ">", share a key that needs Shift.
+    static func key(for name: String) -> (CGKeyCode, CGEventFlags)? {
+        if let code = named[name] { return (CGKeyCode(code), []) }
+        for flags in [CGEventFlags(), .maskShift] {
+            let code = (0..<CGKeyCode(51)).first { code in
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else { return false }
+                event.flags = flags
+                return NSEvent(cgEvent: event)?.characters?.lowercased() == name
+            }
+            if let code { return (code, flags) }
         }
+        return nil
     }
 }

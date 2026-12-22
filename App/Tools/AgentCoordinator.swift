@@ -303,6 +303,14 @@ final class AgentCoordinator: ObservableObject {
         return task
     }
 
+    /// Opens the conversation a spoken task will need while the user is still speaking.
+    func prepareSpokenTask() async {
+        guard let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), selected.id == .codex else { return }
+        let thread = PerryThread()
+        let system = assembleSystem(await promptInputs(for: thread), thread: thread, provider: selected, mode: .talk)
+        await selected.prepare(for: AgentLoop.opening(system: system, host: host, surface: .talk, provider: selected, tier: .fast))
+    }
+
     func prepareGuideRequest(
         threadID: UUID, runID: UUID, provider: any ModelProvider, request: ModelRequest
     ) async throws -> ModelRequest {
@@ -542,6 +550,7 @@ final class AgentCoordinator: ObservableObject {
             selected = try await provider(RouteRequirement(capabilities: [.streaming], tier: routeTier))
         }
         try Task.checkCancellation()
+        if !kind.unattended { observations.begin(goal, seesPictures: selected.capabilities.contains(.vision), runID: runID) }
         let foregroundDoTask = kind.isDoTask && thread.perryID == nil
         let tier: ModelTier = foregroundDoTask && selected.id == .codex && FirstEvidence.simpleClick(goal)
             && FirstEvidence.wanted(goal: goal, target: target) ? .fast : routeTier
@@ -888,6 +897,8 @@ final class AgentCoordinator: ObservableObject {
         var plan: Plan?
         var askedForPlan = false
         var wentToPage = false
+        /// A plan that says it is finished with part of the request untouched is asked for the rest once.
+        var wasHeld = false
         /// Found before the loop began, and pressed inside it.
         var first: QuickPick.Choice?
         var screenIsChanging: Bool
@@ -1052,12 +1063,26 @@ final class AgentCoordinator: ObservableObject {
             guard let plan = queue.plan else { return .stuck }
             if plan.steps.isEmpty, !plan.isGuess {
                 let end = await ending(plan, runID: runID)
+                if case .finished(let said) = end, plan.result == nil, !queue.wasHeld,
+                   Errand.claimsUntyped(said, done: plan.done) || Errand.missing(from: plan.goal, done: plan.done, say: said) != nil {
+                    queue.wasHeld = true
+                    PerfMark.write("one.held_open", runID: runID)
+                    guard var rest = await self.plan(plan.goal, already: plan.done.joined(separator: " "), screenIsChanging: true, runID: runID) else { return .stuck }
+                    (rest.done, rest.doneWhenMade, rest.remakes, rest.seen) = (plan.done, plan.done.count, plan.remakes + 1, plan.seen)
+                    (rest.app, rest.trail) = (plan.app, plan.trail)
+                    queue.plan = rest
+                    continue
+                }
+                if case .finished(let said) = end, plan.result == nil, Errand.claimsUntyped(said, done: plan.done) { return .stuck }
                 remember(plan, end, runID: runID)
                 return end
             }
             guard let found = plan.steps.isEmpty ? .stuck : await placePlanned(in: queue, runID: runID) else { continue }
             guard case .stuck = found else {
-                if case .press(let choice) = found { queue.plan?.done.append(choice.receipt) }
+                if case .press(let choice) = found {
+                    queue.plan?.done.append(choice.receipt)
+                    observations.did(choice.receipt, runID: runID)
+                }
                 return found
             }
             if let key = plan.remembered {

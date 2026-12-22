@@ -179,7 +179,11 @@ enum LiveToolRoute {
         } else {
             summary["controls"] = .string(outline)
         }
-        if view.partial { summary["complete"] = .string("no: the window's control list was cut short; use the screenshot") }
+        if view.partial {
+            summary["complete"] = .string(outline.contains("after 0 node(s)")
+                ? "no: the app isn't answering. If the next look says so too, stop and tell the user the app has frozen and what you had done by then"
+                : "no: the window's control list was cut short; use the screenshot")
+        }
         if view.windowChanged { summary["windowChanged"] = .bool(true) }
         let notes = view.notes.filter { !$0.hasPrefix("Windows: ") }
         if !notes.isEmpty { summary["notes"] = .array(notes.map { .string($0) }) }
@@ -200,9 +204,15 @@ enum LiveToolRoute {
     ) async throws -> ToolResult {
         let before = observations.snapshot(runID: runID)?.liveRows
         observations.dropLiveView(runID: runID)
-        let turn: ScreenLiveTurn
+        var turn: ScreenLiveTurn
         do {
             turn = try await handle.liveAct(actions, on: token, settle: settle)
+            // A blinking cursor is enough for the driver to hold back. When the controls are where they were, so is the target.
+            for _ in 0..<2 {
+                guard turn.outcome == .notSent, let next = turn.next, !next.windowChanged, !next.partial, let before, LiveRows(next) == before else { break }
+                PerfMark.write("live.resent", runID: runID)
+                turn = try await handle.liveAct(actions, on: next.token, settle: settle)
+            }
         } catch let error as ScreenLiveError {
             switch error {
             case .stopped: throw CancellationError()
@@ -224,7 +234,9 @@ enum LiveToolRoute {
         observations: AgentObservationStore, runID: UUID
     ) -> ToolResult {
         let next = turn.next.flatMap { present($0, observations: observations, runID: runID) }
-        let summary = turn.summary
+        // The driver's reason for refusing a step is the one thing that says what to do differently.
+        let refusal = turn.receipts.first { $0.status == .refused || $0.status == .failed }.map { "Step \($0.index) (\($0.action)): \($0.detail)" }
+        let summary = [turn.summary, refusal.flatMap { turn.summary.contains($0) ? nil : $0 }].compactMap(\.self).joined(separator: " ")
         let after = next == nil ? nil : turn.next.map(LiveRows.init)
         let changed = before.map { before in after.map { $0 != before } ?? false } ?? false
         let outcome = "\noutcome: " + render(outcomeSummary(turn, next: turn.next, presented: next != nil, changed: changed))
@@ -246,7 +258,7 @@ enum LiveToolRoute {
             }
             if let finish, let before, let after {
                 if after.proves(finish.expect, since: before) {
-                    observations.markFinished(callID: callID, text: finish.say, runID: runID)
+                    if let objection = observations.markFinished(callID: callID, text: finish.say, runID: runID) { text += "\n" + objection }
                 } else {
                     text += "\ndoneWhen was not seen, so the task is still open."
                 }
@@ -377,6 +389,23 @@ struct LiveRows: Equatable, Sendable {
     static func number(_ id: String) -> (view: Int64?, row: Int)? {
         guard let match = id.wholeMatch(of: #/(?:([0-9]{1,9}):)?\[?([0-9]{1,5})\]?/#), let row = Int(match.2) else { return nil }
         return (match.1.flatMap { Int64($0) }, row)
+    }
+
+    /// The one numbered control a name or identifier belongs to. Models copy `id=_NS:72` or the label as readily as the number.
+    static func row(named wanted: String, in outline: String) -> Int? {
+        let found = outline.split(separator: "\n").compactMap { line -> Int? in
+            guard let row = line.firstMatch(of: #/^\s*- \[([0-9]{1,5})\] /#) else { return nil }
+            let rest = line[row.range.upperBound...]
+            let names = [rest.firstMatch(of: #/"([^"]*)"/#)?.1, rest.firstMatch(of: #/ \(([^)]*)\)/#)?.1, rest.firstMatch(of: #/[\[ ]id=(.+?)(?= [a-z_]+=|\])/#)?.1]
+            return names.contains { $0.map(String.init)?.caseInsensitiveCompare(wanted) == .orderedSame } ? Int(row.1) : nil
+        }
+        return found.count == 1 ? found[0] : nil
+    }
+
+    /// What a text area holds. Nil for any other control.
+    static func document(_ row: Int, in outline: String) -> String? {
+        guard let line = outline.split(separator: "\n").first(where: { $0.contains("- [\(row)] AXTextArea") }) else { return nil }
+        return line.firstMatch(of: #/ = "(.*?)"(?: \[|$)/#).map { String($0.1) }
     }
 
     static func names(in outline: String) -> [Int: String] {

@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import os
 import PerryBrain
 import PerryCore
 import PerryRuntimes
@@ -243,6 +244,8 @@ private enum CuaConfigurationSource {
 actor CuaDriverClient {
     private static let requestTimeout = Duration.seconds(15)
     private static let readTimeout = Duration.seconds(6)
+    private static let pictureTimeout = Duration.seconds(3)
+    static let driverPicturesHang = OSAllocatedUnfairLock(initialState: false)
     static let secureFieldNeedsTheUser = ScreenDriverError.toolRejected(
         "I can’t enter text in a password field here. Type it yourself, then continue."
     )
@@ -386,12 +389,13 @@ actor CuaDriverClient {
         let includeScreenshot = purpose != .elements
         var tree: CuaWindowState?
         var image: NativeWindowImage?
-        if purpose == .guide, let capture = nativeWindowCapture() {
+        // One unanswered picture means the next would hang as well, so from then on Perry takes its own.
+        if purpose == .guide || (includeScreenshot && Self.driverPicturesHang.withLock { $0 }), let capture = nativeWindowCapture() {
             async let raced = NativeWindowScreenshot.race(capture, target: resolvedTarget)
             let arguments = windowStateArguments(resolvedTarget, sessionID: sessionID, includeScreenshot: false)
             let quick = try await callTool("get_window_state", arguments, generation: generation, timeout: Self.readTimeout)
             tree = quick.structure(CuaWindowState.self)
-            if let candidate = try await raced, let tree, Self.provesNoSecureContent(tree) {
+            if let candidate = try await raced, let tree, purpose == .guide ? Self.provesNoSecureContent(tree) : !Self.showsSecureContent(tree) {
                 image = candidate
             }
         }
@@ -408,7 +412,14 @@ actor CuaDriverClient {
                 arguments.includeAccessibilityTree = false
                 arguments.displayOnly = true
             }
-            let output = try await callTool("get_window_state", arguments, generation: generation, timeout: Self.readTimeout)
+            let output: CuaToolOutput
+            do {
+                output = try await callTool("get_window_state", arguments, generation: generation, timeout: includeScreenshot ? Self.pictureTimeout : Self.readTimeout)
+            } catch ScreenDriverError.requestTimedOut where includeScreenshot {
+                Self.driverPicturesHang.withLock { $0 = true }
+                PerfMark.mark("cua.pictures_hang")
+                throw ScreenDriverError.requestTimedOut
+            }
             if tree == nil, purpose != .preview { tree = output.structure(CuaWindowState.self) }
             screenshotData = output.images.first ?? Data()
             mimeType = output.imageMIMEType ?? "image/png"
@@ -445,6 +456,10 @@ actor CuaDriverClient {
         guard NativeWindowScreenshot.enabled, let configuration = resolvedConfiguration(),
               ScreenCodeIdentity.isBundled(configuration.executableURL, inside: Bundle.main.bundleURL) else { return nil }
         return { try await NativeWindowScreenshot.capture($0) }
+    }
+
+    private static func showsSecureContent(_ state: CuaWindowState) -> Bool {
+        state.elements?.contains { $0.value?.isSecure == true } == true
     }
 
     private static func provesNoSecureContent(_ state: CuaWindowState) -> Bool {

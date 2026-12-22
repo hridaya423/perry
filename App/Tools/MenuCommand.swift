@@ -18,7 +18,7 @@ enum MenuCommand {
     enum Outcome: Equatable, Sendable {
         case chosen(String)
         case dimmed(String)
-        /// What the menu does hold, so the next try can use the right name.
+        /// What the menu does hold, as whole paths, so the next try can use one as it stands.
         case missing([String])
         case refused
     }
@@ -257,12 +257,14 @@ enum MenuCommand {
         if path.count == 1, match(first, in: menus) == nil {
             return match(first, in: menus.flatMap { items(under: $0) }).map(press) ?? .missing(menus.map(\.title))
         }
-        var level = menus
+        var level = menus, above: [String] = []
+        func paths(_ items: [Item]) -> [String] { items.prefix(maxListed).map { (above + [$0.title]).joined(separator: separator) } }
         for (depth, name) in path.enumerated() {
             guard !Task.isCancelled else { return .refused }
-            guard let item = match(name, in: level) else { return .missing(level.prefix(maxListed).map(\.title)) }
+            guard let item = match(name, in: level) else { return .missing(paths(level)) }
+            above.append(item.title)
             let next = item.children.isEmpty ? [] : items(under: item)
-            if depth == path.count - 1 { return next.isEmpty ? press(item) : .missing(next.prefix(maxListed).map(\.title)) }
+            if depth == path.count - 1 { return next.isEmpty ? press(item) : .missing(paths(next)) }
             level = next
         }
         return .refused

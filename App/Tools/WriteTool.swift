@@ -14,6 +14,54 @@ enum CursorText {
         return values[1] as? String
     }
 
+    static func isInField(_ pid: pid_t?) -> Bool {
+        guard let pid, let field = field(pid) else { return false }
+        return [kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(field, kAXRoleAttribute))
+    }
+
+    /// The words selected in that document, which typing would replace.
+    static func selection(_ pid: pid_t?) -> String? {
+        guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return nil }
+        return AXQuery.string(field, kAXSelectedTextAttribute)
+    }
+
+    static let styles: Set<String> = ["bold", "italic", "italics", "underline", "strikethrough", "bigger", "smaller"]
+
+    /// Selects what Perry has written there, when nothing is selected: all of it if that is all there is, or else the last of it.
+    static func select(_ written: [String], _ pid: pid_t) -> Bool {
+        guard let field = field(pid), let values = AXQuery.batch(field, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute]),
+              values[0] as? String == kAXTextAreaRole, let text = values[1] as? String, let selected = range(values[2]), selected.length == 0,
+              let wanted = Self.written(written, in: text) else { return false }
+        return select(wanted, in: field)
+    }
+
+    static func written(_ written: [String], in text: String) -> CFRange? {
+        func bare(_ text: String) -> String { text.filter { !$0.isWhitespace } }
+        guard let last = written.last, !bare(last).isEmpty else { return nil }
+        if bare(written.joined()) == bare(text) { return CFRange(location: 0, length: text.utf16.count) }
+        let found = (text as NSString).range(of: last, options: .backwards)
+        return found.location == NSNotFound ? nil : CFRange(location: found.location, length: found.length)
+    }
+
+    /// Leaves the cursor after the words, so what is typed next doesn't replace them.
+    static func deselect(_ pid: pid_t) {
+        guard let field = field(pid), let value = AXQuery.raw(field, kAXSelectedTextRangeAttribute), let selected = range(value) else { return }
+        _ = select(CFRange(location: selected.location + selected.length, length: 0), in: field)
+    }
+
+    private static func select(_ range: CFRange, in field: AXUIElement) -> Bool {
+        var range = range
+        guard let value = AXValueCreate(.cfRange, &range) else { return false }
+        return AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success
+    }
+
+    private static func range(_ value: Any) -> CFRange? {
+        let value = value as CFTypeRef
+        var range = CFRange()
+        guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cfRange, &range) else { return nil }
+        return range
+    }
+
     /// False when nothing was sent, because the cursor isn't somewhere Perry can check its own typing.
     static func type(_ text: String, into window: ScreenWindowTarget, runID: UUID) async throws -> Bool {
         let undo = AppUndoCapture([.init(operation: .typeText(text: text, target: nil), point: nil, label: nil)], pid: window.processID)
@@ -50,10 +98,13 @@ struct WriteTool: ToolExecutor {
         guard !context.unattended else { return .text(call.id, "ui.write needs the user's own window in front.", isError: true) }
         do {
             let text = call.arguments["text"]?.stringValue ?? ""
-            guard let receipt = try await NamedStepsTool(worker: worker).write(text, context: context) else {
-                return .text(call.id, "The cursor isn't in a document.", isError: true)
+            let deadline = ContinuousClock.now.advanced(by: NamedStepsTool.settleLimit)
+            // The document may have been asked for a moment ago and still be opening.
+            while true {
+                if let receipt = try await NamedStepsTool(worker: worker).write(text, context: context) { return .text(call.id, receipt) }
+                guard ContinuousClock.now < deadline else { return .text(call.id, "The cursor isn't in a document.", isError: true) }
+                try await Task.sleep(for: .milliseconds(30))
             }
-            return .text(call.id, receipt)
         } catch let stopped as NamedStepsTool.Stopped {
             return .text(call.id, stopped.reason, isError: true)
         }

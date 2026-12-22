@@ -237,6 +237,7 @@ final class AppSubsystems {
                 },
                 warm: { [unowned self] in
                     if let planner = await self.brain.planner() { Task { await planner.prepare(for: OnePlan.request()) } }
+                    Task { await self.agentCoordinator.prepareSpokenTask() }
                     Task(priority: .utility) { await WindowEyes.prewarm() }
                     guard let decision = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), !Task.isCancelled else { return }
                     await decision.provider.warm()

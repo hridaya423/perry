@@ -104,6 +104,7 @@ actor ScreenWorkerService {
         var waiter: CheckedContinuation<Void, Never>?
         var retirement: Task<Void, Error>?
         var completion: Task<Void, Error>?
+        var failure: Error?
         var stopDeadline: ContinuousClock.Instant?
         var droppedActions = 0
         var reaction = ReactionSlot.none
@@ -198,9 +199,12 @@ actor ScreenWorkerService {
         workers[allocation]?.cancelOperation = { task.cancel() }
         return try await withTaskCancellationHandler {
             await waitForOperationOrRetirement(allocation)
+            let failure = workers[allocation]?.failure
             try await completeRetirement(allocation).value
             try Task.checkCancellation()
-            return try await task.value
+            do { return try await task.value } catch is CancellationError {
+                throw failure ?? CancellationError()
+            }
         } onCancel: {
             Task { await self.beginRetirement(allocation) }
         }
@@ -295,12 +299,11 @@ actor ScreenWorkerService {
         while true {
             do {
                 return try await read(client(for: allocation))
-            } catch let error as ScreenDriverError where error == .noTargetWindow || error == .appBusy {
-                throw error
             } catch let error as ScreenDriverError where error.isRespawnableReadFailure && retriesLeft > 0 {
                 retriesLeft -= 1
             } catch {
-                beginRetirement(allocation)
+                // Retiring the worker cancels the whole task, and a look that failed has changed nothing.
+                if error is CancellationError || error as? ScreenDriverError == .terminationUnconfirmed { beginRetirement(allocation, because: error) }
                 throw error
             }
         }
@@ -341,8 +344,10 @@ actor ScreenWorkerService {
             let target = try await client.resolveTarget(hint, sessionID: sessionID, forInsertion: true)
             try claim([.application(target.bundleID)], allocation: allocation)
             return try await client.insertText(text, resolvedTarget: target, sessionID: sessionID)
+        } catch let error as ScreenDriverError where error.isTargetFact {
+            throw error
         } catch {
-            beginRetirement(allocation)
+            beginRetirement(allocation, because: error)
             throw error
         }
     }
@@ -367,7 +372,7 @@ actor ScreenWorkerService {
             workers[allocation]?.droppedActions += 1
             throw ScreenDriverError.actionUnanswered
         } catch {
-            beginRetirement(allocation)
+            beginRetirement(allocation, because: error)
             throw error
         }
     }
@@ -534,9 +539,10 @@ actor ScreenWorkerService {
     }
 
     @discardableResult
-    private func beginRetirement(_ allocation: UUID) -> Task<Void, Error> {
+    private func beginRetirement(_ allocation: UUID, because failure: Error? = nil) -> Task<Void, Error> {
         guard let worker = workers[allocation] else { return Task {} }
         if let retirement = worker.retirement { return retirement }
+        if !(failure is CancellationError) { workers[allocation]?.failure = failure }
         if case .armed(let session) = worker.reaction { session.revoke(.workerRetired) }
         worker.live?.gate.close()
         let armedReaction: PerryReactionSession?

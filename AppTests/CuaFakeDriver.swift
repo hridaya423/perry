@@ -61,6 +61,7 @@ final class CuaFakeDriver: @unchecked Sendable {
                 reply "{\"structuredContent\":{\"windows\":[$window]},\"content\":[]}"
                 ;;
             get_window_state)
+                if [ -f "$root/window-gone" ]; then rm "$root/window-gone"; reply '{"isError":true,"content":[{"type":"text","text":"the window closed while it was being read"}]}'; continue; fi
                 image=AQI=
                 if [ -f "$root/image.b64" ]; then image=$(cat "$root/image.b64"); fi
                 elements=$(printf '{"element_token":"s1:1","role":"AXButton","label":"Save","frame":{"x":%s,"y":%s,"width":80,"height":24}}' "$((wx + 20))" "$((wy + 20))")

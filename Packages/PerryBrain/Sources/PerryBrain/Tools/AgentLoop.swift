@@ -115,8 +115,16 @@ public actor AgentLoop {
         if interrupted { task.cancel() }
     }
 
-    private func usable(_ offered: [ToolSpec]) -> [ToolSpec] {
+    private func usable(_ offered: [ToolSpec]) -> [ToolSpec] { Self.usable(offered, by: provider) }
+
+    private static func usable(_ offered: [ToolSpec], by provider: any ModelProvider) -> [ToolSpec] {
         offered.filter { provider.capabilities.isSuperset(of: $0.requiredCapabilities) }
+    }
+
+    /// How a task's first request will open, for `ModelProvider.prepare(for:)` to get ready before the task is known.
+    public static func opening(system: String, host: PerryToolHost, surface: ToolSurface, provider: any ModelProvider, tier: ModelTier) -> ModelRequest {
+        let tools = usable(host.specs(for: surface), by: provider)
+        return ModelRequest(system: system, messages: [.user([.text("")])], tools: ToolMenu(tools)?.offered ?? tools, tier: tier)
     }
 
     private func request(system: String, messages: [ModelMessage], context: ToolContext, tier: ModelTier) -> ModelRequest {
@@ -311,6 +319,8 @@ public actor AgentLoop {
                 let nativeReceipt = provider.id == .codex && provider.executesTools && !context.unattended ? receipt : nil
                 let menu = menu
                 let stream = provider.stream(request, executeTool: { call in
+                    var context = context
+                    context.sawLatestResult = ToolContext.arrivedAfterLatestResult
                     do {
                         return try await self.executeTool(menu?.unwrap(call) ?? call, context: context, allowedTools: allowedTools, deadline: deadline,
                                                           epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)

@@ -140,6 +140,7 @@ final class OnePlanTests: XCTestCase {
         XCTAssertEqual(OnePlan.batch([.type("Tokyo")], goal: "add Tokyo", in: popover)?.isGuess, true)
         XCTAssertNil(OnePlan(reply: "say Added Tokyo."))
         XCTAssertEqual(OnePlan(reply: "say Added Tokyo.", mayBeDone: true)?.steps, [])
+        XCTAssertNil(OnePlan(reply: "say no", mayBeDone: true), "it declined, and the user should not be told “no”")
     }
 
     func testTypingAfterAButtonNamedLikeTheSearchBoxUsesTheBox() throws {

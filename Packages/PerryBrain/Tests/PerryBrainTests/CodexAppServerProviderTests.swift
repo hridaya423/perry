@@ -129,6 +129,38 @@ final class CodexAppServerProviderTests: XCTestCase {
         await provider.shutdown()
     }
 
+    func testAPreparedTaskKeepsItsToolsAndModelAndLeavesThePlansAlone() async throws {
+        let log = tempDir().appendingPathComponent("prepared-task.jsonl")
+        let provider = CodexAppServerProvider(process: try makeProcess(scenario: "b", log: log), models: { BrainModelDefaults(fast: "quick", deep: "slow") })
+        func starts() throws -> [String] {
+            try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init).filter { $0.contains(#""thread/start""#) }
+        }
+        let tool = ToolSpec(name: "ui.do", description: "acts", inputSchema: .object(["type": .string("object")]), surfaces: [.talk])
+        let plan = ModelRequest(system: "plan", messages: [.user([.text("")])], tier: .fast)
+        let task = ModelRequest(system: "act", messages: [.user([.text("go")])], tools: [tool], tier: .fast)
+        await provider.prepare(for: plan)
+        await provider.prepare(for: task)
+        await provider.prepare(for: task)
+        XCTAssertEqual(try starts().count, 3)
+        XCTAssertTrue(try starts().allSatisfy { $0.contains("quick") && $0.contains("model_reasoning_effort") })
+        _ = try await drain(provider.stream(plan))
+        _ = try await drain(provider.stream(task))
+        XCTAssertEqual(try starts().count, 3, "Both were ready")
+        _ = try await drain(provider.stream(ModelRequest(system: "act", messages: task.messages, tools: [tool], tier: .deep)))
+        XCTAssertEqual(try starts().count, 4, "A thread warmed for another model is no use")
+        await provider.shutdown()
+    }
+
+    func testWhatIsPreparedMatchesWhatIsSentOncePersonalDetailsAreHidden() async throws {
+        let log = tempDir().appendingPathComponent("prepared-redacted.jsonl")
+        let provider = RedactingProvider(base: CodexAppServerProvider(process: try makeProcess(scenario: "b", log: log)), vaults: RedactionVaults { ["Priya"] })
+        let request = ModelRequest(system: "plan", messages: [.user([.text("go")])], tier: .fast)
+        await provider.prepare(for: request)
+        _ = try await drain(provider.stream(request))
+        let starts = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").filter { $0.contains(#""thread/start""#) }
+        XCTAssertEqual(starts.count, 2)
+    }
+
     func testASecondMessageStartsOnItsOwnLine() async throws {
         let provider = CodexAppServerProvider(process: try makeProcess(scenario: "twice"))
         let events = try await drain(provider.stream(ModelRequest(system: "plan", messages: [.user([.text("go")])], tier: .fast)))

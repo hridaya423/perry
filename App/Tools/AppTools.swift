@@ -51,18 +51,9 @@ struct AppTools {
         }
 
         private static func findApp(named name: String) -> URL? {
-            let query = name.lowercased()
-            let dirs = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
-            for dir in dirs {
-                guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
-                for entry in entries where entry.hasSuffix(".app") {
-                    let stem = entry.dropLast(4).lowercased()
-                    if stem == query || stem.contains(query) {
-                        return URL(fileURLWithPath: dir).appendingPathComponent(entry)
-                    }
-                }
-            }
-            return nil
+            let query = name.lowercased(), apps = QuickPick.installedApps()
+            func stem(_ app: URL) -> String { app.deletingPathExtension().lastPathComponent.lowercased() }
+            return apps.first { stem($0) == query } ?? apps.first { stem($0).contains(query) }
         }
     }
 }

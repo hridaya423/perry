@@ -166,6 +166,10 @@ actor VerifiedAXSession {
         /// By the row's id.
         var rows: [String: [String]] = [:]
         var selected: Set<String> = []
+        /// How many rows the list has, on screen or not.
+        var total = 0
+        /// "% CPU, highest first"
+        var order: String?
     }
 
     /// The text in each row from the last read, which rows are selected, and the names of the columns.
@@ -187,7 +191,17 @@ actor VerifiedAXSession {
         }
         guard found.rows.values.contains(where: { $0.count > 1 }), let first = listed.first,
               let table = AXQuery.element(first.element, kAXParentAttribute), let header = AXQuery.element(table, kAXHeaderAttribute) else { return found }
-        found.columns = AXQuery.elements(header, kAXChildrenAttribute).prefix(14).map { AXQuery.string($0, kAXTitleAttribute) ?? "" }
+        var rowCount: CFIndex = 0
+        if AXUIElementGetAttributeValueCount(table, kAXRowsAttribute as CFString, &rowCount) == .success { found.total = rowCount }
+        for column in AXQuery.elements(header, kAXChildrenAttribute).prefix(14) {
+            let title = AXQuery.string(column, kAXTitleAttribute) ?? ""
+            found.columns.append(title)
+            switch AXQuery.string(column, kAXSortDirectionAttribute) {
+            case kAXDescendingSortDirectionValue: found.order = "\(title), highest first"
+            case kAXAscendingSortDirectionValue: found.order = "\(title), lowest first"
+            default: break
+            }
+        }
         return found
     }
 
@@ -230,15 +244,14 @@ actor VerifiedAXSession {
         guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : frame, rows: quick),
               current == control, current.enabled else { throw Failure.controlChanged }
 
+        var takesPress = true
         switch action {
         case .click where control.role == "AXRow":
             var settable: DarwinBoolean = false
-            guard AXUIElementIsAttributeSettable(element, kAXSelectedAttribute as CFString, &settable) == .success,
-                  settable.boolValue else { throw Failure.unsupported }
+            takesPress = AXUIElementIsAttributeSettable(element, kAXSelectedAttribute as CFString, &settable) == .success && settable.boolValue
         case .click:
             var names: CFArray?
-            guard AXUIElementCopyActionNames(element, &names) == .success,
-                  (names as? [String])?.contains(kAXPressAction) == true else { throw Failure.unsupported }
+            takesPress = AXUIElementCopyActionNames(element, &names) == .success && (names as? [String])?.contains(kAXPressAction) == true
         case .setValue:
             var settable: DarwinBoolean = false
             guard AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
@@ -254,7 +267,10 @@ actor VerifiedAXSession {
         switch action {
         case .click:
             // Embedded panes and sheets can swallow a posted click, so they get the accessibility press.
-            if !isDialog, !embedded, control.role != kAXMenuItemRole, try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
+            // One that takes no accessibility press can only be clicked.
+            if !takesPress || (!isDialog && !embedded && control.role != kAXMenuItemRole),
+               try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
+            guard takesPress else { throw Failure.unsupported }
             result = control.role == "AXRow"
                 ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
                 : AXUIElementPerformAction(element, kAXPressAction as CFString)

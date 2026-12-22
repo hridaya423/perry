@@ -32,6 +32,8 @@ public struct ToolContext: Sendable {
     public var unattended: Bool
     /// True only when the model had seen every earlier result before it wrote this call.
     public internal(set) var sawLatestResult = false
+    /// The same, for a provider that runs the calls itself and sees when each one arrives.
+    @TaskLocal static var arrivedAfterLatestResult = false
     public internal(set) var checkContinuation: @Sendable () async throws -> Void = { try Task.checkCancellation() }
 
     public init(

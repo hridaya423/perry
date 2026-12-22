@@ -111,7 +111,7 @@ enum NativeDocumentInput {
         guard !children.contains(where: { AXQuery.string($0, kAXRoleAttribute) == kAXSheetRole }) else { return nil }
 
         var editable = DarwinBoolean(false)
-        guard role == kAXTextAreaRole || role == kAXTextFieldRole,
+        guard [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role),
               (subrole ?? "").isEmpty || subrole == "AXSearchField",
               (attributes[4] as? Bool) != false,
               !(attributes[5] as? String ?? "").localizedCaseInsensitiveContains("terminal"),

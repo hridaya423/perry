@@ -634,6 +634,36 @@ final class ScreenWorkerProcessTests: XCTestCase {
         }
     }
 
+    func testALookThatFailsDoesNotEndTheTask() async throws {
+        let (service, driver) = try makeFixture(sharedTarget: true)
+        let observations = AgentObservationStore(), context = ToolContext(surface: .agent), lease = ForegroundWorkerLease()
+        observations.setTarget(ScreenTargetHint(bundleID: "fixture.shared", windowID: 1, windowTitle: "Fixture"), runID: context.runID)
+        let host = PerryToolHost(executors: ScreenTools(workers: service, lease: lease, observations: observations).executors)
+        try driver.mark("window-gone")
+        try await lease.withRun(context.runID, workers: service) {
+            let failed = await host.handle(ToolCall(id: "1", name: "screen.observe", arguments: .object([:])), context: context)
+            let next = await host.handle(ToolCall(id: "2", name: "screen.observe", arguments: .object([:])), context: context)
+            XCTAssertTrue(failed.isError, "\(failed)")
+            XCTAssertFalse(next.isError, "\(next)")
+            XCTAssertFalse(Task.isCancelled)
+        }
+    }
+
+    func testLosingScreenControlSaysWhyInsteadOfLookingLikeAStop() async throws {
+        let (service, _) = try makeFixture(sharedTarget: true)
+        try await service.withWorker(scope: .foreground, resources: [.application("fixture.shared")]) { _ in
+            do {
+                try await service.withWorker(scope: .background, resources: []) { worker in
+                    _ = try? await worker.insertText("hello", target: ScreenTargetHint(bundleID: "fixture.shared", windowID: 1, windowTitle: "Fixture"))
+                    try await Task.sleep(for: .seconds(5))
+                }
+                XCTFail("Typing that failed for an unknown reason ends the task")
+            } catch {
+                XCTAssertEqual(error as? ScreenWorkerError, .resourceBusy, "\(error)")
+            }
+        }
+    }
+
     func testCapturedWindowIDCannotFallBackToAnotherWindowInTheSameApp() async throws {
         let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()

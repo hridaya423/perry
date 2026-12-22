@@ -1,0 +1,155 @@
+import XCTest
+@testable import Perry
+
+final class ErrandTests: XCTestCase {
+    private func objection(_ request: String, done: [String], say: String, afterActing: Bool = true) -> String? {
+        var errand = Errand(request: request, done: done)
+        return errand.objection(to: say, afterActing: afterActing)
+    }
+
+    func testAPartNobodyMentionedKeepsTheTaskOpen() {
+        let page = "Can you open up an empty page, write Shopping for Saturday, and make those words bold"
+        XCTAssertTrue(objection(page, done: ["Clicked Create."], say: "Created a blank Pages document.")?.contains("write Shopping for Saturday") == true)
+        XCTAssertNil(objection(page, done: ["Clicked Create.", "Typed “Shopping for Saturday”.", "Pressed cmd+a.", "Pressed cmd+b."], say: "Your page is ready."))
+        XCTAssertNotNil(objection("Switch it to the scientific one and work out the square root of 1764", done: ["Chose View > Scientific."], say: "I switched to Scientific mode."))
+        XCTAssertNil(objection("Make a new blank spreadsheet and stick the numbers 12, 30 and 8 down the first column", done: ["Clicked Create.", "Typed “12\n30\n8”."],
+                               say: "Created a blank spreadsheet with 12, 30, and 8 entered down the first column."))
+    }
+
+    func testOnePartIsNeverSecondGuessed() {
+        XCTAssertNil(objection("My eyes are struggling, make everything on screen a bit bigger", done: ["Chose View > Zoom In.", "Chose View > Zoom In."], say: "It's bigger now."))
+        XCTAssertNil(objection("make the writing bigger", done: ["Chose View > Zoom In."], say: "Done."))
+        XCTAssertNil(objection("", done: [], say: "Done."))
+    }
+
+    func testAPromiseIsNotAnEnding() {
+        XCTAssertNotNil(objection("start a new slideshow", done: ["Clicked Create."], say: "I’ll add two slides to the new slideshow."))
+        XCTAssertFalse(Errand.isPromise("I added two slides."))
+    }
+
+    func testAnAnswerHasToBeReadFirst() {
+        let question = "Go to the applications folder and then tell me whether Chess is in there"
+        XCTAssertNotNil(objection(question, done: ["Selected Applications."], say: "Finder is open to Applications, and Chess is in there."))
+        XCTAssertNil(objection("what's eighteen percent of 240", done: ["Clicked Equals."], say: "18% of 240 is 43.2."))
+        XCTAssertFalse(Errand.wantsAnswer("Can you turn this note blue"))
+        XCTAssertFalse(Errand.wantsAnswer("Could you show me the memory side of things"))
+        XCTAssertTrue(Errand.wantsAnswer("What's hogging the most memory at the minute?"))
+    }
+
+    func testAMissingPartHoldsTheTaskOpenEveryTime() {
+        var errand = Errand(request: "Start a new slideshow, any basic theme, and then add two more slides to it", done: ["Clicked New Document."])
+        XCTAssertTrue(errand.objection(to: "I started a new slideshow.", afterActing: true)?.contains("any basic theme") == true)
+        errand.done += ["Selected Basic.", "Clicked Create."]
+        XCTAssertTrue(errand.objection(to: "I started a new slideshow.", afterActing: true)?.contains("add two more slides") == true)
+        errand.done += ["Selected Basic."]
+        for _ in 0..<2 { XCTAssertNotNil(errand.objection(to: "I started a new slideshow.", afterActing: true)) }
+        XCTAssertNil(errand.objection(to: "I started a new slideshow.", afterActing: true), "It can't go on forever")
+    }
+
+    func testTheUsersWordsAreKept() {
+        let errand = Errand(request: "Jot down on a little yellow note that the boiler man comes Tuesday", typed: ["The boiler man\ncomes Tuesday"])
+        XCTAssertNotNil(errand.objection(toLosing: "Call Sam about the keys"))
+        XCTAssertNil(errand.objection(toLosing: " \n"))
+        XCTAssertNil(errand.objection(toLosing: nil))
+        XCTAssertNil(errand.objection(toLosing: "boiler man comes"), "Perry typed that itself")
+        for request in ["replace this with hello", "delete the second line", "rewrite it so it's friendlier", "turn this into a list"] {
+            XCTAssertNil(Errand(request: request).objection(toLosing: "Call Sam about the keys"), request)
+        }
+    }
+
+    func testAHeldTaskIsNotFinished() {
+        let store = AgentObservationStore(), run = UUID()
+        store.begin("open Clock and start the stopwatch", seesPictures: true, runID: run)
+        store.setTarget(.init(bundleID: "com.apple.clock"), runID: run)
+        store.did("Opened Clock.", runID: run)
+        XCTAssertNotNil(store.markFinished(callID: "1", text: "Opened Clock.", afterActing: true, runID: run))
+        XCTAssertNil(store.finishedText(callID: "1", runID: run))
+        XCTAssertNil(store.markFinished(callID: "2", text: "The stopwatch is running.", afterActing: true, runID: run))
+        XCTAssertEqual(store.finishedText(callID: "2", runID: run), "The stopwatch is running.")
+    }
+
+    func testAControlCanBeNamedInsteadOfNumbered() {
+        let outline = """
+        - [0] AXWindow "Untitled" [id=_NS:18 actions=[raise]]
+         - [1] AXMenuButton (add) [id=_NS:72 actions=[press]]
+         - [2] AXTextArea = "Call Sam" [id=First Text View]
+         - [3] AXButton "Copy"
+         - [4] AXButton "Copy"
+        """
+        XCTAssertEqual(LiveRows.row(named: "_NS:72", in: outline), 1)
+        XCTAssertEqual(LiveRows.row(named: "Add", in: outline), 1)
+        XCTAssertEqual(LiveRows.row(named: "First Text View", in: outline), 2)
+        XCTAssertNil(LiveRows.row(named: "Copy", in: outline), "two controls have that name")
+        XCTAssertEqual(LiveRows.document(2, in: outline), "Call Sam")
+        XCTAssertNil(LiveRows.document(1, in: outline))
+    }
+
+    func testLongListsSayHowMuchIsMissing() {
+        func row(_ id: String) -> VerifiedControl { .init(id: id, role: "AXRow", label: id, value: nil, enabled: true, frame: CGRect(x: 0, y: 0, width: 90, height: 20)) }
+        let text = NamedStepsTool.describe([row("1"), row("2")], app: "Activity Monitor", title: "", cells: .init(
+            columns: ["Process Name", "Memory"], rows: ["1": ["Maps", "188 MB"], "2": ["Perry", "90 MB"]], total: 512, order: "% CPU, highest first"))
+        XCTAssertTrue(text.contains("only 2 of 512, sorted by % CPU, highest first"), text)
+    }
+
+    func testReasonsAndArrangementsAreNotJobs() {
+        XCTAssertNil(Errand.missing(from: "My eyes are struggling, make everything on screen a bit bigger", done: ["menu View > Zoom In"], say: "Everything is bigger."))
+        XCTAssertNil(Errand.missing(from: "Write eggs and oat milk, one under the other", done: ["type eggs oat milk"], say: nil))
+        XCTAssertEqual(Errand.missing(from: "Write eggs, and make my heading bold", done: ["type eggs"], say: nil), "make my heading bold")
+    }
+
+    func testWhatToLeaveAloneIsNotAJob() {
+        XCTAssertNil(Errand.missing(from: "Type hello in a new script, but don't run it", done: ["Typed hello"], say: "Hello is in a new script."))
+        XCTAssertEqual(Errand.missing(from: "Type hello, and don't forget the comma", done: ["Typed hello"], say: nil), "don't forget the comma")
+    }
+
+    func testANumberTheUserGaveCannotBeDropped() {
+        let sheet = "I need a fresh sheet where one cell works out 450 divided by 6 for me"
+        XCTAssertEqual(Errand.missing(from: sheet, done: ["Clicked New Document."], say: "I opened a fresh Numbers sheet."), sheet)
+        XCTAssertNil(Errand.missing(from: sheet, done: ["Clicked New Document.", "Typed “=450/6”."], say: "The cell works it out."))
+        XCTAssertNil(Errand.missing(from: "Add two more slides", done: ["Chose Slide > New Slide."], say: "There are three slides now."))
+    }
+
+    func testASumToWorkOutWantsAnAnswer() {
+        XCTAssertTrue(Errand.wantsAnswer("Switch it to the scientific one and work out the square root of 1764"))
+        XCTAssertFalse(Errand.wantsAnswer("Make a new spreadsheet with 12 and 30 in it"))
+    }
+
+    func testAnAnswerGivenBeforeLookingIsHeldEveryTime() {
+        var errand = Errand(request: "Go to Applications and tell me whether Chess is there")
+        for _ in 0..<2 { XCTAssertNotNil(errand.objection(to: "Chess is in Applications.", afterActing: true)) }
+        XCTAssertNil(errand.objection(to: "Chess is in Applications.", afterActing: false))
+    }
+
+    func testTypingHasToHaveHappened() {
+        let said = "I started a blank Pages document and typed “Village Hall Summer Fete” at the top."
+        XCTAssertTrue(Errand.claimsUntyped(said, done: ["Clicked New Document."]))
+        XCTAssertFalse(Errand.claimsUntyped(said, done: ["Clicked New Document.", "Typed “Village Hall Summer Fete”."]))
+        XCTAssertFalse(Errand.claimsUntyped("I opened a blank document.", done: ["Clicked New Document."]))
+    }
+
+    func testTheFirstCopyIsAskedAboutWhenPerryTypesAgain() {
+        var errand = Errand(request: "Put 12, 30 and 8 in a new spreadsheet")
+        errand.typed = ["12\n30\n8"]
+        XCTAssertNil(errand.objection(to: "12, 30 and 8 are in.", afterActing: true))
+        errand.typed.append("12\n30\n8")
+        XCTAssertEqual(errand.objection(to: "12, 30 and 8 are in.", afterActing: true)?.contains("typed twice"), true)
+        errand.done = ["Pressed cmd+z."]
+        XCTAssertNil(errand.objection(to: "12, 30 and 8 are in.", afterActing: true))
+    }
+
+    func testStyleGoesOnTheWordsPerryWrote() {
+        func words(_ written: [String], in text: String) -> String? {
+            CursorText.written(written, in: text).map { (text as NSString).substring(with: NSRange(location: $0.location, length: $0.length)) }
+        }
+        XCTAssertEqual(words(["Eggs\n", "Milk"], in: "Eggs\nMilk"), "Eggs\nMilk")
+        XCTAssertEqual(words(["🥚 Eggs"], in: "Old 🥚 list\n🥚 Eggs"), "🥚 Eggs")
+        XCTAssertNil(words(["Eggs"], in: "Something else"))
+        XCTAssertNil(words([], in: "Something else"))
+        XCTAssertEqual(["cmd+b", "cmd+i", "cmd+shift+b", "b"].map { Keys.parse($0)?.style }, ["bold", "italic", nil, nil])
+    }
+
+    func testAPosterIsNotAPost() {
+        XCTAssertFalse(PreparedText.isSensitive("Flyers & Posters"))
+        for label in ["Post", "Post reply", "Posting"] { XCTAssertTrue(PreparedText.isSensitive(label), label) }
+    }
+}
