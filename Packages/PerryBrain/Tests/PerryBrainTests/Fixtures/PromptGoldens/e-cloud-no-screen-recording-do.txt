@@ -16,10 +16,10 @@ Right now:
 Model: ChatGPT.
 You can:
 - chat, explain things, and help the user write or think something through
+- read the text of the window the user is in, point at its controls, and explain what is there; you get text, not images, because Screen Recording is off. Turn on Screen Recording for Perry in System Settings > Privacy & Security.
+- do tasks on the screen when the user asks; risky steps wait for their approval. You work by the names of buttons, menus and boxes, so not in apps that draw their windows without any
 - read and organise files in Perry's workspace folder
 Not available now:
-- Looking at the screen: Screen Recording is off. Fix: Turn on Screen Recording for Perry in System Settings > Privacy & Security.
-- Doing tasks on the screen: Screen Recording is off. Fix: Turn on Screen Recording for Perry in System Settings > Privacy & Security.
 - Connected apps: No apps are connected. Fix: Connect one in Settings > Apps.
 
 Perry's workspace folder (file paths are relative to it):

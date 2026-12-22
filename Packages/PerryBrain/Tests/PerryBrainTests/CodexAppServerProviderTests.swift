@@ -129,6 +129,12 @@ final class CodexAppServerProviderTests: XCTestCase {
         await provider.shutdown()
     }
 
+    func testASecondMessageStartsOnItsOwnLine() async throws {
+        let provider = CodexAppServerProvider(process: try makeProcess(scenario: "twice"))
+        let events = try await drain(provider.stream(ModelRequest(system: "plan", messages: [.user([.text("go")])], tier: .fast)))
+        XCTAssertEqual(text(events), "press Grid\nsay Done.\npress Grid\nsay Done.")
+    }
+
     func testConcurrentConnectionsShareOneInitialization() async throws {
         let log = tempDir().appendingPathComponent("shared.jsonl")
         let process = try makeProcess(scenario: "b", log: log)

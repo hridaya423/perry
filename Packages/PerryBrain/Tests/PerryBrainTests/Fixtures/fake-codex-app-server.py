@@ -180,6 +180,16 @@ def handle_request(message):
                 "threadId": tid,
                 "turn": {"id": "turn_1", "status": "completed", "items": []},
             })
+        elif scenario == "twice":
+            for item in ["it_1", "it_2"]:
+                for delta in ["press Grid", "\nsay Done."]:
+                    notify("item/agentMessage/delta", {
+                        "threadId": tid, "turnId": "turn_1", "itemId": item, "delta": delta,
+                    })
+            notify("turn/completed", {
+                "threadId": tid,
+                "turn": {"id": "turn_1", "status": "completed", "items": []},
+            })
         elif scenario == "c":
             send({
                 "id": 9001, "method": "item/tool/call",

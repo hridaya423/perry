@@ -43,6 +43,7 @@ public actor AgentLoop {
     private var toolCallCount = 0
     private var answerTail: Character?
     private var toolCallsAtLastText = 0
+    private var menu: ToolMenu?
 
     public init(provider: any ModelProvider, host: PerryToolHost, budgets: Budgets = .init(), paused: Bool = false,
                 initialToolNames: Set<String>? = nil, steers: [String] = []) {
@@ -119,7 +120,8 @@ public actor AgentLoop {
     }
 
     private func request(system: String, messages: [ModelMessage], context: ToolContext, tier: ModelTier) -> ModelRequest {
-        ModelRequest(system: system, messages: messages, tools: usable(host.specs(for: context.surface)), tier: tier, conversationKey: context.threadID)
+        let tools = usable(host.specs(for: context.surface))
+        return ModelRequest(system: system, messages: messages, tools: ToolMenu(tools)?.offered ?? tools, tier: tier, conversationKey: context.threadID)
     }
 
     public func prepareConversation(
@@ -203,8 +205,9 @@ public actor AgentLoop {
             nativeExchanges.removeAll()
             if Date() > deadline { finish(.budgetTime); return }
 
-            let tools = initialToolNames.map { names in available.filter { names.contains($0.name) } } ?? available
-            let allowedTools = initialToolNames == nil ? availableNames : Set(tools.map(\.name))
+            menu = initialToolNames == nil ? ToolMenu(available) : nil
+            let tools = initialToolNames.map { names in available.filter { names.contains($0.name) } } ?? menu?.offered ?? available
+            let allowedTools = initialToolNames == nil ? availableNames.union(menu == nil ? [] : [ToolMenu.name]) : Set(tools.map(\.name))
             var text = ""
             var calls: [ToolCall] = []
             var early: [Task<ToolResult, Error>] = []
@@ -228,7 +231,7 @@ public actor AgentLoop {
                     reads.removeFirst(min(count, reads.count))
                 }
                 do {
-                    for call in calls.dropFirst(early.count) {
+                    for call in calls.dropFirst(early.count).map(unwrapped) {
                         if steerCount != epoch { break }
                         if allowedTools.contains(call.name), host.canRunWithoutConsentOrSideEffects(call, context: context) {
                             if reads.count >= Self.maxConcurrentReads { try await settle(1) }
@@ -282,20 +285,22 @@ public actor AgentLoop {
                 let capacity = try await provider.contextWindow(for: tier)
                 try Task.checkCancellation()
                 if steerCount != epoch { continue }
-                Self.trimStaleObservations(&messages, slack: provider.capabilities.contains(.local) ? 0 : Self.cacheFriendlyImageSlack)
+                Self.trimStaleObservations(&messages)
                 let request = try ModelRequest(system: system, messages: messages, tools: tools, tier: tier, conversationKey: context.threadID).reservingOutput(in: capacity)
                 let host = self.host
                 let nativeReceipt = provider.id == .codex && provider.executesTools && !context.unattended ? receipt : nil
+                let menu = menu
                 let stream = provider.stream(request, executeTool: { call in
                     do {
-                        return try await self.executeTool(call, context: context, allowedTools: allowedTools, deadline: deadline,
+                        return try await self.executeTool(menu?.unwrap(call) ?? call, context: context, allowedTools: allowedTools, deadline: deadline,
                                                           epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)
                     } catch is Superseded {
                         // A thrown error would end the provider's turn and cancel any action it is still dispatching.
                         return .text(call.id, Self.supersededResult, isError: true)
                     }
                 }, overlaps: { call in
-                    allowedTools.contains(call.name) && host.canRunWithoutConsentOrSideEffects(call, context: context)
+                    let call = menu?.unwrap(call) ?? call
+                    return allowedTools.contains(call.name) && host.canRunWithoutConsentOrSideEffects(call, context: context)
                 })
                 let (events, relay) = AsyncThrowingStream<ModelEvent, Error>.makeStream()
                 let pump = Task {
@@ -326,6 +331,7 @@ public actor AgentLoop {
                     case .toolCall(let call):
                         guard !provider.executesTools else { break }
                         calls.append(call)
+                        let call = unwrapped(call)
                         if earlyOpen {
                             if early.count < Self.maxConcurrentReads, allowedTools.contains(call.name),
                                host.canRunWithoutConsentOrSideEffects(call, context: context) {
@@ -402,35 +408,42 @@ public actor AgentLoop {
         }
     }
 
-    /// Remote providers cache the request prefix, and replacing an old screenshot rewrites the middle of it. Letting
-    /// two extra screens accumulate before dropping them leaves the prefix unchanged on alternate steps.
-    static let cacheFriendlyImageSlack = 2
-
-    static func trimStaleObservations(_ messages: inout [ModelMessage], slack: Int = 0) {
+    /// Only the newest picture and the last two views matter. Dropping the rest as soon as they go stale changes nothing but
+    /// the end of the request, so whatever a provider has cached still counts.
+    static func trimStaleObservations(_ messages: inout [ModelMessage]) {
         var screens = Set<String>()
         var observed = [Int]()
         for (index, message) in messages.enumerated() {
             switch message {
             case .assistant(_, let calls):
                 screens = Set(calls.compactMap { call in
-                    let name = call.name
+                    let name = call.name == ToolMenu.name ? call.arguments["tool"]?.stringValue ?? "" : call.name
                     return name.hasPrefix("screen.") || name.hasPrefix("ui.") || name == "browser.screenshot" ? call.id : nil
                 })
             case .toolResult(let id, let content, false) where screens.contains(id):
-                if content.contains(where: { if case .image = $0 { true } else { false } }) {
+                if content.contains(where: { if case .image = $0 { true } else { false } }) || text(in: content).utf8.count > staleHead * 2 {
                     observed.append(index)
                 }
             case .user: screens.removeAll()
             default: break
             }
         }
-        guard observed.count > 2 + max(slack, 0) else { return }
-        for index in observed.dropLast(2) {
+        for (age, index) in observed.reversed().enumerated().dropFirst() {
             guard case .toolResult(let callID, let content, _) = messages[index] else { continue }
-            let text: String = content.lazy.compactMap { if case .text(let text) = $0 { return text }; return nil }.first ?? ""
-            let head = text.prefix(400)
-            messages[index] = .toolResult(callID: callID, content: [.text("\(head)\n[Older screen removed. Its element ids are stale.]")], isError: false)
+            let old = text(in: content)
+            guard age > 1 else {
+                let kept = content.filter { if case .image = $0 { false } else { true } }
+                if kept.count < content.count { messages[index] = .toolResult(callID: callID, content: kept.isEmpty ? [.text("[Older picture removed.]")] : kept, isError: false) }
+                continue
+            }
+            messages[index] = .toolResult(callID: callID, content: [.text("\(old.prefix(staleHead))\n[Older screen removed. Its element ids are stale.]")], isError: false)
         }
+    }
+
+    private static let staleHead = 400
+
+    private static func text(in content: [ModelContentPart]) -> String {
+        content.lazy.compactMap { if case .text(let text) = $0 { return text }; return nil }.first ?? ""
     }
 
     static func looksFabricatedToolTranscript(_ text: String, toolNames: Set<String>) -> Bool {
@@ -535,6 +548,11 @@ public actor AgentLoop {
     ) async throws -> ToolResult {
         try Task.checkCancellation()
         if interrupted { throw CancellationError() }
+        if call.name == ToolMenu.name, let help = menu?.help(for: call) {
+            guard toolCallCount < budgets.maxToolCalls else { throw ToolExecutionStopped(reason: .budgetToolCalls) }
+            toolCallCount += 1
+            return .text(call.id, help)
+        }
         guard allowedTools.contains(call.name) else {
             throw ToolExecutionStopped(reason: .failed("The model requested an action unavailable in this conversation. That action was not run. Review earlier results, then choose a model with the required capabilities in Settings."))
         }
@@ -556,12 +574,17 @@ public actor AgentLoop {
             try await self.checkContinuation(deadline: deadline, epoch: epoch)
         }
         dispatching += 1
-        let result = await host.handle(call, context: context)
+        var result = await host.handle(call, context: context)
         dispatching -= 1
+        if result.isError, let help = menu?.help(for: call), let fault = PerryToolHost.validate(call.arguments, against: host.spec(named: call.name)?.inputSchema ?? .null) {
+            result = .text(call.id, "\(fault)\n\(help)", isError: true)
+        }
         if provider.executesTools { nativeExchanges.append((call, result)) }
         cutSupersededModelCall()
         return result
     }
+
+    private func unwrapped(_ call: ToolCall) -> ToolCall { menu?.unwrap(call) ?? call }
 
     private func checkContinuation(deadline: Date, epoch: Int) throws {
         try Task.checkCancellation()

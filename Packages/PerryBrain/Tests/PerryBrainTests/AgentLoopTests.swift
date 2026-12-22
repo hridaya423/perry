@@ -355,13 +355,14 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(finishReason(events), .interrupted)
     }
 
-    func testOnlyTheLatestTwoScreensKeepTheirImagesAndElements() {
+    func testOnlyTheNewestPictureAndTheLastTwoViewsAreKept() {
         let screen = ModelContentPart.image(data: Data([1]), mimeType: "image/jpeg")
         let elements = String(repeating: "{\"id\":\"e1\"}", count: 100)
         let messages: [ModelMessage] = [
             .user([.text("goal")]),
             .assistant(text: "", toolCalls: ["a", "read", "b", "c"].map {
-                ToolCall(id: $0, name: $0 == "read" ? "document.read" : "screen.observe", arguments: .object([:]))
+                ToolCall(id: $0, name: $0 == "read" ? "document.read" : $0 == "b" ? "more" : "screen.observe",
+                         arguments: .object($0 == "b" ? ["tool": .string("screen.desktop")] : [:]))
             }),
             .toolResult(callID: "a", content: [.text(elements), screen], isError: false),
             .toolResult(callID: "read", content: [.text(elements), screen], isError: false),
@@ -374,7 +375,12 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(oldest.count, 1)
         XCTAssertLessThan(note.count, 500)
         XCTAssertTrue(note.contains("stale"))
-        XCTAssertEqual(Array(trimmed[3...]), Array(messages[3...]))
+        XCTAssertEqual(trimmed[3], messages[3])
+        XCTAssertEqual(trimmed[4], .toolResult(callID: "b", content: [.text(elements)], isError: false))
+        XCTAssertEqual(trimmed[5], messages[5])
+        let once = trimmed
+        AgentLoop.trimStaleObservations(&trimmed)
+        XCTAssertEqual(trimmed, once)
     }
 
     func testFabricatedToolTranscriptFailsInsteadOfCompleting() async {

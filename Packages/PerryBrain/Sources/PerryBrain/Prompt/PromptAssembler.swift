@@ -48,6 +48,10 @@ public struct Capability: Sendable, Equatable {
     public var status: Status
 }
 
+extension CapabilitySnapshot {
+    var seesPictures: Bool { screenRecording && capabilities.contains(.vision) }
+}
+
 public enum CapabilityResolver {
     static let chooseModel = "Choose a brain in Settings > Brain."
     static let chooseCloudModel = "Choose a cloud brain in Settings > Brain."
@@ -67,13 +71,11 @@ public enum CapabilityResolver {
         case .chat:
             return .available
         case .screen:
-            guard capabilities.contains(.vision) else {
-                return snapshot.accessibility ? .available : .blocked(reason: "Accessibility is off.", fix: grantAccessibility)
-            }
-            return screenAccess(snapshot)
+            // Without pictures there is still the text and the names of everything in the window.
+            return snapshot.accessibility ? .available : .blocked(reason: "Accessibility is off.", fix: grantAccessibility)
         case .act:
-            guard capabilities.isSuperset(of: [.vision, .tools]) else { return .blocked(reason: "This brain can’t click or type for me.", fix: chooseCloudModel) }
-            return screenAccess(snapshot)
+            guard capabilities.contains(.tools) else { return .blocked(reason: "This brain can’t click or type for me.", fix: chooseCloudModel) }
+            return snapshot.accessibility ? .available : .blocked(reason: "Accessibility is off.", fix: grantAccessibility)
         case .files:
             guard capabilities.contains(.tools) else { return .blocked(reason: "This brain can’t work with files for me.", fix: chooseCloudModel) }
             return .available
@@ -84,11 +86,6 @@ public enum CapabilityResolver {
         }
     }
 
-    private static func screenAccess(_ snapshot: CapabilitySnapshot) -> Capability.Status {
-        if !snapshot.screenRecording { return .blocked(reason: "Screen Recording is off.", fix: grantScreenRecording) }
-        if !snapshot.accessibility { return .blocked(reason: "Accessibility is off.", fix: grantAccessibility) }
-        return .available
-    }
 }
 
 public enum PromptAssembler {
@@ -236,7 +233,7 @@ public enum PromptAssembler {
         if capabilities.contains(.local) {
             sentences.append("Right now I’m running privately on your Mac with \(name).")
         }
-        if status[.screen] == .available, capabilities.contains(.vision) {
+        if status[.screen] == .available, snapshot.seesPictures {
             sentences.append("I can see your screen, answer questions about it, and walk you through any app step by step.")
         } else {
             sentences.append("I can chat, explain things, and help you write or think something through.")
@@ -252,6 +249,8 @@ public enum PromptAssembler {
         }
         if case .blocked(_, let fix) = status[.screen] {
             sentences.append("To let me see your screen and guide you: \(fix)")
+        } else if capabilities.contains(.vision), !snapshot.seesPictures {
+            sentences.append("To let me see pictures as well as words: \(CapabilityResolver.grantScreenRecording)")
         } else if case .blocked(_, let fix) = status[.act] {
             sentences.append("To have me do tasks for you: \(fix)")
         }
@@ -263,11 +262,13 @@ public enum PromptAssembler {
         switch verb {
         case .chat: return "chat, explain things, and help the user write or think something through"
         case .screen:
-            guard snapshot.capabilities.contains(.vision) else {
+            guard snapshot.seesPictures else {
                 return "read the text of the window the user is in, point at its controls, and explain what is there; you get text, not images"
+                    + (snapshot.capabilities.contains(.vision) ? ", because Screen Recording is off. \(CapabilityResolver.grantScreenRecording)" : "")
             }
             return "look at the user's screen, point at things, and teach the steps in any app"
         case .act: return "do tasks on the screen when the user asks; risky steps wait for their approval"
+            + (snapshot.seesPictures ? "" : ". You work by the names of buttons, menus and boxes, so not in apps that draw their windows without any")
         case .files: return "read and organise files in Perry's workspace folder"
         case .apps: return "use the connected apps: " + snapshot.connectedApps.joined(separator: ", ")
         }

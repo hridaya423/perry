@@ -32,10 +32,13 @@ public enum TalkPrompt {
     ) -> String {
         var parts: [String] = []
         if !index.entries.isEmpty {
-            let lines = index.entries.map { entry in
-                "\(entry.compactID) \(entry.element.role) \"\(entry.element.label)\" window \(entry.element.windowID)"
+            let windows = Set(index.entries.map(\.element.windowID)), one = windows.count == 1 ? windows.first : nil
+            var told = Set<String>()
+            let named = index.entries.filter { !$0.element.label.isEmpty && told.insert("\($0.element.role) \($0.element.label) \($0.element.windowID)").inserted }
+            let lines = named.map { entry in
+                "\(entry.compactID) \(entry.element.role) \"\(entry.element.label)\"" + (one == nil ? " window \(entry.element.windowID)" : "")
             }
-            parts.append("Elements on screen:\n" + lines.joined(separator: "\n"))
+            if !lines.isEmpty { parts.append("Elements on screen\(one.map { " in window \($0)" } ?? ""):\n" + lines.joined(separator: "\n")) }
         }
         let contextLines = DeixisResolver.contextLines(bindings)
         if !contextLines.isEmpty {

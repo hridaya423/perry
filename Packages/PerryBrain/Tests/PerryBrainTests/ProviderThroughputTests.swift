@@ -101,31 +101,6 @@ final class ProviderThroughputTests: XCTestCase {
         let plain = RedactingProvider.redacted(ModelRequest(system: "policy", messages: []), with: redactor)
         XCTAssertEqual(plain.system, "policy\n\n" + PersonalDetails.note)
     }
-
-    func testOldScreensKeepTheirImagesLongerWhenTheProviderCachesThePrefix() {
-        let screen = ModelContentPart.image(data: Data([1]), mimeType: "image/jpeg")
-        var messages: [ModelMessage] = [.user([.text("goal")])]
-        for index in 0..<5 {
-            messages.append(.assistant(text: "", toolCalls: [ToolCall(id: "c\(index)", name: "screen.observe", arguments: .object([:]))]))
-            messages.append(.toolResult(callID: "c\(index)", content: [.text("view"), screen], isError: false))
-        }
-        func imageCount(_ messages: [ModelMessage]) -> Int {
-            messages.reduce(0) { count, message in
-                guard case .toolResult(_, let parts, _) = message else { return count }
-                return count + parts.filter { if case .image = $0 { true } else { false } }.count
-            }
-        }
-        var strict = messages
-        AgentLoop.trimStaleObservations(&strict)
-        XCTAssertEqual(imageCount(strict), 2)
-
-        var relaxed = Array(messages.prefix(1 + 2 * 4))
-        AgentLoop.trimStaleObservations(&relaxed, slack: AgentLoop.cacheFriendlyImageSlack)
-        XCTAssertEqual(imageCount(relaxed), 4, "four screens fit inside the slack, so the cached prefix is untouched")
-        relaxed = messages
-        AgentLoop.trimStaleObservations(&relaxed, slack: AgentLoop.cacheFriendlyImageSlack)
-        XCTAssertEqual(imageCount(relaxed), 2, "past the slack the older screens go in one batch")
-    }
 }
 
 private final class StopFlag: @unchecked Sendable {
