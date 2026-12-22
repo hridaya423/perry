@@ -11,6 +11,7 @@ struct QuickClicksSection: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
             }
+            SettingsDivider()
             SettingsRow(title: "Fast brain") {
                 Picker("Fast brain", selection: Binding(get: { brain.quickProfileID ?? "" }, set: { brain.quickProfileID = $0.isEmpty ? nil : $0 })) {
                     Text("Same as Perry’s brain").tag("")
@@ -23,6 +24,7 @@ struct QuickClicksSection: View {
                 .disabled(brain.profiles.isEmpty)
             }
             if brain.quickProfileID != nil {
+                SettingsDivider()
                 SettingsRow(title: "Send a picture when Perry can't read an app") {
                     Toggle("Send a picture when Perry can't read an app", isOn: $brain.quickPicturesAllowed)
                         .labelsHidden()
