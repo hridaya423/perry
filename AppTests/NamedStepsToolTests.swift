@@ -15,7 +15,12 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(NamedStepsTool.parse("type hello"), [.type("hello")])
         XCTAssertEqual(NamedStepsTool.parse("menu View > Show Path Bar"), [.menu("View > Show Path Bar")])
         XCTAssertEqual(NamedStepsTool.parse("menu Scientific"), [.menu("Scientific")])
-        for wrong in ["", "press", "scroll down", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
+        XCTAssertEqual(NamedStepsTool.parse("type \"milk\neggs\""), [.type("milk\neggs")])
+        XCTAssertEqual(NamedStepsTool.parse("type \"walk into town\""), [.type("walk into town")], "quotes say there is no field")
+        XCTAssertEqual(NamedStepsTool.parse("type \"Ada\" into \"Name\""), [.press("Name"), .type("Ada")])
+        XCTAssertEqual(NamedStepsTool.parse("key cmd+b"), [.key("cmd+b")])
+        XCTAssertEqual(NamedStepsTool.parse("key Return"), [.key("Return")])
+        for wrong in ["key b", "key banana", "key hyper+x", "", "press", "scroll down", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
     }
 
     func testWhatTheModelTypesIsAllowedButSecretsAreNot() {
@@ -41,6 +46,22 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertTrue(text.contains("Search = menlo"), text)
         XCTAssertTrue(text.hasSuffix("text: 12 fonts"), text)
         XCTAssertFalse(text.contains("hunter2"))
+    }
+
+    func testKeysAreReadByName() {
+        func flags(_ text: String) -> CGEventFlags? { Keys.parse(text).map { CGEventFlags(rawValue: $0.flags) } }
+        XCTAssertEqual(flags("cmd+shift+s"), [.maskCommand, .maskShift])
+        XCTAssertEqual(Keys.parse("Down Arrow")?.name, "down")
+        XCTAssertEqual(Keys.parse("page down")?.name, "pagedown")
+        XCTAssertEqual(flags("Escape"), [])
+        XCTAssertNil(Keys.parse("shift+a"), "a capital letter is text")
+    }
+
+    func testTheModelIsToldWhatTheDocumentSays() {
+        XCTAssertTrue(NamedStepsTool.told(" \n").contains("empty document"))
+        XCTAssertTrue(NamedStepsTool.told("Order more ink").hasSuffix("Order more ink"))
+        XCTAssertFalse(NamedStepsTool.told("My password is hunter2").contains("hunter2"))
+        XCTAssertLessThan(NamedStepsTool.told(String(repeating: "word ", count: 2000)).utf8.count, 2200)
     }
 
     func testATableKeepsItsRowsTogether() {

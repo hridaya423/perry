@@ -184,4 +184,11 @@ final class OnePlanTests: XCTestCase {
         XCTAssertEqual(SpokenNumbers.key("press three four"), "press 3 4")
         XCTAssertNotEqual(SpokenNumbers.key("work out forty eight"), SpokenNumbers.key("work out forty nine"))
     }
+
+    func testOnlyTheUsersOwnWordsGoIntoADocument() {
+        XCTAssertTrue(OnePlan.mayWrite("Call the plumber, after lunch.", for: "make a new note that says call the plumber after lunch"))
+        XCTAssertTrue(OnePlan.mayWrite("Order more ink", for: "write order more ink"), "words in a document do nothing")
+        XCTAssertFalse(OnePlan.mayWrite("Dear Sam, I hope you are well", for: "write a letter to Sam"))
+        XCTAssertFalse(OnePlan.mayWrite("the budget", for: "open the budget"))
+    }
 }

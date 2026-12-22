@@ -131,10 +131,21 @@ final class WindowEyesTests: XCTestCase {
         func row(_ width: CGFloat, _ height: CGFloat) -> [String: Any] {
             [kCGWindowBounds as String: CGRect(x: 246, y: 34, width: width, height: height).dictionaryRepresentation]
         }
-        XCTAssertTrue(EnvironmentProbe.isSharingIndicator(row(66, 20)))
-        XCTAssertFalse(EnvironmentProbe.isSharingIndicator(row(1686, 975)))
-        XCTAssertFalse(EnvironmentProbe.isSharingIndicator(row(260, 24)))
-        XCTAssertFalse(EnvironmentProbe.isSharingIndicator([:]))
+        XCTAssertTrue(EnvironmentProbe.isAdornment(row(66, 20)))
+        XCTAssertFalse(EnvironmentProbe.isAdornment(row(1686, 975)))
+        XCTAssertFalse(EnvironmentProbe.isAdornment(row(260, 24)))
+        XCTAssertFalse(EnvironmentProbe.isAdornment([:]))
+    }
+
+    func testTheSiriButtonBesideTheCursorIsNotTheWindow() {
+        func row(_ title: String, _ width: CGFloat = 280) -> [String: Any] {
+            [kCGWindowBounds as String: CGRect(x: 74, y: 782, width: width, height: 168).dictionaryRepresentation,
+             kCGWindowName as String: title, kCGWindowOwnerPID as String: pid_t(5), kCGWindowNumber as String: Int64(9)]
+        }
+        XCTAssertTrue(EnvironmentProbe.isAdornment(row("")) { $0 == 5 && $1 == 9 })
+        XCTAssertFalse(EnvironmentProbe.isAdornment(row("")) { _, _ in false }, "an untitled dialog still counts")
+        XCTAssertFalse(EnvironmentProbe.isAdornment(row("Untitled")) { _, _ in XCTFail("no need to ask the app"); return true })
+        XCTAssertFalse(EnvironmentProbe.isAdornment(row("", 900)) { _, _ in XCTFail("no need to ask the app"); return true })
     }
 
     @MainActor func testTheTaskCursorLeavesAfterTheLastClick() async throws {

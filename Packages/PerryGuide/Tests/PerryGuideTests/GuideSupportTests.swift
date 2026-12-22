@@ -63,6 +63,15 @@ final class GuideIntentParserTests: XCTestCase {
         XCTAssertEqual(GuideIntentParser.parse("how do I rename a clip"), .guide(goal: "rename a clip"))
     }
 
+    func testShowMeTeachesOnlyWhenAskedHow() {
+        for goal in ["how to tag files", "how I add a column", "the steps to export this", "where to change the font", "where I turn that on", "what to click"] {
+            XCTAssertEqual(GuideIntentParser.parse("Show me \(goal)"), .guide(goal: goal))
+        }
+        for text in ["show me my downloads", "show me the biggest file in here", "show me next week", "show me what’s using the battery", "show me where Lisbon is"] {
+            XCTAssertEqual(GuideIntentParser.parse(text), .notAGuideRequest, text)
+        }
+    }
+
     func testShowEverythingTriggerWinsOverGuide() {
         XCTAssertEqual(
             GuideIntentParser.parse("show me everything for exporting"),

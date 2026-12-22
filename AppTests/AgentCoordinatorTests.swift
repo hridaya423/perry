@@ -481,11 +481,24 @@ final class AgentCoordinatorTests: XCTestCase {
         let second = await collect(coordinator.run(threadID: id, goal: "Which project?"))
         XCTAssertEqual(second.last, .finished(.completed))
         XCTAssertEqual(provider.requests[1].messages, [
-            .user([.text("Remember Cedar")]), .assistant(text: "Understood", toolCalls: []), .user([.text("Which project?")])
-        ])
+            .user([.text("Remember Cedar")]), .assistant(text: "Understood", toolCalls: []), rightNow(provider.requests[1]), .user([.text("Which project?")])
+        ], "the date and time come only with the newest question")
         let saved = await ThreadStore(directory: root).thread(id: id)
         XCTAssertEqual(saved?.turns.count, 2)
         XCTAssertNil(saved?.pendingTurn)
+    }
+
+    /// The one message before the question that tells the model the date, if it has the right shape.
+    private func rightNow(_ request: ModelRequest) -> ModelMessage {
+        guard let message = request.messages.dropLast().last, case .user(let parts) = message, case .text(let text)? = parts.first,
+              text.hasPrefix("It is "), text.contains(TimeZone.current.identifier), !text.contains("\n") else { return .user([]) }
+        return message
+    }
+
+    func testTheModelIsToldTheLocalTime() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let text = AgentCoordinator.rightNow(Date(timeIntervalSince1970: 1_798_000_000), zone: zone)
+        XCTAssertTrue(text.hasPrefix("It is Wednesday, 23 December 2026 at 13:26, Asia/Tokyo."), text)
     }
 
     func testPlainConversationUsesTextModelWithoutRequestingActionCapabilities() async throws {
@@ -524,6 +537,7 @@ final class AgentCoordinatorTests: XCTestCase {
         XCTAssertEqual(provider.requests.last?.messages, [
             .user([.text("Remember the name Juniper")]),
             .assistant(text: "Understood", toolCalls: []),
+            provider.requests.last.map(rightNow) ?? .user([]),
             .user([.text("What name?")])
         ])
         let saved = await ThreadStore(directory: root).thread(id: id)

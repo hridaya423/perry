@@ -55,4 +55,12 @@ final class ToolMenuTests: XCTestCase {
         guard case .assistant(_, let calls)? = provider.requests[1].messages.dropFirst().first else { return XCTFail() }
         XCTAssertEqual(calls.map(\.name), ["more"], "the model reads back what it wrote")
     }
+
+    func testAToolIsFoundUnderTheNamesModelsUse() throws {
+        let menu = try XCTUnwrap(ToolMenu(tools().map(\.spec)))
+        func name(_ tool: String) -> String { menu.unwrap(ToolCall(id: "1", name: "more", arguments: .object(["tool": .string(tool)]))).name }
+        XCTAssertEqual(name("ui.steps"), "ui.steps", "it already has this one")
+        XCTAssertEqual(name("perry_0_browser_page"), "browser.page")
+        XCTAssertEqual(name("nothing.here"), "more")
+    }
 }

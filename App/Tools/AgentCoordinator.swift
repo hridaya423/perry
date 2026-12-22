@@ -629,6 +629,7 @@ final class AgentCoordinator: ObservableObject {
         let looking: Task<NamedStepsTool.View, Never>? = spatial == nil || quick != nil || speechPreparation != nil || !selected.capabilities.contains(.tools) ? nil
             : spatial?.reading ?? Task { [observations] in await NamedStepsTool.look(observations: observations, runID: runID, screenIsChanging: !earlyReceipts.isEmpty) }
         defer { looking?.cancel() }
+        let menus = looking == nil ? nil : target?.processID.map { pid in Task { await MenuCommand.entries(pid) } }
         let resolvedInputs = await inputs
         var system = assembleSystem(resolvedInputs, thread: thread, provider: selected, mode: mode)
         var contextParts: [String] = []
@@ -663,9 +664,13 @@ final class AgentCoordinator: ObservableObject {
         }
         if let view, let spatial {
             PerfMark.write("turn.looked", runID: runID)
-            if spatial.bindings.isEmpty, circledArea == nil, view.willDo(for: goal) { spatialImage = nil }
-            contextParts.append(SpokenStepsProvider.now(view.text) + (spatialImage == nil ? "\n(No picture was sent. Use screen.observe only if words can’t answer.)" : ""))
+            if spatial.bindings.isEmpty, circledArea == nil, view.willDo(for: goal), !SpokenSteps(goal).onlyAsks(after: []) { spatialImage = nil }
+            let commands = MenuCommand.listing(await menus?.value ?? [], maxBytes: 2500)
+            contextParts.append(SpokenStepsProvider.now(view.text)
+                + (commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")
+                + (spatialImage == nil ? "\n(No picture was sent. screen.observe gets one.)" : ""))
         }
+        contextParts.append(Self.rightNow())
         if !earlyReceipts.isEmpty {
             let isJustAsking = SpokenSteps(goal).onlyAsks(after: spatial?.early.map(\.step) ?? [])
             contextParts.append("While the user was still speaking, you already did this: \(earlyReceipts.joined(separator: " ")) "
@@ -858,6 +863,16 @@ final class AgentCoordinator: ObservableObject {
             }
             return await VerifiedAXSession.prepare(command, hint: target, runID: runID, spokenLabels: true)
         }
+    }
+
+    /// What any Mac can be asked about itself. Sent with each request rather than in the system prompt, so what the provider
+    /// has cached still counts.
+    static func rightNow(_ now: Date = .now, zone: TimeZone = .current) -> String {
+        var style = Date.FormatStyle(date: .complete, time: .shortened, locale: Locale(identifier: "en_GB"))
+        style.timeZone = zone
+        let disk = (try? URL(filePath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+        return "It is \(now.formatted(style)), \(zone.identifier)."
+            + (disk.map { " This Mac’s disk has \($0.formatted(.byteCount(style: .file))) available." } ?? "")
     }
 
     static func mayPoint(_ goal: String) -> Bool {
@@ -1130,6 +1145,11 @@ final class AgentCoordinator: ObservableObject {
         let clock = ContinuousClock(), started = clock.now
         var readableSince: ContinuousClock.Instant?
         while !Task.isCancelled, let front = frontWindow(runID: runID) {
+            if case .type(let text) = step, OnePlan.mayWrite(text, for: plan.goal), CursorText.document(front.processID) != nil {
+                queue.plan?.steps.removeFirst()
+                queue.plan?.trail = nil
+                return .press(WriteTool.choice(text))
+            }
             if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
                 readableSince = readableSince ?? clock.now
                 if let batch = OnePlan.batch(plan.steps, goal: plan.goal, in: controls) {

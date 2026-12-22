@@ -3,6 +3,7 @@ import Foundation
 import PerryCore
 import PerryGuide
 import PerryRuntimes
+import os
 
 @MainActor
 final class EnvironmentProbe {
@@ -207,7 +208,7 @@ final class EnvironmentProbe {
     static func availableTargets() -> [ScreenTargetHint] {
         let windows = WindowList.copy([.optionOnScreenOnly]) ?? []
         let targets: [ScreenTargetHint] = windows.compactMap { window in
-            guard (window[kCGWindowLayer as String] as? Int) == 0, !isSharingIndicator(window),
+            guard (window[kCGWindowLayer as String] as? Int) == 0, !isAdornment(window),
                   let pid = window[kCGWindowOwnerPID as String] as? Int32,
                   pid != ProcessInfo.processInfo.processIdentifier,
                   let app = NSRunningApplication(processIdentifier: pid),
@@ -230,12 +231,15 @@ final class EnvironmentProbe {
         return targets + applications
     }
 
-    /// While a window is recorded or shared, macOS floats a 66 by 20 pill over its traffic lights. The pill belongs to the
-    /// recorded app and sits on the normal layer, above the real window.
-    nonisolated static func isSharingIndicator(_ window: [String: Any]) -> Bool {
+    /// macOS floats two things over an app's window that belong to the app and sit on the normal layer: a 66 by 20 pill while
+    /// the window is recorded or shared, and the Siri button beside the text cursor.
+    nonisolated static func isAdornment(_ window: [String: Any], isSiri: (pid_t, Int64) -> Bool = SiriButton.isWindow) -> Bool {
         guard let dict = window[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary) else { return false }
-        return bounds.width <= 100 && bounds.height <= 24
+        if bounds.width <= 100 && bounds.height <= 24 { return true }
+        guard (window[kCGWindowName as String] as? String ?? "").isEmpty, bounds.width <= 400, bounds.height <= 300,
+              let pid = window[kCGWindowOwnerPID as String] as? pid_t, let id = window[kCGWindowNumber as String] as? Int64 else { return false }
+        return isSiri(pid, id)
     }
 
     static func frontmostTarget() -> ScreenTargetHint {
@@ -243,7 +247,7 @@ final class EnvironmentProbe {
         let windows = WindowList.copy([.optionOnScreenOnly])
         let window = windows?.first {
             ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier
-                && ($0[kCGWindowLayer as String] as? Int) == 0 && !isSharingIndicator($0)
+                && ($0[kCGWindowLayer as String] as? Int) == 0 && !isAdornment($0)
         }
         return ScreenTargetHint(
             bundleID: application?.bundleIdentifier,
@@ -261,5 +265,22 @@ final class EnvironmentProbe {
             )
         }
         return spatialSelection()?.window
+    }
+}
+
+/// The button macOS 27 shows beside the text cursor. Its window has no title and looks like a dialog of the app being typed into.
+enum SiriButton {
+    private static let known = OSAllocatedUnfairLock<Set<Int64>>(initialState: [])
+
+    static func isWindow(pid: pid_t, id: Int64) -> Bool {
+        if known.withLock({ $0.contains(id) }) { return true }
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        guard let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: { AXQuery.windowID($0) == id }) else { return false }
+        let content = AXQuery.elements(window, kAXChildrenAttribute)
+        guard content.count == 1, AXQuery.elements(content[0], kAXChildrenAttribute).contains(where: { AXQuery.string($0, kAXIdentifierAttribute) == "siri" }) else { return false }
+        known.withLock { _ = $0.insert(id) }
+        return true
     }
 }

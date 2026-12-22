@@ -167,15 +167,16 @@ final class PlanMemory: Sendable {
         guard !words.isEmpty, !steps.isEmpty, steps.count <= OnePlan.maxSteps else { return nil }
         let typed = steps.compactMap { if case .type(let text) = $0 { text } else { nil } }
         guard typed.count < 2 else { return nil }
-        let kept = steps.map { step -> Step in
+        let kept = steps.compactMap { step -> Step? in
             switch step {
             case .open(let name): Step(kind: .open, name: name)
             case .press(let name): Step(kind: .press, name: name)
             case .type: Step(kind: .type, name: "")
             case .menu(let path): Step(kind: .menu, name: path)
+            case .key: nil
             }
         }
-        guard !kept.contains(where: { PreparedText.isSensitive($0.name) }) else { return nil }
+        guard kept.count == steps.count, !kept.contains(where: { PreparedText.isSensitive($0.name) }) else { return nil }
         guard let text = typed.first else {
             return Recipe(steps: kept, say: say.flatMap { $0.contains(where: \.isNumber) ? nil : $0 })
         }

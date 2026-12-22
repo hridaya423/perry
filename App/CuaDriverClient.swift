@@ -838,7 +838,7 @@ actor CuaDriverClient {
         let owned = rows.enumerated().filter { $0.element[kCGWindowOwnerPID as String] as? pid_t == pid }
         guard !owned.contains(where: { $0.element[kCGWindowLayer as String] as? Int == 8 }) else { return nil }
         let candidates = owned.filter { item in
-            guard item.element[kCGWindowLayer as String] as? Int == 0, !EnvironmentProbe.isSharingIndicator(item.element) else { return false }
+            guard item.element[kCGWindowLayer as String] as? Int == 0, !EnvironmentProbe.isAdornment(item.element) else { return false }
             if let id = hint.windowID { return item.element[kCGWindowNumber as String] as? Int64 == id }
             return true
         }

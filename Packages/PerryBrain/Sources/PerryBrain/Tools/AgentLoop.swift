@@ -189,6 +189,7 @@ public actor AgentLoop {
             }
         }
 
+        var mayPush = !context.unattended && initialToolNames == nil && surfaceToolNames.contains("ui.do")
         while true {
             if Task.isCancelled || interrupted { finish(.interrupted); return }
             if pauseRequested {
@@ -214,6 +215,25 @@ public actor AgentLoop {
             var earlyOpen = true
             var stopReason: ModelStopReason?
             var executed = false
+            // The start of an answer waits until it is clear that Perry isn't giving up.
+            var held: String? = mayPush ? "" : nil
+            var callsBeforeHeld = toolCallCount
+
+            func release() {
+                if let text = held, !text.isEmpty { sink.yield(.textDelta(separated(text))) }
+                held = nil
+            }
+
+            func keepTurn() {
+                if !nativeExchanges.isEmpty {
+                    messages.append(.assistant(text: text, toolCalls: nativeExchanges.map(\.call)))
+                    for exchange in nativeExchanges {
+                        messages.append(.toolResult(callID: exchange.result.callID, content: exchange.result.content, isError: exchange.result.isError))
+                    }
+                } else if !text.isEmpty {
+                    messages.append(.assistant(text: text, toolCalls: []))
+                }
+            }
 
             func runCalls() async -> AgentFinish? {
                 messages.append(.assistant(text: text, toolCalls: calls))
@@ -327,9 +347,19 @@ public actor AgentLoop {
                     switch event {
                     case .textDelta(let delta):
                         text += delta
-                        sink.yield(.textDelta(separated(delta)))
+                        if mayPush, toolCallCount != callsBeforeHeld {
+                            release()
+                            (held, callsBeforeHeld) = ("", toolCallCount)
+                        }
+                        if let start = held {
+                            held = start + delta
+                            if GivingUp.isRuledOut(start + delta) { release() }
+                        } else {
+                            sink.yield(.textDelta(separated(delta)))
+                        }
                     case .toolCall(let call):
                         guard !provider.executesTools else { break }
+                        release()
                         calls.append(call)
                         let call = unwrapped(call)
                         if earlyOpen {
@@ -379,16 +409,16 @@ public actor AgentLoop {
             if executed { continue }
             if steerCount != epoch {
                 cancelRunningReads()
-                if !nativeExchanges.isEmpty {
-                    messages.append(.assistant(text: text, toolCalls: nativeExchanges.map(\.call)))
-                    for exchange in nativeExchanges {
-                        messages.append(.toolResult(callID: exchange.result.callID, content: exchange.result.content, isError: exchange.result.isError))
-                    }
-                } else if !text.isEmpty {
-                    messages.append(.assistant(text: text, toolCalls: []))
-                }
+                keepTurn()
                 continue
             }
+            if mayPush, calls.isEmpty, stopReason == .endTurn, let held, GivingUp.isIn(held) {
+                mayPush = false
+                keepTurn()
+                messages.append(.user([.text(GivingUp.push)]))
+                continue
+            }
+            release()
             guard calls.isEmpty, stopReason == .endTurn else {
                 finish(.failed("The model stopped before completing its response. Review any earlier changes before retrying."))
                 return
@@ -705,5 +735,22 @@ private final class CachedContextWindowProvider: ModelProvider, @unchecked Senda
         }
         try Task.checkCancellation()
         return window
+    }
+}
+
+/// "I can't tell from this window" is not an answer while there are tools left to find out with. The user never sees it:
+/// the model is sent back once, and whatever it says next stands.
+enum GivingUp {
+    static let push = """
+    That is not an answer yet, and the user has not seen it. You can look at the window with screen.observe, open any app, \
+    menu or page, and act there. Find it out or do it now, then answer. If it truly can't be done, say what is in the way in one sentence.
+    """
+    private static let pattern = #/(?i)\b(?:I|but|so|and) (?:can(?:no|['’])t|could(?:n['’]t| not)|(?:was |am )?unable to|do(?:n['’]t| not) (?:see|have))\b|\bI['’]m unable to\b|\b(?:is|are|was)(?:n['’]t| not) (?:\w+ )?(?:shown|showing|visible|listed|displayed|given|readable)\b|\b(?:doesn['’]t|does not|don['’]t|do not) (?:show|say|list|include)\b|\b(?:I['’]ll|I will|let me|I need to) (?:check|look|open|find|need|try)\b/#
+
+    static func isIn(_ text: String) -> Bool { text.firstMatch(of: pattern) != nil }
+
+    /// The first sentence is in, and it isn't giving up.
+    static func isRuledOut(_ start: String) -> Bool {
+        (start.firstMatch(of: #/[.!?…:][”"')]*\s|\n/#) != nil || start.utf8.count > 240) && !isIn(start)
     }
 }

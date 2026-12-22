@@ -134,8 +134,11 @@ actor VerifiedAXSession {
             if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: quick) {
                 found.append(Held(element: element, control: control))
             }
-            let children = quick && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
+            var children = quick && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
                 ? AXQuery.elements(element, kAXVisibleRowsAttribute) : node.children
+            if quick, ["AXTable", "AXOutline"].contains(role), let header = AXQuery.element(element, kAXHeaderAttribute) {
+                children += AXQuery.elements(header, kAXChildrenAttribute)
+            }
             if children.count <= 16 && node.needsAllChildren { nextSmall.insert(element) }
             if children.isEmpty { continue }
             guard depth < Self.maxDepth else { throw Failure.truncated }
@@ -531,7 +534,7 @@ actor VerifiedAXSession {
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = (window[kCGWindowBounds as String] as? NSDictionary)
                       .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
-                  bounds.width > 1, bounds.height > 1, !EnvironmentProbe.isSharingIndicator(window),
+                  bounds.width > 1, bounds.height > 1, !EnvironmentProbe.isAdornment(window),
                   let pid = window[kCGWindowOwnerPID as String] as? pid_t,
                   let id = window[kCGWindowNumber as String] as? Int64 else { continue }
             // WindowManager owns layer-zero decorations even when another app has focus.
@@ -657,9 +660,11 @@ actor VerifiedAXSession {
         }
 
         func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false) -> VerifiedControl? {
+            // A heading often shares its name with a tab.
+            let isHeading = values[1] as? String == kAXSortButtonSubrole
             let isRow = rows && role == "AXRow" && rowSubroles.contains(values[1] as? String ?? "")
             guard !hidden, isRow || collectedRoles.contains(role) || (rows && role == kAXMenuItemRole), let frame, !frame.isEmpty, clip.intersects(frame),
-                  let label = isRow ? rowLabel() : label() ?? unnamedSearchField(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
+                  let label = isRow ? rowLabel() : isHeading ? label().map { $0 + " column" } : label() ?? unnamedSearchField(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
             let subrole = values[1] as? String ?? ""
             // "Edit field" is what Calculator calls its display. What it shows is the value.
             let display = rows && role == "AXStaticText" && [6, 7].contains { (values[$0] as? String)?.isEmpty == false }

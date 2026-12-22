@@ -8,7 +8,7 @@ struct ToolMenu: Sendable {
     static let core: Set<String> = ["ui.do", "ui.steps", "screen.observe", "screen.zoom"]
     /// `ui.steps` or `ui.do` does each of these.
     private static let covered: Set<String> = [
-        "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.key", "ui.hotkey", "ui.scroll", "ui.verifiedPlan", "ui.menu",
+        "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.key", "ui.hotkey", "ui.scroll", "ui.verifiedPlan", "ui.menu", "ui.write",
     ]
     /// Below this a menu costs more than it saves.
     private static let smallest = 12
@@ -24,18 +24,24 @@ struct ToolMenu: Sendable {
     }
 
     func unwrap(_ call: ToolCall) -> ToolCall {
-        guard call.name == Self.name, let name = call.arguments["tool"]?.stringValue, let tool = hidden[name] else { return call }
+        guard call.name == Self.name, let name = call.arguments["tool"]?.stringValue, let tool = tool(name) else { return call }
         let given = call.arguments["arguments"] ?? .object([:])
         // Some models send an object inside a string.
         let arguments = given.stringValue.flatMap { try? JSONValue(parsing: Data($0.utf8)) } ?? given
         guard case .object(let object) = arguments, !object.isEmpty || tool.inputSchema["required"]?.arrayValue?.isEmpty != false else { return call }
-        return ToolCall(id: call.id, name: name, arguments: arguments)
+        return ToolCall(id: call.id, name: tool.name, arguments: arguments)
+    }
+
+    /// Models also send the names Codex sees, such as "perry_0_screen_observe", and ask here for tools they already have.
+    private func tool(_ name: String) -> ToolSpec? {
+        func key(_ name: String) -> String { name.replacing(#/^perry_\d+_/#, with: "").replacing(".", with: "_").lowercased() }
+        return hidden[name] ?? (offered.filter { $0.name != Self.name } + hidden.values).first { key($0.name) == key(name) }
     }
 
     /// What to tell a model that named a tool without its arguments, or got them wrong.
     func help(for call: ToolCall) -> String? {
         let name = call.name == Self.name ? call.arguments["tool"]?.stringValue ?? "" : call.name
-        guard let tool = hidden[name] else {
+        guard let tool = call.name == Self.name ? tool(name) : hidden[name] else {
             return call.name == Self.name ? "There is no tool called \"\(name)\". Pick one from the list in this tool's description." : nil
         }
         return "\(tool.name): \(tool.description)\nArguments: \(Self.text(tool.inputSchema))"

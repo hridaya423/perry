@@ -34,6 +34,46 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(executor.contexts.map(\.sawLatestResult), [true, false, true])
     }
 
+    private func answer(_ responses: [[ModelEvent]], tool: String = "ui.do", context: ToolContext? = nil) async -> (shown: String, asked: Int, finish: AgentFinish?) {
+        let provider = ScriptedProvider(responses: responses)
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [RecordingExecutor(spec: ToolSpec(name: tool, description: "act", inputSchema: toolSchema([:])))]))
+        let events = await collect(loop.run(system: "", messages: [.user([.text("What rate is it running at?")])], context: context ?? self.context))
+        return (events.compactMap { if case .textDelta(let text) = $0 { text } else { nil } }.joined(), provider.requests.count, finishReason(events))
+    }
+
+    func testGivingUpWithoutLookingIsSentBackOnce() async {
+        let givesUp: [ModelEvent] = [.textDelta("It runs at 32 bits, but the rate "), .textDelta("isn’t shown here."), .done(.endTurn)]
+        let looks: [ModelEvent] = [.toolCall(ToolCall(id: "1", name: "ui.do", arguments: .object([:]))), .done(.toolUse)]
+        let found = await answer([givesUp, looks, [.textDelta("48 kHz."), .done(.endTurn)]])
+        XCTAssertEqual(found.shown, "48 kHz.")
+        XCTAssertEqual(found.asked, 3)
+        let still = await answer([givesUp, [.textDelta("I can’t find it anywhere."), .done(.endTurn)]])
+        XCTAssertEqual(still.shown, "I can’t find it anywhere.")
+        XCTAssertEqual(still.finish, .completed)
+        let nothingToLookWith = await answer([givesUp], tool: "files.read")
+        XCTAssertEqual(nothingToLookWith.asked, 1)
+        let alone = await answer([givesUp], context: ToolContext(surface: .agent, unattended: true))
+        XCTAssertEqual(alone.asked, 1)
+    }
+
+    func testAnAnswerIsShownAsSoonAsItIsClearlyOne() async {
+        let answered = await answer([[.textDelta("It runs at 48 kHz. "), .textDelta("I can’t hear the difference."), .done(.endTurn)]])
+        XCTAssertEqual(answered.shown, "It runs at 48 kHz. I can’t hear the difference.")
+        XCTAssertEqual(answered.asked, 1)
+        let short = await answer([[.textDelta("Twelve"), .done(.endTurn)]])
+        XCTAssertEqual(short.shown, "Twelve")
+    }
+
+    func testWhatCountsAsGivingUp() {
+        for text in ["I can't tell the current time from this timer screen.", "I’ll check the settings.", "The window is open, but I couldn’t enter the equation.",
+                     "Let me look at that first.", "The sample rate isn’t shown in the window."] { XCTAssertTrue(GivingUp.isIn(text), text) }
+        for text in ["It’s ten past four in Tokyo.", "The rook can’t move there because the pawn is in the way.", "You can’t undo that once it’s saved.", "Done, the note says call Sam."] {
+            XCTAssertFalse(GivingUp.isIn(text), text)
+        }
+        XCTAssertFalse(GivingUp.isRuledOut("The rate"))
+        XCTAssertTrue(GivingUp.isRuledOut("It is 48 kHz. "))
+    }
+
     func testTextModelReceivesNoToolsAndCannotDispatchAnUnexpectedCall() async {
         let call = ToolCall(id: "unexpected", name: "files.write", arguments: .object([:]))
         let provider = ScriptedProvider(responses: [[.toolCall(call), .done(.toolUse)]], capabilities: [.streaming])

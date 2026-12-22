@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 enum NativeDocumentInput {
     static let enabled = ProcessInfo.processInfo.environment["PERRY_NATIVE_INPUT"] != "0"
+    static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"]
     private static let eventWake = ProcessInfo.processInfo.environment["PERRY_NATIVE_INPUT_EVENTS"] != "0"
     private static let carryLifetime: Duration = .seconds(10)
     private static let insertLimit: Duration = .milliseconds(300)
@@ -83,7 +84,7 @@ enum NativeDocumentInput {
               AXQuery.windowID(window) == target.windowID else { return nil }
 
         let windowNames = [kAXTitleAttribute, kAXDocumentAttribute, kAXMinimizedAttribute, "AXModal", kAXChildrenAttribute]
-        guard let info = AXQuery.batch(window, windowNames), info[0] as? String == target.title,
+        guard let info = AXQuery.batch(window, windowNames), (info[0] as? String ?? "") == target.title,
               info[2] as? Bool == false, info[3] as? Bool != true,
               let children = info[4] as? [AXUIElement] else { return nil }
 
@@ -98,7 +99,7 @@ enum NativeDocumentInput {
         let insertion: String?
         switch operation {
         case .typeText(let text, nil) where !text.isEmpty:
-            guard text.utf16.count <= NativeInputPlan.limit, !PreparedText.isSensitive(text), text.unicodeScalars.allSatisfy({
+            guard text.utf16.count <= NativeInputPlan.limit, role == kAXTextAreaRole || !PreparedText.isSensitive(text), text.unicodeScalars.allSatisfy({
                 !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" || $0 == "\u{200D}"
             }) else { return nil }
             insertion = text
@@ -114,7 +115,7 @@ enum NativeDocumentInput {
               (subrole ?? "").isEmpty || subrole == "AXSearchField",
               (attributes[4] as? Bool) != false,
               !(attributes[5] as? String ?? "").localizedCaseInsensitiveContains("terminal"),
-              !["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"].contains(target.bundleID),
+              !terminals.contains(target.bundleID),
               let owner = AXQuery.element(attributes[2]), CFEqual(owner, window),
               AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &editable) == .success,
               editable.boolValue,
@@ -125,7 +126,7 @@ enum NativeDocumentInput {
         func checkTarget() throws -> String? {
             try Task.checkCancellation()
             guard let identity = AXQuery.batch(window, [kAXDocumentAttribute, kAXTitleAttribute]),
-                  identity[0] as? String == path, identity[1] as? String == target.title,
+                  identity[0] as? String == path, (identity[1] as? String ?? "") == target.title,
                   let latest = AXQuery.batch(field, [kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXDescriptionAttribute]),
                   let text = latest[0] as? String, text.utf8.elementsEqual(before.utf8),
                   insertion == nil || (expectedSelection != nil && NativeInputPlan.range(latest[1]) == expectedSelection),

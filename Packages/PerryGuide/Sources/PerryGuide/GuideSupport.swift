@@ -50,7 +50,7 @@ public enum GuideIntentParser {
         case notAGuideRequest
     }
 
-    private static let guideTriggers = ["show me", "teach me", "guide me", "how do i"]
+    private static let guideTriggers = ["teach me", "guide me", "how do i"]
     private static let everythingTriggers = ["show me everything", "paint it all", "show all steps"]
     private static let doTriggers = ["perry, do", "do this for me", "take over"]
 
@@ -68,6 +68,10 @@ public enum GuideIntentParser {
         }
         for trigger in doTriggers where lowered.hasPrefix(trigger) {
             return .doTask(goal: extractGoal(text, prefix: trigger))
+        }
+        // "Show me my downloads" wants them on screen. "Show me how to…" wants to learn.
+        if lowered.contains(#/^show me (?:how\b|(?:the )?(?:steps|way)\b|what to\b|where (?:to|do|can|should|i(?! am\b))\b)/#) {
+            return .guide(goal: extractGoal(text, prefix: "show me"))
         }
         for trigger in guideTriggers where lowered.hasPrefix(trigger) {
             return .guide(goal: extractGoal(text, prefix: trigger))
