@@ -29,12 +29,16 @@ private final class MemoryBackend: OAuthCredentialStoreBackend, @unchecked Senda
 
 @MainActor
 final class SettingsRoughEdgeTests: XCTestCase {
-    private func makeConnections(agent: HangingAgent) -> (IntegrationConnections, RemoteIntegrationDefinition) {
+    private func makeConnections(
+        agent: HangingAgent,
+        backend: MemoryBackend = MemoryBackend(),
+        info: [String: Any]? = ["PerryOAuthLinearClientID": "lin-id"]
+    ) -> (IntegrationConnections, RemoteIntegrationDefinition) {
         let suite = "dev.perry.tests.rough-edges.\(UUID().uuidString)"
         addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let permissions = RemoteIntegrationPermissionStore(suiteName: suite)
         let coordinator = OAuthCoordinator(
-            credentialStore: OAuthCredentialStore(backend: MemoryBackend()),
+            credentialStore: OAuthCredentialStore(backend: backend),
             makeSessionAgent: { _ in agent },
             transport: { _ in throw URLError(.cancelled) }
         )
@@ -47,9 +51,23 @@ final class SettingsRoughEdgeTests: XCTestCase {
             oauth: coordinator,
             client: client,
             permissions: permissions,
-            bundled: BundledOAuthClients(infoDictionary: ["PerryOAuthLinearClientID": "lin-id"])
+            bundled: BundledOAuthClients(infoDictionary: info)
         )
         return (connections, RemoteIntegrationDefinition.catalog.first { $0.id == "linear" }!)
+    }
+
+    func testAppsWithoutASignInStayHiddenUntilTheyAreConnected() async throws {
+        let (connections, linear) = makeConnections(agent: HangingAgent())
+        let offered = await connections.offered()
+        XCTAssertEqual(offered.map(\.id), [linear.id])
+
+        let backend = MemoryBackend()
+        let slack = try XCTUnwrap(RemoteIntegrationDefinition.catalog.first { $0.id == "slack" })
+        let store = OAuthCredentialStore(backend: backend)
+        try await store.save(StoredOAuthCredential(token: OAuthToken(accessToken: "kept", scopes: []), clientID: "mine", clientSecret: nil), for: slack)
+        let (kept, _) = makeConnections(agent: HangingAgent(), backend: backend, info: nil)
+        let stillThere = await kept.offered()
+        XCTAssertEqual(stillThere.map(\.id), [slack.id])
     }
 
     func testCancellingASignInMidFlowReturnsTheRowToIdle() async throws {

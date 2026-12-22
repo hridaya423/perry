@@ -27,6 +27,19 @@ final class IntegrationConnections {
         bundled.client(for: definition) != nil
     }
 
+    /// An app without Perry's own sign-in is hidden, unless this person already connected it.
+    func offered() async -> [RemoteIntegrationDefinition] {
+        var offered: [RemoteIntegrationDefinition] = []
+        for definition in RemoteIntegrationDefinition.catalog {
+            if hasBundledClient(definition) {
+                offered.append(definition)
+            } else if (try? await isConnected(definition)) ?? true {
+                offered.append(definition)
+            }
+        }
+        return offered
+    }
+
     func connect(
         _ definition: RemoteIntegrationDefinition,
         clientID: String = "",

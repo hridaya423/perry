@@ -66,7 +66,7 @@ Perry opens from the notch at the top of your screen. Hold <kbd>‚åÉ</kbd><kbd>‚å
   </tr>
 </table>
 
-Perry also connects to Slack, Notion, Linear and Google Workspace. Helpers run a job on a schedule, for example a morning summary of your newsletters.
+Perry reads your Mac's calendar and connects to any service that has an MCP server. Helpers run a job on a schedule, for example a morning summary of your newsletters.
 
 ## Bring your own brain
 
