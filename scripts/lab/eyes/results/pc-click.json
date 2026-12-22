@@ -1,0 +1,576 @@
+{
+ "summary": {
+  "task": "click",
+  "max_width": null,
+  "n": 24,
+  "total_ms": {
+   "median": 960,
+   "p95": 1465,
+   "max": 1593
+  },
+  "server_ms": {
+   "median": 759,
+   "p95": 1086,
+   "max": 1408
+  },
+  "counts": {
+   "hit": 18,
+   "wrong_point_on_absent": 2,
+   "correct_not_found": 4
+  },
+  "w1440": {
+   "total_ms": {
+    "median": 608,
+    "p95": 1022,
+    "max": 1022
+   },
+   "hits": 6,
+   "present": 6
+  },
+  "w2560": {
+   "total_ms": {
+    "median": 1068,
+    "p95": 1593,
+    "max": 1593
+   },
+   "hits": 12,
+   "present": 12
+  }
+ },
+ "rows": [
+  {
+   "image": "00-toolbar.png",
+   "request": "delete the selected file",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 42971,
+   "total_ms": 696.9,
+   "server_ms": 614.8,
+   "prompt_tokens": 1510,
+   "answer": "{\"x\": 917, \"y\": 30}",
+   "point": [
+    1320,
+    27
+   ],
+   "box": [
+    1304,
+    12,
+    1336,
+    40
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "01-toolbar.png",
+   "request": "the notifications button",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 94832,
+   "total_ms": 1206.3,
+   "server_ms": 1044.6,
+   "prompt_tokens": 2337,
+   "answer": "{\"x\": 875, \"y\": 26}",
+   "point": [
+    2240,
+    42
+   ],
+   "box": [
+    2214,
+    19,
+    2266,
+    64
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "02-toolbar.png",
+   "request": "open the settings",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 95079,
+   "total_ms": 1263.6,
+   "server_ms": 1047.4,
+   "prompt_tokens": 2337,
+   "answer": "{\"x\": 950, \"y\": 26}",
+   "point": [
+    2432,
+    42
+   ],
+   "box": [
+    2406,
+    19,
+    2458,
+    64
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "03-toolbar.png",
+   "request": "the print button",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 42971,
+   "total_ms": 680.7,
+   "server_ms": 595.9,
+   "prompt_tokens": 1509,
+   "answer": "{\"x\": 891, \"y\": 30}",
+   "point": [
+    1283,
+    27
+   ],
+   "box": null,
+   "verdict": "wrong_point_on_absent"
+  },
+  {
+   "image": "04-canvas.png",
+   "request": "the red triangle on the canvas",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 18236,
+   "total_ms": 668.7,
+   "server_ms": 613.5,
+   "prompt_tokens": 1512,
+   "answer": "{\"x\": 477, \"y\": 294}",
+   "point": [
+    687,
+    265
+   ],
+   "box": [
+    630,
+    209,
+    740,
+    319
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "05-canvas.png",
+   "request": "the small green square",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 36847,
+   "total_ms": 1081.6,
+   "server_ms": 927.1,
+   "prompt_tokens": 2338,
+   "answer": "{\"x\": 281, \"y\": 736}",
+   "point": [
+    719,
+    1178
+   ],
+   "box": [
+    687,
+    1146,
+    744,
+    1204
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "06-canvas.png",
+   "request": "undo my last change",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 36847,
+   "total_ms": 1593.0,
+   "server_ms": 1408.3,
+   "prompt_tokens": 2338,
+   "answer": "{\"x\": 210, \"y\": 28}",
+   "point": [
+    538,
+    45
+   ],
+   "box": [
+    512,
+    19,
+    563,
+    64
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "07-canvas.png",
+   "request": "the purple star shape on the canvas",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 18236,
+   "total_ms": 555.0,
+   "server_ms": 514.4,
+   "prompt_tokens": 1513,
+   "answer": "{\"not_found\": true}",
+   "point": null,
+   "box": null,
+   "verdict": "correct_not_found"
+  },
+  {
+   "image": "08-map.png",
+   "request": "the pin for the museum",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 18521,
+   "total_ms": 1021.9,
+   "server_ms": 719.9,
+   "prompt_tokens": 1511,
+   "answer": "{\"x\": 220, \"y\": 620}",
+   "point": [
+    317,
+    558
+   ],
+   "box": [
+    306,
+    544,
+    328,
+    578
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "09-map.png",
+   "request": "zoom out the map",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 38816,
+   "total_ms": 1355.9,
+   "server_ms": 1028.2,
+   "prompt_tokens": 2338,
+   "answer": "{\"x\": 974, \"y\": 924}",
+   "point": [
+    2493,
+    1478
+   ],
+   "box": [
+    2464,
+    1450,
+    2522,
+    1504
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "10-map.png",
+   "request": "the lake",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 38816,
+   "total_ms": 1464.8,
+   "server_ms": 1086.0,
+   "prompt_tokens": 2336,
+   "answer": "{\"x\": 730, \"y\": 722}",
+   "point": [
+    1869,
+    1155
+   ],
+   "box": [
+    1638,
+    963,
+    2099,
+    1342
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "11-map.png",
+   "request": "the pin for the airport",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 18521,
+   "total_ms": 536.2,
+   "server_ms": 486.2,
+   "prompt_tokens": 1511,
+   "answer": "{\"not_found\": true}",
+   "point": null,
+   "box": null,
+   "verdict": "correct_not_found"
+  },
+  {
+   "image": "12-chart.png",
+   "request": "the bar with the highest revenue",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 13482,
+   "total_ms": 615.6,
+   "server_ms": 577.8,
+   "prompt_tokens": 1512,
+   "answer": "{\"x\": 450, \"y\": 550}",
+   "point": [
+    648,
+    495
+   ],
+   "box": [
+    604,
+    194,
+    698,
+    810
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "13-chart.png",
+   "request": "March's bar",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 29163,
+   "total_ms": 1054.7,
+   "server_ms": 921.4,
+   "prompt_tokens": 2337,
+   "answer": "{\"x\": 339, \"y\": 667}",
+   "point": [
+    868,
+    1067
+   ],
+   "box": [
+    785,
+    1059,
+    955,
+    1456
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "14-chart.png",
+   "request": "the peak of the line",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 35089,
+   "total_ms": 998.3,
+   "server_ms": 869.6,
+   "prompt_tokens": 2339,
+   "answer": "{\"x\": 670, \"y\": 252}",
+   "point": [
+    1715,
+    403
+   ],
+   "box": [
+    1703,
+    387,
+    1741,
+    426
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "15-chart.png",
+   "request": "the bar for December",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 13482,
+   "total_ms": 534.7,
+   "server_ms": 490.7,
+   "prompt_tokens": 1510,
+   "answer": "{\"not_found\": true}",
+   "point": null,
+   "box": null,
+   "verdict": "correct_not_found"
+  },
+  {
+   "image": "16-table.png",
+   "request": "the status of invoice INV-1043",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 125350,
+   "total_ms": 603.0,
+   "server_ms": 553.0,
+   "prompt_tokens": 1516,
+   "answer": "{\"x\": 766, \"y\": 454}",
+   "point": [
+    1103,
+    409
+   ],
+   "box": [
+    1020,
+    398,
+    1220,
+    422
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "17-table.png",
+   "request": "the amount Lin Wei owes",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 259859,
+   "total_ms": 1039.0,
+   "server_ms": 882.2,
+   "prompt_tokens": 2339,
+   "answer": "{\"x\": 644, \"y\": 143}",
+   "point": [
+    1649,
+    229
+   ],
+   "box": [
+    1458,
+    214,
+    1815,
+    253
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "18-table.png",
+   "request": "sort the table by due date",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 259859,
+   "total_ms": 1005.9,
+   "server_ms": 850.2,
+   "prompt_tokens": 2340,
+   "answer": "{\"x\": 499, \"y\": 74}",
+   "point": [
+    1277,
+    118
+   ],
+   "box": [
+    1102,
+    99,
+    1458,
+    138
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "19-table.png",
+   "request": "the row for invoice INV-2099",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 125350,
+   "total_ms": 520.5,
+   "server_ms": 457.4,
+   "prompt_tokens": 1516,
+   "answer": "{\"not_found\": true}",
+   "point": null,
+   "box": null,
+   "verdict": "correct_not_found"
+  },
+  {
+   "image": "20-video.png",
+   "request": "split the clip at the playhead",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 18552,
+   "total_ms": 613.6,
+   "server_ms": 569.8,
+   "prompt_tokens": 1513,
+   "answer": "{\"x\": 118, \"y\": 565}",
+   "point": [
+    170,
+    508
+   ],
+   "box": [
+    154,
+    495,
+    186,
+    523
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "21-video.png",
+   "request": "the background music clip",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 37798,
+   "total_ms": 1007.3,
+   "server_ms": 868.9,
+   "prompt_tokens": 2338,
+   "answer": "{\"x\": 473, \"y\": 774}",
+   "point": [
+    1211,
+    1238
+   ],
+   "box": [
+    160,
+    1206,
+    2262,
+    1267
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "22-video.png",
+   "request": "the dinner video clip on the timeline",
+   "size": [
+    2560,
+    1600
+   ],
+   "bytes": 37798,
+   "total_ms": 921.8,
+   "server_ms": 798.1,
+   "prompt_tokens": 2341,
+   "answer": "{\"x\": 446, \"y\": 671}",
+   "point": [
+    1142,
+    1074
+   ],
+   "box": [
+    837,
+    1046,
+    1445,
+    1107
+   ],
+   "verdict": "hit"
+  },
+  {
+   "image": "23-video.png",
+   "request": "the subtitle track's first caption",
+   "size": [
+    1440,
+    900
+   ],
+   "bytes": 18552,
+   "total_ms": 568.7,
+   "server_ms": 529.4,
+   "prompt_tokens": 1512,
+   "answer": "{\"x\": 233, \"y\": 631}",
+   "point": [
+    336,
+    568
+   ],
+   "box": null,
+   "verdict": "wrong_point_on_absent"
+  }
+ ]
+}
