@@ -50,8 +50,44 @@ final class ClaudeCodeProviderTests: XCTestCase {
         XCTAssertEqual(config["mcpServers"]?["perry"]?["env"]?["PERRY_MCP_TOKEN"]?.stringValue, "t0k")
         XCTAssertTrue(ClaudeCodeProvider.baseArguments(system: "", model: nil).contains("--strict-mcp-config"))
         let fast = ClaudeCodeProvider.baseArguments(system: "", model: BrainModelCatalog.claudeCode.fast, effort: ClaudeCodeProvider.effort(for: .fast))
-        XCTAssertEqual(Array(fast.suffix(4)), ["--model", "claude-haiku-5-5", "--effort", "low"])
+        XCTAssertEqual(Array(fast.suffix(4)), ["--model", BrainModelCatalog.claudeCode.fast, "--effort", "low"])
         XCTAssertEqual(ClaudeCodeProvider.effort(for: .deep), "medium")
+    }
+
+    func testAPreparedStartAnswersOnlyTheRequestItWasStartedFor() async throws {
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("starts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: log) }
+        let tool = try script("""
+        echo start >> '\(log.path)'
+        sleep 0.4
+        cat > /dev/null
+        printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}},"parent_tool_use_id":null}'
+        printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
+        """)
+        func starts() -> Int { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").count }
+        func ask(_ provider: ClaudeCodeProvider, _ system: String) async throws -> (String, Duration) {
+            var text = ""
+            let clock = ContinuousClock(), started = clock.now
+            for try await event in provider.stream(ModelRequest(system: system, messages: [.user([.text("hi")])])) {
+                if case .textDelta(let delta) = event { text += delta }
+            }
+            return (text, clock.now - started)
+        }
+        let provider = ClaudeCodeProvider(executable: tool, helper: nil, scopes: nil)
+        let coming = ModelRequest(system: "plan", messages: [.user([.text("")])])
+        await provider.prepare(for: coming)
+        await provider.prepare(for: coming)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(starts(), 2)
+        let ready = try await ask(provider, "plan")
+        XCTAssertEqual(ready.0, "Hello")
+        XCTAssertLessThan(ready.1, .milliseconds(350))
+        XCTAssertEqual(starts(), 2)
+
+        await provider.prepare(for: coming)
+        let other = try await ask(provider, "something else")
+        XCTAssertEqual(other.0, "Hello")
+        XCTAssertEqual(starts(), 4, "A start with other instructions is never reused")
     }
 
     func testStreamsTextFromTheCLIAndFailsWhenItExitsWithoutAResult() async throws {

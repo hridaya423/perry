@@ -11,6 +11,7 @@ extension ProviderDecorator {
     var executesTools: Bool { base.executesTools }
 
     func warm() async { await base.warm() }
+    func prepare(for request: ModelRequest) async { await base.prepare(for: request) }
 
     func contextWindow(for tier: ModelTier) async throws -> Int? {
         try await base.contextWindow(for: tier)

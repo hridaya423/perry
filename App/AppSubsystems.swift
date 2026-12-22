@@ -236,7 +236,7 @@ final class AppSubsystems {
                     self.guideCoordinator.startGuiding(goal: input.request.text, threadID: id, targetHint: spatial.target, full: full, waitingInput: input.request)
                 },
                 warm: { [unowned self] in
-                    if let quick = self.brain.quickProvider() { Task { await quick.warm() } }
+                    if let planner = await self.brain.planner() { Task { await planner.prepare(for: OnePlan.request()) } }
                     Task(priority: .utility) { await WindowEyes.prewarm() }
                     guard let decision = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), !Task.isCancelled else { return }
                     await decision.provider.warm()
@@ -254,9 +254,14 @@ final class AppSubsystems {
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
                 },
-                planAhead: { [unowned self] goal, hint in
+                planAhead: { [unowned self] goal, hint, isFinal in
                     guard VerifiedPlanTool.enabled else { return }
-                    await OnePlan.rehearse(goal, hint: hint, provider: self.brain.quickProvider())
+                    let quick = self.brain.quickProvider()
+                    // The main brain costs more to ask and has one prepared start, so it waits for a real pause.
+                    if quick == nil, !isFinal { try? await Task.sleep(for: .milliseconds(250)) }
+                    guard !Task.isCancelled else { return }
+                    let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
+                    await OnePlan.rehearse(goal, hint: hint, provider: planner)
                 },
                 lookFor: { step, hint in
                     guard VerifiedPlanTool.enabled else { return }
@@ -467,6 +472,7 @@ final class AppSubsystems {
             try await self.brain.route(requirement).provider
         },
         quickProvider: { self.brain.quickProvider() },
+        planner: { await self.brain.planner() },
         quickEyes: { self.brain.quickEyes() },
         host: self.toolHost, threads: self.homeThreadStore, consent: self.toolConsent,
         perrys: self.perryStore,

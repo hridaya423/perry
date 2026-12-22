@@ -21,6 +21,8 @@ struct OnePlan: Equatable, Sendable {
     /// What to tell the user. Any number in it still has to be on screen before Perry says it.
     let say: String?
     var result: Result?
+    /// The steps came first and the sentence is still being written. This is the whole answer, or nil if it went wrong.
+    var ending: Task<OnePlan?, Never>?
 
     static let maxGoalBytes = 300
     static let maxSteps = 24
@@ -66,6 +68,12 @@ struct OnePlan: Equatable, Sendable {
         }
         guard !steps.isEmpty || (mayBeDone && say != nil), steps.count <= Self.maxSteps, say.map(Self.admitsFailure) != true else { return nil }
         self.init(steps: steps, say: say)
+    }
+
+    /// The steps, once the sentence after them has begun without admitting that they won't do.
+    static func begun(_ reply: String) -> [Step]? {
+        guard reply.firstMatch(of: #/(?i)\n\s*say (?:\S+\s+){2}\S/#) != nil else { return nil }
+        return OnePlan(reply: reply)?.steps
     }
 
     // MARK: Which requests
@@ -160,9 +168,26 @@ struct OnePlan: Equatable, Sendable {
                 prompt(goal, already: already, app: app, controls: controls, everything: everything), known(goal, in: controls))
     }
 
-    private static func ask(_ provider: any ModelProvider, _ prompt: String, mayBeDone: Bool = false) async -> OnePlan? {
-        let request = ModelRequest(system: system, messages: [.user([.text(prompt)])], tier: .fast, maxOutputTokens: 512, minimalReasoning: true)
-        return await QuickPick.reply(provider, request, limit: limit, maxBytes: 1600).flatMap { OnePlan(reply: $0, mayBeDone: mayBeDone) }
+    static func request(_ prompt: String = "") -> ModelRequest {
+        ModelRequest(system: system, messages: [.user([.text(prompt)])], tier: .fast, maxOutputTokens: 512, minimalReasoning: true)
+    }
+
+    static func ask(_ provider: any ModelProvider, _ prompt: String, mayBeDone: Bool = false) async -> OnePlan? {
+        let (steps, begun) = AsyncStream<[Step]>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let whole = Task {
+            defer { begun.finish() }
+            return await QuickPick.reply(provider, request(prompt), limit: limit, maxBytes: 1600) { text in
+                if let steps = Self.begun(text) { begun.yield(steps) }
+            }.flatMap { OnePlan(reply: $0, mayBeDone: mayBeDone) }
+        }
+        return await withTaskCancellationHandler {
+            for await steps in steps {
+                var plan = OnePlan(steps: steps, say: nil)
+                plan.ending = whole
+                return Task.isCancelled ? nil : plan
+            }
+            return await whole.value
+        } onCancel: { whole.cancel() }
     }
 
     // MARK: Finding a step on screen

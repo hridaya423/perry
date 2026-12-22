@@ -163,6 +163,8 @@ public protocol ModelProvider: Sendable {
         overlaps: @escaping ToolOverlapPredicate
     ) -> AsyncThrowingStream<ModelEvent, Error>
     func warm() async
+    /// Gets ready to answer a request like this one, whose words are still being spoken.
+    func prepare(for request: ModelRequest) async
     func contextWindow(for tier: ModelTier) async throws -> Int?
 }
 
@@ -171,6 +173,7 @@ public typealias ToolOverlapPredicate = @Sendable (ToolCall) -> Bool
 
 extension ModelProvider {
     public var executesTools: Bool { false }
+    public func prepare(for request: ModelRequest) async { await warm() }
     public func contextWindow(for tier: ModelTier) async throws -> Int? { nil }
     public func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
         stream(request)

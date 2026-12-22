@@ -12,6 +12,8 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
     private let process: CodexAppServerProcess
     private let models: @Sendable () -> BrainModelDefaults?
     private let mark: @Sendable (String) -> Void
+    private var spares: [Spare] = []
+    private static let sparesKept = 2
     private let supportsDynamicTools: Bool
     private let passesJPEGImages: Bool
     private let lock = NSLock()
@@ -133,6 +135,48 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         await monitor(connection)
     }
 
+    /// The first turn of a thread is about half a second slower when the thread has only just been opened. Two are kept,
+    /// because a guess made just before the user stops talking uses one.
+    public func prepare(for request: ModelRequest) async {
+        let system = request.stableSystem
+        guard request.tools.isEmpty, let connection = try? await process.connection() else { return }
+        await monitor(connection)
+        let missing = lock.withLock { () -> Int in
+            spares.removeAll { $0.system != system || $0.connection !== connection }
+            let missing = Self.sparesKept - spares.count - opening
+            opening += max(missing, 0)
+            return missing
+        }
+        guard missing > 0 else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<missing {
+                group.addTask { [self] in
+                    let threadID = try? await startThread(request, system: system, wireNames: [], connection: connection)
+                    lock.withLock {
+                        opening -= 1
+                        if let threadID { spares.append(Spare(system: system, threadID: threadID, connection: connection)) }
+                    }
+                }
+            }
+        }
+    }
+
+    private struct Spare {
+        let system: String, threadID: String, connection: JSONRPCConnection
+    }
+
+    private var opening = 0
+
+    private func takeSpare(for request: ModelRequest, system: String, connection: JSONRPCConnection) -> String? {
+        guard request.tools.isEmpty else { return nil }
+        let threadID = lock.withLock { () -> String? in
+            guard let index = spares.firstIndex(where: { $0.system == system && $0.connection === connection }) else { return nil }
+            return spares.remove(at: index).threadID
+        }
+        if threadID != nil, request.minimalReasoning { Task { await prepare(for: request) } }
+        return threadID
+    }
+
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
         makeStream(request, executeTool: nil, overlaps: { _ in false })
     }
@@ -238,7 +282,11 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 consumed = min(existing.consumed, max(request.messages.count - 1, 0))
                 referenceInput = delta.text.isEmpty ? nil : delta.text
             } else {
-                threadID = try await startThread(request, system: stableSystem, wireNames: wireNames, connection: connection)
+                if let ready = takeSpare(for: request, system: stableSystem, connection: connection) {
+                    threadID = ready
+                } else {
+                    threadID = try await startThread(request, system: stableSystem, wireNames: wireNames, connection: connection)
+                }
                 referenceInput = CodexReference.delta(sent: "", now: reference).flatMap { $0.text.isEmpty ? nil : $0.text }
             }
             mark(reuse ? "codex.thread.reused" : "codex.thread.started")

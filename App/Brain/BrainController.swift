@@ -144,14 +144,15 @@ final class BrainController: ObservableObject {
     static let claudeCodeModels = [
         ModelOption(id: nil, title: "Automatic"),
         ModelOption(id: "claude-haiku-5-5", title: "Haiku 5.5"),
+        ModelOption(id: "claude-sonnet-5-6", title: "Sonnet 5.6"),
         ModelOption(id: "claude-sonnet-5-5", title: "Sonnet 5.5"),
         ModelOption(id: "claude-opus-5-5", title: "Opus 5.5"),
     ]
 
     static let chatGPTModels = [
         ModelOption(id: nil, title: "Automatic"),
-        ModelOption(id: BrainModelCatalog.codex.fast, title: BrainModelCatalog.codex.fast),
-        ModelOption(id: BrainModelCatalog.codex.deep, title: BrainModelCatalog.codex.deep),
+        ModelOption(id: "gpt-6-luna", title: "gpt-6-luna"),
+        ModelOption(id: "gpt-5.6-terra", title: "gpt-5.6-terra"),
     ]
 
     var claudeCodeModel: String? {
@@ -486,6 +487,14 @@ final class BrainController: ObservableObject {
         }
         guard defaults.bool(forKey: PerryPreferences.$hidePersonalDetails.key), let redactionVaults else { return provider }
         return provider.hidingPersonalDetails(with: redactionVaults)
+    }
+
+    /// The brain that lists the steps of a simple request: the fast one if there is one, else the one that would do the whole
+    /// request anyway. A model on this Mac is too slow to be worth asking first.
+    func planner() async -> (any ModelProvider)? {
+        if let quick = quickProvider() { return quick }
+        guard modelChoice != .local, modelChoice != .acp else { return nil }
+        return try? await route(RouteRequirement(capabilities: [.streaming], tier: .fast)).provider
     }
 
     func completeOnDevice(_ prompt: String) async throws -> String {

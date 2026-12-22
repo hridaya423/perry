@@ -66,7 +66,7 @@ final class TalkSession: ObservableObject {
         var prepareInput: () -> Void = {}
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
-        var planAhead: ((String, ScreenTargetHint) async -> Void)?
+        var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Void)?
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         var repin: () -> Void = {}
@@ -372,7 +372,7 @@ final class TalkSession: ObservableObject {
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
-            await plan(goal, pinned)
+            await plan(goal, pinned, isFinal)
         }
     }
 

@@ -35,6 +35,51 @@ final class OnePlanTests: XCTestCase {
         }
     }
 
+    func testStepsAreHandedOverOnceTheClosingSentenceHasBegun() {
+        XCTAssertEqual(OnePlan.begun("press A\ntype b\nsay I switched to"), [.press("A"), .type("b")])
+        for text in ["press A", "press A\n", "press A\nsay I", "press A\nsay I can't", "press A\nsay I can't do that", "no", "Sure!\nsay I did it all", "say I did it all"] {
+            XCTAssertNil(OnePlan.begun(text), text)
+        }
+    }
+
+    func testAPlanStartsBeforeItsSentenceEndsAndABadEndingIsNoticed() async throws {
+        struct Slow: ModelProvider {
+            let id: ProviderID = "slow", displayName = "Slow", capabilities: ModelCapabilities = [.streaming]
+            let first: String, rest: String, go: AsyncStream<Void>
+            func warm() async {}
+            func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+                AsyncThrowingStream { out in
+                    let task = Task {
+                        out.yield(.textDelta(first))
+                        for await _ in go {}
+                        if Task.isCancelled { return out.finish(throwing: CancellationError()) }
+                        out.yield(.textDelta(rest))
+                        out.yield(.done(.endTurn))
+                        out.finish()
+                    }
+                    out.onTermination = { _ in task.cancel() }
+                }
+            }
+        }
+        for (rest, said) in [("grid.", "I switched to the grid."), ("grid.\npress Delete", nil), ("grid but couldn't search.", nil)] {
+            let (go, release) = AsyncStream<Void>.makeStream()
+            let asked = await OnePlan.ask(Slow(first: "press Grid\nsay I switched to the ", rest: rest, go: go), "")
+            let plan = try XCTUnwrap(asked)
+            XCTAssertEqual(plan.steps, [.press("Grid")])
+            XCTAssertNil(plan.say)
+            release.finish()
+            let whole = await plan.ending?.value
+            XCTAssertEqual(whole?.say, said)
+        }
+        let (go, release) = AsyncStream<Void>.makeStream()
+        let waiting = Task { await OnePlan.ask(Slow(first: "press Grid\n", rest: "", go: go), "") }
+        try await Task.sleep(for: .milliseconds(50))
+        waiting.cancel()
+        let cancelled = await waiting.value
+        XCTAssertNil(cancelled)
+        release.finish()
+    }
+
     func testOneBatchHoldsASum() throws {
         let steps = "press 4\npress 8\npress ×\npress 1\npress 2\npress 5\npress =".split(separator: "\n").map { OnePlan.Step.press(String($0.dropFirst(6))) }
         let batch = try XCTUnwrap(OnePlan.batch(steps, goal: "work out 48 times 125", in: calculator))

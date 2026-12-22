@@ -25,13 +25,6 @@ struct OpenAIChatWire: WireFormat {
             "stream_options": .object(["include_usage": .bool(true)]),
             "max_tokens": .number(Double(request.maxOutputTokens)),
         ]
-        if request.minimalReasoning {
-            body["temperature"] = .number(0)
-            let name = model.lowercased()
-            let isFireworksDeepSeek = name.hasPrefix("accounts/fireworks/") && name.contains("deepseek-v4")
-            if name.contains("qwen") || isFireworksDeepSeek { body["reasoning_effort"] = .string("none") }
-            else if name.contains("gpt-oss") { body["reasoning_effort"] = .string("low") }
-        }
         if !request.tools.isEmpty {
             body["tools"] = .array(request.tools.map { tool in
                 .object([
@@ -45,6 +38,12 @@ struct OpenAIChatWire: WireFormat {
             })
         }
         return body
+    }
+
+    func leastThinking(model: String) -> [[String: JSONValue]] {
+        let steady: [String: JSONValue] = ["temperature": .number(0)]
+        let efforts = model.lowercased().contains("gpt-oss") ? ["low"] : ["none", "minimal", "low"]
+        return efforts.map { steady.merging(["reasoning_effort": .string($0)]) { $1 } } + [steady]
     }
 
     static func chatMessages(for message: ModelMessage) -> [JSONValue] {

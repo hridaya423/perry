@@ -106,6 +106,29 @@ final class CodexAppServerProviderTests: XCTestCase {
                       "another live process's images are not ours to delete")
     }
 
+    func testPreparedThreadsAreUsedOnceAndOnlyWithTheSameInstructions() async throws {
+        let log = tempDir().appendingPathComponent("prepared.jsonl")
+        let provider = CodexAppServerProvider(process: try makeProcess(scenario: "b", log: log))
+        func starts() throws -> Int {
+            try String(contentsOf: log, encoding: .utf8).split(separator: "\n").filter { $0.contains(#""thread/start""#) }.count
+        }
+        let coming = ModelRequest(system: "plan", messages: [.user([.text("")])], tier: .fast)
+        await provider.prepare(for: coming)
+        await provider.prepare(for: coming)
+        XCTAssertEqual(try starts(), 2)
+        for _ in 0..<2 {
+            let events = try await drain(provider.stream(coming))
+            XCTAssertFalse(text(events).isEmpty)
+        }
+        XCTAssertEqual(try starts(), 2)
+        _ = try await drain(provider.stream(coming))
+        XCTAssertEqual(try starts(), 3, "A thread that has answered is never handed out again")
+        await provider.prepare(for: coming)
+        _ = try await drain(provider.stream(ModelRequest(system: "something else", messages: [.user([.text("hi")])])))
+        XCTAssertEqual(try starts(), 6)
+        await provider.shutdown()
+    }
+
     func testConcurrentConnectionsShareOneInitialization() async throws {
         let log = tempDir().appendingPathComponent("shared.jsonl")
         let process = try makeProcess(scenario: "b", log: log)

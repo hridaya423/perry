@@ -11,15 +11,15 @@
       "version": "2.9.4"
     },
     {
-      "archive_sha256": "341c4a08f9ce1935b3007376dc2a3d50a0a89112930e9a474ae61367218f6e8a",
-      "binary_sha256": "788a818fbb9596869c7a487554507cb8bdca17584b8671112b23f9e225ba35c8",
+      "archive_sha256": "284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60",
+      "binary_sha256": "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf",
       "id": "runtime.codex",
       "license": "Apache-2.0",
-      "license_url": "https://github.com/openai/codex/blob/rust-v0.158.0/LICENSE",
+      "license_url": "https://github.com/openai/codex/blob/rust-v0.179.0/LICENSE",
       "name": "Codex",
       "source": "https://github.com/openai/codex",
       "target": "aarch64-apple-darwin",
-      "version": "0.158.0"
+      "version": "0.179.0"
     },
     {
       "archive_binary_sha256": "c0565d754cd82dd94b931af09a2d2adcb8b0de50d01cd93bccc4a3c871caaaea",

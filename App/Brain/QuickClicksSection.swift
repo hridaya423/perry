@@ -13,7 +13,7 @@ struct QuickClicksSection: View {
             }
             SettingsRow(title: "Fast brain") {
                 Picker("Fast brain", selection: Binding(get: { brain.quickProfileID ?? "" }, set: { brain.quickProfileID = $0.isEmpty ? nil : $0 })) {
-                    Text("Off").tag("")
+                    Text("Same as Perry’s brain").tag("")
                     ForEach(brain.profiles) { profile in
                         Text("\(profile.displayName): \((profile.models.fast as NSString).lastPathComponent)").tag(profile.id)
                     }
@@ -33,9 +33,14 @@ struct QuickClicksSection: View {
     }
 
     private var footer: String {
-        if brain.profiles.isEmpty { return "Handles simple clicks faster. Add an API key above to choose one." }
-        let names = "Handles simple clicks faster. Perry sends it what you said and the names of the controls in the window"
-        return brain.quickPicturesAllowed && brain.quickProfileID != nil
+        let names = "Plans simple requests in one go. Perry sends it what you said and the names of the controls in the window"
+            + (actsWhileTalking ? ", starting while you talk" : "")
+        guard brain.quickProfileID != nil else {
+            return [.local, .acp].contains(brain.modelChoice)
+                ? "Your brain is too slow to plan ahead, so nothing is sent early. Add an API key above to do simple requests faster."
+                : names + ", never a picture."
+        }
+        return brain.quickPicturesAllowed
             ? names + ". If an app has no names to read, Perry sends it a picture of that window. The model must be able to see pictures."
             : names + ", never a picture."
     }

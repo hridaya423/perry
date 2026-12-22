@@ -105,6 +105,7 @@ final class AgentCoordinator: ObservableObject {
 
     private let provider: (RouteRequirement) async throws -> any ModelProvider
     private let quickProvider: () -> (any ModelProvider)?
+    private let planner: () async -> (any ModelProvider)?
     private let quickEyes: () -> (any ModelProvider)?
     private let workers: ScreenWorkerService
     private let workerLease: ForegroundWorkerLease
@@ -127,6 +128,7 @@ final class AgentCoordinator: ObservableObject {
     init(
         provider: @escaping (RouteRequirement) async throws -> any ModelProvider,
         quickProvider: @escaping () -> (any ModelProvider)? = { nil },
+        planner: (() async -> (any ModelProvider)?)? = nil,
         quickEyes: @escaping () -> (any ModelProvider)? = { nil },
         host: PerryToolHost,
         threads: ThreadStore,
@@ -143,6 +145,7 @@ final class AgentCoordinator: ObservableObject {
         self.workerLease = workerLease
         self.provider = provider
         self.quickProvider = quickProvider
+        self.planner = planner ?? { quickProvider() }
         self.quickEyes = quickEyes
         self.host = host
         self.threads = threads
@@ -869,6 +872,7 @@ final class AgentCoordinator: ObservableObject {
     struct Plan: Sendable {
         let goal: String
         let say: String?
+        var ending: Task<OnePlan?, Never>?
         let result: OnePlan.Result?
         var steps: [OnePlan.Step]
         var done: [String] = []
@@ -911,11 +915,11 @@ final class AgentCoordinator: ObservableObject {
 
     private func plan(_ goal: String, already: String = "", screenIsChanging: Bool = false, runID: UUID) async -> Plan? {
         guard OnePlan.eligible(goal) else { return nil }
-        let provider = quickProvider()
+        let provider = await planner()
         let clock = ContinuousClock(), started = clock.now
         while !Task.isCancelled, let front = frontWindow(runID: runID) {
             switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider) {
-            case .made(let plan): return Plan(goal: goal, say: plan.say, result: plan.result, steps: plan.steps)
+            case .made(let plan): return Plan(goal: goal, say: plan.say, ending: plan.ending, result: plan.result, steps: plan.steps)
             case .declined: return nil
             case .unreadable: break
             }
@@ -949,7 +953,12 @@ final class AgentCoordinator: ObservableObject {
 
     /// A sentence with a number in it is said only once that number is on screen. If it never is, the sum went wrong.
     private func ending(_ plan: Plan, runID: UUID) async -> SpokenStepsProvider.Next {
-        guard let say = plan.say else { return .finished(nil) }
+        var say = plan.say
+        if let ending = plan.ending {
+            guard let whole = await ending.value else { return .stuck }
+            say = whole.say
+        }
+        guard let say else { return .finished(nil) }
         let clock = ContinuousClock(), started = clock.now
         while !Task.isCancelled {
             let shown = await shownText(runID: runID)

@@ -21,6 +21,107 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
 
     public func warm() async {}
 
+    /// Starting the command line tool takes longer than a short answer, so it is started while the user is still talking.
+    /// Two are kept, because a guess made just before the user stops talking uses one.
+    public func prepare(for request: ModelRequest) async {
+        guard request.tools.isEmpty else { return }
+        keepSpares(arguments(for: request))
+    }
+
+    private func arguments(for request: ModelRequest) -> [String] {
+        Self.baseArguments(system: request.system, model: models().model(for: request.tier), effort: Self.effort(for: request.tier))
+    }
+
+    private struct Spare {
+        let arguments: [String], running: Running, expiry: Task<Void, Never>
+    }
+
+    private let lock = NSLock()
+    private var spares: [Spare] = []
+    private static let sparesKept = 2
+    private static let spareLife: Duration = .seconds(45)
+
+    private func takeSpare(_ arguments: [String]) -> Running? {
+        lock.withLock {
+            guard let index = spares.firstIndex(where: { $0.arguments == arguments && $0.running.process.isRunning }) else { return nil }
+            let spare = spares.remove(at: index)
+            spare.expiry.cancel()
+            return spare.running
+        }
+    }
+
+    private func keepSpares(_ arguments: [String]) {
+        let old = lock.withLock { () -> [Spare] in
+            let old = spares.filter { $0.arguments != arguments || !$0.running.process.isRunning }
+            var kept = spares.filter { $0.arguments == arguments && $0.running.process.isRunning }.map(\.running)
+            while kept.count < Self.sparesKept, let running = try? Running(executable: executable, arguments: arguments) { kept.append(running) }
+            spares.forEach { $0.expiry.cancel() }
+            spares = kept.map { running in
+                Spare(arguments: arguments, running: running, expiry: Task { [weak self] in
+                    guard (try? await Task.sleep(for: Self.spareLife)) != nil else { return }
+                    self?.dropSpare(running)
+                })
+            }
+            return old
+        }
+        old.forEach { $0.running.stop() }
+    }
+
+    private func dropSpare(_ running: Running) {
+        let isMine = lock.withLock { () -> Bool in
+            let before = spares.count
+            spares.removeAll { $0.running === running }
+            return spares.count < before
+        }
+        if isMine { running.stop() }
+    }
+
+    deinit {
+        for spare in spares {
+            spare.expiry.cancel()
+            spare.running.stop()
+        }
+    }
+
+    /// One start of the command line tool, waiting for its input.
+    private final class Running: @unchecked Sendable {
+        let process = Process(), stderr = StderrTail(), exits: AsyncStream<Void>
+        let input: FileHandle, output: FileHandle
+        private let errors: FileHandle, workspace: URL
+
+        init(executable: URL, arguments: [String]) throws {
+            let input = Pipe(), output = Pipe(), errors = Pipe()
+            (self.input, self.output, self.errors) = (input.fileHandleForWriting, output.fileHandleForReading, errors.fileHandleForReading)
+            workspace = FileManager.default.temporaryDirectory.appendingPathComponent("perry-claude-\(UUID().uuidString)", isDirectory: true)
+            let (exits, exited) = AsyncStream<Void>.makeStream()
+            self.exits = exits
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            process.executableURL = executable
+            process.arguments = arguments
+            process.currentDirectoryURL = workspace
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = errors
+            process.terminationHandler = { _ in exited.finish() }
+            self.errors.readabilityHandler = { [stderr] handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty { handle.readabilityHandler = nil } else { stderr.append(chunk) }
+            }
+            _ = fcntl(self.input.fileDescriptor, F_SETNOSIGPIPE, 1)
+            do { try process.run() } catch { close(); throw error }
+        }
+
+        func stop() {
+            process.terminate()
+            close()
+        }
+
+        func close() {
+            errors.readabilityHandler = nil
+            try? FileManager.default.removeItem(at: workspace)
+        }
+    }
+
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
         var request = request
         request.tools = []
@@ -39,12 +140,8 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         _ request: ModelRequest, executeTool: ToolExecutionHandler?,
         continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation
     ) async throws {
-        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent("perry-claude-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: workspace) }
-
         let stop = AgentTurnStop()
-        var arguments = Self.baseArguments(system: request.system, model: models().model(for: request.tier), effort: Self.effort(for: request.tier))
+        var arguments = arguments(for: request)
         var scope: MCPScope?
         defer { scope?.close() }
         if let executeTool, !request.tools.isEmpty {
@@ -57,39 +154,28 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             arguments += Self.toolArguments(helper: helper, scope: opened, wireNames: bridge.wireNames)
         }
 
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = workspace
-        let input = Pipe(), output = Pipe(), errors = Pipe()
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = errors
-        let stderr = StderrTail()
-        errors.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { stderr.append(chunk) }
-        }
-        let (exits, exited) = AsyncStream<Void>.makeStream()
-        process.terminationHandler = { _ in exited.finish() }
+        let message = try Self.inputLine(for: request.messages)
+        let spare = takeSpare(arguments)
+        let running = try spare ?? Running(executable: executable, arguments: arguments)
+        // The next guess at what is being said should not wait for a start either.
+        if spare != nil, request.minimalReasoning { Task { [arguments] in keepSpares(arguments) } }
+        let process = running.process, exits = running.exits, stderr = running.stderr
+        defer { running.close() }
         stop.onStop = { [weak process] in process?.terminate() }
 
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        let message = try Self.inputLine(for: request.messages)
-        try process.run()
         do {
-            try input.fileHandleForWriting.write(contentsOf: message)
+            try running.input.write(contentsOf: message)
         } catch {
             process.terminate()
             for await _ in exits {}
             throw ModelProviderError(kind: .unavailable, provider: id, message: Self.failureMessage(stderr: stderr.text, status: process.terminationStatus))
         }
-        try? input.fileHandleForWriting.close()
+        try? running.input.close()
 
         var finished = false
         do {
             try await withTaskCancellationHandler {
-                for try await line in output.fileHandleForReading.bytes.lines {
+                for try await line in running.output.bytes.lines {
                     guard let event = Self.event(from: line, provider: id) else { continue }
                     switch event {
                     case .done(let reason):
@@ -109,7 +195,6 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             throw stop.reason ?? error
         }
         for await _ in exits {}
-        errors.fileHandleForReading.readabilityHandler = nil
         if let reason = stop.reason { throw reason }
         try Task.checkCancellation()
         guard finished else {

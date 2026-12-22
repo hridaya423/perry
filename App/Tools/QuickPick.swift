@@ -256,7 +256,9 @@ enum QuickPick {
     }
 
     /// The whole answer, or nil if it failed, ran long or came too late.
-    static func reply(_ provider: any ModelProvider, _ request: ModelRequest, limit: Duration? = nil, maxBytes: Int = 400) async -> String? {
+    static func reply(
+        _ provider: any ModelProvider, _ request: ModelRequest, limit: Duration? = nil, maxBytes: Int = 400, soFar: (@Sendable (String) -> Void)? = nil
+    ) async -> String? {
         await withTaskGroup(of: String?.self) { group in
             group.addTask {
                 var text = ""
@@ -264,9 +266,12 @@ enum QuickPick {
                     for try await event in provider.stream(request) {
                         if case .textDelta(let delta) = event { text += delta }
                         if text.utf8.count > maxBytes { return nil }
+                        soFar?(text)
+                        // A command line brain takes a moment more to exit.
+                        if case .done = event { return text }
                     }
                 } catch { return nil }
-                return text
+                return Task.isCancelled ? nil : text
             }
             if let limit {
                 group.addTask {

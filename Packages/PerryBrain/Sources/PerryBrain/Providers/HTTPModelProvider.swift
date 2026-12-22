@@ -1,5 +1,6 @@
 import Foundation
 import PerryCore
+import os
 
 protocol WireDecoder {
     var isComplete: Bool { get }
@@ -15,6 +16,8 @@ protocol WireFormat: Sendable {
     func path(model: String) -> String
     func authorize(_ request: inout URLRequest, key: String)
     func body(for request: ModelRequest, model: String) -> [String: JSONValue]
+    /// Ways to ask a model to answer without thinking first, least thinking first. Each model takes some and refuses others.
+    func leastThinking(model: String) -> [[String: JSONValue]]
     func makeDecoder(provider: ProviderID) -> any WireDecoder
 }
 
@@ -22,6 +25,7 @@ extension WireFormat {
     var streamQuery: [URLQueryItem] { [] }
     var fixedCapabilities: ModelCapabilities? { [.vision, .tools, .streaming] }
     var requiresKey: Bool { true }
+    func leastThinking(model: String) -> [[String: JSONValue]] { [] }
     var modelsPath: String { "v1/models" }
 
     func authorize(_ request: inout URLRequest, key: String) {
@@ -85,11 +89,7 @@ public struct HTTPModelProvider: ModelProvider {
     }
 
     private func run(_ request: ModelRequest, into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) async throws {
-        let urlRequest = try makeRequest(request)
-        mark("http.request.send")
-        let (response, rawLines) = try await transport.lines(for: urlRequest)
-        mark("http.request.accepted")
-        let lines = try await BrainHTTP.requireSuccess(response, lines: rawLines, provider: id)
+        let lines = try await open(request)
 
         var parser = SSEParser()
         var decoder = wire.makeDecoder(provider: id)
@@ -127,7 +127,29 @@ public struct HTTPModelProvider: ModelProvider {
         mark("http.done")
     }
 
-    func makeRequest(_ request: ModelRequest) throws -> URLRequest {
+    private func open(_ request: ModelRequest) async throws -> AsyncThrowingStream<String, Error> {
+        let model = models.model(for: request.tier), settings = request.minimalReasoning ? wire.leastThinking(model: model) : []
+        let key = "\(baseURL.absoluteString) \(model)"
+        var attempt = Self.accepted.withLock { $0[key] ?? 0 }
+        while true {
+            let urlRequest = try makeRequest(request, adding: attempt < settings.count ? settings[attempt] : [:])
+            mark("http.request.send")
+            let (response, rawLines) = try await transport.lines(for: urlRequest)
+            mark("http.request.accepted")
+            do {
+                let lines = try await BrainHTTP.requireSuccess(response, lines: rawLines, provider: id)
+                if attempt > 0 { Self.accepted.withLock { [attempt] in $0[key] = attempt } }
+                return lines
+            } catch let error as ModelProviderError where attempt < settings.count && (error.kind == .http(400) || error.kind == .http(422)) {
+                attempt += 1
+            }
+        }
+    }
+
+    /// How far down its list of thinking settings each model had to go.
+    private static let accepted = OSAllocatedUnfairLock(initialState: [String: Int]())
+
+    func makeRequest(_ request: ModelRequest, adding extra: [String: JSONValue] = [:]) throws -> URLRequest {
         let model = models.model(for: request.tier)
         var urlRequest = try BrainHTTP.post(baseURL, path: wire.path(model: model), query: wire.streamQuery)
         let key = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -136,7 +158,17 @@ public struct HTTPModelProvider: ModelProvider {
         } else if wire.requiresKey {
             throw ModelProviderError(kind: .unauthenticated, provider: id, message: "API key is missing")
         }
-        urlRequest.httpBody = try JSONValue.object(wire.body(for: request, model: model)).data()
+        var body = wire.body(for: request, model: model)
+        for (name, value) in extra {
+            if case .object(let old)? = body[name], case .object(let new) = value {
+                body[name] = .object(old.merging(new) { $1 })
+            } else {
+                body[name] = value
+            }
+        }
+        // OpenRouter otherwise picks the cheapest host for a model, not the quickest.
+        if request.minimalReasoning, baseURL.host == "openrouter.ai" { body["provider"] = .object(["sort": .string("latency")]) }
+        urlRequest.httpBody = try JSONValue.object(body).data()
         return urlRequest
     }
 }

@@ -4,8 +4,8 @@ import PerryCore
 public struct CodexRuntime: Sendable {
     public let id = "cli.codex"
 
-    public static let pinnedVersion = "0.158.0"
-    public static let pinnedBinarySHA256 = "788a818fbb9596869c7a487554507cb8bdca17584b8671112b23f9e225ba35c8"
+    public static let pinnedVersion = "0.179.0"
+    public static let pinnedBinarySHA256 = "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"
 
     public static func authenticationStatus(executable: URL, runtimeHome: URL?) async throws -> RuntimeAuthenticationStatus {
         try Task.checkCancellation()

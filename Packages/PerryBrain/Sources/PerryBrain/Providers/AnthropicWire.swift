@@ -36,6 +36,12 @@ struct AnthropicWire: WireFormat {
         return body
     }
 
+    func leastThinking(model: String) -> [[String: JSONValue]] {
+        let off: [String: JSONValue] = ["thinking": .object(["type": .string("disabled")])]
+        let little: [String: JSONValue] = ["output_config": .object(["effort": .string("low")])]
+        return [off.merging(little) { $1 }, little, off]
+    }
+
     private static let ephemeral = JSONValue.object(["type": .string("ephemeral")])
 
     private static func withCacheBreakpoint(_ block: JSONValue) -> JSONValue {

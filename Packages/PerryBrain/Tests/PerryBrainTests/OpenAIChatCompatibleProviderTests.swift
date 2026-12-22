@@ -250,18 +250,80 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
         XCTAssertEqual(body["tools"]?.arrayValue?[0]["function"]?["name"], .string("get_weather"))
     }
 
-    func testQuickRequestsTurnThinkingOffWhereTheHostAllowsIt() {
-        var request = ModelRequest(system: "", messages: [.user([.text("click save")])], tier: .fast, minimalReasoning: true)
-        func effort(_ model: String) -> String? {
-            OpenAIChatWire().body(for: request, model: model)["reasoning_effort"]?.stringValue
+    func testQuickRequestsStepDownToTheLeastThinkingAModelTakesAndRememberIt() async throws {
+        let fixture = try String(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "chat-text", withExtension: "txt", subdirectory: "Fixtures/sse")), encoding: .utf8)
+        for (wire, path, refused) in [
+            (ProviderPreset.Wire.openAIChat, ["reasoning_effort"], ["none"]),
+            (.openAIChat, ["reasoning_effort"], ["none", "minimal", "low"]),
+        ] {
+            let host = Picky(answer: fixture) { body in path.reduce(body) { $0?[$1] }?.stringValue.map(refused.contains) ?? false }
+            let model = "model-\(refused.count)"
+            let provider = HTTPModelProvider(
+                wire: wire, id: .openRouter, displayName: "", baseURL: URL(string: "https://openrouter.ai/api")!, apiKeyProvider: { "k" },
+                models: BrainModelDefaults(fast: model, deep: model), transport: host
+            )
+            var request = ModelRequest(messages: [.user([.text("click save")])], tier: .fast, minimalReasoning: true)
+            for _ in 0..<2 {
+                let events = try await drain(provider.stream(request))
+                XCTAssertEqual(text(events), "Hello there")
+            }
+            XCTAssertEqual(host.bodies.count, refused.count + 2, "The second request starts where the first one ended")
+            XCTAssertEqual(host.bodies.last?["reasoning_effort"]?.stringValue, refused.count == 1 ? "minimal" : nil)
+            XCTAssertEqual(host.bodies.last?["provider"]?["sort"]?.stringValue, "latency")
+            request.minimalReasoning = false
+            _ = try await drain(provider.stream(request))
+            XCTAssertNil(host.bodies.last?["reasoning_effort"])
+            XCTAssertNil(host.bodies.last?["provider"])
         }
-        XCTAssertEqual(effort("accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"), "none")
-        XCTAssertEqual(effort("qwen/qwen3.8-27b"), "none")
-        XCTAssertEqual(effort("openai/gpt-oss-120b"), "low")
-        XCTAssertNil(effort("accounts/fireworks/models/gpt-5"))
-        XCTAssertNil(effort("deepseek-v4-flash"))
-        request.minimalReasoning = false
-        XCTAssertNil(effort("accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"))
+    }
+
+    func testAnUnrelatedRefusalIsStillReported() async {
+        let host = Picky(answer: "") { _ in true }
+        let provider = HTTPModelProvider(
+            wire: .anthropic, id: .openRouter, displayName: "", baseURL: URL(string: "https://example.com")!, apiKeyProvider: { "k" },
+            models: BrainModelDefaults(fast: "m", deep: "m"), transport: host
+        )
+        do {
+            _ = try await drain(provider.stream(ModelRequest(messages: [.user([.text("hi")])], minimalReasoning: true)))
+            XCTFail("expected a failure")
+        } catch { XCTAssertEqual((error as? ModelProviderError)?.kind, .http(400)) }
+        XCTAssertEqual(host.bodies.count, 4)
+        XCTAssertEqual(host.bodies.first?["thinking"]?["type"]?.stringValue, "disabled")
+    }
+
+    func testEveryServiceIsAskedInItsOwnWordsWithoutLosingTheRestOfTheRequest() throws {
+        func body(_ wire: ProviderPreset.Wire) throws -> JSONValue {
+            let provider = HTTPModelProvider(
+                wire: wire, id: .openRouter, displayName: "", baseURL: URL(string: "https://example.com")!, apiKeyProvider: { "k" },
+                models: BrainModelDefaults(fast: "m", deep: "m")
+            )
+            let request = ModelRequest(messages: [.user([.text("hi")])], maxOutputTokens: 64, minimalReasoning: true)
+            return try JSONValue(parsing: XCTUnwrap(provider.makeRequest(request, adding: XCTUnwrap(wire.format.leastThinking(model: "m").first)).httpBody))
+        }
+        XCTAssertEqual(try body(.openAIResponses)["reasoning"]?["effort"], .string("none"))
+        XCTAssertEqual(try body(.anthropic)["output_config"]?["effort"], .string("low"))
+        let gemini = try body(.gemini)["generationConfig"]
+        XCTAssertEqual(gemini?["thinkingConfig"]?["thinkingBudget"], .number(0))
+        XCTAssertEqual(gemini?["maxOutputTokens"], .number(64))
+        XCTAssertEqual(OpenAIChatWire().leastThinking(model: "openai/gpt-oss-120b").first?["reasoning_effort"], .string("low"))
+    }
+
+    private final class Picky: HTTPLineStreaming, @unchecked Sendable {
+        private let lock = NSLock(), answer: String, refuses: @Sendable (JSONValue) -> Bool
+        private var sent: [JSONValue] = []
+        var bodies: [JSONValue] { lock.withLock { sent } }
+
+        init(answer: String, refuses: @escaping @Sendable (JSONValue) -> Bool) {
+            self.answer = answer
+            self.refuses = refuses
+        }
+
+        func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
+            let body = try JSONValue(parsing: request.httpBody ?? Data())
+            lock.withLock { sent.append(body) }
+            let refused = refuses(body)
+            return try await FixtureLineStreaming(statusCode: refused ? 400 : 200, body: refused ? "unsupported value" : answer).lines(for: request)
+        }
     }
 
     func testTextStreamKeepsUsageBeforeDone() async throws {
