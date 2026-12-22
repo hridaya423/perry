@@ -29,6 +29,8 @@ enum AppToolHost {
                 },
                 locate: locate
             ).executors
+            + [NamedStepsTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
+            + [MenuTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
             + (VerifiedPlanTool.enabled ? [VerifiedPlanTool(worker: ToolWorkerContext(
                 workers: workers, lease: lease, observations: observations
             ))] : [])

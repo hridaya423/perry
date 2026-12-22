@@ -21,7 +21,7 @@ final class PlanMemory: Sendable {
     }
 
     struct Step: Codable, Equatable, Sendable {
-        enum Kind: String, Codable { case open, press, type }
+        enum Kind: String, Codable { case open, press, type, menu }
         let kind: Kind
         /// Empty for typed text, which goes in the blank.
         let name: String
@@ -97,6 +97,7 @@ final class PlanMemory: Sendable {
             case .open: .open(step.name)
             case .press: .press(step.name)
             case .type: .type(typed ?? "")
+            case .menu: .menu(step.name)
             }
         }
         return Found(key: hit.key, plan: OnePlan(steps: steps, say: hit.recipe.say?.replacing(Self.mark, with: typed ?? "")))
@@ -171,6 +172,7 @@ final class PlanMemory: Sendable {
             case .open(let name): Step(kind: .open, name: name)
             case .press(let name): Step(kind: .press, name: name)
             case .type: Step(kind: .type, name: "")
+            case .menu(let path): Step(kind: .menu, name: path)
             }
         }
         guard !kept.contains(where: { PreparedText.isSensitive($0.name) }) else { return nil }

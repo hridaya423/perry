@@ -65,6 +65,23 @@ struct SpokenSteps: Equatable {
 
     static func joined(_ steps: [String]) -> String { steps.joined(separator: ", then ") }
 
+    /// "Look up laconic and tell me what it means" ends in a question. Perry does the steps, and a model answers from what they show.
+    var endsInAQuestion: Bool {
+        guard steps.count > 1, let last = steps.last, Self.isQuestion(last), !Self.takesBack(Self.joined(steps.dropLast())) else { return false }
+        return Set(Self.words(last)).isDisjoint(with: ["actually", "wait", "no", "never", "instead", "cancel", "undo", "sorry", "scratch"])
+    }
+
+    /// All that is left is to answer something, so nothing Perry does next will change the window.
+    func onlyAsks(after done: [String]) -> Bool {
+        let left = remaining(after: done)
+        guard left.count == 1, let first = Self.words(left[0]).first else { return false }
+        return Self.isQuestion(left[0]) || ["what", "what's", "which", "who", "who's", "whose", "how", "when", "where", "why", "is", "are", "does", "did", "has"].contains(first)
+    }
+
+    static func isQuestion(_ step: String) -> Bool {
+        words(step).first.map(["tell", "read", "explain", "describe", "summarize", "summarise", "say"].contains) == true
+    }
+
     static func takesBack(_ heard: String) -> Bool {
         QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: words(QuickPick.spokenGoal(heard)))
     }

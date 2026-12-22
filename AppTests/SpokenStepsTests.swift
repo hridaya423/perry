@@ -57,6 +57,23 @@ final class SpokenStepsTests: XCTestCase {
         XCTAssertFalse(SpokenSteps.takesBack("Can you open Clock and start the stopwatch?"))
     }
 
+    func testAQuestionIsAllThatIsLeft() {
+        XCTAssertTrue(SpokenSteps("Which process is using the most memory?").onlyAsks(after: []))
+        XCTAssertTrue(SpokenSteps("Can you tell me what this says?").onlyAsks(after: []))
+        XCTAssertTrue(SpokenSteps("Switch to CPU and tell me what is using the most").onlyAsks(after: ["switch to cpu"]))
+        XCTAssertFalse(SpokenSteps("Switch to CPU and tell me what is using the most").onlyAsks(after: []))
+        XCTAssertFalse(SpokenSteps("Open Clock").onlyAsks(after: []))
+        XCTAssertFalse(SpokenSteps("").onlyAsks(after: []))
+    }
+
+    func testStepsThatEndInAQuestionAreStillDone() {
+        XCTAssertEqual(SpokenSteps("Look up laconic and tell me in one sentence what it means").steps, ["look up laconic", "tell me in one sentence what it means"])
+        for goal in ["Look up laconic and tell me what it means", "Open Clock and tell me which cities I have"] { XCTAssertTrue(SpokenSteps(goal).endsInAQuestion, goal) }
+        for goal in ["Tell me what laconic means", "Look up laconic, wait, tell me the time", "Look up laconic and tell me never mind actually", "Open Clock and start the stopwatch"] {
+            XCTAssertFalse(SpokenSteps(goal).endsInAQuestion, goal)
+        }
+    }
+
     func testAChangedMindStartsOver() {
         XCTAssertEqual(SpokenSteps("Open Clock, go to the stop watch and start it").remaining(after: ["open clock", "go to the stopwatch"]), ["start it"])
         XCTAssertEqual(SpokenSteps("Open Calendar and go to today").remaining(after: ["open clock"]), ["open calendar", "go to today"])

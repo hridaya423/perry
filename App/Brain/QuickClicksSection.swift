@@ -33,7 +33,7 @@ struct QuickClicksSection: View {
     }
 
     private var footer: String {
-        let names = "Plans simple requests in one go. Perry sends it what you said and the names of the controls in the window"
+        let names = "Plans simple requests in one go. Perry sends it what you said, the text and control names in the window, and the app’s menu commands"
             + (actsWhileTalking ? ", starting while you talk" : "")
         guard brain.quickProfileID != nil else {
             return [.local, .acp].contains(brain.modelChoice)

@@ -1,0 +1,66 @@
+import PerryBrain
+@testable import Perry
+import XCTest
+
+final class NamedStepsToolTests: XCTestCase {
+    private func control(_ label: String, _ role: String = "AXButton", value: String? = nil) -> VerifiedControl {
+        VerifiedControl(id: label + role, role: role, label: label, value: value, enabled: true, frame: CGRect(x: 0, y: 200, width: 20, height: 20))
+    }
+
+    func testStepsAreReadTheWayModelsWriteThem() {
+        XCTAssertEqual(NamedStepsTool.parse("open Font Book"), [.open("Font Book")])
+        XCTAssertEqual(NamedStepsTool.parse("Press \"View as List\""), [.press("View as List")])
+        XCTAssertEqual(NamedStepsTool.parse("click Stopwatch"), [.press("Stopwatch")])
+        XCTAssertEqual(NamedStepsTool.parse("type turn water into wine into Search"), [.press("Search"), .type("turn water into wine")])
+        XCTAssertEqual(NamedStepsTool.parse("type hello"), [.type("hello")])
+        XCTAssertEqual(NamedStepsTool.parse("menu View > Show Path Bar"), [.menu("View > Show Path Bar")])
+        XCTAssertEqual(NamedStepsTool.parse("menu Scientific"), [.menu("Scientific")])
+        for wrong in ["", "press", "scroll down", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
+    }
+
+    func testWhatTheModelTypesIsAllowedButSecretsAreNot() {
+        let screen = [control("Search", "AXTextField.AXSearchField"), control("Name", "AXTextField"), control("Password", "AXTextField"), control("Send")]
+        func batch(_ text: String) -> OnePlan.Batch? {
+            let steps = NamedStepsTool.parse(text) ?? []
+            return OnePlan.batch(steps, goal: NamedStepsTool.goal(steps), in: screen)
+        }
+        XCTAssertEqual(batch("type Trip ideas into Name")?.typed, "Trip ideas")
+        XCTAssertEqual(batch("type rent into Search")?.fields, ["Search"])
+        XCTAssertNil(batch("press Send"), "sending is left to a step the user can see")
+        XCTAssertNil(batch("type hunter2 into Password"))
+    }
+
+    func testTheWindowIsDescribedInFewWords() {
+        let text = NamedStepsTool.describe([
+            control("Grid", "AXRadioButton", value: "1"), control("List", "AXRadioButton", value: "0"),
+            control("Search", "AXTextField.AXSearchField", value: "menlo"), control("Password", "AXTextField", value: "hunter2"),
+            control("Title", "AXStaticText", value: "12 fonts"), control("Title", "AXStaticText", value: "12 fonts"),
+        ], app: "Font Book", title: "All Fonts")
+        XCTAssertTrue(text.hasPrefix("In front: Font Book, “All Fonts”\n"), text)
+        XCTAssertTrue(text.contains("Grid (on) | List (off)"), text)
+        XCTAssertTrue(text.contains("Search = menlo"), text)
+        XCTAssertTrue(text.hasSuffix("text: 12 fonts"), text)
+        XCTAssertFalse(text.contains("hunter2"))
+    }
+
+    func testATableKeepsItsRowsTogether() {
+        func row(_ id: String, _ label: String) -> VerifiedControl { .init(id: id, role: "AXRow", label: label, value: nil, enabled: true, frame: CGRect(x: 0, y: 0, width: 90, height: 20)) }
+        let text = NamedStepsTool.describe(
+            [row("1", "Blender"), row("2", "Perry"), row("3", "Inbox"), control("Blender", "AXStaticText", value: "Blender"), control("CPU Load", "AXStaticText", value: "CPU Load")],
+            app: "Activity Monitor", title: "", columns: ["Process Name", "% CPU"], cells: ["1": ["Blender", "31.2"], "2": ["Perry", "4.0"], "3": ["Inbox"]])
+        XCTAssertEqual(text, "In front: Activity Monitor\nlist row: Inbox\nlist rows (Process Name | % CPU):\nBlender | 31.2\nPerry | 4.0\ntext: CPU Load")
+    }
+
+    func testAPictureIsSentWhenWordsWontDo() {
+        let full = NamedStepsTool.View(text: String(repeating: "Inbox | ", count: 60))
+        XCTAssertTrue(full.willDo(for: "Which process is using the most memory?"))
+        for goal in ["What colour is the car?", "How does this look?", "Describe the chart"] { XCTAssertFalse(full.willDo(for: goal), goal) }
+        XCTAssertFalse(NamedStepsTool.View(text: "In front: Preview").willDo(for: "Who painted it?"))
+        XCTAssertFalse(NamedStepsTool.View(text: full.text, isReadable: false).willDo(for: "How many are there?"))
+    }
+
+    func testMenuNamesIgnoreTheEllipsis() {
+        XCTAssertEqual(MenuCommand.key("Export as PDF…"), MenuCommand.key("export as pdf..."))
+        XCTAssertNotEqual(MenuCommand.key("Save"), MenuCommand.key("Save As…"))
+    }
+}

@@ -196,6 +196,7 @@ enum QuickPick {
         case "AXRadioButton": "tab or option"
         case "AXPopUpButton", "AXMenuButton": "menu"
         case "AXRow": "list row"
+        case "AXMenuItem": "menu choice"
         case _ where VerifiedPlan.isField(role): "text field"
         default: "button"
         }

@@ -71,6 +71,8 @@ final class TalkSession: ObservableObject {
         var planningIsCostly: () -> Bool = { false }
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
+        /// Reads the window for the model while the request is still being saved.
+        var readAhead: ((_ screenIsChanging: Bool) async -> NamedStepsTool.View)?
         var repin: () -> Void = {}
         var requestPermission: () async -> Bool = { await DictationController.ensurePermission() }
         var makeClickInput: (
@@ -451,6 +453,12 @@ final class TalkSession: ObservableObject {
         return true
     }
 
+    private func readAhead(_ heard: String) -> Task<NamedStepsTool.View, Never>? {
+        guard let read = services.readAhead, services.circledArea() == nil, SpokenSteps(heard).onlyAsks(after: early.done.map(\.step)) else { return nil }
+        let isChanging = !early.done.isEmpty
+        return Task { await read(isChanging) }
+    }
+
     private func lookAgain() {
         services.repin()
         captureHint = services.targetHint()
@@ -515,6 +523,8 @@ final class TalkSession: ObservableObject {
                     forgetRehearsal()
                 }
             }
+            var reading = earlyTask == nil ? readAhead(early.latest) : nil
+            defer { reading?.cancel() }
             try await speech.drainAfterRelease()
             let tailDone = DispatchTime.now().uptimeNanoseconds
             PerfMark.mark("talk.stt.tail_done")
@@ -527,6 +537,8 @@ final class TalkSession: ObservableObject {
             input = nil
             await earlyTask?.value
             try Task.checkCancellation()
+            if !SpokenSteps(transcript).onlyAsks(after: early.done.map(\.step)) { reading?.cancel(); reading = nil }
+            else if reading == nil { reading = readAhead(transcript) }
             sessionController.updateTalk { $0.transcript = transcript }
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 output?.guideReportFailure("I didn’t catch that. Hold ⌃⌥ and try again.", recovery: nil)
@@ -619,6 +631,7 @@ final class TalkSession: ObservableObject {
                 circledArea: services.circledArea()
             )
             spatial.early = early.done
+            spatial.reading = reading
             if allowsSpeechPlan, let pinned = captureHint, accepted.request.text.utf8.elementsEqual(transcript.utf8),
                pinned.processID == observation.processID, pinned.windowID == observation.windowID {
                 spatial.allowsSpeechPlan = true

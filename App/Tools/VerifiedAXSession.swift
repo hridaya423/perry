@@ -141,6 +141,8 @@ actor VerifiedAXSession {
             guard depth < Self.maxDepth else { throw Failure.truncated }
             var childClip = clip
             if role == "AXScrollArea", let area = node.frame { childClip = clip.intersection(area) }
+            // An open menu hangs over the edge of its window.
+            if role == kAXMenuRole, let area = node.frame { childClip = area }
             for child in children {
                 let key = CFHash(child)
                 if seen[key]?.contains(where: { CFEqual($0, child) }) == true { continue }
@@ -154,6 +156,27 @@ actor VerifiedAXSession {
         smallContainers = nextSmall
         readWindow = (window, frame)
         return found.map(\.control)
+    }
+
+    /// The other cells of each row from the last read, by the row's id, and the names of their columns.
+    func cells(maxRows: Int, budget: Duration) -> (columns: [String], rows: [String: [String]]) {
+        let deadline = ContinuousClock.now.advanced(by: budget)
+        let listed = held.values.filter { $0.control.role == "AXRow" }.sorted { $0.control.frame.minY < $1.control.frame.minY }.prefix(maxRows)
+        var rows: [String: [String]] = [:]
+        for row in listed {
+            var queue = [row.element], index = 0, texts: [String] = []
+            while index < queue.count, index < 60, texts.count < 14 {
+                guard ContinuousClock.now < deadline, !Task.isCancelled else { return ([], rows) }
+                guard let values = AXQuery.batch(queue[index], [kAXRoleAttribute, kAXValueAttribute, kAXChildrenAttribute]) else { break }
+                index += 1
+                if ["AXStaticText", "AXTextField"].contains(values[0] as? String), let text = values[1] as? String, !text.isEmpty { texts.append(text) }
+                queue += values[2] as? [AXUIElement] ?? []
+            }
+            rows[row.control.id] = texts
+        }
+        guard rows.values.contains(where: { $0.count > 1 }), let first = listed.first,
+              let table = AXQuery.element(first.element, kAXParentAttribute), let header = AXQuery.element(table, kAXHeaderAttribute) else { return ([], rows) }
+        return (AXQuery.elements(header, kAXChildrenAttribute).prefix(14).map { AXQuery.string($0, kAXTitleAttribute) ?? "" }, rows)
     }
 
     private func focusedRoot() throws -> (window: AXUIElement, frame: CGRect, node: Node) {
@@ -192,7 +215,7 @@ actor VerifiedAXSession {
         guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID else { throw Failure.controlChanged }
         let node = try Node(element, extra: .window(window))
         let embedded = node.embedded
-        guard let current = node.reading(id: control.id, clip: frame, rows: quick),
+        guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : frame, rows: quick),
               current == control, current.enabled else { throw Failure.controlChanged }
 
         switch action {
@@ -219,7 +242,7 @@ actor VerifiedAXSession {
         switch action {
         case .click:
             // Embedded panes and sheets can swallow a posted click, so they get the accessibility press.
-            if !isDialog, !embedded, try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
+            if !isDialog, !embedded, control.role != kAXMenuItemRole, try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
             result = control.role == "AXRow"
                 ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
                 : AXUIElementPerformAction(element, kAXPressAction as CFString)
@@ -626,7 +649,7 @@ actor VerifiedAXSession {
 
         func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false) -> VerifiedControl? {
             let isRow = rows && role == "AXRow" && rowSubroles.contains(values[1] as? String ?? "")
-            guard !hidden, isRow || collectedRoles.contains(role), let frame, !frame.isEmpty, clip.intersects(frame),
+            guard !hidden, isRow || collectedRoles.contains(role) || (rows && role == kAXMenuItemRole), let frame, !frame.isEmpty, clip.intersects(frame),
                   let label = isRow ? rowLabel() : label() ?? unnamedSearchField(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
             let subrole = values[1] as? String ?? ""
             // "Edit field" is what Calculator calls its display. What it shows is the value.

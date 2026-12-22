@@ -269,6 +269,7 @@ final class AppSubsystems {
                     guard PerryPreferences.actsWhileTalking else { return .notFound }
                     return await self.agentCoordinator.performEarly(step, screenIsChanging: screenIsChanging)
                 },
+                readAhead: { await NamedStepsTool.look(screenIsChanging: $0) },
                 repin: { [unowned self] in self.probe.pinInvocationTarget() },
                 makeClickInput: { [unowned self] onTranscript, onPartial, onLevel, onFailure in
                     let input = DictationController(onTranscript: onTranscript, onPartial: onPartial, onLevel: onLevel, onFailure: onFailure)

@@ -100,7 +100,7 @@ struct VerifiedPlan: Sendable {
 
     static let maxSteps = 12
     static let pressableRoles: Set<String> = [
-        "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXRow",
+        "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXRow", "AXMenuItem",
     ]
     static let maxLabelBytes = 400
 

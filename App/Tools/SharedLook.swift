@@ -12,7 +12,7 @@ enum SharedLook {
     private static let life: Duration = .milliseconds(250)
 
     static func take(_ hint: ScreenTargetHint) async {
-        forget()
+        last.forget()
         await last.ask(hint) { Taken(view: await VerifiedAXSession.open(hint, runID: UUID(), budget: QuickPick.readLimit), at: .now) }
     }
 
@@ -25,5 +25,8 @@ enum SharedLook {
     }
 
     /// A press changes the page.
-    static func forget() { last.forget() }
+    static func forget() {
+        last.forget()
+        MenuCommand.forget()
+    }
 }
