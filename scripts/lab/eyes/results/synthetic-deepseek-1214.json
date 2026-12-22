@@ -1,0 +1,184 @@
+{
+ "summary": {
+  "model": "deepseek-v4p1-flash-1214-ultrafast",
+  "testset": "testset",
+  "present": 18,
+  "counts": {
+   "hit": 18,
+   "wrong_point_on_absent": 2,
+   "correct_not_found": 4
+  },
+  "ms_median": 628,
+  "ms_p95": 997
+ },
+ "rows": [
+  {
+   "image": "00-toolbar.png",
+   "request": "delete the selected file",
+   "answer": "{\"x\": 916, \"y\": 29}",
+   "verdict": "hit",
+   "ms": 642
+  },
+  {
+   "image": "01-toolbar.png",
+   "request": "the notifications button",
+   "answer": "{\"x\": 870, \"y\": 25}",
+   "verdict": "hit",
+   "ms": 505
+  },
+  {
+   "image": "02-toolbar.png",
+   "request": "open the settings",
+   "answer": "{\"x\": 944, \"y\": 24}",
+   "verdict": "hit",
+   "ms": 790
+  },
+  {
+   "image": "03-toolbar.png",
+   "request": "the print button",
+   "answer": "{\"x\": 856, \"y\": 28}",
+   "verdict": "wrong_point_on_absent",
+   "ms": 700
+  },
+  {
+   "image": "04-canvas.png",
+   "request": "the red triangle on the canvas",
+   "answer": "{\"x\": 475, \"y\": 300}",
+   "verdict": "hit",
+   "ms": 567
+  },
+  {
+   "image": "05-canvas.png",
+   "request": "the small green square",
+   "answer": "{\"x\": 279, \"y\": 737}",
+   "verdict": "hit",
+   "ms": 501
+  },
+  {
+   "image": "06-canvas.png",
+   "request": "undo my last change",
+   "answer": "{\"x\": 210, \"y\": 23}",
+   "verdict": "hit",
+   "ms": 591
+  },
+  {
+   "image": "07-canvas.png",
+   "request": "the purple star shape on the canvas",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 537
+  },
+  {
+   "image": "08-map.png",
+   "request": "the pin for the museum",
+   "answer": "{\"x\": 217, \"y\": 618}",
+   "verdict": "hit",
+   "ms": 1018
+  },
+  {
+   "image": "09-map.png",
+   "request": "zoom out the map",
+   "answer": "{\"x\": 973, \"y\": 916}",
+   "verdict": "hit",
+   "ms": 575
+  },
+  {
+   "image": "10-map.png",
+   "request": "the lake",
+   "answer": "{\"x\": 730, \"y\": 720}",
+   "verdict": "hit",
+   "ms": 647
+  },
+  {
+   "image": "11-map.png",
+   "request": "the pin for the airport",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 485
+  },
+  {
+   "image": "12-chart.png",
+   "request": "the bar with the highest revenue",
+   "answer": "{\"x\": 451, \"y\": 555}",
+   "verdict": "hit",
+   "ms": 616
+  },
+  {
+   "image": "13-chart.png",
+   "request": "March's bar",
+   "answer": "{\"x\": 339, \"y\": 777}",
+   "verdict": "hit",
+   "ms": 529
+  },
+  {
+   "image": "14-chart.png",
+   "request": "the peak of the line",
+   "answer": "{\"x\": 670, \"y\": 254}",
+   "verdict": "hit",
+   "ms": 610
+  },
+  {
+   "image": "15-chart.png",
+   "request": "the bar for December",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 700
+  },
+  {
+   "image": "16-table.png",
+   "request": "the status of invoice INV-1043",
+   "answer": "{\"x\": 720, \"y\": 450}",
+   "verdict": "hit",
+   "ms": 517
+  },
+  {
+   "image": "17-table.png",
+   "request": "the amount Lin Wei owes",
+   "answer": "{\"x\": 600, \"y\": 140}",
+   "verdict": "hit",
+   "ms": 645
+  },
+  {
+   "image": "18-table.png",
+   "request": "sort the table by due date",
+   "answer": "{\"x\": 456, \"y\": 70}",
+   "verdict": "hit",
+   "ms": 572
+  },
+  {
+   "image": "19-table.png",
+   "request": "the row for invoice INV-2099",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 650
+  },
+  {
+   "image": "20-video.png",
+   "request": "split the clip at the playhead",
+   "answer": "{\"x\": 118, \"y\": 567}",
+   "verdict": "hit",
+   "ms": 799
+  },
+  {
+   "image": "21-video.png",
+   "request": "the background music clip",
+   "answer": "{\"x\": 472, \"y\": 772}",
+   "verdict": "hit",
+   "ms": 711
+  },
+  {
+   "image": "22-video.png",
+   "request": "the dinner video clip on the timeline",
+   "answer": "{\"x\": 444, \"y\": 686}",
+   "verdict": "hit",
+   "ms": 997
+  },
+  {
+   "image": "23-video.png",
+   "request": "the subtitle track's first caption",
+   "answer": "{\"x\": 231, \"y\": 630}",
+   "verdict": "wrong_point_on_absent",
+   "ms": 639
+  }
+ ]
+}

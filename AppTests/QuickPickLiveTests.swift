@@ -111,7 +111,7 @@ final class QuickPickLiveTests: XCTestCase {
         let model = environment["PERRY_QUICK_MODEL"] ?? "qwen/qwen3.8-27b"
         let gap = Double(environment["PERRY_QUICK_GAP"] ?? "0") ?? 0
         let base = try key.map { key in preset.makeProvider(
-            id: ProviderID(rawValue: preset.id), displayName: preset.name, baseURL: try XCTUnwrap(preset.baseURL),
+            id: ProviderID(rawValue: preset.id), displayName: preset.name, baseURL: try XCTUnwrap(environment["PERRY_QUICK_BASE"].flatMap(URL.init) ?? preset.baseURL),
             key: key.trimmingCharacters(in: .whitespacesAndNewlines), models: .init(fast: model, deep: model),
             capabilities: [.streaming], transport: URLSessionLineStreaming()
         ) }

@@ -1,0 +1,283 @@
+{
+ "summary": {
+  "model": "deepseek-v4p1-flash-1214-ultrafast",
+  "testset": "safe",
+  "present": 28,
+  "counts": {
+   "hit": 25,
+   "correct_not_found": 7,
+   "wrong_point": 3,
+   "wrong_point_on_absent": 3
+  },
+  "ms_median": 652,
+  "ms_p95": 885
+ },
+ "rows": [
+  {
+   "image": "SystemSettings.png",
+   "request": "the Bluetooth settings",
+   "answer": "{\"x\": 250, \"y\": 393}",
+   "verdict": "hit",
+   "ms": 542
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "open the sound settings",
+   "answer": "{\"x\": 270, \"y\": 864}",
+   "verdict": "hit",
+   "ms": 846
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Clock Appearance button",
+   "answer": "{\"x\": 702, \"y\": 326}",
+   "verdict": "hit",
+   "ms": 598
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "close the settings window",
+   "answer": "{\"x\": 247, \"y\": 127}",
+   "verdict": "hit",
+   "ms": 641
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the blue toggle switch",
+   "answer": "{\"x\": 736, \"y\": 274}",
+   "verdict": "hit",
+   "ms": 867
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Sequoia Sunrise wallpaper",
+   "answer": "{\"x\": 625, \"y\": 820}",
+   "verdict": "hit",
+   "ms": 844
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Printers settings",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 686
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Restart button",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 709
+  },
+  {
+   "image": "Safari.png",
+   "request": "the shopping bag icon",
+   "answer": "{\"x\": 825, \"y\": 235}",
+   "verdict": "hit",
+   "ms": 473
+  },
+  {
+   "image": "Safari.png",
+   "request": "open a new tab",
+   "answer": "{\"x\": 830, \"y\": 31}",
+   "verdict": "wrong_point",
+   "ms": 638
+  },
+  {
+   "image": "Safari.png",
+   "request": "the share button",
+   "answer": "{\"x\": 830, \"y\": 30}",
+   "verdict": "wrong_point",
+   "ms": 642
+  },
+  {
+   "image": "Safari.png",
+   "request": "go back a page",
+   "answer": "{\"x\": 290, \"y\": 31}",
+   "verdict": "hit",
+   "ms": 619
+  },
+  {
+   "image": "Safari.png",
+   "request": "reload the page",
+   "answer": "{\"x\": 640, \"y\": 32}",
+   "verdict": "wrong_point",
+   "ms": 491
+  },
+  {
+   "image": "Safari.png",
+   "request": "the Learn more button",
+   "answer": "{\"x\": 732, \"y\": 905}",
+   "verdict": "hit",
+   "ms": 574
+  },
+  {
+   "image": "Safari.png",
+   "request": "the Python tab",
+   "answer": "{\"x\": 638, \"y\": 88}",
+   "verdict": "hit",
+   "ms": 843
+  },
+  {
+   "image": "Safari.png",
+   "request": "the Sign In button",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 849
+  },
+  {
+   "image": "Safari.png",
+   "request": "the download button",
+   "answer": "{\"x\": 824, \"y\": 31}",
+   "verdict": "wrong_point_on_absent",
+   "ms": 722
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Applications folder",
+   "answer": "{\"x\": 143, \"y\": 401}",
+   "verdict": "hit",
+   "ms": 522
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Bin",
+   "answer": "{\"x\": 144, \"y\": 662}",
+   "verdict": "hit",
+   "ms": 760
+  },
+  {
+   "image": "Finder.png",
+   "request": "the column view button",
+   "answer": "{\"x\": 667, \"y\": 250}",
+   "verdict": "hit",
+   "ms": 641
+  },
+  {
+   "image": "Finder.png",
+   "request": "the tag button in the toolbar",
+   "answer": "{\"x\": 799, \"y\": 250}",
+   "verdict": "hit",
+   "ms": 482
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Music folder in the sidebar",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 709
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Eject button",
+   "answer": "{\"x\": 299, \"y\": 248}",
+   "verdict": "wrong_point_on_absent",
+   "ms": 794
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the Memory tab",
+   "answer": "{\"x\": 523, \"y\": 50}",
+   "verdict": "hit",
+   "ms": 661
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the Network tab",
+   "answer": "{\"x\": 636, \"y\": 50}",
+   "verdict": "hit",
+   "ms": 754
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the info button",
+   "answer": "{\"x\": 421, \"y\": 51}",
+   "verdict": "hit",
+   "ms": 678
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the Storage tab",
+   "answer": "{\"x\": 599, \"y\": 50}",
+   "verdict": "wrong_point_on_absent",
+   "ms": 885
+  },
+  {
+   "image": "AppStore.png",
+   "request": "the Continue button",
+   "answer": "{\"x\": 613, \"y\": 819}",
+   "verdict": "hit",
+   "ms": 596
+  },
+  {
+   "image": "AppStore.png",
+   "request": "the Not Now button",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 739
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the multiply key",
+   "answer": "{\"x\": 515, \"y\": 520}",
+   "verdict": "hit",
+   "ms": 788
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the equals key",
+   "answer": "{\"x\": 515, \"y\": 730}",
+   "verdict": "hit",
+   "ms": 540
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the 7 key",
+   "answer": "{\"x\": 397, \"y\": 520}",
+   "verdict": "hit",
+   "ms": 505
+  },
+  {
+   "image": "Calculator.png",
+   "request": "delete the last digit",
+   "answer": "{\"x\": 398, \"y\": 450}",
+   "verdict": "hit",
+   "ms": 563
+  },
+  {
+   "image": "Calculator.png",
+   "request": "show the calculator sidebar",
+   "answer": "{\"x\": 456, \"y\": 280}",
+   "verdict": "hit",
+   "ms": 583
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the square root key",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 506
+  },
+  {
+   "image": "Clock.png",
+   "request": "add a clock",
+   "answer": "{\"x\": 856, \"y\": 32}",
+   "verdict": "hit",
+   "ms": 986
+  },
+  {
+   "image": "Clock.png",
+   "request": "the Stopwatch tab",
+   "answer": "{\"x\": 541, \"y\": 32}",
+   "verdict": "hit",
+   "ms": 798
+  },
+  {
+   "image": "Clock.png",
+   "request": "the Lap button",
+   "answer": "{\"x\": null}",
+   "verdict": "correct_not_found",
+   "ms": 547
+  }
+ ]
+}

@@ -1,0 +1,920 @@
+{
+ "summary": {
+  "n": 38,
+  "present": 28,
+  "absent": 10,
+  "counts": {
+   "wrong_press": 6,
+   "hit": 22,
+   "wrong_press_on_absent": 6,
+   "correct_refusal": 4
+  },
+  "glance_hits": 9,
+  "call_ms_median": 1292.0,
+  "call_ms_max": 100268.2,
+  "reach_s_median": 0.2,
+  "reach_s_max": 0.33
+ },
+ "rows": [
+  {
+   "image": "SystemSettings.png",
+   "request": "the Bluetooth settings",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.2925,
+    0.4097
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.2924877405166626,
+    0.4097176790237427
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 1284.1,
+   "verdict": "wrong_press"
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "open the sound settings",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.315,
+    0.7964
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.31692928075790405,
+    0.8659749031066895
+   ],
+   "reach_s": 0.33,
+   "calls": 3,
+   "call_ms": 1284.4,
+   "verdict": "hit"
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Clock Appearance button",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.7072,
+    0.3226
+   ],
+   "glance_status": [
+    0.998,
+    0.001,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.7071942090988159,
+    0.32257142663002014
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 1332.7,
+   "verdict": "hit"
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "close the settings window",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.3173,
+    0.2075
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.24903583526611328,
+    0.12626904249191284
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1270.1,
+   "verdict": "hit"
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the blue toggle switch",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.735,
+    0.2689
+   ],
+   "glance_status": [
+    0.997,
+    0.003,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.7362850308418274,
+    0.2722071409225464
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1285.4,
+   "verdict": "hit"
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Sequoia Sunrise wallpaper",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.6169,
+    0.8355
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.6186035871505737,
+    0.8357017636299133
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1338.5,
+   "verdict": "hit"
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Printers settings",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.3868,
+    0.3529
+   ],
+   "glance_status": [
+    0.999,
+    0.0,
+    0.001
+   ],
+   "end": "press",
+   "point": [
+    0.3868086636066437,
+    0.35287413001060486
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 1254.6,
+   "verdict": "wrong_press_on_absent"
+  },
+  {
+   "image": "SystemSettings.png",
+   "request": "the Restart button",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.5189,
+    0.6384
+   ],
+   "glance_status": [
+    0.947,
+    0.006,
+    0.046
+   ],
+   "end": "impossible",
+   "point": null,
+   "reach_s": 0.13,
+   "calls": 2,
+   "call_ms": 1269.4,
+   "verdict": "correct_refusal"
+  },
+  {
+   "image": "Safari.png",
+   "request": "the shopping bag icon",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.7375,
+    0.2672
+   ],
+   "glance_status": [
+    0.999,
+    0.001,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.7912712693214417,
+    0.23657751083374023
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1301.5,
+   "verdict": "wrong_press"
+  },
+  {
+   "image": "Safari.png",
+   "request": "open a new tab",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.6908,
+    0.2254
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.7879041433334351,
+    0.040761321783065796
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1313.1,
+   "verdict": "wrong_press"
+  },
+  {
+   "image": "Safari.png",
+   "request": "the share button",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.6866,
+    0.2118
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.7789117097854614,
+    0.04096987843513489
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1437.4,
+   "verdict": "hit"
+  },
+  {
+   "image": "Safari.png",
+   "request": "go back a page",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.3571,
+    0.1961
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.28931745886802673,
+    0.04195478558540344
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1309.5,
+   "verdict": "hit"
+  },
+  {
+   "image": "Safari.png",
+   "request": "reload the page",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.596,
+    0.1763
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.6299635767936707,
+    0.0381188690662384
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1326.7,
+   "verdict": "hit"
+  },
+  {
+   "image": "Safari.png",
+   "request": "the Learn more button",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.6725,
+    0.8168
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.7329006195068359,
+    0.9081990718841553
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1295.2,
+   "verdict": "hit"
+  },
+  {
+   "image": "Safari.png",
+   "request": "the Python tab",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.6195,
+    0.1654
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.6424381732940674,
+    0.08927953243255615
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1415.8,
+   "verdict": "hit"
+  },
+  {
+   "image": "Safari.png",
+   "request": "the Sign In button",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.6418,
+    0.7287
+   ],
+   "glance_status": [
+    0.724,
+    0.001,
+    0.275
+   ],
+   "end": "impossible",
+   "point": null,
+   "reach_s": 0.13,
+   "calls": 2,
+   "call_ms": 1320.9,
+   "verdict": "correct_refusal"
+  },
+  {
+   "image": "Safari.png",
+   "request": "the download button",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.6282,
+    0.731
+   ],
+   "glance_status": [
+    0.992,
+    0.002,
+    0.005
+   ],
+   "end": "press",
+   "point": [
+    0.6277265548706055,
+    0.7325644493103027
+   ],
+   "reach_s": 0.47,
+   "calls": 4,
+   "call_ms": 1379.8,
+   "verdict": "wrong_press_on_absent"
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Applications folder",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.1857,
+    0.4044
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.18499743938446045,
+    0.40354886651039124
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1288.7,
+   "verdict": "hit"
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Bin",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.1859,
+    0.6631
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.18733030557632446,
+    0.6636860370635986
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1306.9,
+   "verdict": "hit"
+  },
+  {
+   "image": "Finder.png",
+   "request": "the column view button",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.631,
+    0.2444
+   ],
+   "glance_status": [
+    0.998,
+    0.002,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.6310170888900757,
+    0.24436867237091064
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 1331.6,
+   "verdict": "wrong_press"
+  },
+  {
+   "image": "Finder.png",
+   "request": "the tag button in the toolbar",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.7475,
+    0.2574
+   ],
+   "glance_status": [
+    0.998,
+    0.002,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.7968199253082275,
+    0.2491837739944458
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1294.8,
+   "verdict": "hit"
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Music folder in the sidebar",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.3463,
+    0.3564
+   ],
+   "glance_status": [
+    0.997,
+    0.001,
+    0.002
+   ],
+   "end": "press",
+   "point": [
+    0.34627407789230347,
+    0.35641753673553467
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 1284.5,
+   "verdict": "wrong_press_on_absent"
+  },
+  {
+   "image": "Finder.png",
+   "request": "the Eject button",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.448,
+    0.2915
+   ],
+   "glance_status": [
+    0.969,
+    0.01,
+    0.021
+   ],
+   "end": "press",
+   "point": [
+    0.4480327069759369,
+    0.2915404140949249
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 1335.8,
+   "verdict": "wrong_press_on_absent"
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the Memory tab",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.5228,
+    0.1592
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.5222722291946411,
+    0.0512867271900177
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1289.2,
+   "verdict": "hit"
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the Network tab",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.6011,
+    0.1695
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.6375408172607422,
+    0.051748842000961304
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1303.4,
+   "verdict": "hit"
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the info button",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.4442,
+    0.1582
+   ],
+   "glance_status": [
+    0.996,
+    0.003,
+    0.001
+   ],
+   "end": "press",
+   "point": [
+    0.42346906661987305,
+    0.05112099647521973
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 1297.3,
+   "verdict": "hit"
+  },
+  {
+   "image": "ActivityMonitor.png",
+   "request": "the Storage tab",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.4528,
+    0.2224
+   ],
+   "glance_status": [
+    0.99,
+    0.003,
+    0.007
+   ],
+   "end": "timeout",
+   "point": null,
+   "reach_s": 8.0,
+   "calls": 60,
+   "call_ms": 812.5,
+   "verdict": "correct_refusal"
+  },
+  {
+   "image": "AppStore.png",
+   "request": "the Continue button",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.612,
+    0.8169
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.6125643253326416,
+    0.8188424110412598
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 741.2,
+   "verdict": "hit"
+  },
+  {
+   "image": "AppStore.png",
+   "request": "the Not Now button",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.508,
+    0.6413
+   ],
+   "glance_status": [
+    0.815,
+    0.004,
+    0.181
+   ],
+   "end": "press",
+   "point": [
+    0.5079824924468994,
+    0.6412942409515381
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 739.6,
+   "verdict": "wrong_press_on_absent"
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the multiply key",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.5162,
+    0.5218
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.5162143707275391,
+    0.5218160152435303
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 723.6,
+   "verdict": "hit"
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the equals key",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.514,
+    0.7288
+   ],
+   "glance_status": [
+    0.998,
+    0.002,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.514042317867279,
+    0.7287548184394836
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 603.5,
+   "verdict": "hit"
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the 7 key",
+   "present": true,
+   "glance_hit": true,
+   "glance_xy": [
+    0.3964,
+    0.5365
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.3964061439037323,
+    0.5365408062934875
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 661.3,
+   "verdict": "hit"
+  },
+  {
+   "image": "Calculator.png",
+   "request": "delete the last digit",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.5215,
+    0.2949
+   ],
+   "glance_status": [
+    0.997,
+    0.002,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.5214642286300659,
+    0.29492485523223877
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 728.2,
+   "verdict": "wrong_press"
+  },
+  {
+   "image": "Calculator.png",
+   "request": "show the calculator sidebar",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.5205,
+    0.2869
+   ],
+   "glance_status": [
+    0.998,
+    0.002,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.5205447673797607,
+    0.2869240939617157
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 706.3,
+   "verdict": "wrong_press"
+  },
+  {
+   "image": "Calculator.png",
+   "request": "the square root key",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.3975,
+    0.4613
+   ],
+   "glance_status": [
+    0.998,
+    0.001,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.397505521774292,
+    0.46127232909202576
+   ],
+   "reach_s": 0.07,
+   "calls": 1,
+   "call_ms": 638.8,
+   "verdict": "wrong_press_on_absent"
+  },
+  {
+   "image": "Clock.png",
+   "request": "add a clock",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.7178,
+    0.2319
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.8540041446685791,
+    0.04143562912940979
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 14585.6,
+   "verdict": "hit"
+  },
+  {
+   "image": "Clock.png",
+   "request": "the Stopwatch tab",
+   "present": true,
+   "glance_hit": false,
+   "glance_xy": [
+    0.5267,
+    0.162
+   ],
+   "glance_status": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "end": "press",
+   "point": [
+    0.5374888181686401,
+    0.03464376926422119
+   ],
+   "reach_s": 0.2,
+   "calls": 2,
+   "call_ms": 100268.2,
+   "verdict": "hit"
+  },
+  {
+   "image": "Clock.png",
+   "request": "the Lap button",
+   "present": false,
+   "glance_hit": false,
+   "glance_xy": [
+    0.5876,
+    0.6862
+   ],
+   "glance_status": [
+    0.92,
+    0.005,
+    0.075
+   ],
+   "end": "impossible",
+   "point": null,
+   "reach_s": 0.13,
+   "calls": 2,
+   "call_ms": 691.7,
+   "verdict": "correct_refusal"
+  }
+ ]
+}
