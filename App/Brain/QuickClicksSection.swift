@@ -9,7 +9,7 @@ struct QuickClicksSection: View {
                 Picker("Fast brain", selection: Binding(get: { brain.quickProfileID ?? "" }, set: { brain.quickProfileID = $0.isEmpty ? nil : $0 })) {
                     Text("Off").tag("")
                     ForEach(brain.profiles) { profile in
-                        Text("\(profile.displayName): \(profile.models.fast)").tag(profile.id)
+                        Text("\(profile.displayName): \((profile.models.fast as NSString).lastPathComponent)").tag(profile.id)
                     }
                 }
                 .labelsHidden()
