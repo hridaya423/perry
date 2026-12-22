@@ -67,6 +67,7 @@ final class TalkSession: ObservableObject {
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
         var planAhead: ((String, ScreenTargetHint) async -> Void)?
+        var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         var repin: () -> Void = {}
         var requestPermission: () async -> Bool = { await DictationController.ensurePermission() }
@@ -128,6 +129,7 @@ final class TalkSession: ObservableObject {
     private var rehearsing = ""
     private var rehearsals = 0
     private var planTask: Task<Void, Never>?
+    private var lookTask: Task<Void, Never>?
     private var planned = ""
     private var plans = 0
     private var early = TalkSession.noEarlySteps
@@ -216,11 +218,13 @@ final class TalkSession: ObservableObject {
         speech.onHeard = { [weak self, weak speech] text in
             guard let self, self.input === speech else { return }
             self.rehearse(text)
+            self.lookFor(text)
             self.actEarly(text, from: .recognizer)
             self.planAhead(text)
         }
         speech.onStreamed = { [weak self, weak speech] text in
             guard let self, self.input === speech else { return }
+            self.lookFor(text)
             self.actEarly(text, from: .decoder)
             self.planAhead(text)
         }
@@ -352,18 +356,19 @@ final class TalkSession: ObservableObject {
     }
 
     /// Asks for the whole plan while the user is still talking, so the answer is ready or on its way when they stop.
-    private func planAhead(_ heard: String) {
+    private func planAhead(_ heard: String, isFinal: Bool = false) {
         guard let plan = services.planAhead, let captureTask, let pinned = captureHint, earlyTask == nil, early.next == nil else { return }
         let done = early.done.map(\.step)
         let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
         let key = SpokenNumbers.key(goal)
         // The slower recognizer repeats words the faster one already sent.
-        guard key.contains(" "), !planned.hasPrefix(key), plans < Self.maxPlans, OnePlan.eligible(goal),
+        guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), OnePlan.eligible(goal),
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         planned = key
         planTask?.cancel()
         planTask = Task { @MainActor [weak self] in
-            guard (try? await Task.sleep(for: Self.burst, tolerance: .zero)) != nil, let observation = try? await captureTask.value, !Task.isCancelled,
+            if !isFinal { try? await Task.sleep(for: Self.burst, tolerance: .zero) }
+            guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
@@ -391,18 +396,50 @@ final class TalkSession: ObservableObject {
                 guard case .done(let receipt) = outcome else { continue }
                 PerfMark.mark("talk.early_step")
                 sessionController.updateTalk { $0.earlyReceipt = receipt }
-                services.repin()
-                captureHint = services.targetHint()
-                captureStartedAt = services.now()
-                captureTask?.cancel()
-                captureTask = Task { @MainActor [services] in try await services.capture() }
-                clearClickProbe()
+                lookAgain()
             }
             guard !Task.isCancelled, let self else { return }
             earlyTask = nil
             planned = ""
             planAhead(early.latest)
         }
+    }
+
+    /// Finds the button while its name is still being said. Nothing is pressed here.
+    private func lookFor(_ heard: String) {
+        guard let look = services.lookFor, let pinned = captureHint, earlyTask == nil, early.done.isEmpty else { return }
+        let steps = SpokenSteps(heard).steps
+        guard steps.count == 1, SpokenSteps.isPress(steps[0]), !SpokenSteps.isConsequential(steps[0]) else { return }
+        lookTask?.cancel()
+        lookTask = Task { await look(steps[0], pinned) }
+    }
+
+    /// Once the key is up the last step is certain too. Harmless ones are pressed at once, while the request is being saved.
+    /// True when nothing is left to do.
+    private func actOnTheRest(of transcript: String) async -> Bool {
+        let spoken = SpokenSteps(transcript)
+        guard let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
+              spoken.isLiteral, !spoken.pointsAtSomething, !SpokenSteps.takesBack(transcript), captureHint != nil else { return false }
+        let left = spoken.remaining(after: early.done.map(\.step))
+        guard !left.isEmpty, left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }
+        for step in left {
+            let outcome = await act(step, !early.done.isEmpty)
+            guard !Task.isCancelled else { return false }
+            early.finish(step, outcome)
+            guard case .done(let receipt) = outcome else { return false }
+            PerfMark.mark("talk.last_step")
+            sessionController.updateTalk { $0.earlyReceipt = receipt }
+        }
+        return true
+    }
+
+    private func lookAgain() {
+        services.repin()
+        captureHint = services.targetHint()
+        captureStartedAt = services.now()
+        captureTask?.cancel()
+        captureTask = Task { @MainActor [services] in try await services.capture() }
+        clearClickProbe()
     }
 
     private func forgetEarlySteps() {
@@ -420,6 +457,8 @@ final class TalkSession: ObservableObject {
         rehearsals = 0
         planTask?.cancel()
         planTask = nil
+        lookTask?.cancel()
+        lookTask = nil
         planned = ""
         plans = 0
         QuickPick.forgetRehearsal()
@@ -493,7 +532,7 @@ final class TalkSession: ObservableObject {
                 }
             }
             guard case .talking(let original) = sessionController.state else { throw CancellationError() }
-            let hint = services.targetHint()
+            var hint = services.targetHint()
             let contextKey: TalkContextKey?
             if let processID = hint.processID, let windowID = hint.windowID {
                 contextKey = TalkContextKey(processID: processID, windowID: windowID)
@@ -510,7 +549,29 @@ final class TalkSession: ObservableObject {
             PerfMark.write("voice.audio_end", runID: runID, atUptimeNS: tailDone)
             PerfMark.write("voice.transcript", runID: runID, atUptimeNS: transcriptReady)
             sessionController.updateTalk { $0.threadID = accepted.threadID }
-            let observation = try await observationForTurn(hint: hint)
+            let guide: (start: (HomeController.AcceptedInput, AgentCoordinator.SpatialContext, Bool) -> Void, full: Bool)? = services.guide.flatMap {
+                switch GuideIntentParser.parse(transcript) {
+                case .guide: ($0, false)
+                case .showEverything: ($0, true)
+                default: nil
+                }
+            }
+            var isDone = false
+            if allowsSpeechPlan, guide == nil {
+                let before = early.done.count
+                isDone = await actOnTheRest(of: transcript)
+                try Task.checkCancellation()
+                if !isDone {
+                    if early.done.count > before {
+                        lookAgain()
+                        hint = services.targetHint()
+                    }
+                    planAhead(transcript, isFinal: true)
+                }
+            }
+            // With everything done, the picture from before the presses is only a record of what the request was about.
+            let taken = isDone ? try? await captureTask?.value : nil
+            let observation = if let taken { taken } else { try await observationForTurn(hint: hint) }
             PerfMark.write("voice.observed", runID: runID)
             try Task.checkCancellation()
             try GuideTargetValidator.requireUnprotected(observation)
@@ -569,22 +630,14 @@ final class TalkSession: ObservableObject {
             try Task.checkCancellation()
             guard generation == turnGeneration else { throw CancellationError() }
             guard case .talking(let talk) = sessionController.state else { throw CancellationError() }
-            if let guide = services.guide {
-                let full: Bool?
-                switch GuideIntentParser.parse(transcript) {
-                case .guide: full = false
-                case .showEverything: full = true
-                default: full = nil
-                }
-                if let full {
-                    if let threadID = talk.threadID { await services.waitForConversation(threadID) }
-                    try Task.checkCancellation()
-                    guard case .talking(let current) = sessionController.state, current.id == talk.id else { throw CancellationError() }
-                    cancel()
-                    _ = sessionController.requestDismissal()
-                    guide(accepted, spatial, full)
-                    return
-                }
+            if let guide {
+                if let threadID = talk.threadID { await services.waitForConversation(threadID) }
+                try Task.checkCancellation()
+                guard case .talking(let current) = sessionController.state, current.id == talk.id else { throw CancellationError() }
+                cancel()
+                _ = sessionController.requestDismissal()
+                guide.start(accepted, spatial, guide.full)
+                return
             }
             PerfMark.write("voice.routed", runID: runID)
             let run = services.run(accepted, spatial)

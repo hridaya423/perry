@@ -165,7 +165,7 @@ struct EarlySteps {
     private let opensApp: (String) -> Bool
     private var heard: [Source: String] = [:]
     private var notFound: Set<String> = []
-    private var isClosed = false
+    private(set) var isClosed = false
 
     init(opensApp: @escaping (String) -> Bool = { _ in false }) { self.opensApp = opensApp }
 

@@ -20,6 +20,7 @@ struct OnePlan: Equatable, Sendable {
     let steps: [Step]
     /// What to tell the user. Any number in it still has to be on screen before Perry says it.
     let say: String?
+    var result: Result?
 
     static let maxGoalBytes = 300
     static let maxSteps = 24
@@ -42,9 +43,10 @@ struct OnePlan: Equatable, Sendable {
     listed, or if the user asked a question or wants something written for them.
     """
 
-    init(steps: [Step], say: String?) {
+    init(steps: [Step], say: String?, result: Result? = nil) {
         self.steps = steps
         self.say = say
+        self.result = result
     }
 
     /// Nil when the model declined or wrote anything that is not a step. With something already done, there may be nothing left.
@@ -69,8 +71,8 @@ struct OnePlan: Equatable, Sendable {
     // MARK: Which requests
 
     private static let actions: Set<String> = [
-        "open", "launch", "start", "click", "tap", "press", "hit", "choose", "select", "pick", "switch", "go", "jump", "take", "bring",
-        "stop", "play", "pause", "resume", "show", "work", "workout", "calculate", "add", "subtract", "multiply", "divide", "turn", "set", "search",
+        "open", "visit", "navigate", "launch", "start", "click", "tap", "press", "hit", "choose", "select", "pick", "switch", "go", "jump", "take", "bring",
+        "stop", "play", "pause", "resume", "show", "work", "workout", "calculate", "compute", "do", "minus", "plus", "times", "add", "subtract", "multiply", "divide", "turn", "set", "search",
         "find", "look", "type", "enter", "put", "make", "create", "change", "close", "flag", "mark", "sort", "filter", "expand", "collapse",
         "zoom", "increase", "decrease", "enable", "disable", "check", "uncheck", "tick", "untick", "new", "move", "clear",
     ]
@@ -112,8 +114,9 @@ struct OnePlan: Equatable, Sendable {
     private static let early = EarlyAnswers<Question, OnePlan?>()
 
     /// While the user is still talking. Nothing is pressed here.
-    @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: any ModelProvider) async {
-        guard let asked = await look(goal, hint: hint, runID: UUID()), !Task.isCancelled else { return }
+    @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: (any ModelProvider)?) async {
+        await SharedLook.take(hint)
+        guard let asked = await look(goal, hint: hint, runID: UUID()), asked.known == nil, let provider, !Task.isCancelled else { return }
         PerfMark.mark("one.rehearsed")
         await early.ask(asked.question) { await ask(provider, asked.prompt) }
     }
@@ -125,8 +128,13 @@ struct OnePlan: Equatable, Sendable {
         case unreadable
     }
 
-    @concurrent static func make(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID, provider: any ModelProvider) async -> Outcome {
+    @concurrent static func make(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?) async -> Outcome {
         guard let asked = await look(goal, already: already, hint: hint, runID: runID), !Task.isCancelled else { return .unreadable }
+        if already.isEmpty, let known = asked.known {
+            PerfMark.write("one.known", runID: runID)
+            return .made(known)
+        }
+        guard let provider else { return .declined }
         PerfMark.write("one.begin", runID: runID)
         let plan: OnePlan?
         if let ready = await early.answer(to: asked.question) {
@@ -141,15 +149,15 @@ struct OnePlan: Equatable, Sendable {
 
     static func forget() { early.forget() }
 
-    private static func look(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID) async -> (question: Question, prompt: String)? {
+    private static func look(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID) async -> (question: Question, prompt: String, known: OnePlan?)? {
         guard QuickPick.languageSupported, eligible(goal), let bundleID = hint.bundleID, !WindowEyes.isBlind(bundleID),
-              case .controls(let everything, _, let window, false) = await VerifiedAXSession.open(hint, runID: runID, budget: QuickPick.readLimit),
+              case .controls(let everything, _, let window, false) = await SharedLook.open(hint, runID: runID),
               !QuickPick.isBlind(everything, in: window) else { return nil }
         let controls = usable(everything)
         guard !controls.isEmpty, controls.count <= QuickPick.maxControls else { return nil }
         let app = QuickPick.appName(bundleID)
         return (Question(goal: SpokenNumbers.key(goal), already: already, bundleID: bundleID, controls: rows(controls)),
-                prompt(goal, already: already, app: app, controls: controls, everything: everything))
+                prompt(goal, already: already, app: app, controls: controls, everything: everything), known(goal, in: controls))
     }
 
     private static func ask(_ provider: any ModelProvider, _ prompt: String, mayBeDone: Bool = false) async -> OnePlan? {
@@ -176,10 +184,15 @@ struct OnePlan: Equatable, Sendable {
         return !SpokenSteps.isConsequential(found.label) || wasSaid(found.label, in: goal) ? found : nil
     }
 
+    static func isCalculator(_ controls: [VerifiedControl]) -> Bool {
+        let names = controls.filter { $0.role == "AXButton" }.map { symbol($0.label) }
+        return ((0...9).map(String.init) + ["equals"]).allSatisfy { name in names.count { $0 == name } == 1 }
+    }
+
     /// On a calculator every key is harmless, whatever its name would mean elsewhere.
     private static func calculatorKey(_ name: String, in controls: [VerifiedControl]) -> VerifiedControl? {
+        guard isCalculator(controls) else { return nil }
         let buttons = Dictionary(grouping: controls.filter { $0.role == "AXButton" }) { symbol($0.label) }
-        guard buttons["equals"]?.count == 1, (0...9).allSatisfy({ buttons[String($0)]?.count == 1 }) else { return nil }
         let wanted = symbol(name)
         guard calculatorKeys.contains(wanted), let found = buttons[wanted], found.count == 1 else { return nil }
         return found[0]

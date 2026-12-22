@@ -16,6 +16,7 @@ final class HomeController {
     private var acceptsInput = true
     private var work: [UUID: (task: Task<Void, Never>, cancelOnMaintenance: Bool)] = [:]
     private var inputSaveTask: Task<Void, Error>?
+    private var refreshTask: Task<Void, Never>?
     private let talkContextStore = TalkContextStore()
     private var cancellables = Set<AnyCancellable>()
     private var pendingDrafts: [UUID: String] = [:]
@@ -510,8 +511,13 @@ final class HomeController {
                 if isRetry { _ = await store.reload() }
                 try await store.stageInput(request, to: threadID)
                 self.homeModel.unsavedInputs.removeAll { $0.id == request.id }
-                await self.refreshThreads()
-                if isRetry { self.homeModel.sidebarSelection = .thread(threadID) }
+                if isRetry {
+                    await self.refreshThreads()
+                    self.homeModel.sidebarSelection = .thread(threadID)
+                } else {
+                    // Redrawing the list holds the main thread, and whoever waits for this save is about to press something.
+                    self.refreshSoon()
+                }
             } catch {
                 self.retainUnsavedInput(request, threadID: threadID, error: error)
                 throw error
@@ -519,6 +525,16 @@ final class HomeController {
         }
         inputSaveTask = saved
         return saved
+    }
+
+    private func refreshSoon() {
+        refreshTask?.cancel()
+        refreshTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self.refreshTask = nil
+            await self.refreshThreads()
+        }
     }
 
     private func stageQueuedFollowUp(_ request: PerryThread.WaitingInput, to threadID: UUID) {
@@ -669,6 +685,8 @@ final class HomeController {
     }
 
     func refreshThreads() async {
+        refreshTask?.cancel()
+        refreshTask = nil
         var threads = await threadStore?.list() ?? []
         var hidden = Set(homeModel.queuedFollowUps.values.joined().map(\.id))
         hidden.formUnion(homeModel.pendingQuestions.values.compactMap(\.inputID))

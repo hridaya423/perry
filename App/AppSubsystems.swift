@@ -255,8 +255,12 @@ final class AppSubsystems {
                     await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
                 },
                 planAhead: { [unowned self] goal, hint in
-                    guard VerifiedPlanTool.enabled, let quick = self.brain.quickProvider() else { return }
-                    await OnePlan.rehearse(goal, hint: hint, provider: quick)
+                    guard VerifiedPlanTool.enabled else { return }
+                    await OnePlan.rehearse(goal, hint: hint, provider: self.brain.quickProvider())
+                },
+                lookFor: { step, hint in
+                    guard VerifiedPlanTool.enabled else { return }
+                    await QuickPick.lookFor(step, hint: hint)
                 },
                 actEarly: { [unowned self] step, screenIsChanging in
                     guard PerryPreferences.actsWhileTalking else { return .notFound }

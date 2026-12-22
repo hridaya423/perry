@@ -580,12 +580,9 @@ final class AgentCoordinator: ObservableObject {
            QuickPick.eligible(rest) || QuickPick.namesAControl(rest) || (mayPlan && OnePlan.eligible(rest)),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
             || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
-            let provider = quickProvider(), eyes = quickEyes()
-            // Both are asked at once, so a request that turns out to need several presses hasn't waited for the first answer.
-            async let planned = mayPlan ? plan(rest, runID: runID) : nil
-            quick = await Self.within(Self.chooseLimit) { [rest] in await QuickPick.choose(rest, hint: target, runID: runID, provider: provider, eyes: eyes) }
-            // A picker that only knows single presses can answer "360 divided by 8" with Equals, so a plan beats it.
-            if quick?.isPicked ?? true, let plan = await planned {
+            let (chosen, plan) = await choose(rest, mayPlan: mayPlan, target: target, runID: runID)
+            quick = chosen
+            if let plan {
                 let queue = StepQueue([], usesModel: false, screenIsChanging: false), isSeveral = plan.steps.count > 1
                 queue.plan = plan
                 switch await next(in: queue, runID: runID) {
@@ -869,9 +866,10 @@ final class AgentCoordinator: ObservableObject {
         return .press(choice)
     }
 
-    struct Plan {
+    struct Plan: Sendable {
         let goal: String
         let say: String?
+        let result: OnePlan.Result?
         var steps: [OnePlan.Step]
         var done: [String] = []
         var doneWhenMade = 0
@@ -881,12 +879,43 @@ final class AgentCoordinator: ObservableObject {
         var remakes = 0
     }
 
+    private enum Found: Sendable {
+        case chosen(QuickPick.Choice?)
+        case planned(Plan?)
+    }
+
+    /// Asks for one press and for a whole plan at once. A name the user said wins, then a plan. A picker that only knows single
+    /// presses can answer "360 divided by 8" with Equals, so its choice counts only when there is no plan.
+    private func choose(_ goal: String, mayPlan: Bool, target: ScreenTargetHint, runID: UUID) async -> (QuickPick.Choice?, Plan?) {
+        let provider = quickProvider(), eyes = quickEyes()
+        return await withTaskGroup(of: Found.self, returning: (QuickPick.Choice?, Plan?).self) { group in
+            group.addTask {
+                let choice = await Self.within(Self.chooseLimit) { await QuickPick.choose(goal, hint: target, runID: runID, provider: provider, eyes: eyes) }
+                return .chosen(choice)
+            }
+            if mayPlan { group.addTask { .planned(await self.plan(goal, runID: runID)) } }
+            defer { group.cancelAll() }
+            var picked: QuickPick.Choice?
+            for await found in group {
+                switch found {
+                case .chosen(let choice):
+                    if let choice, !choice.isPicked { return (choice, nil) }
+                    picked = choice
+                case .planned(let plan):
+                    if let plan { return (picked, plan) }
+                }
+            }
+            return (picked, nil)
+        }
+    }
+
     private func plan(_ goal: String, already: String = "", screenIsChanging: Bool = false, runID: UUID) async -> Plan? {
-        guard let provider = quickProvider(), OnePlan.eligible(goal) else { return nil }
+        guard OnePlan.eligible(goal) else { return nil }
+        let provider = quickProvider()
         let clock = ContinuousClock(), started = clock.now
         while !Task.isCancelled, let front = frontWindow(runID: runID) {
             switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider) {
-            case .made(let plan): return Plan(goal: goal, say: plan.say, steps: plan.steps)
+            case .made(let plan): return Plan(goal: goal, say: plan.say, result: plan.result, steps: plan.steps)
             case .declined: return nil
             case .unreadable: break
             }
@@ -923,7 +952,10 @@ final class AgentCoordinator: ObservableObject {
         guard let say = plan.say else { return .finished(nil) }
         let clock = ContinuousClock(), started = clock.now
         while !Task.isCancelled {
-            if OnePlan.isBorneOut(say, goal: plan.goal, by: plan.seen + (await shownText(runID: runID))) { return .finished(say) }
+            let shown = await shownText(runID: runID)
+            if let result = plan.result {
+                if let number = result.read(from: shown) { return .finished("\(say) \(number).") }
+            } else if OnePlan.isBorneOut(say, goal: plan.goal, by: plan.seen + shown) { return .finished(say) }
             guard clock.now - started < Self.nameLimit else { break }
             try? await Task.sleep(for: .milliseconds(20))
         }
@@ -948,7 +980,7 @@ final class AgentCoordinator: ObservableObject {
         let clock = ContinuousClock(), started = clock.now
         var readableSince: ContinuousClock.Instant?
         while !Task.isCancelled, let front = frontWindow(runID: runID) {
-            if case .controls(let controls, let session, let window, false) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit) {
+            if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
                 readableSince = readableSince ?? clock.now
                 if let batch = OnePlan.batch(plan.steps, goal: plan.goal, in: controls) {
                     var values: [String: String] = [:]
@@ -971,6 +1003,7 @@ final class AgentCoordinator: ObservableObject {
                 }
             }
             guard queue.screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else { return .stuck }
+            SharedLook.forget()
             try? await Task.sleep(for: .milliseconds(30))
         }
         return .stuck
@@ -1020,6 +1053,7 @@ final class AgentCoordinator: ObservableObject {
     }
 
     private func ready(_ choice: QuickPick.Choice, runID: UUID) -> QuickPick.Choice {
+        SharedLook.forget()
         if let preparation = choice.preparation {
             observations.store(.init(index: ElementIndex(elements: []), window: preparation.window, localPlan: preparation), runID: runID)
         }

@@ -249,6 +249,8 @@ enum QuickPick {
 
     static func forgetRehearsal() {
         early.forget()
+        looks.forget()
+        SharedLook.forget()
         OnePlan.forget()
         WindowEyes.forgetRehearsal()
     }
@@ -300,7 +302,7 @@ enum QuickPick {
             return await seen(goal, in: glimpse, checked: asked, session: session, runID: runID, eyes: eyes)
         }
         async let early = WindowEyes.frontGlimpse(hint)
-        switch await VerifiedAXSession.open(hint, runID: runID, budget: readLimit) {
+        switch await SharedLook.open(hint, runID: runID) {
         case .unavailable:
             return nil
         case .unreadable(let session, let window, let isEmpty):
@@ -356,8 +358,31 @@ enum QuickPick {
         case unreadable
     }
 
+    private struct Look: Equatable, Sendable {
+        let goal: String
+        let hint: ScreenTargetHint
+    }
+
+    private static let looks = EarlyAnswers<Look, NameSearch>()
+
+    /// Finds the control while the user is still saying its name. Pressing it checks that it hasn't changed since.
+    @concurrent static func lookFor(_ step: String, hint: ScreenTargetHint) async {
+        guard languageSupported, bareNames(step).last?.isEmpty == false, launch(step) == nil else { return }
+        await looks.ask(Look(goal: step, hint: hint)) { await search(step, hint: hint, runID: UUID()) }
+    }
+
     /// The control with exactly this name. Never asks a model and never takes a picture.
     @concurrent static func find(_ goal: String, hint: ScreenTargetHint, runID: UUID) async -> NameSearch {
+        if case .found(let choice)? = await looks.answer(to: Look(goal: goal, hint: hint)) {
+            // Used once: after a press the page is a different one.
+            looks.forget()
+            PerfMark.write("quick.found_early", runID: runID)
+            return .found(choice)
+        }
+        return await search(goal, hint: hint, runID: runID)
+    }
+
+    private static func search(_ goal: String, hint: ScreenTargetHint, runID: UUID) async -> NameSearch {
         guard case .controls(let everything, let session, let window, let isDialog) = await VerifiedAXSession.open(hint, runID: runID, budget: readLimit) else {
             return .unreadable
         }
