@@ -47,8 +47,8 @@ final class NamedStepsToolTests: XCTestCase {
         func row(_ id: String, _ label: String) -> VerifiedControl { .init(id: id, role: "AXRow", label: label, value: nil, enabled: true, frame: CGRect(x: 0, y: 0, width: 90, height: 20)) }
         let text = NamedStepsTool.describe(
             [row("1", "Blender"), row("2", "Perry"), row("3", "Inbox"), control("Blender", "AXStaticText", value: "Blender"), control("CPU Load", "AXStaticText", value: "CPU Load")],
-            app: "Activity Monitor", title: "", columns: ["Process Name", "% CPU"], cells: ["1": ["Blender", "31.2"], "2": ["Perry", "4.0"], "3": ["Inbox"]])
-        XCTAssertEqual(text, "In front: Activity Monitor\nlist row: Inbox\nlist rows (Process Name | % CPU):\nBlender | 31.2\nPerry | 4.0\ntext: CPU Load")
+            app: "Activity Monitor", title: "", cells: .init(columns: ["Process Name", "% CPU"], rows: ["1": ["Blender", "31.2"], "2": ["Perry", "4.0"], "3": ["Inbox"]], selected: ["2", "3"]))
+        XCTAssertEqual(text, "In front: Activity Monitor\nlist row: Inbox (selected)\nlist rows (Process Name | % CPU):\nBlender | 31.2\nPerry | 4.0 (selected)\ntext: CPU Load")
     }
 
     func testAPictureIsSentWhenWordsWontDo() {
@@ -57,6 +57,11 @@ final class NamedStepsToolTests: XCTestCase {
         for goal in ["What colour is the car?", "How does this look?", "Describe the chart"] { XCTAssertFalse(full.willDo(for: goal), goal) }
         XCTAssertFalse(NamedStepsTool.View(text: "In front: Preview").willDo(for: "Who painted it?"))
         XCTAssertFalse(NamedStepsTool.View(text: full.text, isReadable: false).willDo(for: "How many are there?"))
+    }
+
+    @MainActor func testIdsAreSentWhenPerryMayPoint() {
+        for goal in ["How do I export this?", "Where is the share button?", "Show me the timer"] { XCTAssertTrue(AgentCoordinator.mayPoint(goal), goal) }
+        for goal in ["How many typefaces are there?", "Which process uses the most memory?", "Click Save and tell me what it says"] { XCTAssertFalse(AgentCoordinator.mayPoint(goal), goal) }
     }
 
     func testMenuNamesIgnoreTheEllipsis() {

@@ -158,25 +158,34 @@ actor VerifiedAXSession {
         return found.map(\.control)
     }
 
-    /// The other cells of each row from the last read, by the row's id, and the names of their columns.
-    func cells(maxRows: Int, budget: Duration) -> (columns: [String], rows: [String: [String]]) {
+    struct Cells: Sendable {
+        var columns: [String] = []
+        /// By the row's id.
+        var rows: [String: [String]] = [:]
+        var selected: Set<String> = []
+    }
+
+    /// The text in each row from the last read, which rows are selected, and the names of the columns.
+    func cells(maxRows: Int, budget: Duration) -> Cells {
         let deadline = ContinuousClock.now.advanced(by: budget)
         let listed = held.values.filter { $0.control.role == "AXRow" }.sorted { $0.control.frame.minY < $1.control.frame.minY }.prefix(maxRows)
-        var rows: [String: [String]] = [:]
+        var found = Cells()
         for row in listed {
+            if AXQuery.raw(row.element, kAXSelectedAttribute) as? Bool == true { found.selected.insert(row.control.id) }
             var queue = [row.element], index = 0, texts: [String] = []
             while index < queue.count, index < 60, texts.count < 14 {
-                guard ContinuousClock.now < deadline, !Task.isCancelled else { return ([], rows) }
+                guard ContinuousClock.now < deadline, !Task.isCancelled else { return found }
                 guard let values = AXQuery.batch(queue[index], [kAXRoleAttribute, kAXValueAttribute, kAXChildrenAttribute]) else { break }
                 index += 1
                 if ["AXStaticText", "AXTextField"].contains(values[0] as? String), let text = values[1] as? String, !text.isEmpty { texts.append(text) }
                 queue += values[2] as? [AXUIElement] ?? []
             }
-            rows[row.control.id] = texts
+            found.rows[row.control.id] = texts
         }
-        guard rows.values.contains(where: { $0.count > 1 }), let first = listed.first,
-              let table = AXQuery.element(first.element, kAXParentAttribute), let header = AXQuery.element(table, kAXHeaderAttribute) else { return ([], rows) }
-        return (AXQuery.elements(header, kAXChildrenAttribute).prefix(14).map { AXQuery.string($0, kAXTitleAttribute) ?? "" }, rows)
+        guard found.rows.values.contains(where: { $0.count > 1 }), let first = listed.first,
+              let table = AXQuery.element(first.element, kAXParentAttribute), let header = AXQuery.element(table, kAXHeaderAttribute) else { return found }
+        found.columns = AXQuery.elements(header, kAXChildrenAttribute).prefix(14).map { AXQuery.string($0, kAXTitleAttribute) ?? "" }
+        return found
     }
 
     private func focusedRoot() throws -> (window: AXUIElement, frame: CGRect, node: Node) {

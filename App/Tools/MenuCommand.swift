@@ -169,6 +169,47 @@ enum MenuCommand {
         return nil
     }
 
+    /// "Where do I turn on the path bar?" and "what’s the shortcut for a new folder?" ask about a command instead of for it.
+    static func asked(_ goal: String, app: String, in entries: [Entry]) -> Entry? {
+        let said = QuickPick.spokenGoal(goal)
+        guard let asked = said.wholeMatch(of: #/(?:where (?:do|can|would|should) (?:i|you)|where's|where is|what(?:'s| is) the (?:keyboard )?shortcut (?:for|to))\s+(.+)/#) else { return nil }
+        var wanted = here(words(SpokenNumbers.key(String(asked.1))), app: words(app))
+        if wanted.count > 1, ["find", "get", "use", "do", "click", "choose"].contains(wanted[0]) { wanted.removeFirst() }
+        if wanted.count > 1, ["command", "option", "menu", "setting", "item", "button"].contains(wanted[wanted.count - 1]) { wanted.removeLast() }
+        var names = names(wanted)
+        for name in names {
+            if let first = name.first, let opposite = ["show": "hide", "hide": "show"][first] { names.append([opposite] + name.dropFirst()) }
+        }
+        names += [["show"] + wanted, ["hide"] + wanted]
+        for name in names where !name.isEmpty {
+            let found = entries.filter { words($0.title) == name }
+            if !found.isEmpty { return found.count == 1 ? found[0] : nil }
+        }
+        return nil
+    }
+
+    static func whereabouts(_ goal: String, app: String, pid: pid_t?) async -> String? {
+        guard QuickPick.languageSupported, let menus = await reading(pid)?.value, let entry = asked(goal, app: app, in: menus.entries) else { return nil }
+        let keys = menus.elements[entry.path].flatMap { element -> String? in
+            guard let values = AXQuery.batch(element, [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute]) else { return nil }
+            return shortcut(values[0] as? String, modifiers: values[1] as? Int ?? 0)
+        }
+        let title = words(entry.title), wants = words(QuickPick.spokenGoal(goal))
+        // Offering to hide it means it is showing.
+        let already = title.first == "hide" && (wants.contains("show") || wants.contains("on")) ? "It’s already showing. " : ""
+        return already + told(entry, keys: keys)
+    }
+
+    static func told(_ entry: Entry, keys: String?) -> String {
+        "\(entry.path)\(keys.map { ", or press \($0)" } ?? "").\(entry.isEnabled ? "" : " It’s dimmed right now.")"
+    }
+
+    /// Menus leave ⌘ out of the modifiers and set a bit when a shortcut has no ⌘.
+    static func shortcut(_ key: String?, modifiers: Int) -> String? {
+        guard let key, key.count == 1, let first = key.first, first.isLetter || first.isNumber || first.isPunctuation || first.isSymbol else { return nil }
+        return (modifiers & 4 != 0 ? "⌃" : "") + (modifiers & 2 != 0 ? "⌥" : "") + (modifiers & 1 != 0 ? "⇧" : "") + (modifiers & 8 == 0 ? "⌘" : "") + key.uppercased()
+    }
+
     private static let fillers: Set<String> = ["the", "a", "an", "my", "this", "that", "its", "your", "me"]
 
     static func words(_ text: String) -> [String] {

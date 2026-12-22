@@ -78,6 +78,17 @@ struct SpokenSteps: Equatable {
         return Self.isQuestion(left[0]) || ["what", "what's", "which", "who", "who's", "whose", "how", "when", "where", "why", "is", "are", "does", "did", "has"].contains(first)
     }
 
+    /// "Tell me which cities I have on the world clock" names the World Clock tab, so Perry goes there before asking.
+    static func pageNamed(in question: String, among tabs: [String]) -> String? {
+        let said = words(question)
+        let named = tabs.filter { tab in
+            let tab = words(tab)
+            return tab.joined().count > 3 && said.count >= tab.count && (0...(said.count - tab.count)).contains { said[$0..<($0 + tab.count)] == tab[...] }
+        }
+        let longest = named.map { words($0).count }.max(), best = named.filter { words($0).count == longest }
+        return best.count == 1 ? best[0] : nil
+    }
+
     static func isQuestion(_ step: String) -> Bool {
         words(step).first.map(["tell", "read", "explain", "describe", "summarize", "summarise", "say"].contains) == true
     }

@@ -257,8 +257,8 @@ struct NamedStepsTool: ToolExecutor {
                     let stateful = Set(controls.filter(hasState).map(\.label))
                     let read = stateful.isEmpty ? controls : (try? await session.read(valueLabels: stateful, budget: QuickPick.readLimit)) ?? controls
                     let hasRows = read.contains { $0.role == "AXRow" }
-                    let cells: (columns: [String], rows: [String: [String]]) = hasRows ? await session.cells(maxRows: maxRows, budget: .milliseconds(120)) : ([], [:])
-                    return View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, columns: cells.columns, cells: cells.rows),
+                    let cells = hasRows ? await session.cells(maxRows: maxRows, budget: .milliseconds(120)) : .init()
+                    return View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, cells: cells),
                                 shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self), window: window)
                 }
                 last = rows
@@ -276,22 +276,22 @@ struct NamedStepsTool: ToolExecutor {
     private static let maxControls = 120, maxTexts = 60, maxTextBytes = 4000, maxRows = 30, maxCellBytes = 3000
 
     static func describe(
-        _ everything: [VerifiedControl], app: String, title: String, columns: [String] = [], cells: [String: [String]] = [:]
+        _ everything: [VerifiedControl], app: String, title: String, cells: VerifiedAXSession.Cells = .init()
     ) -> String {
         var usable = OnePlan.usable(everything), table: [String] = [], tableBytes = 0
-        let rows = Set(cells.filter { $0.value.count > 1 }.keys)
+        let rows = Set(cells.rows.filter { $0.value.count > 1 }.keys)
         for control in usable where rows.contains(control.id) {
-            let line = (cells[control.id] ?? []).map { String($0.prefix(100)) }.joined(separator: " | ")
+            let line = (cells.rows[control.id] ?? []).map { String($0.prefix(100)) }.joined(separator: " | ") + (cells.selected.contains(control.id) ? " (selected)" : "")
             tableBytes += line.utf8.count
             guard tableBytes <= maxCellBytes else { break }
             table.append(line)
         }
-        let inTable = Set(cells.filter { rows.contains($0.key) }.values.flatMap(\.self))
+        let inTable = Set(cells.rows.filter { rows.contains($0.key) }.values.flatMap(\.self))
         usable.removeAll { rows.contains($0.id) }
         var groups: [(kind: String, names: [String])] = []
         for control in usable.prefix(maxControls) {
             let kind = QuickPick.kind(control.role)
-            let name = String(control.label.prefix(100)) + (hasState(control) ? state(control) : "")
+            let name = String(control.label.prefix(100)) + (hasState(control) ? state(control) : cells.selected.contains(control.id) ? " (selected)" : "")
             if let index = groups.firstIndex(where: { $0.kind == kind }) { groups[index].names.append(name) } else { groups.append((kind, [name])) }
         }
         var texts: [String] = [], bytes = 0
@@ -303,7 +303,7 @@ struct NamedStepsTool: ToolExecutor {
         return "In front: \(app)\(title.isEmpty || title == app ? "" : ", “\(title)”")\n"
             + groups.map { "\($0.kind): \($0.names.joined(separator: " | "))" }.joined(separator: "\n")
             + (usable.count > maxControls ? "\n(\(usable.count - maxControls) more controls not listed)" : "")
-            + (table.isEmpty ? "" : "\nlist rows\(columns.contains { !$0.isEmpty } ? " (\(columns.joined(separator: " | ")))" : ""):\n" + table.joined(separator: "\n"))
+            + (table.isEmpty ? "" : "\nlist rows\(cells.columns.contains { !$0.isEmpty } ? " (\(cells.columns.joined(separator: " | ")))" : ""):\n" + table.joined(separator: "\n"))
             + (texts.isEmpty ? "" : "\ntext: \(texts.joined(separator: " | "))")
     }
 

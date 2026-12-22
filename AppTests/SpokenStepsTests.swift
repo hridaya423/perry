@@ -57,6 +57,14 @@ final class SpokenStepsTests: XCTestCase {
         XCTAssertFalse(SpokenSteps.takesBack("Can you open Clock and start the stopwatch?"))
     }
 
+    func testAQuestionCanNameItsPage() {
+        let tabs = ["World Clock", "Alarms", "Stopwatch", "Timers"]
+        XCTAssertEqual(SpokenSteps.pageNamed(in: "tell me which cities I have on the world clock", among: tabs), "World Clock")
+        XCTAssertEqual(SpokenSteps.pageNamed(in: "read me my alarms", among: tabs), "Alarms")
+        XCTAssertNil(SpokenSteps.pageNamed(in: "tell me if any alarms or timers are on", among: tabs), "two pages")
+        XCTAssertNil(SpokenSteps.pageNamed(in: "tell me what time it is", among: tabs))
+    }
+
     func testAQuestionIsAllThatIsLeft() {
         XCTAssertTrue(SpokenSteps("Which process is using the most memory?").onlyAsks(after: []))
         XCTAssertTrue(SpokenSteps("Can you tell me what this says?").onlyAsks(after: []))

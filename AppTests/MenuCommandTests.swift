@@ -48,6 +48,19 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertEqual(MenuCommand.meant("Hide the path bar", app: "Finder", in: finder), .already("The path bar is already hidden."))
     }
 
+    func testAskingWhereACommandIsDoesNotRunIt() {
+        func place(_ goal: String) -> String? { MenuCommand.asked(goal, app: "Finder", in: finder)?.path }
+        XCTAssertEqual(place("Where do I turn on the path bar?"), "View > Show Path Bar")
+        XCTAssertEqual(place("Where's the sidebar in Finder?"), "View > Hide Sidebar")
+        XCTAssertEqual(place("What’s the shortcut for a new folder?"), "File > New Folder")
+        XCTAssertEqual(place("Where can I find the settings option?"), "Finder > Settings…")
+        for goal in ["Show the path bar", "Where is my tax return?", "Where was this taken?"] { XCTAssertNil(place(goal), goal) }
+        XCTAssertNil(MenuCommand.meant("Where do I turn on the path bar?", app: "Finder", in: finder))
+        XCTAssertEqual(MenuCommand.told(entry("View > Show Path Bar"), keys: MenuCommand.shortcut("p", modifiers: 2)), "View > Show Path Bar, or press ⌥⌘P.")
+        XCTAssertEqual(MenuCommand.told(entry("File > Print", enabled: false), keys: nil), "File > Print. It’s dimmed right now.")
+        XCTAssertNil(MenuCommand.shortcut("", modifiers: 0))
+    }
+
     func testAModelIsShownOnlyWhatItMayChoose() {
         let list = MenuCommand.listing(finder)
         XCTAssertTrue(list.contains("View: as Icons | as List | Show Path Bar | Hide Sidebar"), list)
