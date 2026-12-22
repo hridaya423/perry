@@ -7,6 +7,9 @@ final class SpokenStepsTests: XCTestCase {
         let cases: [(String, [String])] = [
             ("Open Clock, go to the stopwatch and start it.", ["open clock", "go to the stopwatch", "start it"]),
             ("open clock go to the stopwatch and start it", ["open clock", "go to the stopwatch", "start it"]),
+            ("open clock click alarms click world clock then go to the stopwatch", ["open clock", "click alarms", "click world clock", "go to the stopwatch"]),
+            ("Open the right click menu", ["open the right click menu"]),
+            ("Click the click track", ["click the click track"]),
             ("Please open Clock and then click Timers", ["open clock", "click timers"]),
             ("Open Calculator and work out 48 times 125", ["open calculator", "work out 48 times 125"]),
             ("Open Safari then bookmarks", ["open safari", "bookmarks"]),
@@ -17,8 +20,8 @@ final class SpokenStepsTests: XCTestCase {
             ("Can you open Clock for me and go to the stopwatch, please?", ["open clock", "go to the stopwatch"]),
         ]
         for (said, steps) in cases { XCTAssertEqual(SpokenSteps(said).steps, steps, said) }
-        XCTAssertTrue(SpokenSteps(cases[0].0).isLiteral)
-        XCTAssertFalse(SpokenSteps(cases[3].0).isLiteral)
+        XCTAssertTrue(SpokenSteps("Open Clock, go to the stopwatch and start it.").isLiteral)
+        XCTAssertFalse(SpokenSteps("Open Calculator and work out 48 times 125").isLiteral)
         XCTAssertEqual(SpokenSteps.request("start it"), "click start")
         XCTAssertEqual(SpokenSteps.onItsPage("start the stopwatch")?.page, "go to stopwatch")
         XCTAssertEqual(SpokenSteps.onItsPage("start the stopwatch")?.press, "click start")

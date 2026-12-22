@@ -119,7 +119,9 @@ struct SpokenSteps: Equatable {
                 let saidThen = bare[index..<next].contains("then")
                 let isVerb = next < tokens.count && (presses.contains(bare[next]) || otherVerbs.contains(bare[next]))
                 let names = Set(current.map { words($0).joined() }).subtracting(articles).subtracting(presses)
-                let isStrong = next + 1 < tokens.count && !names.isEmpty && ["go to", "switch to", "click on"].contains("\(bare[next]) \(bare[next + 1])")
+                // The fast decoder writes no commas, so a phrase that can only begin a step ends the one before.
+                let isStrong = next + 1 < tokens.count && !names.isEmpty && (["go to", "switch to"].contains("\(bare[next]) \(bare[next + 1])")
+                    || (["click", "tap"].contains(bare[next]) && !["right", "left", "double", "control", "middle"].contains(bare[index - 1])))
                 if next < tokens.count, (saidThen || (isVerb && (paused || next > index)) || isStrong) {
                     close()
                     index = next
