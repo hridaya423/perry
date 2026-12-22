@@ -75,9 +75,16 @@ enum AppToolHost {
 }
 
 @MainActor
-private struct AgentGhostCursor {
+final class AgentGhostCursor {
     private static let id = UUID(uuidString: "A6E11C7E-0000-4A00-9E00-000000000007")!
-    let overlayState: PerryCursorState
+    private let overlayState: PerryCursorState
+    private let life: Duration
+    private var leaving: Task<Void, Never>?
+
+    init(overlayState: PerryCursorState, life: Duration = .seconds(2)) {
+        self.overlayState = overlayState
+        self.life = life
+    }
 
     func track(axPoint: CGPoint, label: String?) {
         let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
@@ -88,5 +95,10 @@ private struct AgentGhostCursor {
         cursor.caption = label
         overlayState.externalSecondaryCursors.removeAll { $0.id == Self.id }
         overlayState.externalSecondaryCursors.append(cursor)
+        leaving?.cancel()
+        leaving = Task { [overlayState, life] in
+            guard (try? await Task.sleep(for: life)) != nil else { return }
+            overlayState.externalSecondaryCursors.removeAll { $0.id == Self.id }
+        }
     }
 }

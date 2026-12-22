@@ -207,7 +207,7 @@ final class EnvironmentProbe {
     static func availableTargets() -> [ScreenTargetHint] {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         let targets: [ScreenTargetHint] = windows.compactMap { window in
-            guard (window[kCGWindowLayer as String] as? Int) == 0,
+            guard (window[kCGWindowLayer as String] as? Int) == 0, !isSharingIndicator(window),
                   let pid = window[kCGWindowOwnerPID as String] as? Int32,
                   pid != ProcessInfo.processInfo.processIdentifier,
                   let app = NSRunningApplication(processIdentifier: pid),
@@ -230,12 +230,20 @@ final class EnvironmentProbe {
         return targets + applications
     }
 
+    /// While a window is recorded or shared, macOS floats a 66 by 20 pill over its traffic lights. The pill belongs to the
+    /// recorded app and sits on the normal layer, above the real window.
+    nonisolated static func isSharingIndicator(_ window: [String: Any]) -> Bool {
+        guard let dict = window[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary) else { return false }
+        return bounds.width <= 100 && bounds.height <= 24
+    }
+
     private static func frontmostTarget() -> ScreenTargetHint {
         let application = NSWorkspace.shared.frontmostApplication
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
         let window = windows?.first {
             ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier
-                && ($0[kCGWindowLayer as String] as? Int) == 0
+                && ($0[kCGWindowLayer as String] as? Int) == 0 && !isSharingIndicator($0)
         }
         return ScreenTargetHint(
             bundleID: application?.bundleIdentifier,

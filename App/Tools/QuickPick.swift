@@ -190,7 +190,7 @@ enum QuickPick {
         }
         guard let provider, !WindowEyes.isBlind(hint.bundleID),
               case .controls(let everything, _, let window, false) = await VerifiedAXSession.open(hint, runID: UUID(), budget: readLimit),
-              !Task.isCancelled, !describesNothing(everything, in: window) else { return }
+              !Task.isCancelled, !isBlind(everything, in: window) else { return }
         let controls = pressable(everything)
         guard !controls.isEmpty, controls.count <= maxControls, named(heard, in: controls) == nil else { return }
         let prompt = prompt(heard, controls: controls)
@@ -255,7 +255,7 @@ enum QuickPick {
         }
         PerfMark.write("quick.controls", runID: runID)
         guard !Task.isCancelled else { return nil }
-        let isBlind = !isDialog && describesNothing(everything, in: window)
+        let isBlind = !isDialog && isBlind(everything, in: window)
         WindowEyes.remember(window.bundleID, isBlind: isBlind)
         if isBlind { return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: eyes) }
         guard !controls.isEmpty, controls.count <= maxControls else { return nil }
@@ -271,7 +271,8 @@ enum QuickPick {
         } else if let provider, !isDialog, eligible(goal) {
             guard case .control(let picked) = await ask(provider, goal: goal, controls: controls) else {
                 PerfMark.write("quick.declined", runID: runID)
-                return nil
+                guard describesNothing(everything, in: window) else { return nil }
+                return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: eyes)
             }
             index = picked
             PerfMark.write("quick.picked", runID: runID)
@@ -283,6 +284,11 @@ enum QuickPick {
             window: window, session: session, callID: call.id, values: [:]
         ))
     }
+    /// A nearly empty page, such as Clock with one city, still has a toolbar full of names to choose from.
+    static func isBlind(_ controls: [VerifiedControl], in window: ScreenWindowTarget) -> Bool {
+        describesNothing(controls, in: window) && pressable(controls).count { !$0.label.isEmpty } < 3
+    }
+
     /// True when an app draws its window itself: nothing below the title bar and toolbar has a name.
     static func describesNothing(_ controls: [VerifiedControl], in window: ScreenWindowTarget) -> Bool {
         let content = CGRect(x: window.x, y: window.y + 100, width: window.width, height: window.height - 100)

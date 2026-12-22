@@ -88,6 +88,7 @@ struct LocalTalkObserver: GuideObserving {
             onScreen.first {
                 ($0[kCGWindowLayer as String] as? Int) == 0
                     && ($0[kCGWindowOwnerPID as String] as? Int32) != ownPID
+                    && !EnvironmentProbe.isSharingIndicator($0)
                     && predicate($0)
             }
         }

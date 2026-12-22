@@ -493,7 +493,7 @@ actor VerifiedAXSession {
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = (window[kCGWindowBounds as String] as? NSDictionary)
                       .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
-                  bounds.width > 1, bounds.height > 1,
+                  bounds.width > 1, bounds.height > 1, !EnvironmentProbe.isSharingIndicator(window),
                   let pid = window[kCGWindowOwnerPID as String] as? pid_t,
                   let id = window[kCGWindowNumber as String] as? Int64 else { continue }
             // WindowManager owns layer-zero decorations even when another app has focus.

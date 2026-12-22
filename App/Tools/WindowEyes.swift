@@ -496,6 +496,7 @@ enum WindowEyes {
             guard await uncovered else { throw VerifiedAXSession.Failure.controlChanged }
             try await mayContinue()
             guard !VerifiedAXSession.userIsPressing else { throw VerifiedAXSession.Failure.controlChanged }
+            guard !Self.isInBackground(window.processID) else { throw VerifiedAXSession.Failure.notFrontmost }
             WindowEyes.forgetGlimpse()
             PerfMark.mark("eyes.press.down")
             events[1].postToPid(window.processID)
@@ -514,10 +515,22 @@ enum WindowEyes {
                 let changed = after.changes(from: before).subtracting(moving).count
                 // A tooltip can turn up by itself later on, so a late change must be bigger than one.
                 let area = Double(changed) / Double(after.bytes.count) * window.width * window.height
-                if changed >= 4, start.duration(to: .now) < .milliseconds(400) || area >= 20_000 { return }
+                if changed >= 4, start.duration(to: .now) < .milliseconds(400) || area >= 20_000 {
+                    // A window also changes when another app takes over, and then the press may have gone astray.
+                    guard !Self.isInBackground(window.processID) else { break }
+                    return
+                }
                 try await Task.sleep(for: .milliseconds(8))
             }
             throw VerifiedPlanError(reason: .nothingChanged, step: 0, verified: 0, possibleSideEffect: true, detail: nil)
+        }
+
+        /// Asks the app itself: NSWorkspace still names the old front app for a moment while another one takes over.
+        private static func isInBackground(_ pid: pid_t) -> Bool {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.05)
+            var front: CFTypeRef?
+            return AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute as CFString, &front) == .success && (front as? Bool) == false
         }
 
         /// Menus, alerts and other apps' panels can float above a window without being the front window.

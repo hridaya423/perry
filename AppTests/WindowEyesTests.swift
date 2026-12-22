@@ -1,5 +1,6 @@
 import CoreGraphics
 import PerryBrain
+import PerryOverlay
 import XCTest
 @testable import Perry
 
@@ -121,6 +122,30 @@ final class WindowEyesTests: XCTestCase {
         let toolbar = ["Back", "Forward", "Reload", "Share"].map { control($0, y: 20) }
         XCTAssertTrue(QuickPick.describesNothing(toolbar, in: window))
         XCTAssertFalse(QuickPick.describesNothing(toolbar + ["One", "Two", "Three"].map { control($0, y: 300) }, in: window))
+        XCTAssertFalse(QuickPick.isBlind(toolbar, in: window), "The toolbar's names are enough to choose from without a picture")
+        XCTAssertTrue(QuickPick.isBlind(Array(toolbar.prefix(2)), in: window))
+        XCTAssertTrue(QuickPick.isBlind([], in: window))
+    }
+
+    func testThePillOverARecordedWindowIsNotTheWindow() {
+        func row(_ width: CGFloat, _ height: CGFloat) -> [String: Any] {
+            [kCGWindowBounds as String: CGRect(x: 246, y: 34, width: width, height: height).dictionaryRepresentation]
+        }
+        XCTAssertTrue(EnvironmentProbe.isSharingIndicator(row(66, 20)))
+        XCTAssertFalse(EnvironmentProbe.isSharingIndicator(row(1686, 975)))
+        XCTAssertFalse(EnvironmentProbe.isSharingIndicator(row(260, 24)))
+        XCTAssertFalse(EnvironmentProbe.isSharingIndicator([:]))
+    }
+
+    @MainActor func testTheTaskCursorLeavesAfterTheLastClick() async throws {
+        let state = PerryCursorState(), cursor = AgentGhostCursor(overlayState: state, life: .milliseconds(300))
+        cursor.track(axPoint: CGPoint(x: 10, y: 10), label: "First")
+        try await Task.sleep(for: .milliseconds(200))
+        cursor.track(axPoint: CGPoint(x: 20, y: 20), label: "Second")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(state.externalSecondaryCursors.map(\.caption), ["Second"])
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(state.externalSecondaryCursors.isEmpty)
     }
 
     func testChangesAreFoundWhereTheyHappen() {
