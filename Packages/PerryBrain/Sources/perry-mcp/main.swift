@@ -1,5 +1,4 @@
 import Foundation
-import PerryBrain
 
 let supportDir = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Perry", isDirectory: true)
@@ -12,7 +11,7 @@ func fail(_ message: String) -> Never {
 }
 
 let token = ProcessInfo.processInfo.environment["PERRY_MCP_TOKEN"]
-    ?? (try? String(contentsOf: supportDir.appendingPathComponent(SocketAuth.tokenFileName),
+    ?? (try? String(contentsOf: supportDir.appendingPathComponent("perry-mcp.token"),
                     encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
 guard let token, !token.isEmpty else {
     fail("no auth token — Perry's MCP socket needs Perry running once to mint it")

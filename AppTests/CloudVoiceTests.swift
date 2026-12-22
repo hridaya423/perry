@@ -320,12 +320,24 @@ final class NeuralSpeechPlayerTests: XCTestCase {
     func testAFailedSentenceIsHandedBackToBeSpokenAnotherWay() async throws {
         let player = NeuralSpeechPlayer()
         let handed = expectation(description: "handed back")
-        player.onFailure = { text in
+        player.onFailure = { text, _ in
             XCTAssertEqual(text, "Did I say your name right?")
             handed.fulfill()
         }
         player.enqueue("Did I say your name right?", voice: CrashingVoice())
         await fulfillment(of: [handed], timeout: 5)
+    }
+
+    func testAFailedVoiceSaysWhichWhyAndWhatPerryDidInstead() {
+        let rejected = NeuralSpeechError(message: "OpenAI rejected the key.")
+        XCTAssertEqual(
+            VoiceController.voiceFailureMessage(engine: .cloud(.openAI), error: rejected, fallback: "Ava"),
+            "\(VoiceService.openAI.name) couldn’t speak. OpenAI rejected the key. I’m using Ava for now."
+        )
+        XCTAssertEqual(
+            VoiceController.voiceFailureMessage(engine: .kokoro, error: rejected, fallback: nil),
+            "The voice on this Mac stopped working. This reply is in text."
+        )
     }
 
     func testQueuedSentencesPlayThenReportIdle() async throws {

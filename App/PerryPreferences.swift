@@ -110,13 +110,13 @@ enum PerryPreferences {
     @Preference("perry.brain.quickProfile") static var quickModelProfile: String? = nil
     @Preference("perry.brain.quickPictures") static var quickPictures = false
     @Preference("perry.talk.actsWhileTalking") static var actsWhileTalking = true
+    @Preference("perry.brain.localChecks") static var localChecks: Data? = nil
     @Preference("perry.brain.acpAgent") static var acpAgent: Data? = nil
     @Preference("perry.brain.claudeCodeModel") static var claudeCodeModel: String? = nil
     @Preference("perry.brain.chatGPTModel") static var chatGPTModel: String? = nil
     @Preference("perry.byok.vision.endpoint") static var byokVisionEndpoint: String? = nil
     @Preference("perry.byok.vision.model") static var byokVisionModel: String? = nil
     @Preference("perry.local.memoryBudget") static var localMemoryBudget = "nothing"
-    @Preference("perry.local.cloudFallback") static var localCloudFallback = "ask"
     @Preference("perry.local.model") static var localModel: String? = nil
 
 

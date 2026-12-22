@@ -306,6 +306,9 @@ final class BrainController: ObservableObject {
             if case .checked(let model, _) = state { return localModels.contains(model) }
             return true
         }
+        for check in savedLocalChecks where localChecks[check.model.id] == nil && localModels.contains(check.model) {
+            localChecks[check.model.id] = .checked(check.model, check.result)
+        }
         await accountRefresh
     }
 
@@ -320,12 +323,23 @@ final class BrainController: ObservableObject {
                 try Task.checkCancellation()
                 guard self.localModels.contains(model) else { self.localChecks[model.id] = nil; return }
                 self.localChecks[model.id] = .checked(model, result)
+                self.savedLocalChecks = self.savedLocalChecks.filter { $0.model.id != model.id } + [SavedLocalCheck(model: model, result: result)]
             } catch is CancellationError {
                 self.localChecks[model.id] = nil
             } catch {
                 self.localChecks[model.id] = .failed(error.localizedDescription)
             }
         }
+    }
+
+    private struct SavedLocalCheck: Codable {
+        let model: LocalModel
+        let result: ModelCapabilityProbe.Result
+    }
+
+    private var savedLocalChecks: [SavedLocalCheck] {
+        get { defaults.data(forKey: PerryPreferences.$localChecks.key).flatMap { try? JSONDecoder().decode([SavedLocalCheck].self, from: $0) } ?? [] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: PerryPreferences.$localChecks.key) }
     }
 
     func cancelLocalCheck(_ model: LocalModel) {

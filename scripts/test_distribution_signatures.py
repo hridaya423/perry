@@ -9,7 +9,6 @@ VERIFIER = Path(__file__).with_name("verify-distribution-signatures.sh")
 CODE_PATHS = (
     "Contents/MacOS/Perry",
     "Contents/Resources/CuaDriver/bin/cua-driver",
-    "Contents/Resources/LocalEngine/llama-server",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Sparkle",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Autoupdate",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Updater.app/Contents/MacOS/Updater",
@@ -87,7 +86,7 @@ class DistributionSignatureTests(unittest.TestCase):
         self.assertIn("failed strict nested signature verification", result.stderr)
 
     def test_rejects_missing_nested_runtime(self):
-        (self.app / "Contents/Resources/LocalEngine/llama-server").unlink()
+        (self.app / "Contents/Resources/CuaDriver/bin/cua-driver").unlink()
         result = self.verify()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing signed code object", result.stderr)

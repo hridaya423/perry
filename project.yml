@@ -43,16 +43,12 @@ targets:
         excludes:
           - Resources/Sounds
           - Resources/CuaDriver
-          - Resources/LocalEngine
       - path: App/Resources/Sounds
         type: folder
         buildPhase: resources
       - path: App/Resources/CHANGELOG.md
         buildPhase: resources
       - path: App/Resources/CuaDriver
-        type: folder
-        buildPhase: resources
-      - path: App/Resources/LocalEngine
         type: folder
         buildPhase: resources
     dependencies:
@@ -77,9 +73,6 @@ targets:
       - path: scripts/fetch-cua-driver.sh
         name: FetchCuaDriver
         basedOnDependencyAnalysis: false
-      - path: scripts/fetch-llama-server.sh
-        name: FetchLlamaServer
-        basedOnDependencyAnalysis: false
     info:
       path: App/Info.plist
       properties:
@@ -99,7 +92,7 @@ targets:
         PerryOAuthMicrosoftClientID: "$(PERRY_OAUTH_MICROSOFT_CLIENT_ID)"
         SUEnableAutomaticChecks: true
         LSUIElement: true
-        NSMicrophoneUsageDescription: "Perry hears you only while you hold the talk key — it never listens in the background."
+        NSMicrophoneUsageDescription: "Perry listens while you talk to it. If you turn on the wake word, it also listens for “Hey Perry” on this Mac."
         NSSpeechRecognitionUsageDescription: "Perry uses on-device speech recognition to understand your spoken requests."
         NSCalendarsFullAccessUsageDescription: "Perry reads your upcoming events only when you ask about your schedule. It never changes your calendar."
         NSAppleEventsUsageDescription: "Perry can drive the app you're pointing at — only for a task you asked it to do, and you can undo or stop it."
@@ -117,9 +110,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.perry.perry-mcp
     sources:
       - path: Packages/PerryBrain/Sources/perry-mcp
-    dependencies:
-      - package: PerryBrain
-        product: PerryBrain
   perry-voice:
     type: tool
     platform: macOS

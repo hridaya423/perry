@@ -1,5 +1,5 @@
-import XCTest
 import PerryBrain
+import XCTest
 @testable import Perry
 
 final class MachineProfileTests: XCTestCase {
@@ -10,12 +10,5 @@ final class MachineProfileTests: XCTestCase {
         XCTAssertLessThanOrEqual(profile.workingSetBytes, profile.memoryBytes)
         XCTAssertGreaterThan(profile.chip.generation, 0)
         XCTAssertGreaterThan(profile.gpuCores ?? 0, 0)
-    }
-
-    func testCurrentProfileFeedsTheModelFit() {
-        let profile = MachineProfile.current()
-        let result = ModelFit.recommend(profile: profile, budget: .keepMainReady)
-        XCTAssertTrue(ModelFit.fits(result.interactive, on: profile) || result.interactive == ModelFit.interactiveLadder[0])
-        XCTAssertEqual(result.resident.first, .interactive)
     }
 }

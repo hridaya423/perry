@@ -105,7 +105,7 @@ final class NeuralSpeechPlayer {
 
     var onIdle: () -> Void = {}
     var onError: (String) -> Void = { _ in }
-    var onFailure: (String) -> Void = { _ in }
+    var onFailure: (String, Error) -> Void = { _, _ in }
 
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -177,7 +177,7 @@ final class NeuralSpeechPlayer {
                 if let tail = chunker.finish() { self.schedule(tail, generation: generation) }
             } catch {
                 guard self.generation == generation else { return }
-                self.onFailure(text)
+                self.onFailure(text, error)
             }
             guard self.generation == generation else { return }
             self.queuedSentences -= 1

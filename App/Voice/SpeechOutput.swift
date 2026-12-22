@@ -480,9 +480,19 @@ extension VoiceController {
         }
     }
 
-    func speakWithSystemVoice(_ text: String) {
-        guard let voice = Self.speakingVoice(for: lastDictationLanguageIdentifier) else { return }
+    func recover(_ text: String, from error: Error) {
+        let voice = Self.speakingVoice(for: lastDictationLanguageIdentifier)
+        hooks.setStatus(Self.voiceFailureMessage(engine: .current, error: error, fallback: voice?.name))
+        guard let voice else { return }
         speakWithSystem(text, voice: voice, rate: Self.currentSpeechPreferences().rateMultiplier)
+    }
+
+    static func voiceFailureMessage(engine: SpeechEngineChoice, error: Error, fallback: String?) -> String {
+        let failure = switch engine {
+        case .cloud(let service): "\(service.name) couldn’t speak. \(service.voiceErrorMessage(error))"
+        case .kokoro, .system: "The voice on this Mac stopped working."
+        }
+        return failure + (fallback.map { " I’m using \($0) for now." } ?? " This reply is in text.")
     }
 
     private func speakWithSystem(_ text: String, voice: AVSpeechSynthesisVoice, rate: Double) {

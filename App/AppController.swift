@@ -208,6 +208,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         subsystems.realtimeTalkVoice()?.warmUp()
         if subsystems.brain.modelChoice != .chatGPT {
             Task { [brain = subsystems.brain] in
+                if brain.modelChoice == .local { await brain.refresh() }
                 guard let decision = try? await brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)) else { return }
                 await decision.provider.warm()
             }
@@ -220,6 +221,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             if let dir = subsystems.storageDirectory, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 subsystems.mcp.startAfterLaunch(directory: dir)
                 subsystems.customConnectors.connectAll()
+                await subsystems.localBrain.fetchMissingEngine()
             }
         }
         Task(priority: .utility) { @MainActor [weak self] in

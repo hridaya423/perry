@@ -2,14 +2,15 @@ import CryptoKit
 import Foundation
 
 struct ModelFile: Equatable, Sendable {
-    let repo: String
     let path: String
-    let revision: String
+    let url: URL
     let size: Int64
     let sha256: String
+}
 
-    var url: URL {
-        URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(path)")!
+extension ModelFile {
+    init(repo: String, path: String, revision: String, size: Int64, sha256: String) {
+        self.init(path: path, url: URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(path)")!, size: size, sha256: sha256)
     }
 }
 

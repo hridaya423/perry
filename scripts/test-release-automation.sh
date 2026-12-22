@@ -223,8 +223,7 @@ BUNDLE_FIXTURE="${TMP}/Perry.app"
 mkdir -p \
   "${BUNDLE_FIXTURE}/Contents/MacOS" \
   "${BUNDLE_FIXTURE}/Contents/Resources/Sounds" \
-  "${BUNDLE_FIXTURE}/Contents/Resources/CuaDriver/bin" \
-  "${BUNDLE_FIXTURE}/Contents/Resources/LocalEngine"
+  "${BUNDLE_FIXTURE}/Contents/Resources/CuaDriver/bin"
 for cue in wake send receive done fail; do
   printf '%s\n' "${cue}" > "${BUNDLE_FIXTURE}/Contents/Resources/Sounds/${cue}.caf"
 done
@@ -232,7 +231,6 @@ printf '%s\n' 'int main(void) { return 0; }' > "${TMP}/bundle-fixture.c"
 xcrun --sdk macosx clang -arch arm64 "${TMP}/bundle-fixture.c" -o "${BUNDLE_FIXTURE}/Contents/MacOS/Perry"
 cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/Resources/CuaDriver/bin/cua-driver"
 cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/MacOS/perry-mcp"
-cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/Resources/LocalEngine/llama-server"
 "${SCRIPT_DIR}/verify-bundle-contents.sh" "${BUNDLE_FIXTURE}" >/dev/null
 printf '%s\n' duplicate > "${BUNDLE_FIXTURE}/Contents/Resources/wake.caf"
 expect_failure "${SCRIPT_DIR}/verify-bundle-contents.sh" "${BUNDLE_FIXTURE}"

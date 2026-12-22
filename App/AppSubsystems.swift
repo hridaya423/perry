@@ -41,7 +41,7 @@ final class AppSubsystems {
         integrationBackend: self.integrationBackend,
         perryStore: self.perryStore,
         locate: { [weak self] description, screenshot, size, candidates, accepts in
-            guard let self else { throw LocalBrainError.noEngine }
+            guard let self else { throw LocalBrainError.notInstalled }
             let locate = await self.localBrain.clicker
             return try await locate(description, screenshot, size, candidates, accepts)
         },
@@ -53,7 +53,7 @@ final class AppSubsystems {
 
     lazy var localBrain: LocalBrain = {
         let storage = self.storageDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("Perry", isDirectory: true)
-        let local = LocalBrain(engine: LocalBrain.bundledEngine(storage: storage), modelsDirectory: storage.appendingPathComponent("Models", isDirectory: true), benchURL: storage.appendingPathComponent("bench.json"))
+        let local = LocalBrain(installer: LocalEngineInstaller(directory: storage.appendingPathComponent("LocalEngine", isDirectory: true)), modelsDirectory: storage.appendingPathComponent("Models", isDirectory: true))
         local.startWatchingMemoryPressure()
         return local
     }()

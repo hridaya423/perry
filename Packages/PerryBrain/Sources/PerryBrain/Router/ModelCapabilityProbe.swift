@@ -1,13 +1,13 @@
 import Foundation
 
 public struct ModelCapabilityProbe: Sendable {
-    public enum Check: Equatable, Sendable {
+    public enum Check: Equatable, Codable, Sendable {
         case passed
         case failed(String)
         case notRun
     }
 
-    public struct Result: Equatable, Sendable {
+    public struct Result: Equatable, Codable, Sendable {
         public let text: Check
         public let vision: Check
         public let tools: Check

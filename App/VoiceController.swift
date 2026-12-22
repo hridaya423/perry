@@ -189,7 +189,7 @@ final class VoiceController: NSObject, ObservableObject {
         synthesizer.delegate = self
         neuralSpeech.onIdle = { [weak self] in self?.neuralSpeechFinished() }
         neuralSpeech.onError = { [weak self] message in self?.hooks.setStatus(message) }
-        neuralSpeech.onFailure = { [weak self] text in self?.speakWithSystemVoice(text) }
+        neuralSpeech.onFailure = { [weak self] text, error in self?.recover(text, from: error) }
     }
 
     func startInputListeners() {

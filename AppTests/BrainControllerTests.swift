@@ -348,8 +348,9 @@ final class BrainControllerTests: XCTestCase {
 
     func testOnlyPassedLocalCapabilitiesRouteAndChangedRevisionInvalidatesThem() async throws {
         var revision = "first-revision"
+        let defaults = try isolatedDefaults()
         let brain = BrainController(
-            readCredential: { _ in nil }, transport: CapabilityTestTransport(), defaults: try isolatedDefaults(),
+            readCredential: { _ in nil }, transport: CapabilityTestTransport(), defaults: defaults,
             discoverLocalModels: { [.init(server: .ollama, baseURL: URL(string: "http://127.0.0.1:11434")!, name: "test-model", revision: revision)] }
         )
         brain.modelChoice = .local
@@ -367,7 +368,21 @@ final class BrainControllerTests: XCTestCase {
             XCTFail("A failed image check must exclude screen requests")
         } catch let error as ModelProviderError { XCTAssertEqual(error.kind, .notConfigured) }
 
+        var serverIsUp = false
+        let relaunched = BrainController(
+            readCredential: { _ in nil }, transport: CapabilityTestTransport(), defaults: defaults,
+            discoverLocalModels: { serverIsUp ? [.init(server: .ollama, baseURL: URL(string: "http://127.0.0.1:11434")!, name: "test-model", revision: revision)] : [] }
+        )
+        await relaunched.refresh()
+        XCTAssertFalse(relaunched.localTaskCapable, "A remembered check does not count while its server is down")
+        serverIsUp = true
+        await relaunched.refresh()
+        XCTAssertEqual(relaunched.localChecks[model.id], .checked(model, result))
+        XCTAssertTrue(relaunched.localTaskCapable)
+
         revision = "replaced-revision"
+        await relaunched.refresh()
+        XCTAssertNil(relaunched.localChecks[model.id], "A remembered check does not cover a changed model")
         await brain.refresh()
         XCTAssertNil(brain.localChecks[model.id])
         do {

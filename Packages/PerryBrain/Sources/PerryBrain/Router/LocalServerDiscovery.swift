@@ -1,7 +1,7 @@
 import Foundation
 
-public struct LocalModel: Equatable, Sendable {
-    public enum Server: String, Sendable {
+public struct LocalModel: Equatable, Codable, Sendable {
+    public enum Server: String, Codable, Sendable {
         case ollama
         case lmStudio
     }

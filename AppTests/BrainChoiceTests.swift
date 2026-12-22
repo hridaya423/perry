@@ -50,12 +50,18 @@ final class BrainChoiceTests: XCTestCase {
 
     func testEachMemoryChoiceSetsTheServerIdleRules() {
         XCTAssertEqual(LocalBrain.idlePolicy(.nothing), .init(sleepIdleSeconds: 300, exitAfterIdle: .seconds(1800)))
-        XCTAssertEqual(LocalBrain.idlePolicy(.upTo2GB), .init(sleepIdleSeconds: 300, exitAfterIdle: .seconds(1800)))
         XCTAssertEqual(LocalBrain.idlePolicy(.keepMainReady), .init(sleepIdleSeconds: nil, exitAfterIdle: nil))
         let model = LocalEngine.Model(weights: URL(fileURLWithPath: "/m.gguf"), projector: nil)
         let key = URL(fileURLWithPath: "/k")
         XCTAssertTrue(LocalEngine.arguments(lane: .interactive, model: model, port: 1, keyFile: key, sleepIdleSeconds: LocalBrain.idlePolicy(.nothing).sleepIdleSeconds).contains("--sleep-idle-seconds"))
         XCTAssertFalse(LocalEngine.arguments(lane: .interactive, model: model, port: 1, keyFile: key, sleepIdleSeconds: LocalBrain.idlePolicy(.keepMainReady).sleepIdleSeconds).contains("--sleep-idle-seconds"))
+    }
+
+    func testTheRemovedSmallBrainChoiceCountsAsUnloadWhenIdle() {
+        let saved = PerryPreferences.localMemoryBudget
+        defer { PerryPreferences.localMemoryBudget = saved }
+        PerryPreferences.localMemoryBudget = "upTo2GB"
+        XCTAssertEqual(LocalBrain.Budget.saved, .nothing)
     }
 
     private func pressureFixture(busyWindow: Duration = .milliseconds(50)) -> (FakeProcess, LocalEngine, LocalBrain, URL) {
@@ -65,7 +71,7 @@ final class BrainChoiceTests: XCTestCase {
             binary: URL(fileURLWithPath: "/bin/llama-server"), directory: directory, launch: { _, _ in process },
             health: { _ in true }, authenticate: { _, _ in true }, busyWindow: busyWindow, freePort: { 4000 }
         )
-        let local = LocalBrain(engine: engine, modelsDirectory: directory, benchURL: directory.appendingPathComponent("bench.json"))
+        let local = LocalBrain(installer: LocalEngineInstaller(directory: directory), modelsDirectory: directory, engine: engine)
         return (process, engine, local, directory)
     }
 
@@ -99,8 +105,6 @@ final class BrainChoiceTests: XCTestCase {
     }
 
     func testEachRungNamesItsHuggingFaceFiles() {
-        XCTAssertEqual(ModelRung.qwen36_35B_UDQ4KXL.repo, "unsloth/Qwen3.6-35B-A3B-GGUF")
-        XCTAssertEqual(ModelRung.qwen36_35B_UDQ4KXL.files, ["Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "mmproj-F16.gguf"])
         XCTAssertEqual(ModelRung.holo31_4B_Q4KM.repo, "mradermacher/Holo-3.1-4B-GGUF")
         XCTAssertEqual(ModelRung.holo31_4B_Q4KM.files, ["Holo-3.1-4B.Q4_K_M.gguf", "Holo-3.1-4B.mmproj-f16.gguf"])
     }
@@ -108,8 +112,8 @@ final class BrainChoiceTests: XCTestCase {
     func testADownloadedLineupModelIsReadyAtLaunchAndServesTheLocalRoute() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let engine = LocalEngine(binary: URL(fileURLWithPath: "/bin/llama-server"), directory: directory, launch: { _, _ in FakeProcess() }, health: { _ in true }, authenticate: { _, _ in true }, freePort: { 4000 })
-        let empty = LocalBrain(engine: engine, modelsDirectory: directory, benchURL: directory.appendingPathComponent("bench.json"))
+        let installer = LocalEngineInstaller(directory: directory)
+        let empty = LocalBrain(installer: installer, modelsDirectory: directory)
         XCTAssertEqual(empty.phase, .notSetUp)
         XCTAssertNil(empty.provider)
 
@@ -118,21 +122,17 @@ final class BrainChoiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for file in rung.files { try Data([1]).write(to: folder.appendingPathComponent(file)) }
 
-        let local = LocalBrain(engine: engine, modelsDirectory: directory, benchURL: directory.appendingPathComponent("bench.json"))
+        let engineless = LocalBrain(installer: installer, modelsDirectory: directory)
+        XCTAssertEqual(engineless.phase, .notSetUp)
+        XCTAssertNil(engineless.provider)
+
+        try installer.pretendInstalled()
+        let local = LocalBrain(installer: installer, modelsDirectory: directory)
         XCTAssertEqual(local.phase, .ready)
         XCTAssertEqual(local.installed, rung)
         XCTAssertEqual(local.model(for: rung)?.weights.lastPathComponent, "GUI-Owl-1.5-2B-Instruct.Q4_K_M.gguf")
         XCTAssertEqual(local.provider?.id.rawValue, "local.perry.GUI-Owl-1.5-2B-Q4_K_M")
         XCTAssertTrue(local.provider?.capabilities.isSuperset(of: [.tools, .vision, .local]) == true)
-    }
-
-    func testWithoutTheEngineNothingDownloads() async {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let local = LocalBrain(engine: nil, modelsDirectory: directory, benchURL: directory.appendingPathComponent("bench.json"))
-        await local.setUp(.qwen35_2B_UDQ4KXL)
-        guard case .failed(let message) = local.phase else { return XCTFail("Expected a failure") }
-        XCTAssertTrue(message.contains("nothing was downloaded"))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
     func testTheMachineLineNamesChipAndMemory() {
@@ -147,5 +147,12 @@ final class BrainChoiceTests: XCTestCase {
             memoryBytes: gb << 30, workingSetBytes: (gb << 30) * 3 / 4, chip: Chip(brandString: chip), gpuCores: 20,
             powerSource: .ac, lowPowerMode: false, thermalState: .nominal, appleIntelligenceAvailable: appleIntelligence
         )
+    }
+}
+
+extension LocalEngineInstaller {
+    func pretendInstalled() throws {
+        try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertTrue(FileManager.default.createFile(atPath: binary.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
     }
 }

@@ -6,20 +6,32 @@ import os
 /// One decoder processes one utterance at a time. Apple keeps running if the decoder is busy.
 final class StreamingSpeech: Sendable {
     private static let busy = OSAllocatedUnfairLock(initialState: false)
-    private static let model: Task<StreamingEouAsrManager?, Never>? = {
-        let directory: URL
+    private static let loading = OSAllocatedUnfairLock<Task<StreamingEouAsrManager?, Never>?>(initialState: nil)
+
+    static let directory: URL = {
         if let path = ProcessInfo.processInfo.environment["PERRY_STREAMING_SPEECH_DIR"], !path.isEmpty {
-            directory = URL(fileURLWithPath: path)
-        } else {
-            directory = URL.applicationSupportDirectory.appending(path: "Perry/Speech/320ms")
+            return URL(fileURLWithPath: path)
         }
-        guard FileManager.default.fileExists(atPath: directory.appending(path: "vocab.json").path) else { return nil }
-        return Task.detached(priority: .userInitiated) {
-            let config = MLModelConfiguration()
-            config.computeUnits = .cpuAndNeuralEngine
-            let decoder = StreamingEouAsrManager(configuration: config, chunkSize: .ms320)
+        return URL.applicationSupportDirectory.appending(path: "Perry/Speech/320ms")
+    }()
+
+    static var isInstalled: Bool { isModel(directory) }
+
+    static func isModel(_ directory: URL) -> Bool {
+        ModelNames.ParakeetEOU.requiredModels.allSatisfy { FileManager.default.fileExists(atPath: directory.appending(path: $0).path) }
+    }
+
+    private static var model: Task<StreamingEouAsrManager?, Never>? {
+        loading.withLock { task in
+            if task == nil, isInstalled { task = load() }
+            return task
+        }
+    }
+
+    private static func load() -> Task<StreamingEouAsrManager?, Never> {
+        Task.detached(priority: .userInitiated) {
             do {
-                try await decoder.loadModels(from: directory)
+                let decoder = try await decoder(from: directory)
                 PerfMark.mark("speech.model.ready")
                 return decoder
             } catch {
@@ -27,7 +39,26 @@ final class StreamingSpeech: Sendable {
                 return nil
             }
         }
-    }()
+    }
+
+    static func decoder(from directory: URL) async throws -> StreamingEouAsrManager {
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuAndNeuralEngine
+        let decoder = StreamingEouAsrManager(configuration: config, chunkSize: .ms320)
+        try await decoder.loadModels(from: directory)
+        return decoder
+    }
+
+    /// Downloads beside the final folder, so an interrupted download resumes and never looks installed.
+    static func install(to directory: URL = StreamingSpeech.directory, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let staging = directory.deletingLastPathComponent().appending(path: ".download")
+        try await ModelHub.download(.parakeetEou320, to: staging) { progress(min($0.fractionCompleted * 2, 1)) }
+        let downloaded = staging.appending(path: Repo.parakeetEou320.folderName)
+        guard isModel(downloaded) else { throw CocoaError(.fileReadCorruptFile) }
+        try? FileManager.default.removeItem(at: directory)
+        try FileManager.default.moveItem(at: downloaded, to: directory)
+        try? FileManager.default.removeItem(at: staging)
+    }
 
     static func confirmedText(_ text: String, matching partial: String?) -> String? {
         guard let partial, !text.isEmpty, text.utf8.count <= VerifiedPlanCompiler.maxGoalBytes,
@@ -100,4 +131,37 @@ final class StreamingSpeech: Sendable {
     }
 
     deinit { cancel() }
+}
+
+@MainActor
+final class StreamingSpeechInstaller: ObservableObject {
+    static let shared = StreamingSpeechInstaller()
+
+    @Published private(set) var progress: Double?
+    @Published private(set) var failure: String?
+
+    /// The model knows English only.
+    static func isOffered(language: String = Locale.current.language.languageCode?.identifier ?? "") -> Bool {
+        language.hasPrefix("en") && !StreamingSpeech.isInstalled
+    }
+
+    func start() {
+        guard progress == nil, !StreamingSpeech.isInstalled else { return }
+        progress = 0
+        failure = nil
+        Task {
+            do {
+                try await StreamingSpeech.install { fraction in
+                    Task { @MainActor [weak self] in
+                        guard let self, let shown = self.progress, fraction - shown >= 0.01 else { return }
+                        self.progress = fraction
+                    }
+                }
+                StreamingSpeech.prepare()
+            } catch {
+                failure = "The download stopped. Choose Download to resume."
+            }
+            progress = nil
+        }
+    }
 }

@@ -133,7 +133,9 @@ final class SettingsRoughEdgeTests: XCTestCase {
             XCTAssertTrue(FileManager.default.createFile(atPath: installedDirectory.appendingPathComponent(file).path, contents: Data()))
         }
         PerryPreferences.localModel = large.id
-        let local = LocalBrain(engine: nil, modelsDirectory: directory, benchURL: directory.appendingPathComponent("bench.json"))
+        let installer = LocalEngineInstaller(directory: directory)
+        try installer.pretendInstalled()
+        let local = LocalBrain(installer: installer, modelsDirectory: directory)
 
         XCTAssertEqual(local.phase, .ready)
         XCTAssertEqual(local.installed?.id, small.id)
