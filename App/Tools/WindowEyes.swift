@@ -419,9 +419,36 @@ enum WindowEyes {
         return Target(camera: glimpse.camera, small: glimpse.small, checked: checked, point: found.point, label: String((found.name ?? QuickPick.bareNames(goal)[0]).prefix(60)))
     }
 
+    private struct Sight: Equatable, @unchecked Sendable {
+        let goal: String
+        let image: CGImage
+        static func == (one: Self, other: Self) -> Bool { one.goal == other.goal && one.image === other.image }
+    }
+
+    private static let early = EarlyAnswers<Sight, Found?>()
+
+    static func forgetRehearsal() { early.forget() }
+
+    /// Looks while the user is still talking. The answer counts only for the same words about the same picture.
+    static func rehearse(_ heard: String, in glimpse: Glimpse, provider: any ModelProvider) async {
+        guard named(heard, in: await glimpse.text.value) == nil, !Task.isCancelled else { return }
+        let sight = Sight(goal: QuickPick.spokenGoal(heard), image: glimpse.image)
+        let size = CGSize(width: glimpse.camera.target.width, height: glimpse.camera.target.height)
+        await early.ask(sight) { await find(sight.goal, in: sight.image, size: size, provider: provider) }
+    }
+
+    private static func see(_ goal: String, in image: CGImage, size: CGSize, provider: any ModelProvider) async -> Found? {
+        let sight = Sight(goal: QuickPick.spokenGoal(goal), image: image)
+        if let found = await early.answer(to: sight) {
+            PerfMark.mark("eyes.early")
+            return found
+        }
+        return await find(sight.goal, in: image, size: size, provider: provider)
+    }
+
     /// Reads the text and asks the model at the same time, so neither waits for the other. Text wins when it matches.
     static func search(_ goal: String, in image: CGImage, text: Task<[SeenText], Never>, size: CGSize, provider: (any ModelProvider)?) async -> Found? {
-        async let looked = provider == nil ? nil : find(goal, in: image, size: size, provider: provider!)
+        async let looked = provider == nil ? nil : see(goal, in: image, size: size, provider: provider!)
         let text = await text.value
         if let match = named(goal, in: text) {
             return Found(point: CGPoint(x: match.box.midX, y: match.box.midY), name: match.text, how: "named")

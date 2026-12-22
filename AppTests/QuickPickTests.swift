@@ -1,4 +1,5 @@
 import CoreGraphics
+import os
 import PerryBrain
 import XCTest
 @testable import Perry
@@ -72,11 +73,15 @@ final class QuickPickTests: XCTestCase {
         XCTAssertNil(QuickPick.call(for: 2, in: controls))
     }
 
-    func testAnswerMustBeExactlyOneListedNumber() {
-        XCTAssertEqual(QuickPick.answer(" 2.\n", count: 3), .control(2))
-        XCTAssertEqual(QuickPick.answer("none", count: 3), .none)
-        for text in ["3", "-1", "2 90", "I pick 2", "", "\u{0662}", "1\n2"] {
-            XCTAssertEqual(QuickPick.answer(text, count: 3), .invalid, text)
+    func testAnswerMustBeExactlyOneListedName() {
+        let controls = [control("Reply"), control("Reply All"), control("Wi\u{2011}Fi", role: "AXCheckBox"), control("7"), control("Show Detail"), control("Show Detail")]
+        for (text, index) in [(" Reply All\n", 1), ("button Reply", 0), ("reply.", 0), ("Wi\u{2011}Fi", 2), ("checkbox Wi\u{2011}Fi", 2), ("7", 3)] {
+            XCTAssertEqual(QuickPick.answer(text, in: controls), .control(index), text)
+        }
+        XCTAssertEqual(QuickPick.answer("none", in: controls), .none)
+        XCTAssertEqual(QuickPick.answer("None", in: controls + [control("None")]), .control(6), "a control really called None")
+        for text in ["Forward", "I pick Reply", "link Reply", "Show Detail", "", "1", "Reply\nReply All"] {
+            XCTAssertEqual(QuickPick.answer(text, in: controls), .invalid, text)
         }
     }
 
@@ -155,5 +160,48 @@ final class QuickPickTests: XCTestCase {
             let presses = await screen.presses
             XCTAssertEqual(presses, [])
         }
+    }
+
+    private final class Asked: Sendable {
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        func bump() { count.withLock { $0 += 1 } }
+        var value: Int { count.withLock { $0 } }
+    }
+
+    func testAnEarlyAnswerCountsOnlyForTheSameQuestion() async {
+        let early = EarlyAnswers<String, Int>(), asked = Asked()
+        await early.ask("open mail") { asked.bump(); return 4 }
+        await early.ask("open mail") { asked.bump(); return 9 }
+        let same = await early.answer(to: "open mail"), other = await early.answer(to: "open maps")
+        XCTAssertEqual(same, 4)
+        XCTAssertNil(other)
+        XCTAssertEqual(asked.value, 1, "the same words are not asked twice")
+        early.forget()
+        let gone = await early.answer(to: "open mail")
+        XCTAssertNil(gone)
+    }
+
+    func testNewWordsCancelTheEarlierQuestionAndALateAnswerIsWaitedFor() async {
+        let early = EarlyAnswers<String, Int>(), started = AsyncStream<Void>.makeStream()
+        let first = Task {
+            await early.ask("open") {
+                started.continuation.yield()
+                try? await Task.sleep(for: .seconds(20))
+                return Task.isCancelled ? -1 : 1
+            }
+        }
+        for await _ in started.stream { break }
+        let second = Task { await early.ask("open mail") { try? await Task.sleep(for: .milliseconds(60)); return 2 } }
+        await first.value
+        let answer = await early.answer(to: "open mail")
+        XCTAssertEqual(answer, 2)
+        await second.value
+    }
+
+    func testWordsHeardDifferentlyButMeaningTheSameShareOneQuestion() {
+        let controls = [control("Reply")]
+        XCTAssertEqual(QuickPick.prompt("answer her", controls: controls), QuickPick.prompt("Answer her.", controls: controls))
+        XCTAssertNotEqual(QuickPick.prompt("answer her", controls: controls), QuickPick.prompt("answer her brother", controls: controls))
+        XCTAssertNotEqual(QuickPick.prompt("answer her", controls: controls), QuickPick.prompt("answer her", controls: controls + [control("Forward")]))
     }
 }

@@ -65,6 +65,7 @@ final class TalkSession: ObservableObject {
         var skill: (GuideObservation) -> String? = { _ in nil }
         var prepareInput: () -> Void = {}
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
+        var rehearse: ((String, ScreenTargetHint) async -> Void)?
         var requestPermission: () async -> Bool = { await DictationController.ensurePermission() }
         var makeClickInput: (
             _ onTranscript: @escaping (String) -> Void,
@@ -120,6 +121,9 @@ final class TalkSession: ObservableObject {
     private var warmTask: Task<Void, Never>?
     private var captureTask: Task<GuideObservation, Error>?
     private var clickProbe: Task<Void, Never>?
+    private var rehearsal: Task<Void, Never>?
+    private var rehearsing = ""
+    private var rehearsals = 0
     private var scannedClick: VerifiedAXSession.ClickScan?
     var turnTask: Task<Void, Never>?
     var presentationTask: Task<Void, Never>?
@@ -198,6 +202,11 @@ final class TalkSession: ObservableObject {
         (speech as? SFSpeechInput)?.onClickCandidate = { [weak self, weak speech] in
             guard let self, self.phase == .listening, self.input === speech else { return }
             self.probeClick()
+        }
+        forgetRehearsal()
+        (speech as? SFSpeechInput)?.onHeard = { [weak self, weak speech] text in
+            guard let self, self.input === speech else { return }
+            self.rehearse(text)
         }
         let startedSynchronously: Bool
         do {
@@ -281,6 +290,7 @@ final class TalkSession: ObservableObject {
         captureTask = nil
         input?.cancel()
         input = nil
+        forgetRehearsal()
         services.output.shutUp()
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = false }
         overlayState.voiceState = .idle
@@ -301,6 +311,35 @@ final class TalkSession: ObservableObject {
         overlayState.voiceState = .idle
         overlayState.buddyState = .idle
         phase = .idle
+    }
+
+    /// Each early question costs the user a model call. The recognizer adds words every half second or so,
+    /// but hands them over one by one within a few milliseconds.
+    private static let maxRehearsals = 6
+    private static let burst: Duration = .milliseconds(20)
+
+    private func rehearse(_ heard: String) {
+        guard let rehearse = services.rehearse, let captureTask, let pinned = captureHint else { return }
+        let goal = QuickPick.spokenGoal(heard)
+        guard goal != rehearsing else { return }
+        rehearsing = goal
+        rehearsal?.cancel()
+        guard rehearsals < Self.maxRehearsals, QuickPick.eligible(heard), !services.hasSteerableTasks(), services.circledArea() == nil else { return }
+        rehearsal = Task { @MainActor [weak self] in
+            guard (try? await Task.sleep(for: Self.burst, tolerance: .zero)) != nil, let observation = try? await captureTask.value, !Task.isCancelled,
+                  observation.processID == pinned.processID, observation.windowID == pinned.windowID,
+                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            self?.rehearsals += 1
+            await rehearse(heard, pinned)
+        }
+    }
+
+    private func forgetRehearsal() {
+        rehearsal?.cancel()
+        rehearsal = nil
+        rehearsing = ""
+        rehearsals = 0
+        QuickPick.forgetRehearsal()
     }
 
     // A partial can trigger one label-only read. The turn never waits for it.
@@ -330,7 +369,12 @@ final class TalkSession: ObservableObject {
             guard let speech = input else { throw CancellationError() }
             if scannedClick?.isFresh == false { clearClickProbe() }
             if speech.anticipatingClick { probeClick() }
-            defer { if generation == turnGeneration { clearClickProbe() } }
+            defer {
+                if generation == turnGeneration {
+                    clearClickProbe()
+                    forgetRehearsal()
+                }
+            }
             try await speech.drainAfterRelease()
             let tailDone = DispatchTime.now().uptimeNanoseconds
             PerfMark.mark("talk.stt.tail_done")

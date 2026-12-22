@@ -73,6 +73,11 @@ final class WindowEyesLiveTests: XCTestCase {
             if environment["PERRY_EYES_TALKING"] == "1" {
                 await WindowEyes.prepare(hint)
                 try await Task.sleep(for: .milliseconds(600))
+                if let provider, let lead = Int(environment["PERRY_EYES_EARLY_MS"] ?? "") {
+                    let asked = Task { await QuickPick.rehearse(goal, hint: hint, provider: nil, eyes: provider) }
+                    try await Task.sleep(for: .milliseconds(lead))
+                    _ = asked
+                }
             }
             let start = ContinuousClock.now
             guard let choice = await QuickPick.choose(goal, hint: hint, runID: UUID(), provider: nil, eyes: provider) else {

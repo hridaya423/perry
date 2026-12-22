@@ -212,6 +212,7 @@ final class SFSpeechInput: TalkSpeechInput {
     }()
     var preferences: () -> DictationPreferences = { .default }
     var onClickCandidate: (() -> Void)?
+    var onHeard: ((String) -> Void)?
     private var plan = SpeechPlanPreparation()
     private var checkedPartial: String?
     private var latestWords: [SpokenWord] = []
@@ -398,6 +399,7 @@ final class SFSpeechInput: TalkSpeechInput {
         plan.partial(text)
         dictation.updateClickPrediction(plan.clickCandidate)
         if plan.clickCandidate != nil { onClickCandidate?() }
+        onHeard?(text)
         if finalization != nil { scheduleSettlement(afterRelease: false) }
     }
 

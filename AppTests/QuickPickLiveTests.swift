@@ -1,6 +1,9 @@
 import AppKit
+import AVFoundation
 import ApplicationServices
+import os
 import PerryBrain
+import PerryOverlay
 import XCTest
 @testable import Perry
 
@@ -93,10 +96,10 @@ final class QuickPickLiveTests: XCTestCase {
         }
 
         private func blank(_ line: String) -> String {
-            guard let row = line.wholeMatch(of: #/(\d+ (?:button|link|checkbox|tab or option|menu|list row)) (.*)/#) else { return line }
+            guard let row = line.wholeMatch(of: #/(button|link|checkbox|tab or option|menu|list row) (.*)/#) else { return line }
             let label = String(row.2)
             let personal = names.contains { label.localizedCaseInsensitiveContains($0) } || label.contains("@") || label.contains("Apple Account")
-                || (tabsArePrivate && line.contains(" tab or option "))
+                || (tabsArePrivate && line.hasPrefix("tab or option "))
             return personal || shareable.map({ !$0.contains(label) }) == true ? "\(row.1) (private)" : line
         }
     }
@@ -168,6 +171,102 @@ final class QuickPickLiveTests: XCTestCase {
             }
         }
     }
+
+#if DEBUG
+    /// Speaks commands that need the small model, from audio to the press, with and without asking while the user is still talking.
+    func testSpokenCommandsWithAndWithoutAskingEarly() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["PERRY_QUICK_SPOKEN"] == "1" else { throw XCTSkip("Set PERRY_QUICK_SPOKEN=1 to run.") }
+        guard #available(macOS 26, *), let key = environment["PERRY_QUICK_KEY_FILE"].flatMap({ try? String(contentsOfFile: $0, encoding: .utf8) }),
+              let target = await AnalyzerRecognitionSession.readyTarget(for: Locale(identifier: "en-US")) else { throw XCTSkip("Needs a key and speech assets.") }
+        let preset = try XCTUnwrap(ProviderPreset.preset(id: environment["PERRY_QUICK_PRESET"] ?? "groq")), model = try XCTUnwrap(environment["PERRY_QUICK_MODEL"])
+        let base = preset.makeProvider(
+            id: ProviderID(rawValue: preset.id), displayName: preset.name,
+            baseURL: try XCTUnwrap(environment["PERRY_QUICK_BASE"].flatMap(URL.init) ?? preset.baseURL),
+            key: key.trimmingCharacters(in: .whitespacesAndNewlines), models: .init(fast: model, deep: model),
+            capabilities: [.streaming], transport: URLSessionLineStreaming()
+        )
+        await base.warm()
+        let names = (NSFullUserName().split(separator: " ").map(String.init) + [NSUserName()]).filter { $0.count > 2 }
+        let quick = Blanking(base: base, shareable: nil, names: names, tabsArePrivate: false)
+        let bundle = "com.apple.systempreferences"
+        let goals = [("I want to change my wallpaper", "Wallpaper"), ("I need to pair my headphones", "Bluetooth"),
+                     ("make my screen brighter", "Displays"), ("I want to join another wireless network", "Wi-Fi")]
+        guard await front(.init(bundle: bundle, goals: [])) != nil else { return XCTFail("System Settings did not open") }
+        let workers = ScreenWorkerService(), lease = ForegroundWorkerLease(), store = AgentObservationStore(), brain = GroundingTestProvider()
+        let presses = OSAllocatedUnfairLock(initialState: [UInt64]())
+        let plan = VerifiedPlanTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: store), didDispatch: {
+            presses.withLock { $0.append(DispatchTime.now().uptimeNanoseconds) }
+        })
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let threads = ThreadStore(directory: folder)
+        let coordinator = AgentCoordinator(
+            provider: { _ in brain }, quickProvider: { quick }, host: PerryToolHost(executors: [plan]), threads: threads,
+            consent: ToolConsentStore(directory: nil), observations: store, workers: workers, workerLease: lease
+        )
+        let clips = try goals.map { goal, _ in
+            let file = try AnalyzerRecognitionTests.synthesizedSpeech(goal)
+            defer { try? FileManager.default.removeItem(at: file) }
+            return try AnalyzerRecognitionTests.tapBuffers(from: file)
+        }
+        let silence = try (0..<60).map { _ in
+            let first = clips[0][0], quiet = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: first.format, frameCapacity: first.frameLength))
+            quiet.frameLength = first.frameLength
+            memset(quiet.floatChannelData![0], 0, Int(first.frameLength) * MemoryLayout<Float>.size)
+            return quiet
+        }
+        let lag = UInt64(environment["PERRY_TALK_RELEASE_LAG_MS"] ?? "") ?? 100
+        for round in 0..<(Int(environment["PERRY_QUICK_ROUNDS"] ?? "") ?? 6) {
+            let early = round.isMultiple(of: 2)
+            for (index, (_, wanted)) in goals.enumerated() {
+                guard let hint = current(bundle) else { print("QUICKSAY no window"); continue }
+                let capture = TalkObservationCapture(workers: workers, targetHint: { hint }, appBundleID: { $0.bundleID })
+                let input = SFSpeechInput(), home = HomeController(), output = TalkCompletionTests.Output()
+                input.replayTarget = target
+                home.threadStore = threads
+                var heard = "", said = ""
+                let session = TalkSession(
+                    sessionController: SessionController(), overlayState: PerryCursorState(), output: output,
+                    services: .init(
+                        makeInput: { input }, output: output, capture: { try await capture.capture() },
+                        acceptInput: { home.acceptInput($0, threadID: $1, contextKey: $2) }, targetHint: { hint },
+                        run: { request, spatial in
+                            heard = request.request.text
+                            let turn = home.runSpokenTurn(request, spatial: spatial, coordinator: coordinator)
+                            let (events, relay) = AsyncStream<AgentLoopEvent>.makeStream()
+                            Task { @MainActor in
+                                for await event in turn.events {
+                                    if case .textDelta(let text) = event { said += text }
+                                    relay.yield(event)
+                                }
+                                relay.finish()
+                            }
+                            return (turn.threadID, events, turn.completion)
+                        },
+                        rehearse: early ? {
+                            await QuickPick.rehearse($0, hint: $1, provider: quick, eyes: nil)
+                        } : nil
+                    ), tracer: PointerTraceRecorder(point: { .zero })
+                )
+                presses.withLock { $0.removeAll() }
+                let asked = brain.requests.count
+                session.keyDown()
+                session.holdCommitted()
+                let (_, released) = try await AnalyzerRecognitionTests.play(clips[index] + silence, into: input, releaseLagMS: lag) {
+                    XCTAssertTrue(presses.withLock { $0.isEmpty }, "Perry pressed before the key was released")
+                    session.keyUp()
+                }
+                await session.turnTask?.value
+                let pressed = presses.withLock { $0.first }
+                print("QUICKSAY", early ? "early" : "after", "|", heard, "|", said == "Clicked \(wanted)." || said == "Selected \(wanted)." ? "RIGHT" : pressed == nil ? "NO PRESS" : "WRONG \(said)",
+                      "| release to press", pressed.map { ($0 - released) / 1_000_000 } ?? 0, "| big model calls", brain.requests.count - asked)
+                session.cancel()
+                try await Task.sleep(for: .milliseconds(700))
+            }
+        }
+    }
+#endif
 
     private func current(_ bundle: String) -> ScreenTargetHint? {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first, app.isActive else { return nil }

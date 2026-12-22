@@ -250,6 +250,10 @@ final class AppSubsystems {
                 preparePlan: { [unowned self] command, context, threadID, runID in
                     await self.agentCoordinator.prepareSpeechPlan(command, context: context, threadID: threadID, runID: runID)
                 },
+                rehearse: { [unowned self] heard, hint in
+                    guard VerifiedPlanTool.enabled else { return }
+                    await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
+                },
                 makeClickInput: { [unowned self] onTranscript, onPartial, onLevel, onFailure in
                     let input = DictationController(onTranscript: onTranscript, onPartial: onPartial, onLevel: onLevel, onFailure: onFailure)
                     input.configure((try? self.voice.currentDictationPreferences()) ?? .default)
