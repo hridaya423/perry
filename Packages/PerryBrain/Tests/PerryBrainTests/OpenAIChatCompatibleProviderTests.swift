@@ -250,6 +250,20 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
         XCTAssertEqual(body["tools"]?.arrayValue?[0]["function"]?["name"], .string("get_weather"))
     }
 
+    func testQuickRequestsTurnThinkingOffWhereTheHostAllowsIt() {
+        var request = ModelRequest(system: "", messages: [.user([.text("click save")])], tier: .fast, minimalReasoning: true)
+        func effort(_ model: String) -> String? {
+            OpenAIChatWire().body(for: request, model: model)["reasoning_effort"]?.stringValue
+        }
+        XCTAssertEqual(effort("accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"), "none")
+        XCTAssertEqual(effort("qwen/qwen3.8-27b"), "none")
+        XCTAssertEqual(effort("openai/gpt-oss-120b"), "low")
+        XCTAssertNil(effort("accounts/fireworks/models/gpt-5"))
+        XCTAssertNil(effort("deepseek-v4-flash"))
+        request.minimalReasoning = false
+        XCTAssertNil(effort("accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"))
+    }
+
     func testTextStreamKeepsUsageBeforeDone() async throws {
         let transport = try FixtureLineStreaming(fixture: "chat-text")
         let events = try await drain(provider(transport).stream(sampleRequest()))

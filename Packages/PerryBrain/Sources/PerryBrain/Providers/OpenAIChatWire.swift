@@ -28,7 +28,8 @@ struct OpenAIChatWire: WireFormat {
         if request.minimalReasoning {
             body["temperature"] = .number(0)
             let name = model.lowercased()
-            if name.contains("qwen") { body["reasoning_effort"] = .string("none") }
+            let isFireworksDeepSeek = name.hasPrefix("accounts/fireworks/") && name.contains("deepseek-v4")
+            if name.contains("qwen") || isFireworksDeepSeek { body["reasoning_effort"] = .string("none") }
             else if name.contains("gpt-oss") { body["reasoning_effort"] = .string("low") }
         }
         if !request.tools.isEmpty {
