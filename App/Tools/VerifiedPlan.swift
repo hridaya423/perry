@@ -115,8 +115,11 @@ struct VerifiedPlan: Sendable {
     private struct Abort: Error {
         let reason: VerifiedPlanError.Reason
         var leftWindow = false
-        init(_ reason: VerifiedPlanError.Reason, leftWindow: Bool = false) {
+        /// The window was mid-change, so another look can succeed.
+        var midChange = false
+        init(_ reason: VerifiedPlanError.Reason, leftWindow: Bool = false, midChange: Bool = false) {
             self.reason = reason
+            self.midChange = midChange
             self.leftWindow = leftWindow
         }
     }
@@ -244,7 +247,8 @@ struct VerifiedPlan: Sendable {
                 throw error
             } catch {
                 try Task.checkCancellation()
-                throw Abort(.readFailed, leftWindow: VerifiedAXSession.Failure.leftWindow.contains { $0 == error as? VerifiedAXSession.Failure })
+                let failure = error as? VerifiedAXSession.Failure
+                throw Abort(.readFailed, leftWindow: VerifiedAXSession.Failure.leftWindow.contains { $0 == failure }, midChange: failure == .staleControl)
             }
         }
 
@@ -261,13 +265,18 @@ struct VerifiedPlan: Sendable {
             }
         }
 
-        func poll<T>(afterPress: Bool = false, within limit: Duration? = nil, _ evaluate: ([VerifiedControl]) throws -> Poll<T>) async throws -> T {
+        func poll<T>(afterPress: Bool = false, within limit: Duration? = nil, rereads: Bool = false, _ evaluate: ([VerifiedControl]) throws -> Poll<T>) async throws -> T {
             let deadline = min(timing.now() + (limit ?? timing.evidenceTimeout), planDeadline)
             var delay = afterPress ? min(.milliseconds(1), timing.initialPoll) : timing.initialPoll
             while true {
                 try Task.checkCancellation()
                 let controls: [VerifiedControl]
-                if let evidence { controls = evidence } else { controls = try await snapshot() }
+                if let evidence { controls = evidence } else {
+                    do { controls = try await snapshot() } catch let abort as Abort where rereads && abort.midChange && timing.now() < deadline {
+                        try await timing.sleep(delay)
+                        continue
+                    }
+                }
                 evidence = nil
                 try Task.checkCancellation()
                 guard timing.now() < planDeadline else { throw Abort(.planTimedOut) }
@@ -342,7 +351,7 @@ struct VerifiedPlan: Sendable {
                     }
                     try await act(.click, control)
                     do {
-                        try await poll(afterPress: true, within: timing.pressTimeout) { controls -> Poll<Void> in
+                        try await poll(afterPress: true, within: timing.pressTimeout, rereads: true) { controls -> Poll<Void> in
                             // A selectable control proves itself: it must end up selected, or a checkbox must flip.
                             if let was = control.value, let now = controls.first(where: { $0.label == label && $0.role == role })?.value {
                                 let landed = role == "AXCheckBox" ? now != was : now == "1"

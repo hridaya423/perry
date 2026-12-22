@@ -60,6 +60,18 @@ final class QuickPickTests: XCTestCase {
         XCTAssertEqual(steps, 1)
     }
 
+    func testNamingAButtonAllowsStopWordsButNothingElseDoes() {
+        let controls = [control("Cancel"), control("Screen Saver\u{2026}"), control("Don\u{2019}t Save")]
+        XCTAssertTrue(QuickPick.namesAControl("Click cancel"))
+        XCTAssertFalse(QuickPick.eligible("Click cancel"))
+        for goal in ["cancel", "no, cancel that", "click delete", "click send", "did you click cancel?"] {
+            XCTAssertFalse(QuickPick.namesAControl(goal), goal)
+        }
+        XCTAssertEqual(QuickPick.named("click cancel", in: controls), 0)
+        XCTAssertEqual(QuickPick.named("click screen saver", in: controls), 1)
+        XCTAssertNil(QuickPick.call(for: 2, in: controls))
+    }
+
     func testAnswerMustBeExactlyOneListedNumber() {
         XCTAssertEqual(QuickPick.answer(" 2.\n", count: 3), .control(2))
         XCTAssertEqual(QuickPick.answer("none", count: 3), .none)
@@ -115,6 +127,14 @@ final class QuickPickTests: XCTestCase {
             XCTAssertEqual(error.reason, .readFailed)
             XCTAssertTrue(error.possibleSideEffect)
         }
+    }
+
+    func testAScreenCaughtMidChangeIsReadAgainWithoutASecondPress() async throws {
+        let screen = Screen([.success([control("Reply")]), .failure(.staleControl), .success([control("Send later")])])
+        let steps = try await run(screen)
+        let presses = await screen.presses
+        XCTAssertEqual(steps, 1)
+        XCTAssertEqual(presses, ["Reply"])
     }
 
     func testNoVisibleChangeFailsAfterOnePress() async throws {

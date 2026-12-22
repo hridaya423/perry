@@ -540,7 +540,7 @@ final class AgentCoordinator: ObservableObject {
         let speechPreparation = selected.capabilities.isSuperset(of: [.tools, .vision]) ? await preparingSpeech?.value : nil
         if kind.isDoTask, command == nil { Task { await selected.warm() } }
         var quick: QuickPick.Choice?
-        if command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported, QuickPick.eligible(goal),
+        if command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported, QuickPick.eligible(goal) || QuickPick.namesAControl(goal),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
             || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
             quick = await QuickPick.choose(goal, hint: target, runID: runID, provider: quickProvider())

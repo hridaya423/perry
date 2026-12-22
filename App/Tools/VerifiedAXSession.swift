@@ -65,6 +65,8 @@ actor VerifiedAXSession {
     private var readMark: Int?
     private var awaitingClick = false
     private var generation = 0
+    /// True when the last read was of a dialog or sheet, which only quick picks may read.
+    private(set) var isDialog = false
     private var smallContainers = Set<AXUIElement>()
     private var held: [String: Held] = [:]
     private var readWindow: (element: AXUIElement, frame: CGRect)?
@@ -161,6 +163,8 @@ actor VerifiedAXSession {
         guard (root.title ?? "") == target.title, let frame = root.frame,
               Self.near(frame, CGRect(x: target.x, y: target.y, width: target.width, height: target.height))
         else { throw Failure.windowChanged }
+        isDialog = quick && (root.role == kAXSheetRole || ["AXDialog", "AXSystemDialog"].contains(root.values[1] as? String ?? "")
+            || AXQuery.raw(window, "AXModal") as? Bool == true)
         return (window, frame, root)
     }
 
@@ -185,8 +189,10 @@ actor VerifiedAXSession {
 
         let element = entry.element
         var owner: pid_t = 0
-        guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID,
-              let current = try Node(element, extra: .window(window)).reading(id: control.id, clip: frame, rows: quick),
+        guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID else { throw Failure.controlChanged }
+        let node = try Node(element, extra: .window(window))
+        let embedded = node.embedded
+        guard let current = node.reading(id: control.id, clip: frame, rows: quick),
               current == control, current.enabled else { throw Failure.controlChanged }
 
         switch action {
@@ -212,7 +218,8 @@ actor VerifiedAXSession {
         let result: AXError
         switch action {
         case .click:
-            if try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
+            // Embedded panes and sheets can swallow a posted click, so they get the accessibility press.
+            if !isDialog, !embedded, try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
             result = control.role == "AXRow"
                 ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
                 : AXUIElementPerformAction(element, kAXPressAction as CFString)
@@ -288,7 +295,7 @@ actor VerifiedAXSession {
         let frame = CGRect(origin: origin, size: size)
         guard Self.near(frame, CGRect(x: target.x, y: target.y, width: target.width, height: target.height))
         else { throw Failure.windowChanged }
-        guard values[3] as? Bool != true else { throw Failure.modalPresent }
+        guard quick || values[3] as? Bool != true else { throw Failure.modalPresent }
         guard let windows = appValues[2] as? [AXUIElement], let children = values[4] as? [AXUIElement] else {
             throw Failure.ambiguousWindow
         }
@@ -317,6 +324,12 @@ actor VerifiedAXSession {
                Self.near(CGRect(origin: origin, size: size), frame) {
                 matches += 1
             }
+        }
+        // A sheet is not in the app's window list. It counts only while the window it belongs to is.
+        if quick, !containsFocused, AXQuery.string(window, kAXRoleAttribute) == kAXSheetRole,
+           let owner = AXQuery.element(window, kAXParentAttribute), windows.contains(where: { CFEqual($0, owner) }) {
+            matches += 1
+            containsFocused = true
         }
         guard matches == 1, containsFocused else { throw Failure.ambiguousWindow }
 
@@ -426,13 +439,14 @@ actor VerifiedAXSession {
 
     @concurrent static func open(
         _ hint: ScreenTargetHint, runID: UUID, budget: Duration
-    ) async -> (session: VerifiedAXSession, window: ScreenWindowTarget, controls: [VerifiedControl])? {
+    ) async -> (session: VerifiedAXSession, window: ScreenWindowTarget, controls: [VerifiedControl], isDialog: Bool)? {
         guard let session = foregroundSession(hint, id: runID, spokenLabels: false, quick: true) else {
             PerfMark.write("quick.window_unavailable", runID: runID)
             return nil
         }
         do {
-            return (session, session.target, try await session.read(valueLabels: [], budget: budget, watchForClick: true))
+            let controls = try await session.read(valueLabels: [], budget: budget, watchForClick: true)
+            return (session, session.target, controls, await session.isDialog)
         } catch {
             if let failure = error as? Failure { PerfMark.write("quick.read_failed.\(failure)", runID: runID) }
             return nil
@@ -481,6 +495,7 @@ actor VerifiedAXSession {
         let element: AXUIElement
         let role: String
         let values: [Any]
+        private(set) var embedded = false
 
         // Prior size selects which attributes to ask for. Never reuse the previous children.
         private static let withChildren = attributes + [kAXChildrenAttribute]
@@ -500,12 +515,24 @@ actor VerifiedAXSession {
             self.element = element
             self.role = role
             if case .window(let expected) = extra {
-                guard let container = AXQuery.element(values[Self.attributes.count]) ?? AXQuery.element(element, kAXWindowAttribute),
-                      CFEqual(container, expected) else { throw Failure.controlChanged }
+                let container = AXQuery.element(values[Self.attributes.count]) ?? AXQuery.element(element, kAXWindowAttribute)
+                embedded = container.map { CFEqual($0, expected) } != true
+                guard !embedded || Self.isInside(element, expected) else { throw Failure.controlChanged }
                 self.values = Array(values.prefix(Self.attributes.count))
             } else {
                 self.values = values
             }
+        }
+
+        /// Embedded panes, as in System Settings, report no window, and a sheet's controls may report the window behind it.
+        private static func isInside(_ element: AXUIElement, _ window: AXUIElement) -> Bool {
+            var current = element
+            for _ in 0..<maxDepth {
+                guard let parent = AXQuery.element(current, kAXParentAttribute) else { return false }
+                if CFEqual(parent, window) { return true }
+                current = parent
+            }
+            return false
         }
 
         var needsAllChildren: Bool {

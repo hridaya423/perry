@@ -62,6 +62,14 @@ final class QuickPickLiveTests: XCTestCase {
         ]),
     ]
 
+    /// The popover opened last stays open until the next click elsewhere.
+    private let dialogs: [Case] = [
+        .init(bundle: "com.apple.systempreferences", goals: [
+            ("sound", ["Sound"]), ("wallpaper", ["Wallpaper"]), ("click screen saver", ["Screen Saver…"]), ("I'm finished here", []),
+            ("click done", ["Done"]), ("click clock appearance", ["Clock Appearance…"]),
+        ]),
+    ]
+
     private struct Blanking: ModelProvider {
         let base: any ModelProvider
         let shareable: Set<String>?
@@ -110,10 +118,11 @@ final class QuickPickLiveTests: XCTestCase {
         let names = (NSFullUserName().split(separator: " ").map(String.init) + [NSUserName()]).filter { $0.count > 2 }
         await base?.warm()
         let only = environment["PERRY_QUICK_ONLY"]
-        for app in environment["PERRY_QUICK_SET"] == "unseen" ? unseen : cases where only.map(app.bundle.hasSuffix) ?? true {
+        let set = environment["PERRY_QUICK_SET"]
+        for app in set == "unseen" ? unseen : set == "dialogs" ? dialogs : cases where only.map(app.bundle.hasSuffix) ?? true {
             guard let hint = await front(app) else { print("QUICK", app.bundle, "no window"); continue }
             try await Task.sleep(for: .milliseconds(app.url == nil ? 900 : 3500))
-            guard let base else {
+            if base == nil, set != "dialogs" {
                 let start = ContinuousClock.now
                 let view = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(2))
                 let labels = view.map { QuickPick.pressable($0.controls) }?.map { control in
@@ -124,14 +133,14 @@ final class QuickPickLiveTests: XCTestCase {
                 if view == nil { print("QUICKTREE", tree(hint)) }
                 continue
             }
-            let provider = Blanking(base: base, shareable: app.shareable, names: names, tabsArePrivate: app.url != nil)
+            let provider = base.map { Blanking(base: $0, shareable: app.shareable, names: names, tabsArePrivate: app.url != nil) }
             for (goal, wanted) in app.goals {
                 try await Task.sleep(for: .seconds(gap))
                 guard let hint = current(app.bundle) else { print("QUICKRUN", app.bundle, "|", goal, "| no window"); continue }
                 let start = ContinuousClock.now
                 let runID = UUID()
-                guard QuickPick.eligible(goal), let choice = await QuickPick.choose(goal, hint: hint, runID: runID, provider: provider) else {
-                    print("QUICKRUN", app.bundle, "|", goal, "|", wanted.isEmpty ? "RIGHT" : "DECLINED", "|", ms(start)); continue
+                guard QuickPick.eligible(goal) || QuickPick.namesAControl(goal), let choice = await QuickPick.choose(goal, hint: hint, runID: runID, provider: provider) else {
+                    print("QUICKRUN", app.bundle, "|", goal, "|", wanted.isEmpty ? "RIGHT" : "DECLINED", "|", ms(start), base == nil ? tree(hint) : ""); continue
                 }
                 let chosen = ms(start)
                 let label = choice.receipt.replacing(#/^(Clicked|Selected) |\.$/#, with: "")

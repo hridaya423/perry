@@ -49,6 +49,12 @@ enum QuickPick {
     /// The word lists below are English, so a risky word in another language would slip past them.
     static var languageSupported: Bool { Locale.preferredLanguages.first?.hasPrefix("en") == true }
 
+    /// "Click Cancel" names a control outright, so words that would otherwise mean stop or wait are fine.
+    static func namesAControl(_ goal: String) -> Bool {
+        goal.utf8.count <= maxGoalBytes && !goal.contains("?") && !goal.contains(where: \.isNewline) && !PreparedText.isSensitive(goal)
+            && spokenGoal(goal).firstMatch(of: #/^(?:click|tap|press|hit|choose|select)(?: on)? \S/#) != nil
+    }
+
     static func eligible(_ goal: String) -> Bool {
         guard goal.utf8.count <= maxGoalBytes, !goal.contains("?"), !goal.contains(where: \.isNewline),
               !PreparedText.isSensitive(goal) else { return false }
@@ -71,10 +77,15 @@ enum QuickPick {
             .replacing(#/^(?:the|my) /#, with: "")
         let bare = said.replacing(#/ (?:button|tab|link|checkbox|menu|page|folder|settings|options|section|pane|panel|screen|view)$/#, with: "")
         for wanted in [said, bare].map(PreparedText.key) {
-            let found = controls.indices.filter { PreparedText.key(controls[$0].label) == wanted }
+            let found = controls.indices.filter { spokenLabel(controls[$0].label) == wanted }
             if !found.isEmpty { return found.count == 1 ? found[0] : nil }
         }
         return nil
+    }
+
+    /// Nobody says the ellipsis in "Screen Saver…".
+    private static func spokenLabel(_ label: String) -> String {
+        PreparedText.key(label.replacingOccurrences(of: "\u{2019}", with: "'").replacing(#/(?:\u{2026}|\.\.\.)\s*$/#, with: ""))
     }
 
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
@@ -121,7 +132,7 @@ enum QuickPick {
     /// A look-alike or a risky control always goes through the normal path, whoever chose it.
     static func call(for index: Int, in controls: [VerifiedControl]) -> (call: ToolCall, receipt: String)? {
         let control = controls[index]
-        guard !PreparedText.isSensitive(control.label),
+        guard !PreparedText.isSensitive(control.label), !spokenLabel(control.label).hasPrefix("don't"),
               controls.filter({ PreparedText.key($0.label) == PreparedText.key(control.label) }).count == 1 else { return nil }
         let steps = JSONValue.array([.array([.string("press"), .string(control.label), .string(control.role)])])
         let arguments = JSONValue.object(["steps": steps])
@@ -170,11 +181,16 @@ enum QuickPick {
         PerfMark.write("quick.controls", runID: runID)
         let controls = pressable(view.controls)
         guard !controls.isEmpty, controls.count <= maxControls, !Task.isCancelled else { return nil }
+        // A dialog's OK can confirm anything, so the user must name the button and the text must be harmless.
+        guard !view.isDialog || !view.controls.contains(where: { PreparedText.isSensitive($0.label) }) else {
+            PerfMark.write("quick.dialog_refused", runID: runID)
+            return nil
+        }
         let index: Int
         if let exact = named(goal, in: controls) {
             index = exact
             PerfMark.write("quick.named", runID: runID)
-        } else if let provider {
+        } else if let provider, !view.isDialog, eligible(goal) {
             guard case .control(let picked) = await ask(provider, goal: goal, controls: controls) else {
                 PerfMark.write("quick.declined", runID: runID)
                 return nil
