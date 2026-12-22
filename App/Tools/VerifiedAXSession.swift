@@ -235,30 +235,37 @@ actor VerifiedAXSession {
     // AXPress can hold its caller for 100 ms after AppKit has invoked the button handler.
     // Returning false is permitted only before posting. Never retry an unconfirmed click.
     private func postClick(_ element: AXUIElement, frame: CGRect, window: CGRect, deadline: ContinuousClock.Instant) throws -> Bool {
-        guard Self.useWindowEvents, PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
-              CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else { return false }
         let point = CGPoint(x: frame.midX, y: frame.midY)
-        let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
-        let address = PerryReactionWindow(processID: target.processID, windowID: id)
-        let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
-        func event(_ type: CGEventType) -> CGEvent? {
-            PerryReactionSession.mouseEvent(type, at: point, local: local, clickState: 1, group: group,
-                                            target: address, source: source)
-        }
-        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
+        guard Self.useWindowEvents, let events = Self.clickEvents(at: point, in: target, window: window) else { return false }
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
               let hit, Self.hits(hit, element) else { return false }
-        guard !CGEventSource.buttonState(.combinedSessionState, button: .left),
-              !CGEventSource.buttonState(.combinedSessionState, button: .right) else { throw Failure.controlChanged }
+        guard !Self.userIsPressing else { throw Failure.controlChanged }
         try Self.check(deadline)
         if readMark != nil { readMark = changes.changeCount }
         awaitingClick = true
-        down.postToPid(target.processID)
-        up.postToPid(target.processID)
+        for event in events { event.postToPid(target.processID) }
         return true
+    }
+
+    static var userIsPressing: Bool {
+        CGEventSource.buttonState(.combinedSessionState, button: .left) || CGEventSource.buttonState(.combinedSessionState, button: .right)
+    }
+
+    /// One left click addressed to a window, so the user's pointer never moves.
+    static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, hoverFirst: Bool = false) -> [CGEvent]? {
+        guard PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
+              CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else { return nil }
+        let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
+        let address = PerryReactionWindow(processID: target.processID, windowID: id)
+        let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
+        let types: [CGEventType] = (hoverFirst ? [.mouseMoved] : []) + [.leftMouseDown, .leftMouseUp]
+        let events = types.compactMap {
+            PerryReactionSession.mouseEvent($0, at: point, local: local, clickState: $0 == .mouseMoved ? 0 : 1, group: group, target: address, source: source)
+        }
+        return events.count == types.count ? events : nil
     }
 
     /// A row's own cell or text answers the hit test, so a row also accepts its descendants.
@@ -357,6 +364,8 @@ actor VerifiedAXSession {
         let session: VerifiedAXSession
         let callID: String
         let values: [String: String]
+        /// Set when the target was found by looking, so the press is checked against pixels instead of a control.
+        var seen: WindowEyes.Target?
     }
 
     struct ClickScan: Sendable {
@@ -406,7 +415,7 @@ actor VerifiedAXSession {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
-        guard let window = AXQuery.element(app, kAXFocusedWindowAttribute) else { return nil }
+        guard let window = AXQuery.element(app, kAXFocusedWindowAttribute) else { return front.name ?? hint.windowTitle ?? "" }
         return AXQuery.string(window, kAXTitleAttribute) ?? ""
     }
 
@@ -437,20 +446,38 @@ actor VerifiedAXSession {
         return LocalPreparation(window: session.target, session: session, callID: command.call.id, values: values)
     }
 
+    /// The window a quick pick would use, if it is in front and allowed.
+    static func frontTarget(_ hint: ScreenTargetHint) -> ScreenWindowTarget? {
+        foregroundSession(hint, id: UUID(), spokenLabels: false, quick: true)?.target
+    }
+
     @concurrent static func open(
         _ hint: ScreenTargetHint, runID: UUID, budget: Duration
-    ) async -> (session: VerifiedAXSession, window: ScreenWindowTarget, controls: [VerifiedControl], isDialog: Bool)? {
+    ) async -> QuickView {
         guard let session = foregroundSession(hint, id: runID, spokenLabels: false, quick: true) else {
             PerfMark.write("quick.window_unavailable", runID: runID)
-            return nil
+            return .unavailable
         }
         do {
             let controls = try await session.read(valueLabels: [], budget: budget, watchForClick: true)
-            return (session, session.target, controls, await session.isDialog)
+            return .controls(controls, session: session, window: session.target, isDialog: await session.isDialog)
         } catch {
-            if let failure = error as? Failure { PerfMark.write("quick.read_failed.\(failure)", runID: runID) }
-            return nil
+            guard let failure = error as? Failure else { return .unavailable }
+            PerfMark.write("quick.read_failed.\(failure)", runID: runID)
+            switch failure {
+            case .truncated, .timedOut: return .unreadable(session: session, window: session.target, isEmpty: false)
+            case .notFrontmost where session.running?.isActive == true: return .unreadable(session: session, window: session.target, isEmpty: true)
+            default: return .unavailable
+            }
         }
+    }
+
+    enum QuickView: Sendable {
+        case controls([VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool)
+        /// The window is safe to use but its controls could not be listed. `isEmpty` means the app describes nothing at all.
+        case unreadable(session: VerifiedAXSession, window: ScreenWindowTarget, isEmpty: Bool)
+        /// Not in front, protected, or in the middle of something. Never look at it another way.
+        case unavailable
     }
 
     static func isFrontWindow(pid: pid_t, windowID: Int64) -> Bool {

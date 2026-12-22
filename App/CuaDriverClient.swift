@@ -168,58 +168,12 @@ typealias NativeWindowCapture = @Sendable (ScreenWindowTarget) async throws -> N
 private enum NativeWindowScreenshot {
     static let enabled = ProcessInfo.processInfo.environment["PERRY_NATIVE_CAPTURE"] != "0"
     static let timeout = Duration.milliseconds(250)
-    static let sizeTolerance = 1.5
     static let jpegQuality: CGFloat = 0.9
 
-    /// One window, no desktop fallback. The window's metadata is checked again here because the target
-    /// came from an earlier listing. Asks for no permission it does not already hold.
     static func capture(_ target: ScreenWindowTarget) async throws -> NativeWindowImage? {
-        guard !Task.isCancelled, CGWindowID(exactly: target.windowID) != nil,
-              CGPreflightScreenCaptureAccess(), target.isOnScreen, target.isOnCurrentSpace,
-              isShareable(target),
-              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-              let window = content.windows.first(where: { $0.windowID == CGWindowID(truncatingIfNeeded: target.windowID) }),
-              window.isOnScreen,
-              let app = window.owningApplication, app.processID == target.processID,
-              app.bundleIdentifier.caseInsensitiveCompare(target.bundleID) == .orderedSame,
-              abs(window.frame.minX - target.x) <= sizeTolerance,
-              abs(window.frame.minY - target.y) <= sizeTolerance,
-              abs(window.frame.width - target.width) <= sizeTolerance,
-              abs(window.frame.height - target.height) <= sizeTolerance else { return nil }
-        if let title = window.title,
-           TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: title)) {
-            throw ScreenDriverError.protectedTarget
-        }
-        try Task.checkCancellation()
-        guard window.title == target.title else { return nil }
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let scale = Double(filter.pointPixelScale)
-        let configuration = SCStreamConfiguration()
-        configuration.width = Int((window.frame.width * scale).rounded())
-        configuration.height = Int((window.frame.height * scale).rounded())
-        configuration.showsCursor = false
-        configuration.ignoreShadowsSingleWindow = true
-        guard configuration.width > 0, configuration.height > 0,
-              let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
-              !Task.isCancelled, image.width == configuration.width, image.height == configuration.height,
-              isShareable(target),
+        guard let image = try await WindowCamera.open(target)?.shot(),
               let data = ModelImage.jpeg(image, quality: jpegQuality) else { return nil }
         return NativeWindowImage(data: data, mimeType: "image/jpeg")
-    }
-
-    /// Windows that opt out of sharing are never read natively.
-    private static func isShareable(_ target: ScreenWindowTarget) -> Bool {
-        guard let id = CGWindowID(exactly: target.windowID),
-              let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-              let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int64 == target.windowID }),
-              row[kCGWindowOwnerPID as String] as? Int32 == target.processID,
-              row[kCGWindowIsOnscreen as String] as? Bool == true,
-              let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-              let frame = CGRect(dictionaryRepresentation: bounds),
-              abs(frame.minX - target.x) <= sizeTolerance, abs(frame.minY - target.y) <= sizeTolerance,
-              abs(frame.width - target.width) <= sizeTolerance, abs(frame.height - target.height) <= sizeTolerance,
-              let sharing = row[kCGWindowSharingState as String] as? Int else { return false }
-        return sharing != Int(CGWindowSharingType.none.rawValue)
     }
 
     /// Bounded so a stuck capture costs the driver path no more than the timeout.

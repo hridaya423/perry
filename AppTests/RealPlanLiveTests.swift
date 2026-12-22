@@ -586,7 +586,19 @@ final class RealEditorInputTests: XCTestCase {
             throw XCTSkip("REALEDITOR \(label) unsupported: Application did not start a separate instance (file \(file.path))")
         }
         let disposable = Disposable(app: running, token: token, ownsProcess: true)
-        defer { if code { running.forceTerminate() } else { disposable.close() } }
+        defer {
+            if code {
+                running.forceTerminate()
+                // VS Code can outlive that, so end whatever still runs from this test's own folder.
+                let sweep = Process()
+                sweep.executableURL = URL(filePath: "/usr/bin/pkill")
+                sweep.arguments = ["-KILL", "-f", root.path]
+                try? sweep.run()
+                sweep.waitUntilExit()
+            } else {
+                disposable.close()
+            }
+        }
 
         let pid = running.processIdentifier
         let ax = AXUIElementCreateApplication(pid)

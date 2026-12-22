@@ -449,9 +449,24 @@ final class BrainController: ObservableObject {
         get { defaults.string(forKey: PerryPreferences.$quickModelProfile.key).flatMap { id in profiles.contains { $0.id == id } ? id : nil } }
         set {
             objectWillChange.send()
+            // Pictures were allowed for the old service, not this one.
+            if newValue != quickProfileID { defaults.set(false, forKey: PerryPreferences.$quickPictures.key) }
             defaults.set(newValue, forKey: PerryPreferences.$quickModelProfile.key)
             cachedQuick = nil
         }
+    }
+
+    var quickPicturesAllowed: Bool {
+        get { defaults.bool(forKey: PerryPreferences.$quickPictures.key) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: PerryPreferences.$quickPictures.key)
+        }
+    }
+
+    /// Nil unless the user separately allowed window pictures. Choosing a service for button names is not enough.
+    func quickEyes() -> (any ModelProvider)? {
+        quickPicturesAllowed ? quickProvider() : nil
     }
 
     /// Nil unless the user chose a service for quick clicks. Button names never go to a service picked by default.

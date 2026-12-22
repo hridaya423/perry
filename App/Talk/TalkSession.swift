@@ -218,8 +218,16 @@ final class TalkSession: ObservableObject {
         captureHint = services.targetHint()
         captureStartedAt = services.now()
         captureTask = Task { @MainActor in try await services.capture() }
-        warmTask = Task { @MainActor in await services.warm() }
+        warmTask = Task { @MainActor [captureHint] in
+            async let glimpse: Void = Self.lookAhead(captureHint)
+            await services.warm()
+            await glimpse
+        }
         services.output.prewarm()
+    }
+
+    private static func lookAhead(_ hint: ScreenTargetHint?) async {
+        if let hint { await WindowEyes.prepare(hint) }
     }
 
     func keyUp() {

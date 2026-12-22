@@ -24,6 +24,15 @@ final class BrainControllerTests: XCTestCase {
 
     private let customProfile = ModelProfile(id: "fixture", presetID: "custom", baseURL: URL(string: "https://models.example.invalid/v1")!, model: "fixture")
 
+    func testWindowPicturesAreOffUntilAllowedForThatService() throws {
+        let brain = BrainController(defaults: try isolatedDefaults(), discoverLocalModels: { [] }, codexFactory: { nil })
+        XCTAssertFalse(brain.quickPicturesAllowed)
+        XCTAssertNil(brain.quickEyes())
+        brain.quickPicturesAllowed = true
+        brain.quickProfileID = "another-service"
+        XCTAssertFalse(brain.quickPicturesAllowed, "allowing one service must not carry over to the next")
+    }
+
     func testErasedModelPreferenceReloadsWithoutRecreatingStoredData() async throws {
         let defaults = try isolatedDefaults()
         let brain = BrainController(defaults: defaults, codexFactory: { nil })

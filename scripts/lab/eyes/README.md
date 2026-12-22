@@ -33,4 +33,36 @@ not in the repo because they show a real desktop. Boxes came from the accessibil
   saw a 1366x768 crop around the window; the full screen (13 of 25 before the run was stopped) and a shrunk
   screen (15/28) were worse.
 - `confirm_bench.py`: a second, zoomed-in look at each DeepSeek 1214 answer refused all 8 wrong points and
-  accepted 33 of 43 right ones, 0.57 s median. Only 8 wrong points, so treat it as promising, not proven.
+  accepted 33 of 43 right ones, 0.57 s median. On a larger sample of 173 points this did not hold: the best
+  wording accepted 97 of 117 right points and 5 of 56 wrong ones.
+
+## What Perry ships (2026-12-22)
+
+`App/Tools/WindowEyes.swift` is used only when accessibility describes nothing in the window.
+
+1. Vision reads the window's text on the Mac. One exact match is pressed with no cloud call.
+2. If the user allowed pictures, three looks go out at once: a strict question to 1214 and 1017, and
+   DeepSeek's own pointing format to 1214. Each point gets a 340-point close-up, and Perry presses only when two
+   close-ups land within 8 points of each other.
+3. One press, then proof that the window changed. Hovering and tooltips do not count.
+
+Two looks agreeing from afar was not enough. On 28 new requests in Blender's icon bars it pressed the wrong
+neighbour 7 times. The 90 pictures are the 62 above plus those 28; the rule was chosen on the same 90, so the
+last row flatters it.
+
+| Rule, 90 pictures (66 present, 24 absent) | Found | Wrong press | Absent refused | Median |
+|---|---|---|---|---|
+| Agreement from afar | 52 | 9 | 24 | 0.86 s |
+| Two close-ups agree, tuned offline | 56 | 0 | 24 | 1.4 s |
+| Two close-ups agree, shipped code on the mini | 55 | 1 | 24 | 1.6 s |
+
+Live in Blender 5.0 on the mini (M4), request to press: 0.13 to 0.16 s for a label when the window was read while the
+user talked, 0.6 s when it was not, and 1.7 to 2.3 s for an unlabelled icon. Screenshots confirmed 6 of 6
+presses in the last icon run, with one icon missed and one absent item refused.
+
+Rerun: set `PERRY_EYES_PICTURES` (folders with a `manifest.json`) or `PERRY_EYES_APP` and `PERRY_EYES_GOALS`, and
+run `WindowEyesLiveTests` through `scripts/test-on-mini.sh`.
+
+- A model that can see is needed for step 2. With one model for both tiers the two strict looks are the same look.
+- Reading 1366-pixel text works in one pass. Above that, two overlapping bands found 30 of 30 Blender labels
+  and one pass found 11.

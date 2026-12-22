@@ -124,13 +124,16 @@ final class QuickPickLiveTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(app.url == nil ? 900 : 3500))
             if base == nil, set != "dialogs" {
                 let start = ContinuousClock.now
-                let view = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(2))
-                let labels = view.map { QuickPick.pressable($0.controls) }?.map { control in
-                    let shown = app.shareable?.contains(control.label) ?? !names.contains { control.label.localizedCaseInsensitiveContains($0) }
-                    return "\(control.role.dropFirst(2)):\(shown ? control.label : "(private)")"
+                var labels = ["unreadable"]
+                if case .controls(let controls, _, _, _) = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(2)) {
+                    labels = QuickPick.pressable(controls).map { control in
+                        let shown = app.shareable?.contains(control.label) ?? !names.contains { control.label.localizedCaseInsensitiveContains($0) }
+                        return "\(control.role.dropFirst(2)):\(shown ? control.label : "(private)")"
+                    }
+                } else {
+                    print("QUICKTREE", tree(hint))
                 }
-                print("QUICKREAD", app.bundle, ms(start), labels ?? ["unreadable"])
-                if view == nil { print("QUICKTREE", tree(hint)) }
+                print("QUICKREAD", app.bundle, ms(start), labels)
                 continue
             }
             let provider = base.map { Blanking(base: $0, shareable: app.shareable, names: names, tabsArePrivate: app.url != nil) }

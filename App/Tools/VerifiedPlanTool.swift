@@ -57,6 +57,17 @@ struct VerifiedPlanTool: ToolExecutor {
             guard store.consumeWindow(target, runID: runID) else {
                 return .text(call.id, "The observation changed. Observe again.", isError: true)
             }
+            if let seen = local?.seen {
+                PerfMark.write("plan.begin", runID: runID)
+                defer { PerfMark.write("plan.end", runID: runID) }
+                try await seen.press(mayContinue: { try await context.checkContinuation() }, didPress: {
+                    AppActionJournal.shared.record(AppUndoCapture.planStep(.click, seen.control, pid: target.processID), run: runID)
+                    didDispatch?()
+                    PerfMark.write("plan.dispatched", runID: runID)
+                })
+                PerfMark.write("plan.verified", runID: runID)
+                return .text(call.id, "Pressed once, and the window changed. Observe again before using element IDs.")
+            }
             let session = local?.session ?? VerifiedAXSession(target: target)
             PerfMark.write("plan.begin", runID: runID)
             defer { PerfMark.write("plan.end", runID: runID) }

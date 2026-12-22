@@ -1,0 +1,132 @@
+import CoreGraphics
+import PerryBrain
+import XCTest
+@testable import Perry
+
+final class WindowEyesTests: XCTestCase {
+    private func word(_ text: String, x: CGFloat, width: CGFloat = 40, y: CGFloat = 10) -> WindowEyes.SeenText {
+        .init(text: text, box: CGRect(x: x, y: y, width: width, height: 14))
+    }
+
+    private struct Scripted: ModelProvider {
+        let id = ProviderID(rawValue: "scripted"), displayName = "Scripted", capabilities: ModelCapabilities = [.streaming]
+        let answers: @Sendable (_ prompt: String) -> (String, Duration)
+        func warm() async {}
+        func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+            guard case .user(let parts) = request.messages.first, case .text(let prompt) = parts.last else { return .init { $0.finish() } }
+            let (text, wait) = answers(prompt)
+            return AsyncThrowingStream { continuation in
+                Task {
+                    try? await Task.sleep(for: wait)
+                    continuation.yield(.textDelta(text))
+                    continuation.finish()
+                }
+            }
+        }
+    }
+
+    private let size = CGSize(width: 1000, height: 1000)
+
+    private func blank() throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1000, height: 1000, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        return try XCTUnwrap(context.makeImage())
+    }
+
+    private func find(strict: String, point: String, closeUp: String) async throws -> WindowEyes.Found? {
+        let image = try blank()
+        return await WindowEyes.find("the memory tab", in: image, size: size, provider: Scripted { prompt in
+            prompt.contains("zoomed-in") ? (closeUp, .milliseconds(10)) : prompt.hasPrefix("You are clicking") ? (strict, .milliseconds(5)) : (point, .milliseconds(20))
+        })
+    }
+
+    func testToolbarLabelsReadAsOneLineAreSeparated() {
+        XCTAssertEqual(WindowEyes.split(["CPU", "Memory", "Energy"], into: [24, 50, 44]), ["CPU", "Memory", "Energy"])
+        XCTAssertEqual(WindowEyes.split(["CPU", "Memory", "Used", "Energy"], into: [24, 84, 44]), ["CPU", "Memory Used", "Energy"])
+        XCTAssertEqual(WindowEyes.split(["Memory", "Used"], into: [90]), ["Memory Used"])
+        XCTAssertEqual(WindowEyes.split(["Memory"], into: []), ["Memory"])
+    }
+
+    func testABlankGapWiderThanASpaceSplitsInk() {
+        var grey = [UInt8](repeating: 255, count: 100 * 10)
+        for x in Array(5..<20) + Array(23..<40) + Array(60..<80) { grey[5 * 100 + x] = 0 }
+        let runs = WindowEyes.Ink(width: 100, height: 10, grey: grey).runs(in: CGRect(x: 0, y: 0, width: 100, height: 10))
+        XCTAssertEqual(runs.map(\.start), [5, 60])
+        XCTAssertEqual(runs.map(\.length), [35, 20])
+    }
+
+    func testTextMustMatchOnceAndBeHarmless() {
+        XCTAssertEqual(WindowEyes.named("go to the memory tab", in: [word("CPU", x: 0), word("Memory", x: 90)])?.text, "Memory")
+        XCTAssertNil(WindowEyes.named("go to the memory tab", in: [word("Memory", x: 0), word("Memory", x: 90)]))
+        XCTAssertNil(WindowEyes.named("go to the memory tab", in: [word("Memory Used", x: 0)]))
+        XCTAssertNil(WindowEyes.named("click delete", in: [word("Delete", x: 0)]))
+        XCTAssertEqual(WindowEyes.named("click ok", in: [word("OK", x: 0), word("Export finished", x: 90)])?.text, "OK")
+        XCTAssertNil(WindowEyes.named("click ok", in: [word("OK", x: 0), word("This will erase the disk", x: 90)]))
+    }
+
+    func testOneMisreadLetterStillMatchesButADigitNeverDoes() {
+        XCTAssertEqual(WindowEyes.named("sculpting", in: [word("Sculptina", x: 0), word("Modeling", x: 90)])?.text, "Sculptina")
+        XCTAssertNil(WindowEyes.named("sculpting", in: [word("Sculptina", x: 0), word("Sculptinq", x: 90)]))
+        XCTAssertNil(WindowEyes.named("column 2", in: [word("Column 1", x: 0)]))
+        XCTAssertNil(WindowEyes.named("import", in: [word("Export", x: 0)]))
+    }
+
+    func testRepliesInEveryKnownFormAreUnderstood() {
+        XCTAssertEqual(WindowEyes.look(#"{"x": 500, "y": 250}"#, size: size), .at(CGPoint(x: 500, y: 250)))
+        XCTAssertEqual(WindowEyes.look("<\u{FF5C}point\u{FF5C}>[[16,172]]<\u{FF5C}/point\u{FF5C}>", size: size), .at(CGPoint(x: 16, y: 172)))
+        XCTAssertEqual(WindowEyes.look("<\u{FF5C}box\u{FF5C}>[[100, 200, 300, 400]]<\u{FF5C}/box\u{FF5C}>", size: size), .at(CGPoint(x: 200, y: 300)))
+        XCTAssertEqual(WindowEyes.look(#"{"x": 1366, "y": 250}"#, size: size), .failed)
+        XCTAssertEqual(WindowEyes.look(#"{"x": null}"#, size: size), .absent)
+        XCTAssertEqual(WindowEyes.look("None.", size: size), .absent)
+        XCTAssertEqual(WindowEyes.look(nil, size: size), .failed)
+    }
+
+    func testTwoCloseUpsThatAgreeDecideWhereToPress() async throws {
+        let found = try await find(strict: #"{"x": 500, "y": 500}"#, point: "[[510,500]]", closeUp: #"{"x": 750, "y": 500}"#)
+        XCTAssertEqual(found?.point.x ?? 0, 585, accuracy: 6)
+        XCTAssertEqual(found?.point.y ?? 0, 500, accuracy: 1)
+    }
+
+    func testLooksThatAgreeAreNotEnoughWithoutTheCloseUps() async throws {
+        let refused = try await find(strict: #"{"x": 500, "y": 500}"#, point: "[[500,500]]", closeUp: #"{"x": null}"#)
+        XCTAssertNil(refused)
+    }
+
+    func testCloseUpsInDifferentPlacesAreRefused() async throws {
+        let refused = try await find(strict: "sorry", point: "[[500,500]]", closeUp: #"{"x": 500, "y": 500}"#)
+        XCTAssertNil(refused, "one close-up alone")
+    }
+
+    func testCloseUpStaysInsideTheWindow() throws {
+        let corner = try XCTUnwrap(WindowEyes.closeUp(try blank(), size: size, at: CGPoint(x: 5, y: 995)))
+        XCTAssertEqual(corner.area, CGRect(x: 0, y: 660, width: 340, height: 340))
+        let small = try XCTUnwrap(WindowEyes.closeUp(try blank(), size: CGSize(width: 200, height: 200), at: CGPoint(x: 100, y: 100)))
+        XCTAssertEqual(small.area, CGRect(x: 0, y: 0, width: 200, height: 200))
+    }
+
+    func testAPointOnRiskyWordsIsRefused() {
+        let text = [word("Delete account", x: 480, width: 60, y: 490)]
+        XCTAssertFalse(WindowEyes.isSafe(.init(point: CGPoint(x: 500, y: 500), name: nil, how: "agreed"), in: text, size: size))
+        XCTAssertFalse(WindowEyes.isSafe(.init(point: CGPoint(x: 100, y: 100), name: "Trash can", how: "agreed"), in: text, size: size))
+        XCTAssertFalse(WindowEyes.isSafe(.init(point: CGPoint(x: 1000, y: 100), name: nil, how: "agreed"), in: text, size: size))
+        XCTAssertTrue(WindowEyes.isSafe(.init(point: CGPoint(x: 100, y: 100), name: "Memory tab", how: "agreed"), in: text, size: size))
+    }
+
+    func testOnlyAWindowWithNothingToReadIsLookedAt() {
+        let window = ScreenWindowTarget(bundleID: "a", processID: 1, windowID: 1, connectionGeneration: 0, sessionID: "", title: "",
+                                        x: 0, y: 0, width: 800, height: 600, zIndex: nil, isOnScreen: true, isOnCurrentSpace: true)
+        func control(_ label: String, y: CGFloat) -> VerifiedControl {
+            .init(id: label, role: "AXButton", label: label, value: nil, enabled: true, frame: CGRect(x: 10, y: y, width: 40, height: 20))
+        }
+        let toolbar = ["Back", "Forward", "Reload", "Share"].map { control($0, y: 20) }
+        XCTAssertTrue(QuickPick.describesNothing(toolbar, in: window))
+        XCTAssertFalse(QuickPick.describesNothing(toolbar + ["One", "Two", "Three"].map { control($0, y: 300) }, in: window))
+    }
+
+    func testChangesAreFoundWhereTheyHappen() {
+        var bytes = [UInt8](repeating: 0, count: WindowEyes.Pixels.columns * 100)
+        let before = WindowEyes.Pixels(rows: 100, bytes: bytes)
+        bytes[50 * WindowEyes.Pixels.columns + 120] = 200
+        XCTAssertEqual(WindowEyes.Pixels(rows: 100, bytes: bytes).changes(from: before), [50 * WindowEyes.Pixels.columns + 120])
+    }
+}

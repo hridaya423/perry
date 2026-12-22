@@ -103,6 +103,7 @@ final class AgentCoordinator: ObservableObject {
 
     private let provider: (RouteRequirement) async throws -> any ModelProvider
     private let quickProvider: () -> (any ModelProvider)?
+    private let quickEyes: () -> (any ModelProvider)?
     private let workers: ScreenWorkerService
     private let workerLease: ForegroundWorkerLease
     private let host: PerryToolHost
@@ -124,6 +125,7 @@ final class AgentCoordinator: ObservableObject {
     init(
         provider: @escaping (RouteRequirement) async throws -> any ModelProvider,
         quickProvider: @escaping () -> (any ModelProvider)? = { nil },
+        quickEyes: @escaping () -> (any ModelProvider)? = { nil },
         host: PerryToolHost,
         threads: ThreadStore,
         consent: ToolConsentStore,
@@ -139,6 +141,7 @@ final class AgentCoordinator: ObservableObject {
         self.workerLease = workerLease
         self.provider = provider
         self.quickProvider = quickProvider
+        self.quickEyes = quickEyes
         self.host = host
         self.threads = threads
         self.consent = consent
@@ -543,7 +546,7 @@ final class AgentCoordinator: ObservableObject {
         if command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported, QuickPick.eligible(goal) || QuickPick.namesAControl(goal),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
             || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
-            quick = await QuickPick.choose(goal, hint: target, runID: runID, provider: quickProvider())
+            quick = await QuickPick.choose(goal, hint: target, runID: runID, provider: quickProvider(), eyes: quickEyes())
             try Task.checkCancellation()
         }
         if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {

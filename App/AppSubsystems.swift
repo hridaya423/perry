@@ -237,6 +237,7 @@ final class AppSubsystems {
                 },
                 warm: { [unowned self] in
                     if let quick = self.brain.quickProvider() { Task { await quick.warm() } }
+                    Task(priority: .utility) { await WindowEyes.prewarm() }
                     guard let decision = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), !Task.isCancelled else { return }
                     await decision.provider.warm()
                 },
@@ -449,6 +450,7 @@ final class AppSubsystems {
             try await self.brain.route(requirement).provider
         },
         quickProvider: { self.brain.quickProvider() },
+        quickEyes: { self.brain.quickEyes() },
         host: self.toolHost, threads: self.homeThreadStore, consent: self.toolConsent,
         perrys: self.perryStore,
         workers: self.workers, workerLease: self.foregroundWorkerLease,

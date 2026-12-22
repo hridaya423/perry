@@ -16,12 +16,21 @@ struct QuickClicksSection: View {
                 .fixedSize()
                 .disabled(brain.profiles.isEmpty)
             }
+            if brain.quickProfileID != nil {
+                SettingsRow(title: "Send a picture when Perry can't read an app") {
+                    Toggle("Send a picture when Perry can't read an app", isOn: $brain.quickPicturesAllowed)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+            }
         }
     }
 
     private var footer: String {
-        brain.profiles.isEmpty
-            ? "Handles simple clicks faster. Add an API key above to choose one."
-            : "Handles simple clicks faster. Perry sends it what you said and the names of the controls in the window, never a picture."
+        if brain.profiles.isEmpty { return "Handles simple clicks faster. Add an API key above to choose one." }
+        let names = "Handles simple clicks faster. Perry sends it what you said and the names of the controls in the window"
+        return brain.quickPicturesAllowed && brain.quickProfileID != nil
+            ? names + ". If an app has no names to read, Perry sends it a picture of that window. The model must be able to see pictures."
+            : names + ", never a picture."
     }
 }
