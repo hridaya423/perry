@@ -2,8 +2,15 @@ import ApplicationServices
 import Foundation
 
 final class AXAppChangeMonitor: @unchecked Sendable {
+    /// What a notification is handed. It can arrive while the monitor is being freed on another thread.
+    private final class Address: @unchecked Sendable {
+        private(set) weak var monitor: AXAppChangeMonitor?
+        init(_ monitor: AXAppChangeMonitor) { self.monitor = monitor }
+    }
+
     private struct State {
         var observer: AXObserver?
+        var address: Address?
         var observedPID: pid_t?
         var lastChange: ContinuousClock.Instant?
         var notificationNames: [String] = []
@@ -154,12 +161,10 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         tearDownObserverLocked()
         guard AXIsProcessTrusted() else { return false }
         var observer: AXObserver?
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let address = Address(self), refcon = Unmanaged.passUnretained(address).toOpaque()
         guard AXObserverCreate(pid, { _, _, _, refcon in
             guard let refcon else { return }
-            Unmanaged<AXAppChangeMonitor>.fromOpaque(refcon)
-                .takeUnretainedValue()
-                .noteSignal()
+            Unmanaged<Address>.fromOpaque(refcon).takeUnretainedValue().monitor?.noteSignal()
         }, &observer) == .success, let observer else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
@@ -170,6 +175,7 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
         CFRunLoopWakeUp(runLoop)
         state.observer = observer
+        state.address = address
         state.observedPID = pid
         state.notificationNames = names
         state.lastChange = nil
@@ -187,7 +193,11 @@ final class AXAppChangeMonitor: @unchecked Sendable {
             }
         }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        // A notification already being delivered on the main thread still uses the address.
+        let address = state.address
+        DispatchQueue.main.async { withExtendedLifetime(address) {} }
         state.observer = nil
+        state.address = nil
         state.observedPID = nil
     }
 
