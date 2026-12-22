@@ -2,6 +2,8 @@ import Foundation
 
 /// Plans that need no model: sums on a calculator, a search in the window's one search box, a web address.
 extension OnePlan {
+    static func mayBeKnown(_ goal: String) -> Bool { SpokenSum(goal) != nil || search(in: goal) != nil || address(in: goal) != nil }
+
     static func known(_ goal: String, in controls: [VerifiedControl]) -> OnePlan? {
         if isCalculator(controls) { return SpokenSum(goal)?.plan }
         let boxes = controls.filter(VerifiedPlan.runsWhenFilled)
@@ -17,10 +19,13 @@ extension OnePlan {
     static func search(in goal: String) -> String? {
         guard let match = said(goal).wholeMatch(of: #/(?i)(?:please )?(?:search(?: for)?|look up) (?:the word )?(.{2,60}?)(?: please| for me)?/#) else { return nil }
         let text = String(match.1), words = text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
-        let unclear: Set<String> = ["for", "in", "on", "at", "from", "and", "then", "or", "with", "using", "under", "it", "this", "that", "these", "those", "them", "him", "her",
-                                    "my", "me", "every", "all", "any", "some", "something", "someone", "how", "what", "where", "who", "when", "why"]
         return words.isEmpty || !unclear.isDisjoint(with: words) || text.contains(where: { ",;:\"“”".contains($0) }) ? nil : text
     }
+
+    static let unclear: Set<String> = [
+        "for", "in", "on", "at", "from", "and", "then", "or", "with", "using", "under", "it", "this", "that", "these", "those", "them", "him", "her",
+        "my", "me", "every", "all", "any", "some", "something", "someone", "how", "what", "where", "who", "when", "why",
+    ]
 
     static func address(in goal: String) -> String? {
         said(goal).wholeMatch(of: #/(?i)(?:please )?(?:go to|open|visit|take me to|navigate to) ((?:[a-z0-9\-]+\.)+[a-z]{2,}(?:/[\w\-./]*)?)(?: please)?/#).map { String($0.1).lowercased() }
@@ -56,10 +61,18 @@ struct SpokenSum: Equatable {
             keys.append("Equals")
         }
         guard keys.count <= OnePlan.maxSteps else { return nil }
-        let isPlain = parts.count == 1 && parts[0].first != nil && words.first?.isNumber == true
         guard parts[0].first == nil || value?.isFinite == true else { return nil }
-        return OnePlan(steps: keys.map(OnePlan.Step.press), say: isPlain ? words + " is" : "That makes", result: .init(expected: value))
+        return OnePlan(steps: keys.map(OnePlan.Step.press), say: opener, result: .init(expected: value))
     }
+
+    /// Said without a calculator. Nil unless the words are a whole sum and nothing else.
+    static func answer(to goal: String) -> String? {
+        let asked = goal.replacing(#/(?i)^\s*(?:(?:hey )?perry,? )?(?:what is|what's|what’s|how much is) /#, with: "").replacing("?", with: "")
+        guard let sum = Self(asked), sum.parts[0].first != nil, let value = sum.value, value.isFinite, let said = OnePlan.Result.spoken(value) else { return nil }
+        return "\(sum.opener) \(said)."
+    }
+
+    private var opener: String { parts.count == 1 && parts[0].first != nil && words.first?.isNumber == true ? words + " is" : "That makes" }
 
     /// Nil when it depends on what the calculator shows.
     var value: Double? {
@@ -137,8 +150,13 @@ extension OnePlan {
         let expected: Double?
 
         func read(from shown: [String]) -> String? {
-            guard let value = shown.reversed().lazy.compactMap(Self.number).first, abs(value) < 1e15 else { return nil }
+            guard let value = shown.reversed().lazy.compactMap(Self.number).first else { return nil }
             if let expected, abs(value - expected) > max(1, abs(expected)) * 1e-6 { return nil }
+            return Self.spoken(value)
+        }
+
+        static func spoken(_ value: Double) -> String? {
+            guard abs(value) < 1e15 else { return nil }
             let locale = Locale(identifier: "en_US")
             if value == value.rounded() { return value.formatted(.number.precision(.fractionLength(0)).locale(locale)) }
             let digits = max(6, String(Int(abs(value))).count + 2)

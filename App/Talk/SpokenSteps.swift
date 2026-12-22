@@ -38,7 +38,8 @@ struct SpokenSteps: Equatable {
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
 
     static func isPress(_ step: String) -> Bool {
-        words(step).first.map(presses.contains) == true && (QuickPick.eligible(step) || QuickPick.namesAControl(step))
+        words(step).first.map(presses.contains) == true
+            && (QuickPick.eligible(step) || QuickPick.namesAControl(step) || (step.hasPrefix("show ") && QuickPick.viewWords(step) != nil))
     }
 
     /// Words that mean whatever the pointer is on, which a list of names can't answer.
@@ -88,6 +89,15 @@ struct SpokenSteps: Equatable {
     static func onItsPage(_ step: String) -> (page: String, press: String)? {
         guard let match = step.wholeMatch(of: #/(start|stop|play|pause|resume|reset) (?:the|my) (.+)/#) else { return nil }
         return ("go to \(match.2)", "click \(match.1)")
+    }
+
+    /// "The stopwatch is already running", when its page offers Stop and no Start.
+    static func isAlready(_ step: String, page: String, showing labels: [String]) -> String? {
+        guard let match = step.wholeMatch(of: #/click (start|stop|play|pause|resume)/#) else { return nil }
+        let labels = Set(labels.map(PreparedText.key)), verb = String(match.1), runs = !["stop", "pause"].contains(verb)
+        let opposite: Set<String> = runs ? ["stop", "pause"] : ["start", "resume", "play"]
+        guard !labels.contains(verb), labels.intersection(opposite).count == 1 else { return nil }
+        return "The \(page) is already \(runs ? verb == "play" ? "playing" : "running" : "stopped")."
     }
 
     static func same(_ one: String, _ other: String) -> Bool {

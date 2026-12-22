@@ -108,6 +108,27 @@ enum QuickPick {
         return alike[0]
     }
 
+    /// "Show it as a list" means the one tab called "View as List".
+    static func viewDescribed(_ goal: String, in controls: [VerifiedControl]) -> Int? {
+        guard let wanted = viewWords(goal) else { return nil }
+        let fits = controls.indices.filter { controls[$0].role == "AXRadioButton" && wanted.isSubset(of: viewStems(controls[$0].label)) }
+        return fits.count == 1 && !SpokenSteps.isConsequential(controls[fits[0]].label) ? fits[0] : nil
+    }
+
+    static func viewWords(_ goal: String) -> Set<String>? {
+        let said = spokenGoal(goal)
+        guard let match = said.wholeMatch(of: #/show (?:.+ )?(?:as|in) (?:a |an |the )?(.+)/#)
+            ?? said.wholeMatch(of: #/(?:switch|change|go)(?: it| this)?(?: back)? to (?:the |a )?(.+)/#)
+            ?? said.wholeMatch(of: #/show (?:me )?(?:the |my )?(.+)/#) else { return nil }
+        let words = viewStems(String(match.1))
+        return (1...3).contains(words.count) && words.isDisjoint(with: ["it", "this", "that", "them", "these", "all", "how", "what", "where"]) ? words : nil
+    }
+
+    private static func viewStems(_ text: String) -> Set<String> {
+        Set(PreparedText.key(text).split { !$0.isLetter && !$0.isNumber }.map { $0.count > 3 && $0.hasSuffix("s") ? String($0.dropLast()) : String($0) })
+            .subtracting(["view", "mode", "layout", "tab", "page", "a", "the", "as"])
+    }
+
     /// What is left once "go to the" and then "tab" are taken away.
     static func bareNames(_ goal: String) -> [String] {
         let said = spokenGoal(goal)
@@ -333,6 +354,9 @@ enum QuickPick {
             PerfMark.write("quick.named", runID: runID)
         } else if let launch = launch(goal, bySound: true) {
             return launch
+        } else if !isDialog, let view = viewDescribed(goal, in: controls) {
+            index = view
+            PerfMark.write("quick.view", runID: runID)
         } else if let provider, !isDialog, eligible(goal) {
             guard case .control(let picked) = await ask(provider, goal: goal, controls: controls) else {
                 PerfMark.write("quick.declined", runID: runID)
@@ -393,7 +417,7 @@ enum QuickPick {
         }
         let controls = pressable(everything)
         guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }),
-              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing }
+              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing }
         PerfMark.write("quick.named", runID: runID)
         return .found(choice)
     }

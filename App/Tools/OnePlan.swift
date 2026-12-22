@@ -21,8 +21,17 @@ struct OnePlan: Equatable, Sendable {
     /// What to tell the user. Any number in it still has to be on screen before Perry says it.
     let say: String?
     var result: Result?
-    /// The steps came first and the sentence is still being written. This is the whole answer, or nil if it went wrong.
-    var ending: Task<OnePlan?, Never>?
+    /// The steps came first and the sentence is still being written.
+    var ending: Task<Ending, Never>?
+    /// Set when it worked before and came from memory.
+    var remembered: PlanMemory.Key?
+
+    enum Ending: Equatable, Sendable {
+        /// Nil when no sentence came. The steps still stand.
+        case said(String?)
+        /// It went on to say the steps won't do.
+        case tookBack
+    }
 
     static let maxGoalBytes = 300
     static let maxSteps = 24
@@ -53,11 +62,17 @@ struct OnePlan: Equatable, Sendable {
 
     /// Nil when the model declined or wrote anything that is not a step. With something already done, there may be nothing left.
     init?(reply: String, mayBeDone: Bool = false) {
-        var steps: [Step] = [], say: String?
+        var steps: [Step] = [], say: String?, lines: [String] = [], repeated = 0
         for line in reply.split(whereSeparator: \.isNewline) {
             let line = line.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.lowercased() == "done" { continue }
-            guard say == nil, let match = line.wholeMatch(of: #/(?i)(open|press|type|say) (.+)/#) else { return nil }
+            if say != nil {
+                guard repeated < lines.count, lines[repeated] == line else { return nil }
+                repeated += 1
+                continue
+            }
+            lines.append(line)
+            guard let match = line.wholeMatch(of: #/(?i)(open|press|type|say) (.+)/#) else { return nil }
             let text = String(match.2).trimmingCharacters(in: .whitespaces)
             switch match.1.lowercased() {
             case "open": steps.append(.open(text))
@@ -122,9 +137,9 @@ struct OnePlan: Equatable, Sendable {
     private static let early = EarlyAnswers<Question, OnePlan?>()
 
     /// While the user is still talking. Nothing is pressed here.
-    @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: (any ModelProvider)?) async {
+    @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, memory: PlanMemory? = nil) async {
         await SharedLook.take(hint)
-        guard let asked = await look(goal, hint: hint, runID: UUID()), asked.known == nil, let provider, !Task.isCancelled else { return }
+        guard let asked = await look(goal, hint: hint, runID: UUID(), memory: memory), asked.known == nil, let provider, !Task.isCancelled else { return }
         PerfMark.mark("one.rehearsed")
         await early.ask(asked.question) { await ask(provider, asked.prompt) }
     }
@@ -136,10 +151,10 @@ struct OnePlan: Equatable, Sendable {
         case unreadable
     }
 
-    @concurrent static func make(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?) async -> Outcome {
-        guard let asked = await look(goal, already: already, hint: hint, runID: runID), !Task.isCancelled else { return .unreadable }
+    @concurrent static func make(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, memory: PlanMemory? = nil) async -> Outcome {
+        guard let asked = await look(goal, already: already, hint: hint, runID: runID, memory: memory), !Task.isCancelled else { return .unreadable }
         if already.isEmpty, let known = asked.known {
-            PerfMark.write("one.known", runID: runID)
+            PerfMark.write(known.remembered == nil ? "one.known" : "one.remembered", runID: runID)
             return .made(known)
         }
         guard let provider else { return .declined }
@@ -157,15 +172,27 @@ struct OnePlan: Equatable, Sendable {
 
     static func forget() { early.forget() }
 
-    private static func look(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID) async -> (question: Question, prompt: String, known: OnePlan?)? {
+    private static func look(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID, memory: PlanMemory? = nil) async -> (question: Question, prompt: String, known: OnePlan?)? {
         guard QuickPick.languageSupported, eligible(goal), let bundleID = hint.bundleID, !WindowEyes.isBlind(bundleID),
               case .controls(let everything, _, let window, false) = await SharedLook.open(hint, runID: runID),
               !QuickPick.isBlind(everything, in: window) else { return nil }
         let controls = usable(everything)
         guard !controls.isEmpty, controls.count <= QuickPick.maxControls else { return nil }
-        let app = QuickPick.appName(bundleID)
-        return (Question(goal: SpokenNumbers.key(goal), already: already, bundleID: bundleID, controls: rows(controls)),
-                prompt(goal, already: already, app: app, controls: controls, everything: everything), known(goal, in: controls))
+        let app = QuickPick.appName(bundleID), rows = rows(controls)
+        var known = known(goal, in: controls)
+        if known == nil, already.isEmpty, let found = memory?.find(goal, app: bundleID, screen: rows.hashValue), found.plan.canBegin(goal, in: controls) {
+            known = found.plan
+            known?.remembered = found.key
+        }
+        // Activity Monitor's rows change every second, and the answer is rarely about them. A row that has gone is noticed when it is pressed.
+        let steady = Self.rows(controls.filter { $0.role != "AXRow" })
+        return (Question(goal: SpokenNumbers.key(goal), already: already, bundleID: bundleID, controls: steady),
+                prompt(goal, already: already, app: app, controls: controls, everything: everything), known)
+    }
+
+    private func canBegin(_ goal: String, in controls: [VerifiedControl]) -> Bool {
+        if case .open(let app)? = steps.first { return QuickPick.launch("open \(app)") != nil }
+        return Self.batch(steps, goal: goal, in: controls) != nil
     }
 
     static func request(_ prompt: String = "") -> ModelRequest {
@@ -178,15 +205,18 @@ struct OnePlan: Equatable, Sendable {
             defer { begun.finish() }
             return await QuickPick.reply(provider, request(prompt), limit: limit, maxBytes: 1600) { text in
                 if let steps = Self.begun(text) { begun.yield(steps) }
-            }.flatMap { OnePlan(reply: $0, mayBeDone: mayBeDone) }
+            }
         }
         return await withTaskCancellationHandler {
             for await steps in steps {
                 var plan = OnePlan(steps: steps, say: nil)
-                plan.ending = whole
+                plan.ending = Task {
+                    guard let reply = await whole.value else { return .said(nil) }
+                    return OnePlan(reply: reply).map { $0.steps == steps ? .said($0.say) : .tookBack } ?? .tookBack
+                }
                 return Task.isCancelled ? nil : plan
             }
-            return await whole.value
+            return await whole.value.flatMap { OnePlan(reply: $0, mayBeDone: mayBeDone) }
         } onCancel: { whole.cancel() }
     }
 
@@ -281,6 +311,10 @@ struct OnePlan: Equatable, Sendable {
         let receipt: String
         /// It typed into a box the plan never saw, so what comes next has to be looked at.
         var isGuess = false
+        /// The same steps by the names the controls really have.
+        let found: [Step]
+        /// A list row or a link can be a person or a message, and calculator keys are the user's numbers. Those are never kept.
+        var namesContent = false
     }
 
     /// The steps from the front of `steps` that can run on this page as one checked plan.
@@ -292,11 +326,11 @@ struct OnePlan: Equatable, Sendable {
             // Filling a search box has already searched, so pressing its button would change nothing.
             if VerifiedPlan.runsWhenFilled(field), count < steps.count, case .press(let next) = steps[count], ["search", "go", "return", "enter"].contains(words(next)) { count += 1 }
             return Batch(count: count, wire: [.array([.string("fill"), .string(field.label), .string(text)])], fields: [field.label],
-                         receipt: "\(VerifiedPlan.isAddressBar(field) ? "Opened" : VerifiedPlan.runsWhenFilled(field) ? "Searched for" : "Typed") “\(text)”.", isGuess: isGuess)
+                         receipt: "\(VerifiedPlan.isAddressBar(field) ? "Opened" : VerifiedPlan.runsWhenFilled(field) ? "Searched for" : "Typed") “\(text)”.", isGuess: isGuess, found: [.press(field.label), .type(text)])
         }
         if case .type(let text)? = steps.first { return field(nil, in: controls).flatMap { fill($0, text, count: 1, isGuess: true) } }
 
-        var wire: [JSONValue] = [], receipts: [String] = [], index = 0
+        var wire: [JSONValue] = [], receipts: [String] = [], found: [Step] = [], namesContent = isCalculator(controls), index = 0
         while index < steps.count, wire.count < VerifiedPlan.maxSteps, case .press(let name) = steps[index] {
             // "Press Search, press Search, type": the box and its button share a name.
             if index + 2 < steps.count, steps[index] == steps[index + 1], case .type = steps[index + 2] { index += 1 }
@@ -310,12 +344,14 @@ struct OnePlan: Equatable, Sendable {
             guard !clears || wire.count + 2 <= VerifiedPlan.maxSteps else { break }
             wire.append(.array([.string("press"), .string(control.label), .string(control.role)]))
             if clears { wire.append(.array([.string("press"), .string("All Clear"), .string(control.role)])) }
+            found.append(.press(control.label))
+            namesContent = namesContent || ["AXRow", "AXLink"].contains(control.role)
             receipts.append("\(control.role == "AXRow" ? "Selected" : "Clicked") \(control.label).")
             index += 1
             // Anything but a plain button can bring in a new page, where the same name may mean something else.
             guard control.role == "AXButton" else { break }
         }
-        return wire.isEmpty ? nil : Batch(count: index, wire: wire, receipt: receipts.joined(separator: " "))
+        return wire.isEmpty ? nil : Batch(count: index, wire: wire, receipt: receipts.joined(separator: " "), found: found, namesContent: namesContent)
     }
 
     /// Every number in the sentence is one the user said or one on screen now.

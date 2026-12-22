@@ -305,6 +305,7 @@ enum PerryLiveErasureErasers {
         activityLog: ActivityLog,
         transcriptStore: TranscriptStore,
         memoryStore: MemoryStore,
+        planMemory: PlanMemory? = nil,
         keychainEraser: (any PerryDataEraser)? = nil
     ) -> [any PerryDataEraser] {
         [
@@ -314,7 +315,7 @@ enum PerryLiveErasureErasers {
                 backgroundTaskContextStore: backgroundTaskContextStore
             ),
             historyEraser(paths: paths, activityLog: activityLog, transcriptStore: transcriptStore),
-            memoryEraser(paths: paths, memoryStore: memoryStore),
+            memoryEraser(paths: paths, memoryStore: memoryStore, planMemory: planMemory),
             approvalsEraser(paths: paths, defaults: defaults),
             preferencesEraser(paths: paths, defaults: defaults),
             keychainEraser ?? providerKeychainEraser(),
@@ -421,7 +422,8 @@ enum PerryLiveErasureErasers {
 
     private static func memoryEraser(
         paths: PerryErasurePaths,
-        memoryStore: MemoryStore
+        memoryStore: MemoryStore,
+        planMemory: PlanMemory?
     ) -> any PerryDataEraser {
         let files = PerryFileEraser(
             category: .memory,
@@ -432,6 +434,7 @@ enum PerryLiveErasureErasers {
                     PerryFileEraser.Target(identifier: "VOLATILE.md", url: $0.appendingPathComponent("VOLATILE.md")),
                     PerryFileEraser.Target(identifier: "memory/PROFILE.md", url: $0.appendingPathComponent("memory/PROFILE.md")),
                     PerryFileEraser.Target(identifier: "memory/CONTEXT.md", url: $0.appendingPathComponent("memory/CONTEXT.md")),
+                    PerryFileEraser.Target(identifier: PlanMemory.fileName, url: $0.appendingPathComponent(PlanMemory.fileName)),
                 ]
             } ?? []
         )
@@ -457,6 +460,7 @@ enum PerryLiveErasureErasers {
                 guard await memoryStore.wipe() else {
                     throw PerryErasureAdapterError(message: await memoryStore.lastPersistenceError?.localizedDescription ?? "memory store refused to wipe")
                 }
+                try planMemory?.forgetEverything()
                 try await files.erase()
                 try await recoveryFiles?.erase()
             }

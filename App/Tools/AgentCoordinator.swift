@@ -107,6 +107,7 @@ final class AgentCoordinator: ObservableObject {
     private let quickProvider: () -> (any ModelProvider)?
     private let planner: () async -> (any ModelProvider)?
     private let quickEyes: () -> (any ModelProvider)?
+    private let planMemory: () -> PlanMemory?
     private let workers: ScreenWorkerService
     private let workerLease: ForegroundWorkerLease
     private let host: PerryToolHost
@@ -130,6 +131,7 @@ final class AgentCoordinator: ObservableObject {
         quickProvider: @escaping () -> (any ModelProvider)? = { nil },
         planner: (() async -> (any ModelProvider)?)? = nil,
         quickEyes: @escaping () -> (any ModelProvider)? = { nil },
+        planMemory: @escaping () -> PlanMemory? = { nil },
         host: PerryToolHost,
         threads: ThreadStore,
         consent: ToolConsentStore,
@@ -147,6 +149,7 @@ final class AgentCoordinator: ObservableObject {
         self.quickProvider = quickProvider
         self.planner = planner ?? { quickProvider() }
         self.quickEyes = quickEyes
+        self.planMemory = planMemory
         self.host = host
         self.threads = threads
         self.consent = consent
@@ -563,19 +566,20 @@ final class AgentCoordinator: ObservableObject {
                 return
             }
             if !earlyReceipts.isEmpty { rest = SpokenSteps.joined(left) }
-            if !SpokenSteps.takesBack(goal), !spoken.pointsAtSomething || spatial.bindings.allSatisfy(\.isWindowLevel) {
-                let queue = StepQueue(left, usesModel: spoken.isLiteral, screenIsChanging: !earlyReceipts.isEmpty)
+            nothingLeft = sum(rest, runID: runID)
+            if nothingLeft == nil, !SpokenSteps.takesBack(goal), !spoken.pointsAtSomething || spatial.bindings.allSatisfy(\.isWindowLevel) {
+                let queue = StepQueue(left, usesModel: spoken.isLiteral, screenIsChanging: !earlyReceipts.isEmpty, said: earlyReceipts)
                 if spoken.steps.count > 1 {
                     switch await next(in: queue, runID: runID) {
                     case .press(let first): quick = first
-                    case .finished(let say): nothingLeft = say ?? queue.plan?.done.joined(separator: " ")
+                    case .finished(let say): nothingLeft = say
                     case .stuck: break
                     }
                 } else if let only = left.first {
                     quick = await openPage(for: only, in: queue, runID: runID)
                 }
                 try Task.checkCancellation()
-                if quick != nil, !queue.steps.isEmpty || queue.plan != nil { steps = queue }
+                if quick != nil, !queue.steps.isEmpty || queue.plan != nil || queue.said.count > 1 { steps = queue }
                 if queue.askedForPlan { mayPlan = false }
             }
         }
@@ -586,11 +590,11 @@ final class AgentCoordinator: ObservableObject {
             let (chosen, plan) = await choose(rest, mayPlan: mayPlan, target: target, runID: runID)
             quick = chosen
             if let plan {
-                let queue = StepQueue([], usesModel: false, screenIsChanging: false), isSeveral = plan.steps.count > 1
+                let queue = StepQueue([], usesModel: false, screenIsChanging: false, said: earlyReceipts), isSeveral = plan.steps.count > 1
                 queue.plan = plan
                 switch await next(in: queue, runID: runID) {
                 case .press(let first): (quick, steps) = (first, queue)
-                case .finished(let say): (quick, nothingLeft) = (nil, say ?? queue.plan?.done.joined(separator: " "))
+                case .finished(let say): (quick, nothingLeft) = (nil, say)
                 case .stuck: if isSeveral { quick = nil }
                 }
             }
@@ -697,7 +701,11 @@ final class AgentCoordinator: ObservableObject {
         if let first = quick, let steps {
             PerfMark.write("steps.begin", runID: runID)
             steps.first = first
-            brain = SpokenStepsProvider(base: selected, receipts: earlyReceipts, recovers: { await steps.plan != nil }) { [weak self] in
+            brain = SpokenStepsProvider(base: selected, receipts: earlyReceipts, recovers: { [weak self] in
+                guard let plan = await steps.plan else { return false }
+                if let key = plan.remembered { await self?.planMemory()?.forget(key) }
+                return true
+            }) { [weak self] in
                 guard let self, await !self.isSteered(threadID) else { return .stuck }
                 return await self.next(in: steps, runID: runID)
             }
@@ -842,12 +850,49 @@ final class AgentCoordinator: ObservableObject {
         var first: QuickPick.Choice?
         var screenIsChanging: Bool
         let usesModel: Bool
+        /// What to tell the user, a sentence for each part that is done.
+        var said: [String] = []
+        /// The page the next step was meant for, once it is open.
+        var page: String?
+        let namesCalculator: Bool
 
-        init(_ steps: [String], usesModel: Bool, screenIsChanging: Bool) {
+        /// Opening an app says something only when it was the last thing asked for.
+        var told: String? {
+            let told = said.enumerated().filter { $0.offset == said.count - 1 || !$0.element.hasPrefix("Opened ") }.map(\.element)
+            return told.isEmpty ? nil : told.joined(separator: " ")
+        }
+
+        init(_ steps: [String], usesModel: Bool, screenIsChanging: Bool, said: [String] = []) {
             self.steps = steps
             self.usesModel = usesModel
+            self.said = said
             self.screenIsChanging = screenIsChanging
+            namesCalculator = steps.contains { $0.contains("calculator") }
         }
+    }
+
+    /// A sum needs no calculator, unless the user asked for one or is using it.
+    private func sum(_ goal: String, runID: UUID) -> String? {
+        guard let told = SpokenSum.answer(to: goal), !goal.localizedCaseInsensitiveContains("calculator"),
+              let front = frontWindow(runID: runID)?.bundleID, front != "com.apple.calculator" else { return nil }
+        PerfMark.write("one.sum", runID: runID)
+        return told
+    }
+
+    /// Does the front of a mixed request without a model: "9 times 9, then open Clock" is a sum and an app.
+    private func takeKnownPart(of queue: StepQueue, runID: UUID) async -> Bool {
+        for count in (1...min(queue.steps.count, 6)).reversed() {
+            let goal = SpokenSteps.joined(Array(queue.steps.prefix(count)))
+            guard OnePlan.mayBeKnown(goal) else { continue }
+            if !queue.namesCalculator, let told = sum(goal, runID: runID) {
+                queue.said.append(told)
+            } else if let plan = await plan(goal, screenIsChanging: queue.screenIsChanging, onlyKnown: true, runID: runID) {
+                queue.plan = plan
+            } else { continue }
+            queue.steps.removeFirst(count)
+            return true
+        }
+        return false
     }
 
     private func next(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next {
@@ -856,27 +901,50 @@ final class AgentCoordinator: ObservableObject {
             return .press(first)
         }
         defer { queue.screenIsChanging = true }
-        if queue.plan != nil { return await nextPlanned(in: queue, runID: runID) }
-        guard let step = queue.steps.first else { return .finished(nil) }
-        if let page = await openPage(for: step, in: queue, runID: runID) { return .press(page) }
-        guard let choice = await place(step, runID: runID, withModel: queue.usesModel, screenIsChanging: queue.screenIsChanging) else {
+        while !Task.isCancelled {
+            if queue.plan != nil {
+                let found = await nextPlanned(in: queue, runID: runID)
+                guard case .finished(let say) = found else { return found }
+                if let say { queue.said.append(say) }
+                queue.plan = nil
+                continue
+            }
+            guard let step = queue.steps.first else { return .finished(queue.told) }
+            if let page = await openPage(for: step, in: queue, runID: runID) { return .press(page) }
+            if await takeKnownPart(of: queue, runID: runID) { continue }
+            if let choice = await place(step, runID: runID, withModel: queue.usesModel && queue.page == nil, screenIsChanging: queue.screenIsChanging) {
+                queue.steps.removeFirst()
+                queue.page = nil
+                queue.said.append(choice.receipt)
+                return .press(choice)
+            }
+            if let page = queue.page, let told = SpokenSteps.isAlready(step, page: page, showing: QuickPick.pressable(await shown(runID: runID)).map(\.label)) {
+                queue.steps.removeFirst()
+                queue.said.append(told)
+                queue.page = nil
+                continue
+            }
             queue.askedForPlan = true
             guard let plan = await plan(SpokenSteps.joined(queue.steps), screenIsChanging: queue.screenIsChanging, runID: runID) else { return .stuck }
             queue.plan = plan
-            return await nextPlanned(in: queue, runID: runID)
+            queue.steps = []
         }
-        queue.steps.removeFirst()
-        return .press(choice)
+        return .stuck
     }
 
     struct Plan: Sendable {
         let goal: String
         let say: String?
-        var ending: Task<OnePlan?, Never>?
+        var ending: Task<OnePlan.Ending, Never>?
         let result: OnePlan.Result?
         var steps: [OnePlan.Step]
         var done: [String] = []
         var doneWhenMade = 0
+        var remembered: PlanMemory.Key?
+        /// The app in front when it was made.
+        var app = ""
+        /// What it did, by the names the controls really had. Nil once that includes something Perry shouldn't keep.
+        var trail: [OnePlan.Step]? = []
         /// Text from the apps it has already left, such as a sum's answer.
         var seen: [String] = []
         var isGuess = false
@@ -913,13 +981,14 @@ final class AgentCoordinator: ObservableObject {
         }
     }
 
-    private func plan(_ goal: String, already: String = "", screenIsChanging: Bool = false, runID: UUID) async -> Plan? {
+    private func plan(_ goal: String, already: String = "", screenIsChanging: Bool = false, onlyKnown: Bool = false, runID: UUID) async -> Plan? {
         guard OnePlan.eligible(goal) else { return nil }
-        let provider = await planner()
+        let provider = onlyKnown ? nil : await planner(), memory = planMemory()
         let clock = ContinuousClock(), started = clock.now
         while !Task.isCancelled, let front = frontWindow(runID: runID) {
-            switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider) {
-            case .made(let plan): return Plan(goal: goal, say: plan.say, ending: plan.ending, result: plan.result, steps: plan.steps)
+            switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider, memory: memory) {
+            case .made(let plan):
+                return Plan(goal: goal, say: plan.say, ending: plan.ending, result: plan.result, steps: plan.steps, remembered: plan.remembered, app: front.bundleID ?? "")
             case .declined: return nil
             case .unreadable: break
             }
@@ -934,47 +1003,80 @@ final class AgentCoordinator: ObservableObject {
     private func nextPlanned(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next {
         while !Task.isCancelled {
             guard let plan = queue.plan else { return .stuck }
-            if plan.steps.isEmpty, !plan.isGuess { return await ending(plan, runID: runID) }
+            if plan.steps.isEmpty, !plan.isGuess {
+                let end = await ending(plan, runID: runID)
+                remember(plan, end, runID: runID)
+                return end
+            }
             guard let found = plan.steps.isEmpty ? .stuck : await placePlanned(in: queue, runID: runID) else { continue }
             guard case .stuck = found else {
                 if case .press(let choice) = found { queue.plan?.done.append(choice.receipt) }
                 return found
             }
-            guard !plan.done.isEmpty, plan.done.count > plan.doneWhenMade, plan.remakes < Self.maxRemakes, !Task.isCancelled else { return .stuck }
+            if let key = plan.remembered {
+                planMemory()?.forget(key)
+                PerfMark.write("one.forgotten", runID: runID)
+            }
+            guard plan.done.count > plan.doneWhenMade || plan.remembered != nil, plan.remakes < Self.maxRemakes, !Task.isCancelled else { return .stuck }
             PerfMark.write("one.again", runID: runID)
             guard var again = await self.plan(plan.goal, already: plan.done.joined(separator: " "), screenIsChanging: plan.isGuess, runID: runID) else { return .stuck }
             (again.done, again.doneWhenMade, again.remakes, again.seen) = (plan.done, plan.done.count, plan.remakes + 1, plan.seen)
+            (again.app, again.trail) = (plan.app, plan.trail)
             queue.plan = again
         }
         return .stuck
     }
 
+    /// Every step was checked as it ran, so the same request can skip the model next time.
+    private func remember(_ plan: Plan, _ end: SpokenStepsProvider.Next, runID: UUID) {
+        guard let memory = planMemory(), plan.result == nil else { return }
+        guard case .finished(let said) = end else {
+            if let key = plan.remembered { memory.forget(key) }
+            return
+        }
+        // The answer never waits for this.
+        Task {
+            guard case .controls(let controls, _, _, _) = await VerifiedAXSession.open(EnvironmentProbe.frontmostTarget(), runID: UUID(), budget: QuickPick.readLimit) else { return }
+            let screen = OnePlan.rows(OnePlan.usable(controls)).hashValue
+            if let key = plan.remembered {
+                memory.worked(key, screen: screen)
+            } else if let trail = plan.trail, !trail.isEmpty, !OnePlan.mayBeKnown(plan.goal) {
+                memory.learn(plan.goal, app: plan.app, steps: trail, say: said, screen: screen)
+                PerfMark.write("one.learned", runID: runID)
+            }
+        }
+    }
+
     private static let maxRemakes = 3
 
-    /// A sentence with a number in it is said only once that number is on screen. If it never is, the sum went wrong.
+    /// A sentence with a number in it is said only once that number is on screen. If it never is, a sum went wrong, and anything
+    /// else is told by its steps, each of which was checked as it ran.
     private func ending(_ plan: Plan, runID: UUID) async -> SpokenStepsProvider.Next {
         var say = plan.say
         if let ending = plan.ending {
-            guard let whole = await ending.value else { return .stuck }
-            say = whole.say
+            guard case .said(let sentence) = await ending.value else { return .stuck }
+            say = sentence
         }
-        guard let say else { return .finished(nil) }
+        let steps = plan.done.isEmpty ? nil : plan.done.joined(separator: " ")
+        guard let say else { return .finished(steps) }
         let clock = ContinuousClock(), started = clock.now
+        var isSum = plan.result != nil
         while !Task.isCancelled {
-            let shown = await shownText(runID: runID)
+            let controls = await shown(runID: runID), shown = OnePlan.texts(controls)
+            isSum = isSum || OnePlan.isCalculator(controls)
             if let result = plan.result {
                 if let number = result.read(from: shown) { return .finished("\(say) \(number).") }
             } else if OnePlan.isBorneOut(say, goal: plan.goal, by: plan.seen + shown) { return .finished(say) }
             guard clock.now - started < Self.nameLimit else { break }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        return .stuck
+        return isSum || steps == nil ? .stuck : .finished(steps)
     }
 
-    private func shownText(runID: UUID) async -> [String] {
+    private func shown(runID: UUID) async -> [VerifiedControl] {
         guard let front = frontWindow(runID: runID),
               case .controls(let shown, _, _, _) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit) else { return [] }
-        return OnePlan.texts(shown)
+        return shown
     }
 
     /// Nil when a step turned out to be done already.
@@ -982,8 +1084,9 @@ final class AgentCoordinator: ObservableObject {
         guard let plan = queue.plan, let step = plan.steps.first else { return .stuck }
         if case .open(let app) = step {
             guard let launch = QuickPick.launch("open \(app)") else { return .stuck }
-            if !plan.done.isEmpty { queue.plan?.seen += await shownText(runID: runID) }
+            if !plan.done.isEmpty { queue.plan?.seen += OnePlan.texts(await shown(runID: runID)) }
             queue.plan?.steps.removeFirst()
+            queue.plan?.trail?.append(step)
             return .press(launch)
         }
         let clock = ContinuousClock(), started = clock.now
@@ -1002,11 +1105,13 @@ final class AgentCoordinator: ObservableObject {
                         // The box already says that, so the search has been run.
                         queue.plan?.steps.removeFirst(batch.count)
                         queue.plan?.done.append(batch.receipt)
+                        queue.plan?.trail?.append(contentsOf: batch.found)
                         return nil
                     }
                     let call = ToolCall(id: UUID().uuidString, name: VerifiedPlanTool.name, arguments: .object(["steps": .array(batch.wire)]))
                     queue.plan?.steps.removeFirst(batch.count)
                     queue.plan?.isGuess = batch.isGuess
+                    if batch.namesContent { queue.plan?.trail = nil } else { queue.plan?.trail?.append(contentsOf: batch.found) }
                     PerfMark.write("one.batch", runID: runID)
                     return .press(ready(.init(call: call, receipt: batch.receipt, preparation: .init(window: window, session: session, callID: call.id, values: values)), runID: runID))
                 }
@@ -1023,6 +1128,7 @@ final class AgentCoordinator: ObservableObject {
               let choice = await place(page, runID: runID, withModel: false, screenIsChanging: queue.screenIsChanging),
               choice.isHarmless(for: page) else { return nil }
         queue.steps[0] = press
+        queue.page = page.replacing(#/^go to /#, with: "")
         return choice
     }
 

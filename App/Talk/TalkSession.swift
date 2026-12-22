@@ -67,6 +67,8 @@ final class TalkSession: ObservableObject {
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
         var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Void)?
+        /// The main brain costs more to ask than a fast one, so it is asked when the user pauses, not at every word.
+        var planningIsCostly: () -> Bool = { false }
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         var repin: () -> Void = {}
@@ -367,7 +369,10 @@ final class TalkSession: ObservableObject {
         planned = key
         planTask?.cancel()
         planTask = Task { @MainActor [weak self] in
-            if !isFinal { try? await Task.sleep(for: Self.burst, tolerance: .zero) }
+            if !isFinal {
+                try? await Task.sleep(for: Self.burst, tolerance: .zero)
+                await self?.waitForPause()
+            }
             guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
@@ -377,6 +382,19 @@ final class TalkSession: ObservableObject {
     }
 
     private static let maxPlans = 10
+    private static let pause: TimeInterval = 0.12
+
+    /// Words arrive a moment after they are spoken, so the microphone knows about a pause before the text does.
+    private func waitForPause() async {
+        guard services.planningIsCostly() else { return }
+        guard input?.lastVoicedUptime != nil else {
+            try? await Task.sleep(for: .milliseconds(250))
+            return
+        }
+        while !Task.isCancelled, let voiced = input?.lastVoicedUptime, ProcessInfo.processInfo.systemUptime - voiced < Self.pause {
+            try? await Task.sleep(for: .milliseconds(15), tolerance: .zero)
+        }
+    }
 
     /// The words before a step can still change for a moment after they are heard.
     private static let steadyTime: Duration = .milliseconds(140)

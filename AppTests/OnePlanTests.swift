@@ -61,7 +61,8 @@ final class OnePlanTests: XCTestCase {
                 }
             }
         }
-        for (rest, said) in [("grid.", "I switched to the grid."), ("grid.\npress Delete", nil), ("grid but couldn't search.", nil)] {
+        for (rest, said) in [("grid.", OnePlan.Ending.said("I switched to the grid.")), ("grid.\npress Delete", .tookBack), ("grid but couldn't search.", .tookBack),
+                             ("grid.\npress Grid\nsay I switched to the grid.", .said("I switched to the grid."))] {
             let (go, release) = AsyncStream<Void>.makeStream()
             let asked = await OnePlan.ask(Slow(first: "press Grid\nsay I switched to the ", rest: rest, go: go), "")
             let plan = try XCTUnwrap(asked)
@@ -69,7 +70,7 @@ final class OnePlanTests: XCTestCase {
             XCTAssertNil(plan.say)
             release.finish()
             let whole = await plan.ending?.value
-            XCTAssertEqual(whole?.say, said)
+            XCTAssertEqual(whole, said)
         }
         let (go, release) = AsyncStream<Void>.makeStream()
         let waiting = Task { await OnePlan.ask(Slow(first: "press Grid\n", rest: "", go: go), "") }

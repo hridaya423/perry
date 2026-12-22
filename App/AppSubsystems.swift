@@ -257,12 +257,10 @@ final class AppSubsystems {
                 planAhead: { [unowned self] goal, hint, isFinal in
                     guard VerifiedPlanTool.enabled else { return }
                     let quick = self.brain.quickProvider()
-                    // The main brain costs more to ask and has one prepared start, so it waits for a real pause.
-                    if quick == nil, !isFinal { try? await Task.sleep(for: .milliseconds(250)) }
-                    guard !Task.isCancelled else { return }
                     let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
-                    await OnePlan.rehearse(goal, hint: hint, provider: planner)
+                    await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
                 },
+                planningIsCostly: { [unowned self] in self.brain.quickProvider() == nil },
                 lookFor: { step, hint in
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.lookFor(step, hint: hint)
@@ -467,6 +465,8 @@ final class AppSubsystems {
         )
     }()
 
+    lazy var planMemory = PlanMemory(directory: self.storageDirectory)
+
     lazy var agentCoordinator = AgentCoordinator(
         provider: { [unowned app = app] requirement in
             try await self.brain.route(requirement).provider
@@ -474,6 +474,7 @@ final class AppSubsystems {
         quickProvider: { self.brain.quickProvider() },
         planner: { await self.brain.planner() },
         quickEyes: { self.brain.quickEyes() },
+        planMemory: { PerryPreferences.remembersPlans ? self.planMemory : nil },
         host: self.toolHost, threads: self.homeThreadStore, consent: self.toolConsent,
         perrys: self.perryStore,
         workers: self.workers, workerLease: self.foregroundWorkerLease,
@@ -714,7 +715,8 @@ final class AppSubsystems {
             backgroundTaskContextStore: self.backgroundTaskContextStore,
             activityLog: self.activityLog,
             transcriptStore: self.transcriptStore,
-            memoryStore: self.memoryStore
+            memoryStore: self.memoryStore,
+            planMemory: self.planMemory
         ),
         ownedDataSweeper: PerryOwnedRootSweeper(
             roots: self.erasurePaths.completeErasureRoots

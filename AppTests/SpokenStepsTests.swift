@@ -26,6 +26,11 @@ final class SpokenStepsTests: XCTestCase {
         XCTAssertEqual(SpokenSteps.onItsPage("start the stopwatch")?.page, "go to stopwatch")
         XCTAssertEqual(SpokenSteps.onItsPage("start the stopwatch")?.press, "click start")
         XCTAssertNil(SpokenSteps.onItsPage("start it"))
+        XCTAssertEqual(SpokenSteps.isAlready("click start", page: "stopwatch", showing: ["Lap", "Stop"]), "The stopwatch is already running.")
+        XCTAssertEqual(SpokenSteps.isAlready("click stop", page: "timer", showing: ["Start", "Cancel"]), "The timer is already stopped.")
+        XCTAssertNil(SpokenSteps.isAlready("click start", page: "stopwatch", showing: ["Start", "Stop"]))
+        XCTAssertNil(SpokenSteps.isAlready("click start", page: "stopwatch", showing: ["Lap"]))
+        XCTAssertNil(SpokenSteps.isAlready("click reset", page: "stopwatch", showing: ["Lap", "Stop"]))
         XCTAssertFalse(SpokenSteps("open clock and start it").pointsAtSomething)
         XCTAssertTrue(SpokenSteps("open clock and click that").pointsAtSomething)
     }

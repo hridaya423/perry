@@ -155,6 +155,7 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
             (.memory, "VOLATILE.md"),
             (.memory, "memory/PROFILE.md"),
             (.memory, "memory/CONTEXT.md"),
+            (.memory, "plan-memory.plist"),
             (.preferences, "voice-dictionary.json"),
             (.preferences, "voice-dictionary.json.backup"),
             (.preferences, "voice-dictionary.json.corrupt-fixture"),

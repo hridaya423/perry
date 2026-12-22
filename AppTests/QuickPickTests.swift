@@ -17,6 +17,20 @@ final class QuickPickTests: XCTestCase {
         XCTAssertNil(QuickPick.pageThatSoundsLike("click disc", in: controls + [control("Dusk", "AXRow")]))
     }
 
+    func testAViewIsFoundByWhatItIsLike() {
+        let controls = ["View as Grid", "View as List", "View as Sample", "Sort by Date"].map { control($0, role: "AXRadioButton") }
+            + [control("List View Options"), control("Grid", role: "AXRow")]
+        func found(_ goal: String, _ controls: [VerifiedControl]) -> String? { QuickPick.viewDescribed(goal, in: controls).map { controls[$0].label } }
+        for goal in ["Show it as a list", "show the fonts as a list", "switch to the list view", "go back to list view", "show me the list"] {
+            XCTAssertEqual(found(goal, controls), "View as List", goal)
+            XCTAssertTrue(SpokenSteps.isPress(QuickPick.spokenGoal(goal)), goal)
+        }
+        XCTAssertEqual(found("show the files as icons", [control("icon view", role: "AXRadioButton")]), "icon view")
+        for goal in ["show it", "show me how to make a list", "sort it as a list", "show it as a chart", "make a list", "show everything"] { XCTAssertNil(found(goal, controls), goal) }
+        XCTAssertNil(found("show it as a list", controls + [control("Reading List", role: "AXRadioButton")]), "which one?")
+        XCTAssertNil(found("show it as a list", [control("Delete List", role: "AXRadioButton")]))
+    }
+
     func testAMisheardAppNameFindsTheOneThatSoundsTheSame() {
         let apps = ["Clock", "Calculator", "Calendar", "Notes", "Photos", "Safari", "Slack", "Final Cut Pro", "Maps", "Mail"].map { URL(filePath: "/Applications/\($0).app") }
         func heard(_ goal: String) -> String? { QuickPick.appThatSoundsLike(goal, installed: apps)?.deletingPathExtension().lastPathComponent }

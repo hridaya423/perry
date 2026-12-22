@@ -51,6 +51,15 @@ final class KnownPlanTests: XCTestCase {
         XCTAssertEqual(SpokenSum("Divide that by 9")?.plan?.say, "That makes")
     }
 
+    func testASumNeedsNoCalculator() {
+        XCTAssertEqual(SpokenSum.answer(to: "Work out 48 times 125."), "48 times 125 is 6,000.")
+        XCTAssertEqual(SpokenSum.answer(to: "What's 9 times 9?"), "9 times 9 is 81.")
+        XCTAssertEqual(SpokenSum.answer(to: "add 12 and 30, then divide it by 6"), "That makes 7.")
+        for goal in ["Multiply that by 2", "add 5", "What's 9 times 9 in Roman numerals?", "What is this?", "Work out 9 times 9, then open Clock", "Work out 10 divided by 0"] {
+            XCTAssertNil(SpokenSum.answer(to: goal), goal)
+        }
+    }
+
     func testOneSearchBox() {
         let page = [control("Search field", "AXTextField.AXSearchField"), control("Search")]
         func typed(_ goal: String, _ controls: [VerifiedControl]) -> String? {
