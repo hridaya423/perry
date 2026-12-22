@@ -288,7 +288,8 @@ final class EarlyToolDispatchTests: XCTestCase {
         loopBox.loop = loop
         let events = await run(loop)
         XCTAssertEqual(finish(events), .interrupted)
-        XCTAssertTrue(cancelled.isSet)
+        let readEnded = await eventually { cancelled.isSet }
+        XCTAssertTrue(readEnded)
         XCTAssertEqual(provider.requests.count, 1, "a stopped run must not ask the model for another turn")
     }
 
