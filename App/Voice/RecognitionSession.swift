@@ -5,6 +5,8 @@ import os
 
 enum DictationRecognitionEvent: Sendable {
     case transcript(String, isFinal: Bool, words: [SpokenWord])
+    /// The local decoder's words so far, three times a second. Rougher than a transcript, and never the final word.
+    case streamed(String)
     case failure(Error)
 
     init?(result: SFSpeechRecognitionResult?, error: Error?) {
@@ -172,7 +174,6 @@ final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable 
             options: .init(priority: .userInitiated, modelRetention: .lingering),
             analysisContext: context
         )
-        streaming = fastResults && words.isEmpty && target.locale.language.languageCode?.identifier == "en" ? StreamingSpeech() : nil
         self.analyzer = analyzer
         self.input = input
         format = target.format
@@ -184,6 +185,8 @@ final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable 
             await MainActor.run { onEvent(event) }
         }
         self.deliver = deliver
+        streaming = fastResults && words.isEmpty && target.locale.language.languageCode?.identifier == "en"
+            ? StreamingSpeech { text in Task { await deliver(.streamed(text)) } } : nil
         results = Task(priority: .userInitiated) {
             var settled = AttributedString()
             var settledWords: [SpokenWord] = []

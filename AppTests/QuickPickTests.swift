@@ -5,6 +5,29 @@ import XCTest
 @testable import Perry
 
 final class QuickPickTests: XCTestCase {
+    func testAMisheardTabFindsTheOneThatSoundsTheSame() {
+        func control(_ label: String, _ role: String) -> VerifiedControl {
+            .init(id: label, role: role, label: label, value: nil, enabled: true, frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        }
+        let controls = [control("Disk", "AXRadioButton"), control("World Clock", "AXRadioButton"), control("Bold", "AXButton"), control("Desk 2", "AXRow")]
+        func heard(_ goal: String) -> String? { QuickPick.pageThatSoundsLike(goal, in: controls).map { controls[$0].label } }
+        XCTAssertEqual(heard("click disc"), "Disk")
+        XCTAssertEqual(heard("go to World Clark"), "World Clock")
+        XCTAssertNil(heard("click build"))
+        XCTAssertNil(QuickPick.pageThatSoundsLike("click disc", in: controls + [control("Dusk", "AXRow")]))
+    }
+
+    func testAMisheardAppNameFindsTheOneThatSoundsTheSame() {
+        let apps = ["Clock", "Calculator", "Calendar", "Notes", "Photos", "Safari", "Slack", "Final Cut Pro", "Maps", "Mail"].map { URL(filePath: "/Applications/\($0).app") }
+        func heard(_ goal: String) -> String? { QuickPick.appThatSoundsLike(goal, installed: apps)?.deletingPathExtension().lastPathComponent }
+        XCTAssertEqual(heard("open clark"), "Clock")
+        XCTAssertEqual(heard("Can you open Clerk for me?"), "Clock")
+        XCTAssertEqual(heard("open fotos"), "Photos")
+        for goal in ["open the door", "open file", "open claude", "open map", "open male", "click clark", "open the notes I made", "open settings"] {
+            XCTAssertNil(heard(goal), goal)
+        }
+    }
+
     private func control(_ label: String, role: String = "AXButton", enabled: Bool = true, value: String? = nil, id: String = UUID().uuidString) -> VerifiedControl {
         VerifiedControl(id: id, role: role, label: label, value: value, enabled: enabled, frame: CGRect(x: 10, y: 10, width: 80, height: 24))
     }

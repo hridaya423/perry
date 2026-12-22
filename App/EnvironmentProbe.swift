@@ -238,7 +238,7 @@ final class EnvironmentProbe {
         return bounds.width <= 100 && bounds.height <= 24
     }
 
-    private static func frontmostTarget() -> ScreenTargetHint {
+    static func frontmostTarget() -> ScreenTargetHint {
         let application = NSWorkspace.shared.frontmostApplication
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
         let window = windows?.first {

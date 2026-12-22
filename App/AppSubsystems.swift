@@ -254,6 +254,11 @@ final class AppSubsystems {
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
                 },
+                actEarly: { [unowned self] step, screenIsChanging in
+                    guard PerryPreferences.actsWhileTalking else { return .notFound }
+                    return await self.agentCoordinator.performEarly(step, screenIsChanging: screenIsChanging)
+                },
+                repin: { [unowned self] in self.probe.pinInvocationTarget() },
                 makeClickInput: { [unowned self] onTranscript, onPartial, onLevel, onFailure in
                     let input = DictationController(onTranscript: onTranscript, onPartial: onPartial, onLevel: onLevel, onFailure: onFailure)
                     input.configure((try? self.voice.currentDictationPreferences()) ?? .default)

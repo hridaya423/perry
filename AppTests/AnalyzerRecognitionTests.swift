@@ -294,6 +294,7 @@ final class AnalyzerRecognitionTests: XCTestCase {
             case .transcript(let text, isFinal: false, _): if !text.isEmpty { partials += 1 }
             case .transcript(let text, isFinal: true, let words): final = (text, words)
             case .failure(let error): XCTFail("\(error)")
+            case .streamed: break
             }
             if final != nil { break }
         }

@@ -85,6 +85,8 @@ final class AgentCoordinator: ObservableObject {
         var preparedSpeech: VerifiedPlanCompiler.Compiled? = nil
         var earlyClick: VerifiedAXSession.ClickScan?
         var preparedPlan: PreparedPlan?
+        /// What Perry did while the user was still talking, in this window or on the way to it.
+        var early: [EarlySteps.Done] = []
 
         var circledAreaInWindow: CGRect? {
             guard let circledArea, let bounds = observation.windowBounds else { return nil }
@@ -543,10 +545,33 @@ final class AgentCoordinator: ObservableObject {
         let speechPreparation = selected.capabilities.isSuperset(of: [.tools, .vision]) ? await preparingSpeech?.value : nil
         if kind.isDoTask, command == nil { Task { await selected.warm() } }
         var quick: QuickPick.Choice?
-        if command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported, QuickPick.eligible(goal) || QuickPick.namesAControl(goal),
+        var steps: StepQueue?
+        let earlyReceipts = spatial?.early.map(\.receipt) ?? []
+        if command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
+           let spatial, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID) {
+            let spoken = SpokenSteps(goal), left = spoken.remaining(after: spatial.early.map(\.step))
+            if left.isEmpty, !earlyReceipts.isEmpty {
+                turn.answer = earlyReceipts.joined(separator: " ")
+                sink(.textDelta(turn.answer))
+                turn.finish = .completed
+                return
+            }
+            if !SpokenSteps.takesBack(goal), !spoken.pointsAtSomething || spatial.bindings.allSatisfy(\.isWindowLevel) {
+                let queue = StepQueue(left, usesModel: spoken.isLiteral, screenIsChanging: !earlyReceipts.isEmpty)
+                if spoken.steps.count > 1 {
+                    if case .press(let first) = await next(in: queue, runID: runID) { quick = first }
+                } else if let only = left.first {
+                    quick = await openPage(for: only, in: queue, runID: runID)
+                }
+                try Task.checkCancellation()
+                if quick != nil, !queue.steps.isEmpty { steps = queue }
+            }
+        }
+        if quick == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported, QuickPick.eligible(goal) || QuickPick.namesAControl(goal),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
             || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
-            quick = await QuickPick.choose(goal, hint: target, runID: runID, provider: quickProvider(), eyes: quickEyes())
+            let provider = quickProvider(), eyes = quickEyes()
+            quick = await Self.within(Self.chooseLimit) { await QuickPick.choose(goal, hint: target, runID: runID, provider: provider, eyes: eyes) }
             try Task.checkCancellation()
         }
         if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
@@ -592,6 +617,9 @@ final class AgentCoordinator: ObservableObject {
             )
             if !context.isEmpty { contextParts.append(context) }
         }
+        if !earlyReceipts.isEmpty {
+            contextParts.append("While the user was still speaking, you already did this: \(earlyReceipts.joined(separator: " ")) Do the rest.")
+        }
         if let target {
             let metadata = JSONValue.object([
                 "app": target.bundleID.map(JSONValue.string) ?? .null,
@@ -636,7 +664,16 @@ final class AgentCoordinator: ObservableObject {
                 initialTools = inspection.union(["ui.click"])
             }
         }
-        let loop = AgentLoop(provider: selected, host: host, paused: pausedThreads.contains(threadID),
+        var brain = selected
+        if let first = quick, let steps {
+            PerfMark.write("steps.begin", runID: runID)
+            steps.first = first
+            brain = SpokenStepsProvider(base: selected, receipts: earlyReceipts) { [weak self] in
+                guard let self, await !self.isSteered(threadID) else { return .stuck }
+                return await self.next(in: steps, runID: runID)
+            }
+        }
+        let loop = AgentLoop(provider: brain, host: host, paused: pausedThreads.contains(threadID),
                              initialToolNames: initialTools, steers: pendingSteers.removeValue(forKey: threadID) ?? [])
         loops[threadID] = loop
         PerfMark.mark("agent.loop.created")
@@ -672,7 +709,7 @@ final class AgentCoordinator: ObservableObject {
                     if let preparation = quick.preparation {
                         self.observations.store(.init(index: ElementIndex(elements: []), window: preparation.window, localPlan: preparation), runID: runID)
                     }
-                    preparedCall = (quick.call, quick.receipt)
+                    if steps == nil { preparedCall = (quick.call, (earlyReceipts + [quick.receipt]).joined(separator: " ")) }
                     observed = true
                 } else if let command, let local, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
                     self.observations.store(.init(index: ElementIndex(elements: []), window: local.window, localPlan: local), runID: runID)
@@ -762,6 +799,113 @@ final class AgentCoordinator: ObservableObject {
             }
             return await VerifiedAXSession.prepare(command, hint: target, runID: runID, spokenLabels: true)
         }
+    }
+
+    private func isSteered(_ threadID: UUID) -> Bool { steeredThreads.contains(threadID) }
+
+    /// The spoken steps still to do. Going to a step's page first leaves its press in the queue.
+    @MainActor private final class StepQueue {
+        var steps: [String]
+        /// Found before the loop began, and pressed inside it.
+        var first: QuickPick.Choice?
+        var screenIsChanging: Bool
+        let usesModel: Bool
+
+        init(_ steps: [String], usesModel: Bool, screenIsChanging: Bool) {
+            self.steps = steps
+            self.usesModel = usesModel
+            self.screenIsChanging = screenIsChanging
+        }
+    }
+
+    private func next(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next {
+        if let first = queue.first {
+            queue.first = nil
+            return .press(first)
+        }
+        guard let step = queue.steps.first else { return .finished }
+        defer { queue.screenIsChanging = true }
+        if let page = await openPage(for: step, in: queue, runID: runID) { return .press(page) }
+        guard let choice = await place(step, runID: runID, withModel: queue.usesModel, screenIsChanging: queue.screenIsChanging) else { return .stuck }
+        queue.steps.removeFirst()
+        return .press(choice)
+    }
+
+    private func openPage(for step: String, in queue: StepQueue, runID: UUID) async -> QuickPick.Choice? {
+        guard let (page, press) = SpokenSteps.onItsPage(step),
+              let choice = await place(page, runID: runID, withModel: false, screenIsChanging: queue.screenIsChanging),
+              choice.isHarmless(for: page) else { return nil }
+        queue.steps[0] = press
+        return choice
+    }
+
+    /// Finds the control or app for one spoken step in whatever window is in front now, and readies it to be pressed.
+    /// The screen may still be drawing after the step before, so a name gets a moment to appear.
+    private func place(_ step: String, runID: UUID, withModel: Bool, screenIsChanging: Bool) async -> QuickPick.Choice? {
+        let request = SpokenSteps.request(step), clock = ContinuousClock(), started = clock.now
+        guard SpokenSteps.isPress(request) else { return nil }
+        if let launch = QuickPick.launch(request) { return launch }
+        var readableSince: ContinuousClock.Instant?
+        while !Task.isCancelled {
+            guard let front = frontWindow(runID: runID) else { return nil }
+            switch await QuickPick.find(request, hint: front, runID: runID) {
+            case .found(let choice): return ready(choice, runID: runID)
+            case .missing: readableSince = readableSince ?? clock.now
+            case .unreadable: break
+            }
+            guard screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? !WindowEyes.isBlind(front.bundleID) else { break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        if let launch = QuickPick.launch(request, bySound: true) { return launch }
+        guard withModel, !Task.isCancelled, let front = frontWindow(runID: runID) else { return nil }
+        let quick = quickProvider(), eyes = quickEyes()
+        return await Self.within(Self.chooseLimit) { await QuickPick.choose(request, hint: front, runID: runID, provider: quick, eyes: eyes) }
+            .map { ready($0, runID: runID) }
+    }
+
+    private static let nameLimit: Duration = .milliseconds(300)
+    private static let settleLimit: Duration = .milliseconds(1500)
+    private static let chooseLimit: Duration = .seconds(5)
+
+    private func frontWindow(runID: UUID) -> ScreenTargetHint? {
+        let front = EnvironmentProbe.frontmostTarget()
+        guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: front.bundleID ?? "", title: front.windowTitle ?? "")) else { return nil }
+        observations.setTarget(front, runID: runID)
+        return front
+    }
+
+    private func ready(_ choice: QuickPick.Choice, runID: UUID) -> QuickPick.Choice {
+        if let preparation = choice.preparation {
+            observations.store(.init(index: ElementIndex(elements: []), window: preparation.window, localPlan: preparation), runID: runID)
+        }
+        return choice
+    }
+
+    /// Nil if the work, which must have no side effects, isn't done in time. It is not waited for, because reading text
+    /// from a picture can't be interrupted and takes over a minute the first time.
+    private static func within<Value: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> Value?) async -> Value? {
+        let (results, first) = AsyncStream<Value?>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let working = Task { first.yield(await work()); first.finish() }
+        let timer = Task { try await Task.sleep(for: limit); first.yield(nil); first.finish() }
+        defer { working.cancel(); timer.cancel() }
+        for await result in results { return result }
+        return nil
+    }
+
+    /// Does one step while the user is still talking. Only opening an app or moving to another part of one is allowed,
+    /// and only by a name the user said.
+    func performEarly(_ step: String, screenIsChanging: Bool) async -> EarlySteps.Outcome {
+        guard acceptsRuns, QuickPick.languageSupported, VerifiedPlanTool.enabled,
+              host.spec(named: VerifiedPlanTool.name)?.tier == .yellow else { return .notFound }
+        let runID = UUID()
+        defer { observations.remove(runID: runID) }
+        guard let choice = await place(step, runID: runID, withModel: false, screenIsChanging: screenIsChanging), choice.isHarmless(for: step), !Task.isCancelled else { return .notFound }
+        let context = ToolContext(surface: .talk, runID: runID, threadID: nil, approve: { _, _ in .denied })
+        PerfMark.write("steps.early", runID: runID)
+        let result = try? await workerLease.withRun(runID, workers: workers) { [host] in
+            await host.handle(choice.call, context: context)
+        }
+        return result?.isError == false ? .done(choice.receipt) : .unsure
     }
 
     private func quickPickIsEligible(_ spatial: SpatialContext, thread: PerryThread, threadID: UUID) -> Bool {

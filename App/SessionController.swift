@@ -43,6 +43,8 @@ struct TalkSessionState: Equatable {
     var threadID: UUID? = nil
     let startedAt: Date
     var transcript: String
+    /// The last thing Perry did while the user was still talking.
+    var earlyReceipt: String?
     var answerText: String?
     var turnCount = 0
     var isListening = false

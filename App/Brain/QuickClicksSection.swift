@@ -2,9 +2,15 @@ import SwiftUI
 
 struct QuickClicksSection: View {
     @ObservedObject var brain: BrainController
+    @AppStorage(PerryPreferences.$actsWhileTalking.key) private var actsWhileTalking = PerryPreferences.$actsWhileTalking.fallback
 
     var body: some View {
         SettingsCard(title: "Quick clicks", footer: footer) {
+            SettingsRow(title: "Start while you're still talking") {
+                Toggle("Start while you're still talking", isOn: $actsWhileTalking)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
             SettingsRow(title: "Fast brain") {
                 Picker("Fast brain", selection: Binding(get: { brain.quickProfileID ?? "" }, set: { brain.quickProfileID = $0.isEmpty ? nil : $0 })) {
                     Text("Off").tag("")

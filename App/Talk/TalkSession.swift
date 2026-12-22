@@ -66,6 +66,8 @@ final class TalkSession: ObservableObject {
         var prepareInput: () -> Void = {}
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
+        var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
+        var repin: () -> Void = {}
         var requestPermission: () async -> Bool = { await DictationController.ensurePermission() }
         var makeClickInput: (
             _ onTranscript: @escaping (String) -> Void,
@@ -124,6 +126,8 @@ final class TalkSession: ObservableObject {
     private var rehearsal: Task<Void, Never>?
     private var rehearsing = ""
     private var rehearsals = 0
+    private var early = TalkSession.noEarlySteps
+    private var earlyTask: Task<Void, Never>?
     private var scannedClick: VerifiedAXSession.ClickScan?
     var turnTask: Task<Void, Never>?
     var presentationTask: Task<Void, Never>?
@@ -204,9 +208,15 @@ final class TalkSession: ObservableObject {
             self.probeClick()
         }
         forgetRehearsal()
-        (speech as? SFSpeechInput)?.onHeard = { [weak self, weak speech] text in
+        forgetEarlySteps()
+        speech.onHeard = { [weak self, weak speech] text in
             guard let self, self.input === speech else { return }
             self.rehearse(text)
+            self.actEarly(text, from: .recognizer)
+        }
+        speech.onStreamed = { [weak self, weak speech] text in
+            guard let self, self.input === speech else { return }
+            self.actEarly(text, from: .decoder)
         }
         let startedSynchronously: Bool
         do {
@@ -291,6 +301,7 @@ final class TalkSession: ObservableObject {
         input?.cancel()
         input = nil
         forgetRehearsal()
+        forgetEarlySteps()
         services.output.shutUp()
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = false }
         overlayState.voiceState = .idle
@@ -333,6 +344,43 @@ final class TalkSession: ObservableObject {
             await rehearse(heard, pinned)
         }
     }
+
+    /// The words before a step can still change for a moment after they are heard.
+    private static let steadyTime: Duration = .milliseconds(140)
+
+    /// Does the steps the user has already moved on from. The one they are saying now always waits for the key to come up.
+    private func actEarly(_ heard: String, from source: EarlySteps.Source) {
+        early.hear(heard, from: source)
+        guard let act = services.actEarly, earlyTask == nil, early.next != nil, phase == .listening,
+              !services.hasSteerableTasks(), services.circledArea() == nil else { return }
+        earlyTask = Task { @MainActor [weak self] in
+            while let step = self?.early.next {
+                guard (try? await Task.sleep(for: Self.steadyTime, tolerance: .zero)) != nil, self?.phase == .listening else { break }
+                guard self?.early.next == step else { continue }
+                let outcome = await act(step, self?.early.done.isEmpty == false)
+                guard !Task.isCancelled, let self else { return }
+                early.finish(step, outcome)
+                guard case .done(let receipt) = outcome else { continue }
+                PerfMark.mark("talk.early_step")
+                sessionController.updateTalk { $0.earlyReceipt = receipt }
+                services.repin()
+                captureHint = services.targetHint()
+                captureStartedAt = services.now()
+                captureTask?.cancel()
+                captureTask = Task { @MainActor [services] in try await services.capture() }
+                clearClickProbe()
+            }
+            if !Task.isCancelled { self?.earlyTask = nil }
+        }
+    }
+
+    private func forgetEarlySteps() {
+        earlyTask?.cancel()
+        earlyTask = nil
+        early = Self.noEarlySteps
+    }
+
+    private static var noEarlySteps: EarlySteps { EarlySteps { QuickPick.launch($0) != nil } }
 
     private func forgetRehearsal() {
         rehearsal?.cancel()
@@ -385,6 +433,7 @@ final class TalkSession: ObservableObject {
             let preparedSpeech = speech.preparedSpeech
             PerfMark.mark("talk.stt.final")
             input = nil
+            await earlyTask?.value
             try Task.checkCancellation()
             sessionController.updateTalk { $0.transcript = transcript }
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -455,6 +504,7 @@ final class TalkSession: ObservableObject {
                 observation: observation, bindings: bindings, skill: services.skill(observation),
                 circledArea: services.circledArea()
             )
+            spatial.early = early.done
             if allowsSpeechPlan, let pinned = captureHint, accepted.request.text.utf8.elementsEqual(transcript.utf8),
                pinned.processID == observation.processID, pinned.windowID == observation.windowID {
                 spatial.allowsSpeechPlan = true

@@ -1078,6 +1078,7 @@ final class VoiceLatencyBenchTests: XCTestCase {
                 var partials = 0
                 for await event in stream {
                     switch event {
+                    case .streamed: break
                     case .transcript(let text, isFinal: false, _):
                         if !text.isEmpty {
                             partials += 1

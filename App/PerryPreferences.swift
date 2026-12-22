@@ -109,6 +109,7 @@ enum PerryPreferences {
     @Preference("perry.brain.activeProfile") static var activeModelProfile: String? = nil
     @Preference("perry.brain.quickProfile") static var quickModelProfile: String? = nil
     @Preference("perry.brain.quickPictures") static var quickPictures = false
+    @Preference("perry.talk.actsWhileTalking") static var actsWhileTalking = true
     @Preference("perry.brain.acpAgent") static var acpAgent: Data? = nil
     @Preference("perry.brain.claudeCodeModel") static var claudeCodeModel: String? = nil
     @Preference("perry.brain.chatGPTModel") static var chatGPTModel: String? = nil

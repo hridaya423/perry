@@ -43,7 +43,7 @@ final class StreamingSpeech: Sendable {
 
     func final() async -> String? { await worker.value }
 
-    init?() {
+    init?(onPartial: @escaping @Sendable (String) -> Void = { _ in }) {
         guard let model = Self.model, Self.busy.withLock({ busy in
             guard !busy else { return false }
             busy = true
@@ -58,6 +58,7 @@ final class StreamingSpeech: Sendable {
             }
             guard let decoder = await model.value, !Task.isCancelled else { return nil }
             await decoder.reset()
+            await decoder.setPartialCallback(onPartial)
             // The first window needs left context. The final window needs one shift
             // of lookahead. Neither contributes to microphone quiet detection.
             let shift = Double(StreamingChunkSize.ms320.shiftSamples) / 16_000

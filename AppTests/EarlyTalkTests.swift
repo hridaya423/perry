@@ -1,0 +1,166 @@
+import PerryBrain
+import PerryGuide
+import PerryOverlay
+import XCTest
+@testable import Perry
+
+@MainActor
+final class EarlyTalkTests: XCTestCase {
+    private final class Output: GuideSessionOutput {
+        func guideShowOverlay() {}
+        func guideStopSpatialInput() {}
+        func guideSetStatus(_ status: String) {}
+        func guideSpeak(_ text: String, identity: GuideSpeechIdentity) {}
+        func guidePlay(_ cue: SoundPlayer.Cue) {}
+        func guidePresent(_ presentation: GuidePresentation) {}
+        func guideSetBuddyState(_ state: PerryBuddyState) {}
+        func guideInteractiveFrames() -> [CGRect] { [] }
+        func guideShowFullPath(_ viewPlan: EverythingViewPlan) {}
+        func guideClearPresentation() {}
+        func guideClearFullPath() {}
+    }
+
+    private final class Voice: TalkSpeechOutput {
+        var isSpeaking = false
+        func speak(_ sentence: String) {}
+        func shutUp() {}
+    }
+
+    private final class Input: TalkSpeechInput {
+        var onHeard: ((String) -> Void)?
+        var onStreamed: ((String) -> Void)?
+        var final = ""
+        func startIfReady() throws -> Bool { true }
+        func start() async throws {}
+        func drainAfterRelease() async throws {}
+        func finalize() async -> (transcript: String, words: [SpokenWord]) { (final, []) }
+        func cancel() {}
+    }
+
+    private let input = Input(), output = Output(), session = SessionController()
+    private var asked: [String] = [], ran: [(said: String, early: [String])] = [], pins = 0
+    private var gate: (() async -> Void)?, answers: [String: EarlySteps.Outcome] = [:], steerable = false
+    /// The session only holds these weakly.
+    private var kept: TalkSession?
+
+    private func talk() -> TalkSession {
+        var services = TalkSession.Services(
+            makeInput: { self.input }, output: Voice(),
+            capture: {
+                GuideObservation(
+                    snapshot: AXSnapshot(appBundleID: "com.example.Editor", windowTitle: "Document", elements: []), processID: 42,
+                    windowID: 7, connectionGeneration: 1, windowBounds: AXElementFrame(x: 0, y: 0, width: 800, height: 600), observationID: "1"
+                )
+            },
+            acceptInput: { text, id, _ in .init(threadID: id ?? UUID(), request: .init(text: text), saved: Task {}) },
+            run: { input, spatial in
+                self.ran.append((input.request.text, spatial?.early.map(\.step) ?? []))
+                return (input.threadID, AsyncStream { $0.yield(.textDelta("Done.")); $0.yield(.finished(.completed)); $0.finish() }, nil)
+            }
+        )
+        services.actEarly = { step, _ in
+            self.asked.append(step)
+            await self.gate?()
+            return self.answers[step] ?? .done("Did \(step).")
+        }
+        services.repin = { self.pins += 1 }
+        services.hasSteerableTasks = { self.steerable }
+        let talk = TalkSession(sessionController: session, overlayState: PerryCursorState(), output: output, services: services)
+        kept = talk
+        talk.keyDown()
+        talk.holdCommitted()
+        return talk
+    }
+
+    private func finish(_ talk: TalkSession, saying final: String) async {
+        input.final = final
+        talk.keyUp()
+        await talk.turnTask?.value
+    }
+
+    private func pause(_ milliseconds: Int = 250) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+
+    func testDoesFinishedStepsWhileListeningAndHandsTheRestOver() async {
+        let talk = talk()
+        input.onHeard?("Open Clock")
+        await pause()
+        XCTAssertEqual(asked, [])
+        input.onHeard?("Open Clock, go to the stopwatch")
+        await pause()
+        XCTAssertEqual(asked, ["open clock"])
+        guard case .talking(let state) = session.state else { return XCTFail("\(session.state)") }
+        XCTAssertEqual(state.earlyReceipt, "Did open clock.")
+        XCTAssertTrue(state.isListening)
+        input.onStreamed?("open clock go to the stopwatch and start it")
+        await pause()
+        XCTAssertEqual(asked, ["open clock", "go to the stopwatch"])
+        XCTAssertEqual(pins, 2)
+        await finish(talk, saying: "Open Clock, go to the stopwatch and start it.")
+        XCTAssertEqual(asked.count, 2, "The last step waits for the key and goes through the ordinary turn")
+        XCTAssertEqual(ran.map(\.early), [["open clock", "go to the stopwatch"]])
+    }
+
+    func testReleaseWaitsForAStepAlreadyUnderWay() async {
+        gate = { await self.pause(300) }
+        let talk = talk()
+        input.onHeard?("Open Clock, go to the stopwatch and start it")
+        await pause()
+        XCTAssertEqual(asked, ["open clock"])
+        await finish(talk, saying: "Open Clock, go to the stopwatch and start it")
+        XCTAssertEqual(asked, ["open clock"], "Nothing new starts early once the key is up")
+        XCTAssertEqual(ran.map(\.early), [["open clock"]])
+    }
+
+    func testCancellingTheHoldStopsEverything() async {
+        gate = { await self.pause(300) }
+        let talk = talk()
+        input.onHeard?("Open Clock, go to the stopwatch and start it")
+        await pause()
+        talk.holdCancelled()
+        await pause(400)
+        XCTAssertEqual(asked, ["open clock"])
+        XCTAssertTrue(ran.isEmpty)
+        XCTAssertEqual(pins, 0)
+
+        gate = nil
+        talk.keyDown()
+        talk.holdCommitted()
+        await finish(talk, saying: "Open Calendar")
+        XCTAssertEqual(ran.map(\.early), [[]], "A new request must not inherit steps from a cancelled one")
+    }
+
+    func testAnUncheckedStepIsLeftForTheFinishedRequest() async {
+        answers = ["open clock": .unsure]
+        let talk = talk()
+        input.onHeard?("Open Clock, go to the stopwatch and start it")
+        await pause(400)
+        await finish(talk, saying: "Open Clock, go to the stopwatch and start it")
+        XCTAssertEqual(asked, ["open clock"])
+        XCTAssertEqual(ran.map(\.early), [[]])
+    }
+
+    func testAMisheardNameIsTriedAgainOnceCorrected() async {
+        answers = ["open clocklock": .notFound]
+        let talk = talk()
+        input.onHeard?("Open clocklock, go to the stopwatch")
+        await pause(400)
+        XCTAssertEqual(asked, ["open clocklock"])
+        input.onHeard?("Open clock, go to the stopwatch")
+        await pause()
+        XCTAssertEqual(asked, ["open clocklock", "open clock"])
+        talk.cancel()
+    }
+
+    func testTakingItBackOrSteeringATaskActsOnNothing() async {
+        let talk = talk()
+        input.onHeard?("Open Clock, go to the stopwatch")
+        input.onHeard?("Open Clock, go to the stopwatch, no wait")
+        await pause()
+        XCTAssertEqual(asked, [])
+        steerable = true
+        input.onHeard?("Open Clock, go to the stopwatch")
+        await pause()
+        XCTAssertEqual(asked, [])
+        talk.cancel()
+    }
+}

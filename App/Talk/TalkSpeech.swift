@@ -16,6 +16,9 @@ protocol TalkSpeechInput: AnyObject {
     var anticipatingClick: Bool { get }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { get }
     var allowsSpeechPlan: Bool { get }
+    var onHeard: ((String) -> Void)? { get set }
+    /// Rougher words, sooner. Good enough to match against names on screen, never to be shown or sent.
+    var onStreamed: ((String) -> Void)? { get set }
     /// When voice last reached the recognizer this turn, on the `ProcessInfo.systemUptime` clock.
     var lastVoicedUptime: TimeInterval? { get }
 }
@@ -27,6 +30,8 @@ extension TalkSpeechInput {
     var anticipatingClick: Bool { false }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { nil }
     var allowsSpeechPlan: Bool { false }
+    var onHeard: ((String) -> Void)? { get { nil } set {} }
+    var onStreamed: ((String) -> Void)? { get { nil } set {} }
     var lastVoicedUptime: TimeInterval? { nil }
 }
 
@@ -208,11 +213,13 @@ final class SFSpeechInput: TalkSpeechInput {
             }
         )
         controller.fastResults = true
+        controller.onStreamed = { [weak self] in self?.receiveStreamed($0) }
         return controller
     }()
     var preferences: () -> DictationPreferences = { .default }
     var onClickCandidate: (() -> Void)?
     var onHeard: ((String) -> Void)?
+    var onStreamed: ((String) -> Void)?
     private var plan = SpeechPlanPreparation()
     private var checkedPartial: String?
     private var latestWords: [SpokenWord] = []
@@ -390,6 +397,11 @@ final class SFSpeechInput: TalkSpeechInput {
 
     private var settlement: Task<Void, Never>?
     private var stability = TranscriptStability()
+
+    private func receiveStreamed(_ text: String) {
+        guard !settled else { return }
+        onStreamed?(text)
+    }
 
     private func receivePartial(_ text: String) {
         guard !settled else { return }

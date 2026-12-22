@@ -38,6 +38,7 @@ final class DictationController {
     var languageMode: DictationLanguageMode = .automatic
     var allowsDeviceFallback = true
     var fastResults = false
+    var onStreamed: ((String) -> Void)?
     var recognitionGate = DictationRecognitionGate()
     var isRunning: Bool { mic.isRunning }
     var inputLatency: TimeInterval { mic.inputLatency }
@@ -456,13 +457,14 @@ final class DictationController {
         guard recognitionGate.accepts(generation) else { return }
         if releaseIndex != nil {
             switch event {
-            case .transcript(_, isFinal: false, _): break
+            case .transcript(_, isFinal: false, _), .streamed: break
             case .transcript(_, isFinal: true, _), .failure:
                 if pendingFinal == nil { pendingFinal = event }
                 return
             }
         }
         switch event {
+        case .streamed(let text): onStreamed?(text)
         case .transcript(let transcript, isFinal: true, let words):
             onWords(words)
             guard !transcript.isEmpty else {
