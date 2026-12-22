@@ -86,6 +86,8 @@ struct VerifiedPlan: Sendable {
         var sleep: @Sendable (Duration) async throws -> Void
         var evidenceTimeout: Duration = .seconds(4)
         var pressTimeout: Duration = .milliseconds(1500)
+        var clearTimeout: Duration = .milliseconds(80)
+        var searchTimeout: Duration = .milliseconds(600)
         var totalTimeout: Duration = .seconds(45)
         var initialPoll: Duration = .milliseconds(25)
         var maxPoll: Duration = .milliseconds(400)
@@ -101,6 +103,19 @@ struct VerifiedPlan: Sendable {
         "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXRow",
     ]
     static let maxLabelBytes = 400
+
+    static func isField(_ role: String) -> Bool { role == "AXTextField" || role == "AXTextField.AXSearchField" }
+
+    /// Search boxes, and the browser bars that open whatever is put in them.
+    static func runsWhenFilled(_ control: VerifiedControl) -> Bool { control.role == "AXTextField.AXSearchField" || isAddressBar(control) }
+
+    static func isAddressBar(_ control: VerifiedControl) -> Bool {
+        control.role == "AXTextField" && ["smart search field", "address and search bar"].contains(control.label.lowercased())
+    }
+
+    /// Calculator's two keys. Only `OnePlan`, which checks that this is a calculator, may ask for them.
+    static func isHarmlessClear(_ label: String) -> Bool { label == "All Clear" || label == "Clear" }
+
     static let maxValueBytes = 4000
 
     private enum Step: Sendable, Equatable {
@@ -185,7 +200,7 @@ struct VerifiedPlan: Sendable {
         }
         let label = try text(1, label: true)
         if action == "wait", row.count == 2 { return .wait(label: label) }
-        guard !PreparedText.isSensitive(label) else {
+        guard !PreparedText.isSensitive(label) || (action == "press" && isHarmlessClear(label)) else {
             throw VerifiedPlanError(reason: .sensitiveTarget, step: index, verified: 0, possibleSideEffect: false, detail: nil)
         }
         switch (action, row.count) {
@@ -301,11 +316,17 @@ struct VerifiedPlan: Sendable {
                 acted = false
                 switch step {
                 case .setValue(let label, let value, let expected):
+                    var before: [VerifiedControl] = []
+                    func fields(in controls: [VerifiedControl]) -> [VerifiedControl] {
+                        // A search box and its magnifier button often share a name.
+                        let matches = visible(label, in: controls), boxes = matches.filter(Self.runsWhenFilled)
+                        return boxes.count == 1 && matches.count(where: { Self.isField($0.role) }) == 1 ? boxes : matches
+                    }
                     let field = try await poll { controls -> Poll<VerifiedControl> in
-                        let matches = visible(label, in: controls)
+                        let matches = fields(in: controls)
                         guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
                         guard let control = matches.first else { return .pending(.labelMissing) }
-                        guard control.role == "AXTextField" else { throw Abort(.wrongRole) }
+                        guard Self.isField(control.role) else { throw Abort(.wrongRole) }
                         guard control.enabled else { return .pending(.disabled) }
                         if let expected {
                             guard control.value?.utf8.elementsEqual(expected.utf8) == true else { throw Abort(.valueMismatch) }
@@ -313,15 +334,29 @@ struct VerifiedPlan: Sendable {
                             guard let current = control.value else { throw Abort(.readFailed) }
                             guard current != value else { throw Abort(.alreadyHoldsValue) }
                         }
+                        before = controls.filter { $0.label != label }
                         return .done(control)
                     }
                     try await act(.setValue(value), field)
-                    try await poll { controls -> Poll<Void> in
-                        let matches = visible(label, in: controls)
-                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
-                        guard let control = matches.first, control.role == "AXTextField",
-                              control.value?.utf8.elementsEqual(value.utf8) == true else { return .pending(.readbackMismatch) }
-                        return .done(())
+                    let runs = Self.runsWhenFilled(field), opensPage = Self.isAddressBar(field)
+                    var changed = false
+                    do {
+                        try await poll(within: opensPage ? timing.pressTimeout : runs ? timing.searchTimeout : nil) { controls -> Poll<Void> in
+                            let matches = fields(in: controls)
+                            guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                            guard let control = matches.first, Self.isField(control.role),
+                                  opensPage || control.value?.utf8.elementsEqual(value.utf8) == true else { return .pending(.readbackMismatch) }
+                            guard runs else { return .done(()) }
+                            // The next step needs the results, not just the words in the box. Suggestions under an address
+                            // bar are not a page, so that one waits for the window to change its title.
+                            changed = !controls.filter { $0.label != label }.elementsEqual(before) { $0.looksLike($1) }
+                            return changed && !opensPage ? .done(()) : .pending(.nothingChanged)
+                        }
+                    } catch let abort as Abort where runs && abort.reason == .nothingChanged && (changed || !opensPage) {
+                        // Two searches can both find nothing, and two pages can share a title.
+                        evidence = nil
+                    } catch let abort as Abort where runs && abort.leftWindow && position == steps.count - 1 {
+                        evidence = nil
                     }
                 case .click(let label, let expectLabel):
                     let button = try await poll { controls -> Poll<VerifiedControl> in
@@ -351,7 +386,7 @@ struct VerifiedPlan: Sendable {
                     }
                     try await act(.click, control)
                     do {
-                        try await poll(afterPress: true, within: timing.pressTimeout, rereads: true) { controls -> Poll<Void> in
+                        try await poll(afterPress: true, within: Self.isHarmlessClear(label) ? timing.clearTimeout : timing.pressTimeout, rereads: true) { controls -> Poll<Void> in
                             // A selectable control proves itself: it must end up selected, or a checkbox must flip.
                             if let was = control.value, let now = controls.first(where: { $0.label == label && $0.role == role })?.value {
                                 let landed = role == "AXCheckBox" ? now != was : now == "1"
@@ -361,6 +396,9 @@ struct VerifiedPlan: Sendable {
                         }
                     } catch let abort as Abort where abort.leftWindow {
                         // A dialog, menu, new window or app switch is the change.
+                        evidence = nil
+                    } catch let abort as Abort where abort.reason == .nothingChanged && Self.isHarmlessClear(label) {
+                        // It was already clear.
                         evidence = nil
                     }
                 case .wait(let label):

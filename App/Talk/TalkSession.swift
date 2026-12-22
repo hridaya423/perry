@@ -66,6 +66,7 @@ final class TalkSession: ObservableObject {
         var prepareInput: () -> Void = {}
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
+        var planAhead: ((String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         var repin: () -> Void = {}
         var requestPermission: () async -> Bool = { await DictationController.ensurePermission() }
@@ -126,6 +127,9 @@ final class TalkSession: ObservableObject {
     private var rehearsal: Task<Void, Never>?
     private var rehearsing = ""
     private var rehearsals = 0
+    private var planTask: Task<Void, Never>?
+    private var planned = ""
+    private var plans = 0
     private var early = TalkSession.noEarlySteps
     private var earlyTask: Task<Void, Never>?
     private var scannedClick: VerifiedAXSession.ClickScan?
@@ -213,10 +217,12 @@ final class TalkSession: ObservableObject {
             guard let self, self.input === speech else { return }
             self.rehearse(text)
             self.actEarly(text, from: .recognizer)
+            self.planAhead(text)
         }
         speech.onStreamed = { [weak self, weak speech] text in
             guard let self, self.input === speech else { return }
             self.actEarly(text, from: .decoder)
+            self.planAhead(text)
         }
         let startedSynchronously: Bool
         do {
@@ -345,6 +351,28 @@ final class TalkSession: ObservableObject {
         }
     }
 
+    /// Asks for the whole plan while the user is still talking, so the answer is ready or on its way when they stop.
+    private func planAhead(_ heard: String) {
+        guard let plan = services.planAhead, let captureTask, let pinned = captureHint, earlyTask == nil, early.next == nil else { return }
+        let done = early.done.map(\.step)
+        let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
+        let key = SpokenNumbers.key(goal)
+        // The slower recognizer repeats words the faster one already sent.
+        guard key.contains(" "), !planned.hasPrefix(key), plans < Self.maxPlans, OnePlan.eligible(goal),
+              !services.hasSteerableTasks(), services.circledArea() == nil else { return }
+        planned = key
+        planTask?.cancel()
+        planTask = Task { @MainActor [weak self] in
+            guard (try? await Task.sleep(for: Self.burst, tolerance: .zero)) != nil, let observation = try? await captureTask.value, !Task.isCancelled,
+                  observation.processID == pinned.processID, observation.windowID == pinned.windowID,
+                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            self?.plans += 1
+            await plan(goal, pinned)
+        }
+    }
+
+    private static let maxPlans = 10
+
     /// The words before a step can still change for a moment after they are heard.
     private static let steadyTime: Duration = .milliseconds(140)
 
@@ -370,7 +398,10 @@ final class TalkSession: ObservableObject {
                 captureTask = Task { @MainActor [services] in try await services.capture() }
                 clearClickProbe()
             }
-            if !Task.isCancelled { self?.earlyTask = nil }
+            guard !Task.isCancelled, let self else { return }
+            earlyTask = nil
+            planned = ""
+            planAhead(early.latest)
         }
     }
 
@@ -387,6 +418,10 @@ final class TalkSession: ObservableObject {
         rehearsal = nil
         rehearsing = ""
         rehearsals = 0
+        planTask?.cancel()
+        planTask = nil
+        planned = ""
+        plans = 0
         QuickPick.forgetRehearsal()
     }
 

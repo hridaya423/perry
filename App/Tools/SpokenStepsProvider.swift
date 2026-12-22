@@ -1,12 +1,13 @@
 import Foundation
 import PerryBrain
 
-/// Carries out spoken steps through the ordinary agent loop, so Pause, Stop and corrections apply between them.
+/// Carries out spoken or planned steps through the ordinary agent loop, so Pause, Stop and corrections apply between them.
 /// The first step it can't place goes to the real model, which sees everything already done.
 final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
     enum Next: Sendable {
         case press(QuickPick.Choice)
-        case finished
+        /// With what to tell the user, or nil to list what was done.
+        case finished(String?)
         case stuck
     }
 
@@ -16,14 +17,17 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
 
     private let base: any ModelProvider
     private let next: @Sendable () async -> Next
+    /// A plan can be wrong, so the real model sees what failed. The user's own words can't, so the task stops there.
+    private let recovers: @Sendable () async -> Bool
     private let lock = NSLock()
     private var receipts: [String]
     private var pending: QuickPick.Choice?
     private var started = false
     private var handedOver = false
 
-    init(base: any ModelProvider, receipts: [String], next: @escaping @Sendable () async -> Next) {
+    init(base: any ModelProvider, receipts: [String], recovers: @escaping @Sendable () async -> Bool = { false }, next: @escaping @Sendable () async -> Next) {
         self.base = base
+        self.recovers = recovers
         self.receipts = receipts
         self.next = next
     }
@@ -67,7 +71,10 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
             guard let pending, case .toolResult(pending.call.id, _, let isError)? = request.messages.last else {
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
-            guard !isError else { throw Unverified() }
+            if isError {
+                guard await recovers() else { throw Unverified() }
+                return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
+            }
             advance(past: pending)
         }
         while true {
@@ -77,8 +84,8 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
             switch next {
             case .press(let found): choice = found
             case .stuck: return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
-            case .finished:
-                events.yield(.textDelta(lock.withLock { receipts }.joined(separator: " ")))
+            case .finished(let say):
+                events.yield(.textDelta(say ?? lock.withLock { receipts }.joined(separator: " ")))
                 events.yield(.done(.endTurn))
                 return
             }
@@ -90,8 +97,11 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
             }
             let result = try await executeTool(choice.call)
             try Task.checkCancellation()
-            guard !result.isError else { throw Unverified() }
             exchanges.append((choice.call, result))
+            if result.isError {
+                guard await recovers() else { throw Unverified() }
+                return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
+            }
             advance(past: choice)
         }
     }

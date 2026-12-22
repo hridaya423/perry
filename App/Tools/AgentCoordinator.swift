@@ -547,6 +547,9 @@ final class AgentCoordinator: ObservableObject {
         var quick: QuickPick.Choice?
         var steps: StepQueue?
         let earlyReceipts = spatial?.early.map(\.receipt) ?? []
+        var rest = goal, mayPlan = spatial != nil
+        /// What to say when a plan finds its words already in the box.
+        var nothingLeft: String?
         if command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            let spatial, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID) {
             let spoken = SpokenSteps(goal), left = spoken.remaining(after: spatial.early.map(\.step))
@@ -556,23 +559,49 @@ final class AgentCoordinator: ObservableObject {
                 turn.finish = .completed
                 return
             }
+            if !earlyReceipts.isEmpty { rest = SpokenSteps.joined(left) }
             if !SpokenSteps.takesBack(goal), !spoken.pointsAtSomething || spatial.bindings.allSatisfy(\.isWindowLevel) {
                 let queue = StepQueue(left, usesModel: spoken.isLiteral, screenIsChanging: !earlyReceipts.isEmpty)
                 if spoken.steps.count > 1 {
-                    if case .press(let first) = await next(in: queue, runID: runID) { quick = first }
+                    switch await next(in: queue, runID: runID) {
+                    case .press(let first): quick = first
+                    case .finished(let say): nothingLeft = say ?? queue.plan?.done.joined(separator: " ")
+                    case .stuck: break
+                    }
                 } else if let only = left.first {
                     quick = await openPage(for: only, in: queue, runID: runID)
                 }
                 try Task.checkCancellation()
-                if quick != nil, !queue.steps.isEmpty { steps = queue }
+                if quick != nil, !queue.steps.isEmpty || queue.plan != nil { steps = queue }
+                if queue.askedForPlan { mayPlan = false }
             }
         }
-        if quick == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported, QuickPick.eligible(goal) || QuickPick.namesAControl(goal),
+        if quick == nil, nothingLeft == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
+           QuickPick.eligible(rest) || QuickPick.namesAControl(rest) || (mayPlan && OnePlan.eligible(rest)),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
             || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
             let provider = quickProvider(), eyes = quickEyes()
-            quick = await Self.within(Self.chooseLimit) { await QuickPick.choose(goal, hint: target, runID: runID, provider: provider, eyes: eyes) }
+            // Both are asked at once, so a request that turns out to need several presses hasn't waited for the first answer.
+            async let planned = mayPlan ? plan(rest, runID: runID) : nil
+            quick = await Self.within(Self.chooseLimit) { [rest] in await QuickPick.choose(rest, hint: target, runID: runID, provider: provider, eyes: eyes) }
+            // A picker that only knows single presses can answer "360 divided by 8" with Equals, so a plan beats it.
+            if quick?.isPicked ?? true, let plan = await planned {
+                let queue = StepQueue([], usesModel: false, screenIsChanging: false), isSeveral = plan.steps.count > 1
+                queue.plan = plan
+                switch await next(in: queue, runID: runID) {
+                case .press(let first): (quick, steps) = (first, queue)
+                case .finished(let say): (quick, nothingLeft) = (nil, say ?? queue.plan?.done.joined(separator: " "))
+                case .stuck: if isSeveral { quick = nil }
+                }
+            }
             try Task.checkCancellation()
+        }
+        PerfMark.write("quick.end", runID: runID)
+        if quick == nil, let nothingLeft {
+            turn.answer = nothingLeft
+            sink(.textDelta(nothingLeft))
+            turn.finish = .completed
+            return
         }
         if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
             if selected.capabilities.contains(.vision) {
@@ -668,7 +697,7 @@ final class AgentCoordinator: ObservableObject {
         if let first = quick, let steps {
             PerfMark.write("steps.begin", runID: runID)
             steps.first = first
-            brain = SpokenStepsProvider(base: selected, receipts: earlyReceipts) { [weak self] in
+            brain = SpokenStepsProvider(base: selected, receipts: earlyReceipts, recovers: { await steps.plan != nil }) { [weak self] in
                 guard let self, await !self.isSteered(threadID) else { return .stuck }
                 return await self.next(in: steps, runID: runID)
             }
@@ -806,6 +835,9 @@ final class AgentCoordinator: ObservableObject {
     /// The spoken steps still to do. Going to a step's page first leaves its press in the queue.
     @MainActor private final class StepQueue {
         var steps: [String]
+        /// Takes over from `steps` when what is left is more than presses by name.
+        var plan: Plan?
+        var askedForPlan = false
         /// Found before the loop began, and pressed inside it.
         var first: QuickPick.Choice?
         var screenIsChanging: Bool
@@ -823,12 +855,125 @@ final class AgentCoordinator: ObservableObject {
             queue.first = nil
             return .press(first)
         }
-        guard let step = queue.steps.first else { return .finished }
         defer { queue.screenIsChanging = true }
+        if queue.plan != nil { return await nextPlanned(in: queue, runID: runID) }
+        guard let step = queue.steps.first else { return .finished(nil) }
         if let page = await openPage(for: step, in: queue, runID: runID) { return .press(page) }
-        guard let choice = await place(step, runID: runID, withModel: queue.usesModel, screenIsChanging: queue.screenIsChanging) else { return .stuck }
+        guard let choice = await place(step, runID: runID, withModel: queue.usesModel, screenIsChanging: queue.screenIsChanging) else {
+            queue.askedForPlan = true
+            guard let plan = await plan(SpokenSteps.joined(queue.steps), screenIsChanging: queue.screenIsChanging, runID: runID) else { return .stuck }
+            queue.plan = plan
+            return await nextPlanned(in: queue, runID: runID)
+        }
         queue.steps.removeFirst()
         return .press(choice)
+    }
+
+    struct Plan {
+        let goal: String
+        let say: String?
+        var steps: [OnePlan.Step]
+        var done: [String] = []
+        var doneWhenMade = 0
+        /// Text from the apps it has already left, such as a sum's answer.
+        var seen: [String] = []
+        var isGuess = false
+        var remakes = 0
+    }
+
+    private func plan(_ goal: String, already: String = "", screenIsChanging: Bool = false, runID: UUID) async -> Plan? {
+        guard let provider = quickProvider(), OnePlan.eligible(goal) else { return nil }
+        let clock = ContinuousClock(), started = clock.now
+        while !Task.isCancelled, let front = frontWindow(runID: runID) {
+            switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider) {
+            case .made(let plan): return Plan(goal: goal, say: plan.say, steps: plan.steps)
+            case .declined: return nil
+            case .unreadable: break
+            }
+            guard screenIsChanging, clock.now - started < Self.settleLimit else { break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return nil
+    }
+
+    /// As many of the planned steps as can run on the page in front, or word that they are all done. A name that isn't on a
+    /// new page means planning the rest again with the names that are.
+    private func nextPlanned(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next {
+        while !Task.isCancelled {
+            guard let plan = queue.plan else { return .stuck }
+            if plan.steps.isEmpty, !plan.isGuess { return await ending(plan, runID: runID) }
+            guard let found = plan.steps.isEmpty ? .stuck : await placePlanned(in: queue, runID: runID) else { continue }
+            guard case .stuck = found else {
+                if case .press(let choice) = found { queue.plan?.done.append(choice.receipt) }
+                return found
+            }
+            guard !plan.done.isEmpty, plan.done.count > plan.doneWhenMade, plan.remakes < Self.maxRemakes, !Task.isCancelled else { return .stuck }
+            PerfMark.write("one.again", runID: runID)
+            guard var again = await self.plan(plan.goal, already: plan.done.joined(separator: " "), screenIsChanging: plan.isGuess, runID: runID) else { return .stuck }
+            (again.done, again.doneWhenMade, again.remakes, again.seen) = (plan.done, plan.done.count, plan.remakes + 1, plan.seen)
+            queue.plan = again
+        }
+        return .stuck
+    }
+
+    private static let maxRemakes = 3
+
+    /// A sentence with a number in it is said only once that number is on screen. If it never is, the sum went wrong.
+    private func ending(_ plan: Plan, runID: UUID) async -> SpokenStepsProvider.Next {
+        guard let say = plan.say else { return .finished(nil) }
+        let clock = ContinuousClock(), started = clock.now
+        while !Task.isCancelled {
+            if OnePlan.isBorneOut(say, goal: plan.goal, by: plan.seen + (await shownText(runID: runID))) { return .finished(say) }
+            guard clock.now - started < Self.nameLimit else { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return .stuck
+    }
+
+    private func shownText(runID: UUID) async -> [String] {
+        guard let front = frontWindow(runID: runID),
+              case .controls(let shown, _, _, _) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit) else { return [] }
+        return OnePlan.texts(shown)
+    }
+
+    /// Nil when a step turned out to be done already.
+    private func placePlanned(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next? {
+        guard let plan = queue.plan, let step = plan.steps.first else { return .stuck }
+        if case .open(let app) = step {
+            guard let launch = QuickPick.launch("open \(app)") else { return .stuck }
+            if !plan.done.isEmpty { queue.plan?.seen += await shownText(runID: runID) }
+            queue.plan?.steps.removeFirst()
+            return .press(launch)
+        }
+        let clock = ContinuousClock(), started = clock.now
+        var readableSince: ContinuousClock.Instant?
+        while !Task.isCancelled, let front = frontWindow(runID: runID) {
+            if case .controls(let controls, let session, let window, false) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit) {
+                readableSince = readableSince ?? clock.now
+                if let batch = OnePlan.batch(plan.steps, goal: plan.goal, in: controls) {
+                    var values: [String: String] = [:]
+                    if !batch.fields.isEmpty {
+                        guard let read = try? await session.read(valueLabels: batch.fields, budget: QuickPick.readLimit) else { return .stuck }
+                        for control in read where VerifiedPlan.isField(control.role) && batch.fields.contains(control.label) { values[control.label] = control.value ?? "" }
+                    }
+                    if batch.wire.count == 1, case .array(let fill) = batch.wire[0], fill.count == 3, fill[0].stringValue == "fill",
+                       let label = fill[1].stringValue, let shown = values[label], shown == fill[2].stringValue {
+                        // The box already says that, so the search has been run.
+                        queue.plan?.steps.removeFirst(batch.count)
+                        queue.plan?.done.append(batch.receipt)
+                        return nil
+                    }
+                    let call = ToolCall(id: UUID().uuidString, name: VerifiedPlanTool.name, arguments: .object(["steps": .array(batch.wire)]))
+                    queue.plan?.steps.removeFirst(batch.count)
+                    queue.plan?.isGuess = batch.isGuess
+                    PerfMark.write("one.batch", runID: runID)
+                    return .press(ready(.init(call: call, receipt: batch.receipt, preparation: .init(window: window, session: session, callID: call.id, values: values)), runID: runID))
+                }
+            }
+            guard queue.screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else { return .stuck }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return .stuck
     }
 
     private func openPage(for step: String, in queue: StepQueue, runID: UUID) async -> QuickPick.Choice? {

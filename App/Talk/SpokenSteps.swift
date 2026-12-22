@@ -32,7 +32,7 @@ struct SpokenSteps: Equatable {
     ]
 
     init(_ said: String) {
-        steps = Self.clauses(QuickPick.spokenGoal(said))
+        steps = Self.clauses(QuickPick.spokenGoal(said)) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
     }
 
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
@@ -57,10 +57,12 @@ struct SpokenSteps: Equatable {
     /// button, so a new verb alone isn't enough, unless the step before it opens an app by its full name.
     static func ready(_ heard: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
         guard !heard.contains(where: \.isNewline), !takesBack(heard) else { return [] }
-        var clauses = clauses(QuickPick.spokenGoal(heard))
+        var clauses = clauses(QuickPick.spokenGoal(heard), opensApp: opensApp)
         if let last = clauses.last, words(last).count < 2, clauses.count < 2 || !opensApp(clauses[clauses.count - 2]) { clauses.removeLast() }
         return Array(clauses.dropLast().prefix { isPress($0) && !isUnfinished($0) })
     }
+
+    static func joined(_ steps: [String]) -> String { steps.joined(separator: ", then ") }
 
     static func takesBack(_ heard: String) -> Bool {
         QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: words(QuickPick.spokenGoal(heard)))
@@ -102,12 +104,16 @@ struct SpokenSteps: Equatable {
         text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
     }
 
-    private static func clauses(_ goal: String) -> [String] {
+    private static func clauses(_ goal: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
         let tokens = goal.split(whereSeparator: \.isWhitespace).map(String.init)
         let bare = tokens.map { words($0).joined() }
         var clauses: [String] = [], current: [String] = [], index = 0
         func close() {
-            let clause = QuickPick.spokenGoal(current.joined(separator: " ").trimmingCharacters(in: .init(charactersIn: " ,.;:!")))
+            var clause = QuickPick.spokenGoal(current.joined(separator: " ").trimmingCharacters(in: .init(charactersIn: " ,.;:!")))
+            // "Click Disk, then Energy" leaves out the second verb.
+            if let last = clauses.last, isPress(last), let first = words(clause).first, words(clause).count <= 3, !presses.contains(first), !otherVerbs.contains(first) {
+                clause = "click " + clause
+            }
             if !clause.isEmpty { clauses.append(clause) }
             current = []
         }
@@ -122,7 +128,8 @@ struct SpokenSteps: Equatable {
                 // The fast decoder writes no commas, so a phrase that can only begin a step ends the one before.
                 let isStrong = next + 1 < tokens.count && !names.isEmpty && (["go to", "switch to"].contains("\(bare[next]) \(bare[next + 1])")
                     || (["click", "tap"].contains(bare[next]) && !["right", "left", "double", "control", "middle"].contains(bare[index - 1])))
-                if next < tokens.count, (saidThen || (isVerb && (paused || next > index)) || isStrong) {
+                let followsApp = isVerb && next == index && !paused && opensApp(QuickPick.spokenGoal(current.joined(separator: " ")))
+                if next < tokens.count, (saidThen || (isVerb && (paused || next > index)) || isStrong || followsApp) {
                     close()
                     index = next
                 }
@@ -154,6 +161,7 @@ struct EarlySteps {
     enum Source: CaseIterable { case decoder, recognizer }
 
     private(set) var done: [Done] = []
+    private(set) var latest = ""
     private let opensApp: (String) -> Bool
     private var heard: [Source: String] = [:]
     private var notFound: Set<String> = []
@@ -161,7 +169,10 @@ struct EarlySteps {
 
     init(opensApp: @escaping (String) -> Bool = { _ in false }) { self.opensApp = opensApp }
 
-    mutating func hear(_ text: String, from source: Source) { heard[source] = text }
+    mutating func hear(_ text: String, from source: Source) {
+        heard[source] = text
+        latest = text
+    }
 
     var next: String? {
         guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.takesBack($0) }) else { return nil }

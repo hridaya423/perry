@@ -9,6 +9,8 @@ enum QuickPick {
         let receipt: String
         /// Nil for an app launch, which needs no window.
         let preparation: VerifiedAXSession.LocalPreparation?
+        /// A model picked it. A name the user said outright is certain.
+        var isPicked = false
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
@@ -45,7 +47,7 @@ enum QuickPick {
     private static let blockedOpeners: Set<String> = [
         "what", "what's", "whats", "why", "how", "who", "where", "where's", "which", "is", "are", "was", "does", "did", "do",
         "explain", "tell", "describe", "summarize", "summarise", "read", "show", "teach", "guide",
-        "type", "write", "enter", "fill", "set", "draft", "search", "find", "scroll", "drag", "rename", "make", "create",
+        "type", "write", "enter", "fill", "set", "draft", "search", "find", "look", "scroll", "drag", "rename", "make", "create",
     ]
     private static let courtesy = #/^(?:(?:hey )?perry,? |please |(?:can|could|would|will) you (?:please )?|i want to |i'd like to |let's |go ahead and )+/#
 
@@ -150,6 +152,10 @@ enum QuickPick {
         return (spelled.first.map { "aeiouy".contains($0) ? "a" : "" } ?? "") + result
     }
 
+    static func appName(_ bundleID: String) -> String {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.deletingPathExtension().lastPathComponent ?? bundleID
+    }
+
     static func installedApps() -> [URL] {
         ["/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"].flatMap { folder in
             ((try? FileManager.default.contentsOfDirectory(at: URL(filePath: folder), includingPropertiesForKeys: nil)) ?? [])
@@ -162,13 +168,14 @@ enum QuickPick {
         return "Controls:\n" + rows.joined(separator: "\n") + "\n\nThe user said: \"\(spokenGoal(goal))\""
     }
 
-    private static func kind(_ role: String) -> String {
+    static func kind(_ role: String) -> String {
         switch role {
         case "AXLink": "link"
         case "AXCheckBox": "checkbox"
         case "AXRadioButton": "tab or option"
         case "AXPopUpButton", "AXMenuButton": "menu"
         case "AXRow": "list row"
+        case _ where VerifiedPlan.isField(role): "text field"
         default: "button"
         }
     }
@@ -242,6 +249,7 @@ enum QuickPick {
 
     static func forgetRehearsal() {
         early.forget()
+        OnePlan.forget()
         WindowEyes.forgetRehearsal()
     }
 
@@ -312,6 +320,7 @@ enum QuickPick {
             return nil
         }
         let index: Int
+        var isPicked = false
         if let exact = named(goal, in: controls) {
             index = exact
             PerfMark.write("quick.named", runID: runID)
@@ -323,13 +332,15 @@ enum QuickPick {
                 guard describesNothing(everything, in: window) else { return nil }
                 return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: eyes)
             }
-            index = picked
+            (index, isPicked) = (picked, true)
             PerfMark.write("quick.picked", runID: runID)
         } else {
             return nil
         }
         guard !Task.isCancelled else { return nil }
-        return choice(index, in: controls, window: window, session: session)
+        var choice = choice(index, in: controls, window: window, session: session)
+        choice?.isPicked = isPicked
+        return choice
     }
 
     private static func choice(_ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession) -> Choice? {

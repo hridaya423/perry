@@ -12,7 +12,7 @@ final class SpokenStepsTests: XCTestCase {
             ("Click the click track", ["click the click track"]),
             ("Please open Clock and then click Timers", ["open clock", "click timers"]),
             ("Open Calculator and work out 48 times 125", ["open calculator", "work out 48 times 125"]),
-            ("Open Safari then bookmarks", ["open safari", "bookmarks"]),
+            ("Open Safari then bookmarks", ["open safari", "click bookmarks"]),
             ("Click Go to Folder", ["click go to folder"]),
             ("Open Black and White", ["open black and white"]),
             ("Click Find and Replace", ["click find and replace"]),
@@ -39,6 +39,11 @@ final class SpokenStepsTests: XCTestCase {
         for (text, count) in heard { XCTAssertEqual(SpokenSteps.ready(text).count, count, text) }
         XCTAssertEqual(SpokenSteps.ready("Open Clock and go") { $0 == "open clock" }, ["open clock"])
         XCTAssertEqual(SpokenSteps.ready("Click Save and close") { $0 == "open clock" }, [])
+        XCTAssertEqual(SpokenSteps.ready("open clock work out 9") { $0 == "open clock" }, ["open clock"])
+        XCTAssertEqual(SpokenSteps.ready("open clock work out 9"), [])
+        XCTAssertEqual(SpokenSteps("Open Calculator work out 9 times 9 then open Clock").remaining(after: ["open calculator"]), ["work out 9 times 9", "open clock"])
+        XCTAssertEqual(SpokenSteps("Click Disk, then Energy").steps, ["click disk", "click energy"])
+        XCTAssertEqual(SpokenSteps("Open Notes, then a poem about rain and the sea").steps, ["open notes", "a poem about rain and the sea"])
         for text in ["Open Clock, no wait, open Calendar", "Open Clock and go to the timer if it's late", "What if I open Clock and go to timers?",
                      "Don't open Clock, open Calendar now", "Open Clock or go to Calendar", "Type hello and go to Clock now"] {
             XCTAssertEqual(SpokenSteps.ready(text), [], text)
@@ -149,7 +154,7 @@ final class SpokenStepsTests: XCTestCase {
         let placed = Log()
         let provider = SpokenStepsProvider(base: model, receipts: ["Opened Clock."]) {
             let step = placed.all.count
-            guard step < steps else { return .finished }
+            guard step < steps else { return .finished(nil) }
             guard step != missing else { return .stuck }
             placed.add("")
             return .press(.init(call: ToolCall(id: "\(step)", name: "press", arguments: .object([:])), receipt: "Clicked \(step).", preparation: nil))

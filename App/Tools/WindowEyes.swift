@@ -534,7 +534,8 @@ enum WindowEyes {
         }
 
         /// Menus, alerts and other apps' panels can float above a window without being the front window.
-        @concurrent private static func isUncovered(_ point: CGPoint, pid: pid_t) async -> Bool {
+        /// On the main thread, because Perry itself answers for a point under its own notch.
+        @MainActor private static func isUncovered(_ point: CGPoint, pid: pid_t) async -> Bool {
             let system = AXUIElementCreateSystemWide()
             AXUIElementSetMessagingTimeout(system, 0.05)
             var hit: AXUIElement?

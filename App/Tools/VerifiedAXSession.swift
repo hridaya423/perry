@@ -182,7 +182,7 @@ actor VerifiedAXSession {
             guard VerifiedPlan.pressableRoles.contains(control.role) else { throw Failure.unsupported }
             if readMark == nil { readMark = changes.arm(pid: target.processID) }
         case .setValue(let text):
-            guard control.role == "AXTextField", Self.isPlainText(text) else { throw Failure.unsupported }
+            guard VerifiedPlan.isField(control.role), Self.isPlainText(text) else { throw Failure.unsupported }
         }
 
         try Self.check(deadline)
@@ -224,7 +224,11 @@ actor VerifiedAXSession {
                 ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
                 : AXUIElementPerformAction(element, kAXPressAction as CFString)
         case .setValue(let text):
+            // A search box that isn't focused can take the words and never run the search.
+            let runs = VerifiedPlan.runsWhenFilled(control)
+            if runs { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
             result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
+            if result == .success, runs { AXUIElementPerformAction(element, kAXConfirmAction as CFString) }
         }
         if result != .success { PerfMark.markDynamic("plan.ax_error.\(result.rawValue)") }
         // An app that replaces the button while handling the press can answer "cannot complete" after doing it.
@@ -237,10 +241,12 @@ actor VerifiedAXSession {
     private func postClick(_ element: AXUIElement, frame: CGRect, window: CGRect, deadline: ContinuousClock.Instant) throws -> Bool {
         let point = CGPoint(x: frame.midX, y: frame.midY)
         guard Self.useWindowEvents, let events = Self.clickEvents(at: point, in: target, window: window) else { return false }
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.05)
+        // Ask this app, never the whole screen: a system-wide question about a point under Perry's own notch is answered by
+        // Perry, on this background thread, and SwiftUI locks up. The click goes to this window whatever floats above it.
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        defer { AXUIElementSetMessagingTimeout(app, Self.messagingTimeout) }
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
               let hit, Self.hits(hit, element) else { return false }
         guard !Self.userIsPressing else { throw Failure.controlChanged }
         try Self.check(deadline)
@@ -599,6 +605,10 @@ actor VerifiedAXSession {
             return values[8] as? String
         }
 
+        private func unnamedSearchField(_ quick: Bool) -> String? {
+            quick && role == "AXTextField" && values[1] as? String == "AXSearchField" ? "Search field" : nil
+        }
+
         /// The first text in the row. Nil when the row holds its own control, which is collected separately.
         private func rowLabel() -> String? {
             var queue = AXQuery.elements(element, kAXChildrenAttribute), index = 0
@@ -617,15 +627,17 @@ actor VerifiedAXSession {
         func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false) -> VerifiedControl? {
             let isRow = rows && role == "AXRow" && rowSubroles.contains(values[1] as? String ?? "")
             guard !hidden, isRow || collectedRoles.contains(role), let frame, !frame.isEmpty, clip.intersects(frame),
-                  let label = isRow ? rowLabel() : label(), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
+                  let label = isRow ? rowLabel() : label() ?? unnamedSearchField(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
             let subrole = values[1] as? String ?? ""
+            // "Edit field" is what Calculator calls its display. What it shows is the value.
+            let display = rows && role == "AXStaticText" && [6, 7].contains { (values[$0] as? String)?.isEmpty == false }
             let plain = role == "AXTextField" && subrole.isEmpty
             let reported = role == "AXTextField" && !plain ? "AXTextField." + subrole : role
             let state = isRow ? kAXSelectedAttribute : role == "AXCheckBox" || role == "AXRadioButton" ? kAXValueAttribute : nil
             let wantsValue = valueLabels?.contains { $0 == label || (spokenLabels && $0.caseInsensitiveCompare(label) == .orderedSame) } ?? true
             return VerifiedControl(
                 id: id, role: reported, label: label,
-                value: !wantsValue ? nil : plain ? AXQuery.string(element, kAXValueAttribute)
+                value: display ? text(element, kAXValueAttribute) : !wantsValue ? nil : VerifiedPlan.isField(reported) ? AXQuery.string(element, kAXValueAttribute)
                     : state.flatMap { (AXQuery.raw(element, $0) as? NSNumber)?.stringValue },
                 enabled: (isRow || (values[3] as? Bool) == true) && clip.contains(frame), frame: frame)
         }
