@@ -734,7 +734,7 @@ final class PerryReactionSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
     static func windowInfo(_ windowID: CGWindowID, above: Bool, includingTarget: Bool = false) -> [WindowInfo]? {
         var options: CGWindowListOption = above ? [.optionOnScreenAboveWindow] : [.optionIncludingWindow]
         if includingTarget { options.insert(.optionIncludingWindow) }
-        guard let list = CGWindowListCopyWindowInfo(options, windowID) as? [[String: Any]] else { return nil }
+        guard let list = WindowList.copy(options, windowID) else { return nil }
         var result: [WindowInfo] = []
         for entry in list {
             guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,

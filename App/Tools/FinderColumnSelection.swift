@@ -19,8 +19,8 @@ enum FinderColumnSelection {
     }
 
     static func frontWindowID(pid: pid_t) -> Int64? {
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        return (windows as? [[String: Any]])?.first {
+        let windows = WindowList.copy([.optionOnScreenOnly, .excludeDesktopElements])
+        return windows?.first {
             $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0
         }?[kCGWindowNumber as String] as? Int64
     }

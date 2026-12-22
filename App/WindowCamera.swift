@@ -63,7 +63,7 @@ struct WindowCamera: @unchecked Sendable {
     /// Windows that opt out of sharing are never read natively.
     private static func isShareable(_ target: ScreenWindowTarget) -> Bool {
         guard let id = CGWindowID(exactly: target.windowID),
-              let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let rows = WindowList.copy(.optionIncludingWindow, id),
               let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int64 == target.windowID }),
               row[kCGWindowOwnerPID as String] as? Int32 == target.processID,
               row[kCGWindowIsOnscreen as String] as? Bool == true,

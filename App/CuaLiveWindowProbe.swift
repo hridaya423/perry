@@ -16,8 +16,7 @@ enum CuaLiveWindowProbe {
         guard let running = NSRunningApplication(processIdentifier: target.processID),
               running.bundleIdentifier?.caseInsensitiveCompare(target.bundleID) == .orderedSame,
               !running.isTerminated, !running.isHidden,
-              let rows = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(truncatingIfNeeded: target.windowID))
-                as? [[String: Any]],
+              let rows = WindowList.copy([.optionIncludingWindow], CGWindowID(truncatingIfNeeded: target.windowID)),
               let row = rows.first(where: { ($0[kCGWindowNumber as String] as? Int64) == target.windowID }),
               row[kCGWindowOwnerPID as String] as? pid_t == target.processID,
               row[kCGWindowIsOnscreen as String] as? Bool == true,

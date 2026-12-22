@@ -66,7 +66,7 @@ struct SteerPointer: Equatable {
     }
 
     static func liveWindow(_ id: Int) -> Window? {
-        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]])?.first,
+        guard let info = WindowList.copy([.optionIncludingWindow], CGWindowID(id))?.first,
               let pid = info[kCGWindowOwnerPID as String] as? Int32 else { return nil }
         return Window(
             app: info[kCGWindowOwnerName as String] as? String ?? "",

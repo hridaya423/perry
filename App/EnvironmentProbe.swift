@@ -205,7 +205,7 @@ final class EnvironmentProbe {
     }
 
     static func availableTargets() -> [ScreenTargetHint] {
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let windows = WindowList.copy([.optionOnScreenOnly]) ?? []
         let targets: [ScreenTargetHint] = windows.compactMap { window in
             guard (window[kCGWindowLayer as String] as? Int) == 0, !isSharingIndicator(window),
                   let pid = window[kCGWindowOwnerPID as String] as? Int32,
@@ -240,7 +240,7 @@ final class EnvironmentProbe {
 
     static func frontmostTarget() -> ScreenTargetHint {
         let application = NSWorkspace.shared.frontmostApplication
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        let windows = WindowList.copy([.optionOnScreenOnly])
         let window = windows?.first {
             ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier
                 && ($0[kCGWindowLayer as String] as? Int) == 0 && !isSharingIndicator($0)

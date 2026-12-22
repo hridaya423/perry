@@ -78,12 +78,12 @@ struct LocalTalkObserver: GuideObserving {
 
     private static func resolveWindow(hint: ScreenTargetHint, anchor: CGPoint) -> ResolvedWindow? {
         if let windowID = hint.windowID,
-           let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowID)) as? [[String: Any]])?.first,
+           let info = WindowList.copy([.optionIncludingWindow], CGWindowID(windowID))?.first,
            (info[kCGWindowIsOnscreen as String] as? Bool) == true {
             return resolved(info)
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let onScreen = WindowList.copy([.optionOnScreenOnly]) ?? []
         func layer0Window(matching predicate: ([String: Any]) -> Bool) -> [String: Any]? {
             onScreen.first {
                 ($0[kCGWindowLayer as String] as? Int) == 0

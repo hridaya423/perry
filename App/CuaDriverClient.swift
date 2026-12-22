@@ -833,7 +833,7 @@ actor CuaDriverClient {
               NativeDocumentInput.enabled,
               let running = NSRunningApplication(processIdentifier: pid), running.bundleIdentifier == bundle,
               !running.isHidden, bundle != windowManagerBundleID,
-              let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+              let rows = WindowList.copy(.optionOnScreenOnly)
         else { return nil }
         let owned = rows.enumerated().filter { $0.element[kCGWindowOwnerPID as String] as? pid_t == pid }
         guard !owned.contains(where: { $0.element[kCGWindowLayer as String] as? Int == 8 }) else { return nil }

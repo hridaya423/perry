@@ -98,7 +98,7 @@ enum ChromeEndpoint {
 
     @MainActor
     static func onScreenWindows() -> [(bundleID: String, title: String?)] {
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let windows = WindowList.copy([.optionOnScreenOnly, .excludeDesktopElements]) ?? []
         return windows.compactMap { window in
             guard window[kCGWindowLayer as String] as? Int == 0,
                   let pid = window[kCGWindowOwnerPID as String] as? pid_t,

@@ -492,8 +492,8 @@ actor VerifiedAXSession {
     }
 
     private static func frontWindow(through id: CGWindowID, expectedPID: pid_t) -> FrontWindow? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow, .excludeDesktopElements], id)
-        for window in (list as? [[String: Any]]) ?? [] {
+        let list = WindowList.copy([.optionOnScreenAboveWindow, .optionIncludingWindow, .excludeDesktopElements], id)
+        for window in list ?? [] {
             guard window[kCGWindowIsOnscreen as String] as? Bool == true,
                   window[kCGWindowLayer as String] as? Int == 0,
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,

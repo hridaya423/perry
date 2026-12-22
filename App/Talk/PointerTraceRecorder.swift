@@ -144,7 +144,7 @@ final class PointerTraceRecorder {
     }
 
     static func onScreenWindow(under axPoint: CGPoint) -> Int? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+        guard let list = WindowList.copy([.optionOnScreenOnly]) else {
             return nil
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
