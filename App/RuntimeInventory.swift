@@ -155,12 +155,12 @@ struct RuntimeCLIDefinition {
     static func production(codexRuntimeHome: URL?) -> [RuntimeCLIDefinition] {
         [
             RuntimeCLIDefinition(
-                name: "Bundled Codex",
+                name: "Codex",
                 usesProviderAuthentication: false,
                 unverifiedMessage: codexRuntimeHome == nil
                     ? "I can’t reach Codex’s private data folder. Check storage and folder permissions, then check again."
-                    : "I couldn’t confirm the Codex that came with Perry. Reinstall Perry before running open-ended tasks.",
-                locate: { try CodexRuntime.bundledLocator() },
+                    : "Codex is installed, but I couldn’t confirm it’s OpenAI software, so I’ll not use it.",
+                locate: { try CodexRuntime.locateExecutable() },
                 verify: { executable in
                     guard codexRuntimeHome != nil else {
                         return .unverified(reason: "Codex’s private folder isn’t available")

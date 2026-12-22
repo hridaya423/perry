@@ -68,7 +68,6 @@ printf '%s\n' untracked > "${CLEAN_SOURCE}/untracked.txt"
 expect_failure env PERRY_RELEASE_SOURCE_ROOT="${CLEAN_SOURCE}" \
   "${SCRIPT_DIR}/verify-release-source.sh"
 
-"${SCRIPT_DIR}/fetch-codex-runtime.sh" --check-lock >/dev/null
 "${SCRIPT_DIR}/fetch-cua-driver.sh" --check-lock >/dev/null
 "${SCRIPT_DIR}/fetch-xcodegen.sh" --check-lock >/dev/null
 
@@ -141,12 +140,6 @@ cp "${METADATA_DIR}/third-party-licenses.json" "${TMP}/licenses.first.json"
 PERRY_RELEASE_METADATA_DIR="${METADATA_DIR}" "${SCRIPT_DIR}/generate-release-metadata.sh" --write >/dev/null
 cmp -s "${TMP}/sbom.first.json" "${METADATA_DIR}/sbom.cdx.json"
 cmp -s "${TMP}/licenses.first.json" "${METADATA_DIR}/third-party-licenses.json"
-
-BAD_LOCK="${TMP}/bad-runtime.lock"
-sed 's/^CODEX_RUNTIME_VERSION=.*/CODEX_RUNTIME_VERSION=latest/' \
-  "${SCRIPT_DIR}/codex-runtime.lock" > "${BAD_LOCK}"
-expect_failure env PERRY_CODEX_RUNTIME_LOCK="${BAD_LOCK}" \
-  "${SCRIPT_DIR}/fetch-codex-runtime.sh" --check-lock
 
 BAD_CUA_LOCK="${TMP}/bad-cua-driver.lock"
 sed 's/^CUA_DRIVER_SOURCE_REVISION=.*/CUA_DRIVER_SOURCE_REVISION=not-a-revision/' \
@@ -230,7 +223,6 @@ BUNDLE_FIXTURE="${TMP}/Perry.app"
 mkdir -p \
   "${BUNDLE_FIXTURE}/Contents/MacOS" \
   "${BUNDLE_FIXTURE}/Contents/Resources/Sounds" \
-  "${BUNDLE_FIXTURE}/Contents/Resources/CodexRuntime/bin" \
   "${BUNDLE_FIXTURE}/Contents/Resources/CuaDriver/bin" \
   "${BUNDLE_FIXTURE}/Contents/Resources/LocalEngine"
 for cue in wake send receive done fail; do
@@ -238,7 +230,6 @@ for cue in wake send receive done fail; do
 done
 printf '%s\n' 'int main(void) { return 0; }' > "${TMP}/bundle-fixture.c"
 xcrun --sdk macosx clang -arch arm64 "${TMP}/bundle-fixture.c" -o "${BUNDLE_FIXTURE}/Contents/MacOS/Perry"
-cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/Resources/CodexRuntime/bin/codex"
 cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/Resources/CuaDriver/bin/cua-driver"
 cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/MacOS/perry-mcp"
 cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/Resources/LocalEngine/llama-server"

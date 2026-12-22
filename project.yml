@@ -42,16 +42,12 @@ targets:
       - path: App
         excludes:
           - Resources/Sounds
-          - Resources/CodexRuntime
           - Resources/CuaDriver
           - Resources/LocalEngine
       - path: App/Resources/Sounds
         type: folder
         buildPhase: resources
       - path: App/Resources/CHANGELOG.md
-        buildPhase: resources
-      - path: App/Resources/CodexRuntime
-        type: folder
         buildPhase: resources
       - path: App/Resources/CuaDriver
         type: folder
@@ -78,9 +74,6 @@ targets:
         copy:
           destination: executables
     preBuildScripts:
-      - path: scripts/fetch-codex-runtime.sh
-        name: FetchCodexRuntime
-        basedOnDependencyAnalysis: false
       - path: scripts/fetch-cua-driver.sh
         name: FetchCuaDriver
         basedOnDependencyAnalysis: false

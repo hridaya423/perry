@@ -330,7 +330,7 @@ struct HomeConnectionView: View {
                     .font(PerryTheme.Scale.body)
                     .foregroundStyle(PerryTheme.Colors.textSecondary)
                 HStack {
-                    Button(brain.isSigningIn ? "Waiting for sign-in…" : "Connect ChatGPT") {
+                    Button(brain.isSigningIn ? brain.signInProgress : "Connect ChatGPT") {
                         brain.signInWithChatGPT()
                     }
                     .buttonStyle(InkButtonStyle())

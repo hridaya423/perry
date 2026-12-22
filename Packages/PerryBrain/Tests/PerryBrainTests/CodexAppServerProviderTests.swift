@@ -752,6 +752,32 @@ final class CodexAppServerProviderTests: XCTestCase {
         return out as Data
     }
 
+    func testThreadsAreIsolatedFromCodexsOwnToolsAndInstructions() async throws {
+        let log = tempDir().appendingPathComponent("requests.jsonl")
+        let provider = CodexAppServerProvider(process: try makeProcess(scenario: "b", log: log))
+        for try await _ in provider.stream(ModelRequest(system: "Rules", messages: [.user([.text("hi")])], tier: .fast)) {}
+        let start = try XCTUnwrap(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").first { $0.contains(#""thread/start""#) })
+        let params = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(start.utf8))["params"])
+        XCTAssertEqual(params["isolatedDynamicTools"]?.boolValue, true)
+        XCTAssertEqual(params["ephemeral"]?.boolValue, true)
+        XCTAssertEqual(params["environments"], .array([]))
+        XCTAssertNotNil(params["baseInstructions"]?.stringValue)
+        XCTAssertNotNil(params["developerInstructions"]?.stringValue)
+    }
+
+    func testSettingsFileIsPerrysOwnAndNeverReplacesSomeoneElses() async throws {
+        let home = tempDir(), file = home.appendingPathComponent("config.toml")
+        let configuration = CodexAppServerConfiguration(
+            binaryURL: URL(fileURLWithPath: "/usr/bin/true"), codexHome: home, workingDirectory: home
+        )
+        try configuration.writeSettings()
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("plugins = false"))
+
+        try Data("model = \"mine\"\n".utf8).write(to: file)
+        try configuration.writeSettings()
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "model = \"mine\"\n")
+    }
+
     func testProviderSendsExperimentalCapabilities() async throws {
         let log = tempDir().appendingPathComponent("fake.jsonl")
         let process = try makeProcess(scenario: "b", log: log)

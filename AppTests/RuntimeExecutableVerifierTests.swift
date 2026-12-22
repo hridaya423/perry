@@ -8,7 +8,6 @@ final class RuntimeExecutableVerifierTests: XCTestCase {
         let checks: [@Sendable () async throws -> Void] = [
             { _ = try await RuntimeExecutableVerifier.codex(at: executable) },
             { _ = try await RuntimeExecutableVerifier.claude(at: executable) },
-            { _ = try await RuntimeExecutableVerifier.sha256(at: executable) },
         ]
         for check in checks {
             let task = Task {
@@ -25,49 +24,29 @@ final class RuntimeExecutableVerifierTests: XCTestCase {
         }
     }
 
-    func testHashMatchesKnownSHA256VectorAndUnreadableInputFailsClosed() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("perry-hash-vector-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try TestTempDirectory.remove(directory) }
-        let file = directory.appendingPathComponent("vector")
-        try Data("abc".utf8).write(to: file)
+    func testOnlyOpenAISoftwareCanRegisterAsCodex() async throws {
+        let status = try await RuntimeExecutableVerifier.codex(at: URL(fileURLWithPath: "/bin/echo"))
 
-        let digest = try await RuntimeExecutableVerifier.sha256(at: file)
-        let unreadable = try await RuntimeExecutableVerifier.sha256(at: directory)
-
-        XCTAssertEqual(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        XCTAssertNil(unreadable)
+        guard case .unverified(let reason) = status else {
+            return XCTFail("expected another company's executable to fail verification")
+        }
+        XCTAssertTrue(reason.contains("signed by OpenAI"))
     }
 
-    func testBundledCodexMatchesPinnedVersionAndChecksum() async throws {
-        let executable = try CodexRuntime.bundledLocator()
+    func testInstalledCodexHasOfficialIdentityAndVersion() async throws {
+        guard let executable = try? CodexRuntime.locateExecutable() else {
+            throw XCTSkip("Codex is not installed on this test account")
+        }
+
         let status = try await RuntimeExecutableVerifier.codex(at: executable)
 
         guard case .verified(let identity) = status else {
-            return XCTFail("expected bundled Codex identity to verify, got \(status)")
+            return XCTFail("expected installed Codex identity to verify, got \(status)")
         }
-        XCTAssertEqual(identity.source, .bundled)
-        XCTAssertEqual(identity.version, CodexRuntime.pinnedVersion)
-        XCTAssertEqual(identity.artifactSHA256, CodexRuntime.pinnedBinarySHA256)
-    }
-
-    func testChangedCodexArtifactFailsClosed() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("perry-runtime-verifier-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let executable = directory.appendingPathComponent("codex")
-        try Data("not codex".utf8).write(to: executable)
-        addTeardownBlock {
-            try TestTempDirectory.remove(directory)
-        }
-
-        let status = try await RuntimeExecutableVerifier.codex(at: executable)
-
-        guard case .unverified(let reason) = status else {
-            return XCTFail("expected changed artifact to fail verification")
-        }
-        XCTAssertTrue(reason.contains("checksum"))
+        XCTAssertEqual(identity.source, .officialCLI)
+        XCTAssertNotEqual(
+            identity.version?.compare(CodexRuntime.minimumVersion, options: .numeric), .orderedAscending
+        )
     }
 
     func testNonAnthropicExecutableCannotRegisterAsClaude() async throws {
@@ -94,7 +73,6 @@ final class RuntimeExecutableVerifierTests: XCTestCase {
         }
         XCTAssertEqual(identity.source, .officialCLI)
         XCTAssertFalse(identity.version?.isEmpty ?? true)
-        XCTAssertFalse(identity.artifactSHA256?.isEmpty ?? true)
     }
 
 }

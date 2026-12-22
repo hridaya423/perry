@@ -166,7 +166,6 @@ extension ForegroundTaskController {
                     throw ExecutionError(message: "No coding agent is set up. Choose one in Settings > Brain.")
                 }
                 let runtime = CodexRuntime(
-                    executableLocator: { try CodexRuntime.bundledLocator() },
                     workingDirectory: workspaceURL,
                     runtimeHome: codexRuntimeHome
                 )

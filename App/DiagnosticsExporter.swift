@@ -39,7 +39,7 @@ struct DiagnosticsExporter {
                     memoryConfiguration: memoryConfiguration,
                     memoryRecords: memoryRecords,
                     permissions: await PerryPermissionSnapshot.probe(),
-                    codexBundled: (try? CodexRuntime.bundledLocator()) != nil,
+                    codexInstalled: (try? CodexRuntime.locateExecutable()) != nil,
                     claudeInstalled: (try? CLIRuntime.locateExecutable()) != nil,
                     codexLogURL: RuntimeCatalog.codexRuntimeHome?.appendingPathComponent("app-server-stderr.log")
                 )

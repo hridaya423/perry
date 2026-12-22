@@ -118,6 +118,52 @@ final class BrainControllerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
 
+    func testConnectingChatGPTInstallsCodexOnceWhenTheMacHasNone() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Packages/PerryBrain/Tests/PerryBrainTests/Fixtures/fake-codex-app-server.py")
+        let provider = CodexAppServerProvider(process: CodexAppServerProcess(configuration: .init(
+            binaryURL: URL(fileURLWithPath: "/usr/bin/python3"), codexHome: root.appendingPathComponent("home"),
+            workingDirectory: root.appendingPathComponent("work"), processArguments: ["-u", script.path],
+            extraEnvironment: ["SCENARIO": "b", "FAKE_LOG": root.appendingPathComponent("requests.jsonl").path]
+        )))
+        var installed = false, installs = 0
+        var release: CheckedContinuation<Void, Never>?
+        let brain = BrainController(
+            defaults: try isolatedDefaults(), discoverLocalModels: { [] }, codexFactory: { installed ? provider : nil },
+            installCodex: {
+                installs += 1
+                await withCheckedContinuation { release = $0 }
+                installed = true
+            },
+            openAuthenticationURL: { _ in XCTFail("An account that is already signed in needs no browser"); return false }
+        )
+        let finished = expectation(description: "Connected")
+        brain.signInWithChatGPT { connected in XCTAssertTrue(connected); finished.fulfill() }
+        while release == nil { await Task.yield() }
+        XCTAssertEqual(brain.signInProgress, "Installing Codex…")
+        release?.resume()
+        await fulfillment(of: [finished], timeout: 5)
+        XCTAssertNil(brain.signInError)
+        XCTAssertEqual(installs, 1)
+        await brain.stopSetup()
+    }
+
+    func testFailedCodexInstallSaysSoAndLeavesNothingWaiting() async throws {
+        let brain = BrainController(
+            defaults: try isolatedDefaults(), discoverLocalModels: { [] }, codexFactory: { nil },
+            installCodex: { throw ExecutionError(message: "codex installer exited 1: curl: (6)") }
+        )
+        let finished = expectation(description: "Failed")
+        brain.signInWithChatGPT { connected in XCTAssertFalse(connected); finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 5)
+        while brain.isSigningIn { await Task.yield() }
+        XCTAssertEqual(brain.signInError, "Codex didn’t install. Check your internet connection, then try again.")
+        XCTAssertEqual(brain.signInProgress, "Waiting for sign-in…")
+    }
+
     func testSignedOutChatGPTRoutesToNoBrain() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

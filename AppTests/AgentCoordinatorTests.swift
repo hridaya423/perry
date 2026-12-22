@@ -5,6 +5,7 @@ import PerryBrain
 import PerryCore
 import PerryGuide
 import PerryOverlay
+import PerryRuntimes
 @testable import Perry
 
 @MainActor
@@ -770,7 +771,7 @@ extension XCTestCase {
         guard ProcessInfo.processInfo.environment["PERRY_LIVE_CHATGPT_TESTS"] == "1" else {
             throw XCTSkip("Set TEST_RUNNER_PERRY_LIVE_CHATGPT_TESTS=1 to use the signed-in account with synthetic data.")
         }
-        let runtime = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("CodexRuntime/bin/codex")
+        let runtime = try CodexRuntime.locateExecutable()
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: runtime.path))
         return CodexAppServerProcess(configuration: CodexAppServerConfiguration(
             binaryURL: runtime,

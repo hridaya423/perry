@@ -27,7 +27,6 @@ jobs:
 
       - name: Validate pinned runtime lock
         run: |
-          ./scripts/fetch-codex-runtime.sh --check-lock
           ./scripts/fetch-xcodegen.sh --check-lock
           ./scripts/verify-sparkle-lock.sh
 
@@ -44,7 +43,6 @@ jobs:
       - name: Fetch pinned runtime
         run: |
           set -euo pipefail
-          ./scripts/fetch-codex-runtime.sh --fetch
           ./scripts/fetch-cua-driver.sh --fetch
 
       - name: Verify reproducibility inputs
@@ -99,7 +97,6 @@ jobs:
       - name: Fetch pinned runtimes
         run: |
           set -euo pipefail
-          ./scripts/fetch-codex-runtime.sh --fetch
           ./scripts/fetch-cua-driver.sh --fetch
 
       - name: Generate Xcode project

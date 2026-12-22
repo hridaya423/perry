@@ -184,21 +184,72 @@ final class CodexRuntimeTests: XCTestCase {
         XCTAssertTrue(observedArguments.value.contains("--ignore-user-config"))
     }
 
-    func testLocatorRejectsUnverifiedOverrideAndPATH() {
-        let bundle = Bundle(for: BundleToken.self)
-        XCTAssertThrowsError(
-            try CodexRuntime.bundledLocator(
-                bundle: bundle,
-                environment: ["PERRY_CODEX_PATH": "/bin/echo", "PATH": "/bin"]
-            )
-        ) { error in
-            guard let unavailable = error as? CLIUnavailableError else {
-                return XCTFail("expected CLIUnavailableError, got \(error)")
-            }
-            XCTAssertTrue(unavailable.searchedPaths.contains { $0.contains("CodexRuntime/bin/codex") })
-            XCTAssertFalse(unavailable.searchedPaths.contains("/bin/codex"))
+    private func tool(_ path: String, in root: URL, package: String? = nil) throws -> URL {
+        let file = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
+        if let package {
+            let folder = file.deletingLastPathComponent().deletingLastPathComponent()
+            try Data(#"{"version":"\#(package)"}"#.utf8).write(to: folder.appendingPathComponent("package.json"))
+        }
+        return file
+    }
+
+    private func link(_ path: String, to target: URL, in root: URL) throws -> String {
+        let link = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        return link.path
+    }
+
+    private func temporaryRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("perry-codex-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root.resolvingSymlinksInPath()
+    }
+
+    func testLocatorPicksTheNewestTrustedCodexAndKeepsItsLink() throws {
+        let root = try temporaryRoot()
+        let brew = try link("brew/codex", to: tool("Caskroom/codex/0.180.0/bin/codex", in: root), in: root)
+        let official = try link("local/codex", to: tool("releases/0.200.1-aarch64-apple-darwin/bin/codex", in: root), in: root)
+        let dead = try link("dead/codex", to: root.appendingPathComponent("gone"), in: root)
+        let paths = [dead, brew, official]
+
+        XCTAssertEqual(try CodexRuntime.locateExecutable(searching: paths, isTrusted: { _ in true }).path, official)
+        XCTAssertEqual(try CodexRuntime.locateExecutable(searching: paths, isTrusted: { $0.path == brew }).path, brew)
+        XCTAssertThrowsError(try CodexRuntime.locateExecutable(searching: paths, isTrusted: { _ in false }))
+    }
+
+    func testLocatorSkipsCodexThatIsTooOldOrHasNoVersion() throws {
+        let root = try temporaryRoot()
+        let old = try link("brew/codex", to: tool("Caskroom/codex/0.99.0/bin/codex", in: root), in: root)
+        let unknown = try tool("somewhere/deep/enough/bin/codex", in: root).path
+
+        XCTAssertThrowsError(try CodexRuntime.locateExecutable(searching: [old, unknown], isTrusted: { _ in true })) { error in
+            XCTAssertEqual((error as? CLIUnavailableError)?.searchedPaths, [old, unknown])
         }
     }
-}
 
-private final class BundleToken {}
+    func testLocatorRunsTheProgramBehindTheNodeScript() throws {
+        let root = try temporaryRoot()
+        let script = try tool("lib/node_modules/@openai/codex/bin/codex.js", in: root, package: "0.181.0")
+        let native = try tool(
+            "lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex", in: root
+        )
+        try Data(#"{"version":"0.181.0-darwin-arm64"}"#.utf8).write(to: root.appendingPathComponent(
+            "lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/package.json"
+        ))
+        let command = try link("bin/codex", to: script, in: root)
+
+        XCTAssertEqual(try CodexRuntime.locateExecutable(searching: [command], isTrusted: { _ in true }).path, native.path)
+        XCTAssertEqual(CodexRuntime.version(of: native), "0.181.0")
+    }
+
+    func testAppleSoftwareIsNeitherOpenAINorAnthropic() {
+        let echo = URL(fileURLWithPath: "/bin/echo")
+        XCTAssertFalse(CodeSignature.isOpenAI(echo))
+        XCTAssertFalse(CodeSignature.isAnthropic(echo))
+        XCTAssertFalse(CodeSignature.isOpenAI(URL(fileURLWithPath: "/nonexistent/codex")))
+    }
+}

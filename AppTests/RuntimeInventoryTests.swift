@@ -127,7 +127,7 @@ final class RuntimeInventoryTests: XCTestCase {
     func testProductionDefinitionsKeepCodexHomeAndExpectedAdapters() throws {
         let home = URL(fileURLWithPath: "/fixture/perry-private-codex")
         let definitions = RuntimeCLIDefinition.production(codexRuntimeHome: home)
-        XCTAssertEqual(definitions.map(\.name), ["Bundled Codex", "Claude Code"])
+        XCTAssertEqual(definitions.map(\.name), ["Codex", "Claude Code"])
         XCTAssertEqual(definitions.map(\.id), ["cli.codex", "cli.claude-code"])
         XCTAssertEqual(definitions.map(\.authenticatesInApp), [true, false])
         XCTAssertEqual(definitions[0].environment, ["CODEX_HOME": home.path])

@@ -46,7 +46,7 @@ final class DiagnosticsReporterTests: XCTestCase {
                 screenRecording: .granted,
                 microphone: .granted
             ),
-            codexBundled: true,
+            codexInstalled: true,
             claudeInstalled: true
         )
         let export = String(decoding: data, as: UTF8.self)
@@ -79,7 +79,7 @@ final class DiagnosticsReporterTests: XCTestCase {
                 screenRecording: .denied,
                 microphone: .denied
             ),
-            codexBundled: true,
+            codexInstalled: true,
             claudeInstalled: false,
             codexLogURL: logURL
         )

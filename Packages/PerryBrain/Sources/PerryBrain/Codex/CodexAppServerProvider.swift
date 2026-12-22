@@ -331,6 +331,9 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
             "approvalPolicy": .string("never"),
             "sandbox": .string("read-only"),
             "cwd": .string(await process.workingDirectoryPath()),
+            "isolatedDynamicTools": .bool(true),
+            "environments": .array([]),
+            "baseInstructions": .string("You are Perry, an assistant that works on the person’s Mac."),
             "developerInstructions": .string(instructions),
         ]
         if hasTools {

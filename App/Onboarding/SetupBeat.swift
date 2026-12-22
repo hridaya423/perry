@@ -264,7 +264,7 @@ struct SetupBeat: View {
     }
 
     private var primaryTitle: String {
-        if brain.isSigningIn { return "Waiting for sign-in…" }
+        if brain.isSigningIn { return brain.signInProgress }
         return needsChatGPT ? "Connect ChatGPT" : "Looks good"
     }
 

@@ -74,7 +74,7 @@ Perry has no account and no subscription. Pick the model that does the thinking 
 
 | Brain | What you need |
 | --- | --- |
-| ChatGPT | A ChatGPT plan. Perry runs the bundled Codex runtime. |
+| ChatGPT | A ChatGPT plan. Perry uses the newest official Codex on your Mac, and installs it if there isn’t one. |
 | Claude Code | A Claude plan and the Claude Code CLI. |
 | API key | A key for OpenAI, Anthropic, Gemini, OpenRouter, xAI, Groq, Cerebras, Mistral, DeepSeek, Together, Fireworks, or any OpenAI-compatible endpoint. |
 | On this Mac | Nothing. Perry answers in text until you set up a brain. Local servers such as Ollama also work. |
@@ -123,7 +123,6 @@ Building also needs Xcode.
 
 ```sh
 git clone https://github.com/hridaya423/perry.git && cd perry
-./scripts/fetch-codex-runtime.sh --fetch
 ./scripts/fetch-cua-driver.sh --fetch
 ./scripts/fetch-xcodegen.sh --fetch
 build/tools/xcodegen/bin/xcodegen generate --spec project.yml

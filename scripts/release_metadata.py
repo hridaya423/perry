@@ -5,15 +5,6 @@ import re
 from pathlib import Path
 
 
-LOCK_FIELDS = {
-    "CODEX_RUNTIME_VERSION",
-    "CODEX_RUNTIME_TARGET",
-    "CODEX_RUNTIME_ARCHIVE_SHA256",
-    "CODEX_RUNTIME_BINARY_SHA256",
-    "CODEX_RUNTIME_LICENSE",
-    "CODEX_RUNTIME_SOURCE",
-    "CODEX_RUNTIME_LICENSE_URL",
-}
 CUA_DRIVER_LOCK_FIELDS = {
     "CUA_DRIVER_VERSION",
     "CUA_DRIVER_TARGET",
@@ -62,53 +53,6 @@ def load_json(path):
         fail(f"could not read {path}: {error}")
     except json.JSONDecodeError as error:
         fail(f"invalid JSON in {path} at line {error.lineno}, column {error.colno}")
-
-
-def load_runtime_lock(path):
-    values = {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        fail(f"runtime lock not found: {path}")
-    except OSError as error:
-        fail(f"could not read runtime lock {path}: {error}")
-
-    for line_number, line in enumerate(lines, start=1):
-        if not line:
-            continue
-        if "=" not in line:
-            fail(f"runtime lock line {line_number} is not a key/value pair")
-        key, value = line.split("=", 1)
-        if key not in LOCK_FIELDS:
-            fail(f"runtime lock has an unknown field: {key}")
-        if key in values:
-            fail(f"runtime lock repeats field: {key}")
-        if not value:
-            fail(f"runtime lock field is empty: {key}")
-        values[key] = value
-
-    missing = sorted(LOCK_FIELDS - values.keys())
-    if missing:
-        fail(f"runtime lock is missing fields: {', '.join(missing)}")
-
-    version = values["CODEX_RUNTIME_VERSION"]
-    if not VERSION_PATTERN.fullmatch(version):
-        fail(f"runtime version is not pinned semver: {version}")
-    if values["CODEX_RUNTIME_TARGET"] != "aarch64-apple-darwin":
-        fail("runtime target must be aarch64-apple-darwin")
-    for field in ("CODEX_RUNTIME_ARCHIVE_SHA256", "CODEX_RUNTIME_BINARY_SHA256"):
-        if not SHA256_PATTERN.fullmatch(values[field]):
-            fail(f"runtime lock field is not a lowercase SHA-256 digest: {field}")
-    if not re.fullmatch(r"[A-Za-z0-9.+-]+", values["CODEX_RUNTIME_LICENSE"]):
-        fail("runtime license is not an SPDX identifier")
-    if values["CODEX_RUNTIME_LICENSE"] == "NOASSERTION":
-        fail("runtime license must be identified")
-    if values["CODEX_RUNTIME_SOURCE"] != "https://github.com/openai/codex":
-        fail("runtime source must be the pinned Codex repository")
-    license_prefix = f"https://github.com/openai/codex/blob/rust-v{version}/"
-    if not values["CODEX_RUNTIME_LICENSE_URL"].startswith(license_prefix):
-        fail("runtime license URL must name the pinned runtime tag")
-    return values
 
 
 def load_cua_driver_lock(path):
@@ -359,19 +303,8 @@ def license_from_file(package_path):
     return None
 
 
-def third_party_components(nodes, runtime, cua_driver, sparkle, xcodegen):
+def third_party_components(nodes, cua_driver, sparkle, xcodegen):
     components = [
-        {
-            "id": "runtime.codex",
-            "name": "Codex",
-            "version": runtime["CODEX_RUNTIME_VERSION"],
-            "source": runtime["CODEX_RUNTIME_SOURCE"],
-            "license": runtime["CODEX_RUNTIME_LICENSE"],
-            "license_url": runtime["CODEX_RUNTIME_LICENSE_URL"],
-            "target": runtime["CODEX_RUNTIME_TARGET"],
-            "archive_sha256": runtime["CODEX_RUNTIME_ARCHIVE_SHA256"],
-            "binary_sha256": runtime["CODEX_RUNTIME_BINARY_SHA256"],
-        },
         {
             "id": "runtime.cua-driver",
             "name": "Cua Driver",
@@ -458,36 +391,11 @@ def sbom_component(record):
     return component
 
 
-def build_sbom(nodes, edges, roots, runtime, cua_driver, sparkle, xcodegen):
-    runtime_ref = "runtime:codex"
+def build_sbom(nodes, edges, roots, cua_driver, sparkle, xcodegen):
     cua_driver_ref = "runtime:cua-driver"
     sparkle_ref = "framework:sparkle"
     xcodegen_ref = "tool:xcodegen"
     components = [sbom_component(record) for record in nodes.values()]
-    components.append(
-        {
-            "bom-ref": runtime_ref,
-            "externalReferences": [
-                {
-                    "type": "distribution",
-                    "url": f"https://github.com/openai/codex/releases/download/rust-v{runtime['CODEX_RUNTIME_VERSION']}/codex-{runtime['CODEX_RUNTIME_TARGET']}.tar.gz",
-                },
-                {"type": "license", "url": runtime["CODEX_RUNTIME_LICENSE_URL"]},
-                {"type": "vcs", "url": runtime["CODEX_RUNTIME_SOURCE"]},
-            ],
-            "licenses": [{"license": {"id": runtime["CODEX_RUNTIME_LICENSE"]}}],
-            "name": "Codex",
-            "properties": [
-                {"name": "perry:runtime-target", "value": runtime["CODEX_RUNTIME_TARGET"]},
-                {"name": "perry:archive-sha256", "value": runtime["CODEX_RUNTIME_ARCHIVE_SHA256"]},
-                {"name": "perry:binary-sha256", "value": runtime["CODEX_RUNTIME_BINARY_SHA256"]},
-            ],
-            "publisher": "OpenAI",
-            "scope": "required",
-            "type": "application",
-            "version": runtime["CODEX_RUNTIME_VERSION"],
-        }
-    )
     components.append(
         {
             "bom-ref": cua_driver_ref,
@@ -562,7 +470,7 @@ def build_sbom(nodes, edges, roots, runtime, cua_driver, sparkle, xcodegen):
     dependencies = [
         {
             "ref": "application:perry",
-            "dependsOn": sorted((*roots, runtime_ref, cua_driver_ref, sparkle_ref, xcodegen_ref)),
+            "dependsOn": sorted((*roots, cua_driver_ref, sparkle_ref, xcodegen_ref)),
         }
     ]
     dependencies.extend(
@@ -581,7 +489,6 @@ def build_sbom(nodes, edges, roots, runtime, cua_driver, sparkle, xcodegen):
                 "version": "working-tree",
             },
             "properties": [
-                {"name": "perry:runtime-lock", "value": "scripts/codex-runtime.lock"},
                 {"name": "perry:cua-driver-lock", "value": "scripts/cua-driver.lock"},
                 {"name": "perry:sparkle-lock", "value": "scripts/sparkle.lock"},
                 {"name": "perry:xcodegen-lock", "value": "scripts/xcodegen.lock"},
@@ -604,7 +511,6 @@ def write_json(path, value):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", type=Path, required=True)
-    parser.add_argument("--lock-file", type=Path, required=True)
     parser.add_argument("--cua-driver-lock", type=Path, required=True)
     parser.add_argument("--sparkle-lock", type=Path, required=True)
     parser.add_argument("--xcodegen-lock", type=Path, required=True)
@@ -614,22 +520,20 @@ def main():
     args = parser.parse_args()
 
     repo_root = args.repo_root.resolve()
-    runtime = load_runtime_lock(args.lock_file)
     cua_driver = load_cua_driver_lock(args.cua_driver_lock)
     sparkle = load_sparkle_lock(args.sparkle_lock)
     xcodegen = load_xcodegen_lock(args.xcodegen_lock)
     nodes, edges, roots = collect_graph(args.graph, repo_root)
-    licenses, unresolved = third_party_components(nodes, runtime, cua_driver, sparkle, xcodegen)
+    licenses, unresolved = third_party_components(nodes, cua_driver, sparkle, xcodegen)
     if unresolved:
         fail(f"third-party packages need license metadata: {', '.join(unresolved)}")
-    write_json(args.sbom_path, build_sbom(nodes, edges, roots, runtime, cua_driver, sparkle, xcodegen))
+    write_json(args.sbom_path, build_sbom(nodes, edges, roots, cua_driver, sparkle, xcodegen))
     write_json(
         args.licenses_path,
         {
             "components": licenses,
             "schema_version": 1,
             "source": {
-                "runtime_lock": "scripts/codex-runtime.lock",
                 "cua_driver_lock": "scripts/cua-driver.lock",
                 "sparkle_lock": "scripts/sparkle.lock",
                 "xcodegen_lock": "scripts/xcodegen.lock",

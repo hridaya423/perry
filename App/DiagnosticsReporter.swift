@@ -9,7 +9,7 @@ struct DiagnosticsReporter {
         memoryConfiguration: MemoryConfiguration,
         memoryRecords: [MemoryRecord],
         permissions: PerryPermissionSnapshot,
-        codexBundled: Bool,
+        codexInstalled: Bool,
         claudeInstalled: Bool,
         codexLogURL: URL? = nil
     ) throws -> Data {
@@ -28,7 +28,7 @@ struct DiagnosticsReporter {
                 inputMonitoring: permissions.inputMonitoring
             ),
             runtimes: RuntimeInfo(
-                bundledCodex: codexBundled,
+                installedCodex: codexInstalled,
                 installedClaudeCode: claudeInstalled,
                 privateLocalPlanner: true
             ),
@@ -118,7 +118,7 @@ struct DiagnosticsReporter {
     }
 
     private struct RuntimeInfo: Codable {
-        let bundledCodex: Bool
+        let installedCodex: Bool
         let installedClaudeCode: Bool
         let privateLocalPlanner: Bool
     }

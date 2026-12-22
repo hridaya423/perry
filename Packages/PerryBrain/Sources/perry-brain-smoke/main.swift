@@ -36,10 +36,11 @@ while let arg = iterator.next() {
 
 if codexBinary.isEmpty {
     let candidates = [
-        FileManager.default.currentDirectoryPath + "/App/Resources/CodexRuntime/bin/codex",
         ProcessInfo.processInfo.environment["PERRY_CODEX_BIN"] ?? "",
+        NSHomeDirectory() + "/.local/bin/codex",
+        "/opt/homebrew/bin/codex",
     ]
-    codexBinary = candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? candidates[0]
+    codexBinary = candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? candidates[1]
 }
 if let env = ProcessInfo.processInfo.environment["PERRY_CODEX_HOME"], codexHome.isEmpty == false,
    ProcessInfo.processInfo.environment["PERRY_CODEX_HOME"] != nil,

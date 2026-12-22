@@ -58,6 +58,8 @@ final class BrainController: ObservableObject {
     private let discoverLocalModels: () async -> [LocalModel]
     private let openAuthenticationURL: (URL) -> Bool
     private let codexFactory: () -> CodexAppServerProvider?
+    private let installCodex: () async throws -> Void
+    @Published private var isInstallingCodex = false
     private lazy var codex: CodexAppServerProvider? = codexFactory()
     var toolScopes: (any MCPScopeHost)?
     var bundledLocal: () -> LocalEngineProvider? = { nil }
@@ -104,9 +106,11 @@ final class BrainController: ObservableObject {
         defaults: UserDefaults = .standard,
         discoverLocalModels: @escaping () async -> [LocalModel] = { await LocalServerDiscovery().discover() },
         codexFactory: (() -> CodexAppServerProvider?)? = nil,
+        installCodex: @escaping () async throws -> Void = { try await CodexRuntime.install() },
         openAuthenticationURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) {
         self.openAuthenticationURL = openAuthenticationURL
+        self.installCodex = installCodex
         self.codexFactory = codexFactory ?? { Self.makeCodexProvider(defaults: defaults) }
         self.readCredential = readCredential
         self.saveCredential = saveCredential
@@ -291,6 +295,7 @@ final class BrainController: ObservableObject {
 
     func refresh() async {
         guard acceptsSetup else { return }
+        findInstalledBrains()
         let generation = setupGeneration
         async let accountRefresh: Void = refreshAccount(generation: generation)
         let discovered = await discoverLocalModels()
@@ -357,9 +362,23 @@ final class BrainController: ObservableObject {
     }
 
     func reopenAdmission() {
-        if codex == nil { codex = codexFactory() }
+        findInstalledBrains()
         acceptsSetup = true
     }
+
+    /// Codex and Claude Code belong to the Mac, not to Perry, so either can be installed while Perry is running.
+    private func findInstalledBrains() {
+        if codex == nil {
+            codex = codexFactory()
+            if codex != nil { cachedRouting = nil }
+        }
+        if claudeCode == nil {
+            claudeCode = Self.makeClaudeCodeProvider(scopes: toolScopes, defaults: defaults)
+            if claudeCode != nil { cachedRouting = nil }
+        }
+    }
+
+    var signInProgress: String { isInstallingCodex ? "Installing Codex…" : "Waiting for sign-in…" }
 
     func stopSetup() async {
         closeAdmission()
@@ -415,9 +434,10 @@ final class BrainController: ObservableObject {
     func route(_ requirement: RouteRequirement) async throws -> RouteDecision {
         let choice = modelChoice
         var requirement = requirement
+        findInstalledBrains()
         switch choice {
         case .chatGPT:
-            guard account != .signedOut else {
+            guard account != .signedOut, codex != nil else {
                 throw ModelProviderError(kind: .notConfigured, provider: .codex, message: PromptAssembler.noBrainAnswer)
             }
             requirement.providerID = .codex
@@ -574,11 +594,6 @@ final class BrainController: ObservableObject {
 
     func signInWithChatGPT(onCompletion: @escaping (Bool) -> Void = { _ in }) {
         guard acceptsSetup, !isSigningIn else { return }
-        guard let codex else {
-            signInError = "Perry’s bundled ChatGPT connection is missing. Reinstall Perry to restore it."
-            onCompletion(false)
-            return
-        }
         isSigningIn = true
         signInError = nil
         let attempt = UUID()
@@ -597,6 +612,14 @@ final class BrainController: ObservableObject {
                 await previousCleanup?.value
                 try Task.checkCancellation()
                 guard self.loginAttempt == attempt else { return }
+                let installed = try await self.installCodexIfMissing()
+                guard self.loginAttempt == attempt, let codex = self.codex else { return }
+                if installed, case .signedIn = await codex.account.status() {
+                    await self.refresh()
+                    guard self.loginAttempt == attempt, !Task.isCancelled else { return }
+                    onCompletion(true)
+                    return
+                }
                 let events = try await codex.account.loginEvents()
                 let session = try await codex.account.signIn()
                 guard self.loginAttempt == attempt, !Task.isCancelled else {
@@ -638,6 +661,24 @@ final class BrainController: ObservableObject {
                 onCompletion(false)
             }
         }
+    }
+
+    private func installCodexIfMissing() async throws -> Bool {
+        findInstalledBrains()
+        guard codex == nil else { return false }
+        isInstallingCodex = true
+        defer { isInstallingCodex = false }
+        do {
+            try await installCodex()
+        } catch where !(error is CancellationError) {
+            throw ModelProviderError(kind: .unavailable, provider: .codex, message: "Codex didn’t install. Check your internet connection, then try again.")
+        }
+        try Task.checkCancellation()
+        findInstalledBrains()
+        guard codex != nil else {
+            throw ModelProviderError(kind: .unavailable, provider: .codex, message: "Codex installed, but Perry couldn’t confirm it’s OpenAI software, so it won’t use it.")
+        }
+        return true
     }
 
     func cancelSignIn() {
@@ -724,7 +765,7 @@ final class BrainController: ObservableObject {
         locate: () throws -> URL = { try CLIRuntime.locateExecutable() }
     ) -> ClaudeCodeProvider? {
         guard let executable = try? locate(),
-              RuntimeExecutableVerifier.isSignedByAnthropic(executable) else { return nil }
+              CodeSignature.isAnthropic(executable) else { return nil }
         let key = PerryPreferences.$claudeCodeModel.key
         return ClaudeCodeProvider(
             executable: executable,
@@ -742,8 +783,7 @@ final class BrainController: ObservableObject {
     }
 
     private static func makeCodexProvider(defaults: UserDefaults) -> CodexAppServerProvider? {
-        guard let binary = Bundle.main.resourceURL?.appendingPathComponent("CodexRuntime/bin/codex"),
-              FileManager.default.isExecutableFile(atPath: binary.path),
+        guard let binary = try? CodexRuntime.locateExecutable(),
               let home = RuntimeCatalog.codexRuntimeHome else { return nil }
         let workingDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("perry-brain-cwd", isDirectory: true)

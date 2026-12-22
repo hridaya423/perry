@@ -8,7 +8,6 @@ import unittest
 VERIFIER = Path(__file__).with_name("verify-distribution-signatures.sh")
 CODE_PATHS = (
     "Contents/MacOS/Perry",
-    "Contents/Resources/CodexRuntime/bin/codex",
     "Contents/Resources/CuaDriver/bin/cua-driver",
     "Contents/Resources/LocalEngine/llama-server",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Sparkle",

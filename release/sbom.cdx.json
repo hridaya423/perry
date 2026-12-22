@@ -36,49 +36,6 @@
       "version": "2.9.4"
     },
     {
-      "bom-ref": "runtime:codex",
-      "externalReferences": [
-        {
-          "type": "distribution",
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-aarch64-apple-darwin.tar.gz"
-        },
-        {
-          "type": "license",
-          "url": "https://github.com/openai/codex/blob/rust-v0.179.0/LICENSE"
-        },
-        {
-          "type": "vcs",
-          "url": "https://github.com/openai/codex"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0"
-          }
-        }
-      ],
-      "name": "Codex",
-      "properties": [
-        {
-          "name": "perry:runtime-target",
-          "value": "aarch64-apple-darwin"
-        },
-        {
-          "name": "perry:archive-sha256",
-          "value": "284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60"
-        },
-        {
-          "name": "perry:binary-sha256",
-          "value": "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"
-        }
-      ],
-      "publisher": "OpenAI",
-      "scope": "required",
-      "type": "application",
-      "version": "0.179.0"
-    },
-    {
       "bom-ref": "runtime:cua-driver",
       "externalReferences": [
         {
@@ -248,7 +205,6 @@
     {
       "dependsOn": [
         "framework:sparkle",
-        "runtime:codex",
         "runtime:cua-driver",
         "swift:perrycore@unspecified",
         "swift:perryguide@unspecified",
@@ -289,10 +245,6 @@
       "version": "working-tree"
     },
     "properties": [
-      {
-        "name": "perry:runtime-lock",
-        "value": "scripts/codex-runtime.lock"
-      },
       {
         "name": "perry:cua-driver-lock",
         "value": "scripts/cua-driver.lock"

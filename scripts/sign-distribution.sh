@@ -35,7 +35,6 @@ command -v codesign >/dev/null 2>&1 || die "codesign is required"
 APP_BUNDLE_PATH="$(CDPATH= cd -- "${APP_PATH}" && pwd -P)" || die "Perry.app path is required"
 
 MAIN_EXECUTABLE="${APP_PATH}/Contents/MacOS/Perry"
-CODEX_EXECUTABLE="${APP_PATH}/Contents/Resources/CodexRuntime/bin/codex"
 CUA_EXECUTABLE="${APP_PATH}/Contents/Resources/CuaDriver/bin/cua-driver"
 LLAMA_DIRECTORY="${APP_PATH}/Contents/Resources/LocalEngine"
 LLAMA_EXECUTABLE="${LLAMA_DIRECTORY}/llama-server"
@@ -64,7 +63,6 @@ esac
 for target in \
   "${APP_PATH}" \
   "${MAIN_EXECUTABLE}" \
-  "${CODEX_EXECUTABLE}" \
   "${CUA_EXECUTABLE}" \
   "${LLAMA_EXECUTABLE}" \
   "${MCP_EXECUTABLE}" \
@@ -87,7 +85,6 @@ sign_code() {
   codesign --force --timestamp --options runtime "$@" --sign "${SIGNING_IDENTITY}" "${target}"
 }
 
-sign_code "${CODEX_EXECUTABLE}"
 sign_code "${CUA_EXECUTABLE}"
 for library in "${LLAMA_DIRECTORY}"/*.dylib; do
   sign_code "${library}"

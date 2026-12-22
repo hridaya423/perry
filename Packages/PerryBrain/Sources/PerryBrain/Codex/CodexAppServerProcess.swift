@@ -4,7 +4,6 @@ public struct CodexAppServerConfiguration: Sendable {
     public var binaryURL: URL
     public var codexHome: URL
     public var workingDirectory: URL
-    public var extraArguments: [String]
     public var processArguments: [String]?
     public var extraEnvironment: [String: String]
     public var clientName: String
@@ -14,7 +13,6 @@ public struct CodexAppServerConfiguration: Sendable {
         binaryURL: URL,
         codexHome: URL,
         workingDirectory: URL,
-        extraArguments: [String] = CodexAppServerConfiguration.defaultConfinementArguments,
         processArguments: [String]? = nil,
         extraEnvironment: [String: String] = [:],
         clientName: String = "perry",
@@ -23,38 +21,40 @@ public struct CodexAppServerConfiguration: Sendable {
         self.binaryURL = binaryURL
         self.codexHome = codexHome
         self.workingDirectory = workingDirectory
-        self.extraArguments = extraArguments
         self.processArguments = processArguments
         self.extraEnvironment = extraEnvironment
         self.clientName = clientName
         self.stderrLogURL = stderrLogURL
     }
 
-    public static let defaultConfinementArguments: [String] = [
-        "--disable", "shell_tool",
-        "--disable", "unified_exec",
-        "--disable", "image_generation",
-        "--disable", "view_image",
-        "--disable", "code_mode_host",
-        "--disable", "code_mode_only",
-        "--disable", "browser_use",
-        "--disable", "browser_use_external",
-        "--disable", "computer_use",
-        "--disable", "in_app_browser",
-        "--disable", "shell_snapshot",
-        "--disable", "apps",
-        "--disable", "plugins",
-        "--disable", "plugin_hooks",
-        "--disable", "hooks",
-        "--disable", "multi_agent",
-        "--disable", "skill_mcp_dependency_install",
-        "--disable", "workspace_dependencies",
-        "--disable", "tool_suggest",
-        "-c", "tools.web_search=false",
-        "-c", "features.code_mode={enabled=false,direct_only_tool_namespaces=[\"functions\"]}",
-        "-c", "skills.include_instructions=false",
-        "-c", "skills.bundled.enabled=false",
-    ]
+    private static let marker = "# Written by Perry. Perry replaces this file when it starts."
+
+    /// Codex refuses to start on a command line switch it doesn't know, and ignores one in this file. Switches come and
+    /// go between versions, so they go in the file. Each thread is also isolated, which is what keeps Codex's own tools out.
+    static let settings = """
+    \(marker)
+    [features]
+    shell_tool = false
+    unified_exec = false
+    apps = false
+    plugins = false
+    hooks = false
+    multi_agent = false
+    shell_snapshot = false
+
+    [skills]
+    include_instructions = false
+
+    [skills.bundled]
+    enabled = false
+
+    """
+
+    func writeSettings() throws {
+        let file = codexHome.appendingPathComponent("config.toml")
+        if let current = try? String(contentsOf: file, encoding: .utf8), !current.hasPrefix(Self.marker) { return }
+        try Data(Self.settings.utf8).write(to: file, options: .atomic)
+    }
 }
 
 public actor CodexAppServerProcess {
@@ -130,12 +130,13 @@ public actor CodexAppServerProcess {
 
         try FileManager.default.createDirectory(at: configuration.codexHome, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: configuration.workingDirectory, withIntermediateDirectories: true)
+        try configuration.writeSettings()
 
         let process = Process()
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         process.executableURL = configuration.binaryURL
-        process.arguments = configuration.processArguments ?? (["app-server"] + configuration.extraArguments)
+        process.arguments = configuration.processArguments ?? ["app-server"]
         var spawnedEnvironment = Self.filteredEnvironment(from: environment, codexHome: configuration.codexHome)
         for (key, value) in configuration.extraEnvironment where key != "CODEX_HOME" {
             spawnedEnvironment[key] = value

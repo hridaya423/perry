@@ -5,7 +5,6 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
 PROJECT="${REPO_ROOT}/Perry.xcodeproj"
 DERIVED_DATA="${PERRY_DERIVED_DATA_PATH:-${REPO_ROOT}/build/release}"
-LOCK_FILE="${PERRY_CODEX_RUNTIME_LOCK:-${SCRIPT_DIR}/codex-runtime.lock}"
 CUA_LOCK_FILE="${PERRY_CUA_DRIVER_LOCK:-${SCRIPT_DIR}/cua-driver.lock}"
 XCODEGEN="${PERRY_XCODEGEN_BINARY:-${REPO_ROOT}/build/tools/xcodegen/bin/xcodegen}"
 
@@ -20,8 +19,6 @@ die() {
 command -v xcodebuild >/dev/null 2>&1 || die "xcodebuild is required"
 command -v lipo >/dev/null 2>&1 || die "lipo is required"
 
-"${SCRIPT_DIR}/fetch-codex-runtime.sh" --check-lock
-"${SCRIPT_DIR}/fetch-codex-runtime.sh" --check
 "${SCRIPT_DIR}/fetch-cua-driver.sh" --check-lock
 "${SCRIPT_DIR}/fetch-cua-driver.sh" --check
 "${SCRIPT_DIR}/fetch-xcodegen.sh" --check-lock
@@ -67,8 +64,6 @@ xcodebuild \
 
 APP="${DERIVED_DATA}/Build/Products/Release/Perry.app"
 EXECUTABLE="${APP}/Contents/MacOS/Perry"
-RUNTIME="${APP}/Contents/Resources/CodexRuntime/bin/codex"
-RUNTIME_VERSION_FILE="${APP}/Contents/Resources/CodexRuntime/.version"
 CUA_DRIVER="${APP}/Contents/Resources/CuaDriver/bin/cua-driver"
 CUA_VERSION_FILE="${APP}/Contents/Resources/CuaDriver/.version"
 SPARKLE_FRAMEWORK="${APP}/Contents/Frameworks/Sparkle.framework"
@@ -76,14 +71,6 @@ PRIVACY_MANIFEST="${APP}/Contents/Resources/PrivacyInfo.xcprivacy"
 
 [ -x "${EXECUTABLE}" ] || die "missing Release app executable: ${EXECUTABLE}"
 [ "$(lipo -archs "${EXECUTABLE}")" = "arm64" ] || die "Release app executable is not arm64-only"
-[ -x "${RUNTIME}" ] || die "missing bundled Codex runtime: ${RUNTIME}"
-[ -f "${RUNTIME_VERSION_FILE}" ] || die "missing bundled Codex runtime version: ${RUNTIME_VERSION_FILE}"
-
-EXPECTED_VERSION="$(awk -F= '$1 == "CODEX_RUNTIME_VERSION" { print substr($0, index($0, "=") + 1); exit }' "${LOCK_FILE}")"
-EXPECTED_BINARY_SHA256="$(awk -F= '$1 == "CODEX_RUNTIME_BINARY_SHA256" { print substr($0, index($0, "=") + 1); exit }' "${LOCK_FILE}")"
-[ "$(cat "${RUNTIME_VERSION_FILE}")" = "${EXPECTED_VERSION}" ] || die "bundled Codex runtime version mismatch"
-ACTUAL_BINARY_SHA256="$(shasum -a 256 "${RUNTIME}" | awk '{print $1}')"
-[ "${ACTUAL_BINARY_SHA256}" = "${EXPECTED_BINARY_SHA256}" ] || die "bundled Codex runtime checksum mismatch"
 
 EXPECTED_CUA_VERSION="$(awk -F= '$1 == "CUA_DRIVER_VERSION" { print substr($0, index($0, "=") + 1); exit }' "${CUA_LOCK_FILE}")"
 EXPECTED_CUA_SHA256="$(awk -F= '$1 == "CUA_DRIVER_DISTRIBUTION_BINARY_SHA256" { print substr($0, index($0, "=") + 1); exit }' "${CUA_LOCK_FILE}")"
