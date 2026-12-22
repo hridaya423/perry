@@ -84,6 +84,17 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
             toolLock.withLock { marked.insert(name).inserted }
         }
 
+        private var messageID: String?
+
+        /// True for the first words of every message after the first.
+        func startsMessage(_ id: String?) -> Bool {
+            toolLock.withLock {
+                guard let id, id != messageID else { return false }
+                defer { messageID = id }
+                return messageID != nil
+            }
+        }
+
         init(identity: TurnIdentityBox, continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) {
             self.identity = identity
             self.continuation = continuation
@@ -558,6 +569,8 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
             if let delta = note.params["delta"]?.stringValue {
                 let context = context(for: threadID)
                 if let context, context.firstTime("token") { mark("codex.first.token") }
+                // A turn can hold several messages, sometimes the same one twice. Joined up they would read as one run-on line.
+                if context?.startsMessage(note.params["itemId"]?.stringValue) == true { context?.continuation.yield(.textDelta("\n")) }
                 context?.continuation.yield(.textDelta(delta))
             }
         case "thread/tokenUsage/updated":
