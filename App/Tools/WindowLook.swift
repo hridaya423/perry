@@ -164,7 +164,9 @@ enum WindowLook {
 
     static func told(_ document: String, isThorough: Bool = false) -> String {
         if document.allSatisfy(\.isWhitespace) { return "The cursor is in an empty document. type \"<text>\" writes in it." }
-        let document = document.replacing(#/(?i)[^\n]*(?:passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=])[^\n]*/#, with: "(a line about a password or a key, which Perry doesn't pass on)")
+        // Line by line: one pattern for the whole line takes seconds on a long paragraph.
+        let secret = #/(?i)passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=]/#
+        let document = document.split(separator: "\n", omittingEmptySubsequences: false).map { $0.firstMatch(of: secret) == nil ? $0 : "(a line about a password or a key, which Perry doesn't pass on)" }.joined(separator: "\n")
         let start = String(decoding: document.utf8.prefix(isThorough ? 60_000 : CursorText.maxShownBytes), as: UTF8.self)
         return "The cursor is in a document that says\(start.utf8.count < document.utf8.count ? " (the start of it\(isThorough ? "" : ", screen.observe reads more"))" : ""):\n\(start)"
     }

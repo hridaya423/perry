@@ -18,7 +18,10 @@ struct WindowHands: Sendable {
     @concurrent func perform(_ action: ComputerAction) async throws {
         try Task.checkCancellation()
         let now = try WindowReader.resolve(target.hint)
-        guard now.isAt(target) else { throw ScreenError.staleTarget }
+        guard now.isAt(target) else {
+            PerfMark.mark("hands.window_moved")
+            throw ScreenError.staleTarget
+        }
         switch action {
         case .click(let target): try await press(place(target))
         case .rightClick(let target): try await press(place(target), button: .right)

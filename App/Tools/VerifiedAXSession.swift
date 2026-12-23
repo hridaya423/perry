@@ -888,7 +888,7 @@ actor VerifiedAXSession {
                 id: id, role: reported, label: label,
                 value: display ? text(element, kAXValueAttribute) : !wantsValue ? nil : VerifiedPlan.isField(reported) ? AXQuery.string(element, kAXValueAttribute)
                     : state.flatMap { (AXQuery.raw(element, $0) as? NSNumber)?.stringValue },
-                enabled: (isRow || (values[3] as? Bool) == true) && clip.contains(frame), frame: frame)
+                enabled: isRow || values[3] as? Bool != false, frame: clip.intersection(frame))
         }
     }
 }

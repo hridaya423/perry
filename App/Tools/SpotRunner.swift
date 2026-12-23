@@ -25,7 +25,7 @@ struct SpotRunner {
         guard let window = found ?? VerifiedAXSession.frontTarget(front), window.windowID == front.windowID,
               !usesPlaces || placedIn != nil || seen?.screenshotData != nil && seen?.window.map({ $0.windowID == window.windowID }) != false else {
             PerfMark.write("steps.stale.picture", runID: runID)
-            throw Stopped(reason: "those places are from a picture of another window. Take them from this one.", needsPicture: true)
+            throw Stopped(reason: "\(seen?.screenshotData == nil ? "there was no picture of this window yet" : "those places are from a picture of another window"). Take them from this one.", needsPicture: true)
         }
         let width = placedIn == nil && usesPlaces ? (seen?.imageSize?.width).map(Double.init) ?? window.width : window.width
         guard width > 0 else { throw Stopped(reason: "there is no picture to take places from.", needsPicture: true) }

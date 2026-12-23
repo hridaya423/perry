@@ -62,7 +62,7 @@ struct StepsBehind {
     private func behind(_ steps: ArraySlice<OnePlan.Step>, isFirst: Bool, mayReplace: Bool, context: ToolContext) async throws -> Outcome {
         let observations = worker.observations, runID = context.runID, seen = observations.snapshot(runID: runID)
         return try await worker.withWorker(runID: runID) { handle in
-            var rest = steps, sum = Outcome(), staleLooks = 0
+            var rest = steps, sum = Outcome(), staleSince: ContinuousClock.Instant?
             do {
                 while let step = rest.first {
                     try await context.checkContinuation()
@@ -71,13 +71,14 @@ struct StepsBehind {
                     let receipt: String, count: Int, isChecked: Bool
                     do {
                         (receipt, count, isChecked) = try await perform(step, then: rest.dropFirst().first, isFirst: isFirst && sum.receipts.isEmpty, seen: seen, mayReplace: mayReplace, in: handle, context: context)
-                    } catch ScreenError.staleTarget where staleLooks < 3 {
+                    } catch ScreenError.staleTarget where staleSince.map({ $0.duration(to: .now) < Self.settleLimit }) ?? true {
                         // A web page replaces its controls when they are first read. Nothing was sent to the old one.
-                        staleLooks += 1
+                        staleSince = staleSince ?? .now
+                        PerfMark.write("do.behind.stale", runID: runID)
                         try await Task.sleep(for: .milliseconds(50))
                         continue
                     }
-                    staleLooks = 0
+                    staleSince = nil
                     sum.receipts.append(receipt)
                     observations.did(receipt, runID: runID)
                     sum.isProven = isChecked

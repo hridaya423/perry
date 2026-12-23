@@ -457,7 +457,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         SharedLook.forget()
         worker.observations.acted(runID: context.runID)
         AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(front.bundleID ?? ""), summary: "held \(keys)", change: .irreversible), run: context.runID)
-        return "Held \(keys) for \(seconds.formatted()) seconds."
+        return "Held \(keys) for \(seconds.formatted()) \(seconds == 1 ? "second" : "seconds")."
     }
 
     private func open(_ app: String, context: ToolContext) async throws -> String {

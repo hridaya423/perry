@@ -47,8 +47,9 @@ enum WindowEyes {
         return read[0] + read[1].filter { lower in !read[0].contains { $0.box.contains(CGPoint(x: lower.box.midX, y: lower.box.midY)) } }
     }
 
-    /// The careful reader fails for good on some releases of macOS 27, after trying for half a minute. The quick one reads clear print in a few milliseconds.
-    private static let carefulReaderFails = OSAllocatedUnfairLock(initialState: false)
+    /// The careful reader fails for good on some releases of macOS 27, after trying for half a minute, so nothing waits for it until
+    /// `prewarm` has seen it work. The quick one reads clear print in a few milliseconds.
+    private static let carefulReaderWorks = OSAllocatedUnfairLock(initialState: false)
 
     /// The quick reader muddles letters under about 20 pixels tall, which is all small print is on an ordinary display.
     private static func enlarged(_ image: CGImage) -> CGImage {
@@ -61,17 +62,22 @@ enum WindowEyes {
         return context.makeImage() ?? image
     }
 
-    private static func readBand(_ image: CGImage, _ band: ClosedRange<Double>, size: CGSize, isQuick: Bool) -> [SeenText] {
-        let isQuick = isQuick || carefulReaderFails.withLock { $0 }
+    private static func reader(isQuick: Bool) -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = isQuick ? .fast : .accurate
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
+        return request
+    }
+
+    private static func readBand(_ image: CGImage, _ band: ClosedRange<Double>, size: CGSize, isQuick: Bool) -> [SeenText] {
+        let isQuick = isQuick || !carefulReaderWorks.withLock { $0 }
+        let request = reader(isQuick: isQuick)
         let tall = band.upperBound - band.lowerBound
         request.regionOfInterest = CGRect(x: 0, y: band.lowerBound, width: 1, height: tall)
         do { try VNImageRequestHandler(cgImage: isQuick ? enlarged(image) : image).perform([request]) } catch {
             guard !isQuick else { return [] }
-            carefulReaderFails.withLock { $0 = true }
+            carefulReaderWorks.withLock { $0 = false }
             return readBand(image, band, size: size, isQuick: true)
         }
         let ink = Ink(image)
@@ -208,7 +214,9 @@ enum WindowEyes {
         context.fill(CGRect(x: 0, y: 0, width: 240, height: 60))
         context.textPosition = CGPoint(x: 20, y: 20)
         CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Ready", attributes: [.font: NSFont.systemFont(ofSize: 28)])), context)
-        if let image = context.makeImage() { _ = readText(image, size: CGSize(width: 240, height: 60)) }
+        guard let image = context.makeImage() else { return }
+        let works = (try? VNImageRequestHandler(cgImage: image).perform([reader(isQuick: false)])) != nil
+        carefulReaderWorks.withLock { $0 = works }
     }()
 
     // MARK: Judging what was seen
