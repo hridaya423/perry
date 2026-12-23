@@ -24,7 +24,7 @@ struct NamedStepsTool: ToolExecutor {
         type "<text>" (goes where the cursor is, which in a new document, note, sheet or graph is already the right place, so don't click first; it may have several lines, and in a spreadsheet each \
         line goes in the next cell down)
         menu <menu> > <command>
-        key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as 7 where the app takes keys as commands>
+        key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands>
         No steps reads the window. Stops at the first step it can't do and says what is there instead. If the steps finish \
         everything the user asked, put one short sentence for them in say and the task ends: say what is done, never what comes \
         next. say is "" if any part of the request is left, or if they asked something you haven't read yet. If a control \
@@ -218,7 +218,7 @@ struct NamedStepsTool: ToolExecutor {
     }
 
     /// A window that is still opening moves under the camera.
-    private static func camera(_ front: ScreenTargetHint, runID: UUID) async -> (WindowCamera, CGImage)? {
+    static func camera(_ front: ScreenTargetHint, runID: UUID) async -> (WindowCamera, CGImage)? {
         var front = front, isFound = false
         for _ in 0..<8 where !Task.isCancelled {
             let window = VerifiedAXSession.frontTarget(front)
@@ -312,6 +312,7 @@ struct NamedStepsTool: ToolExecutor {
             return ("Chose \(name). \(Self.unseen)", false)
         case .dimmed: throw Stopped(reason: "\(name) is dimmed right now.")
         case .missing(let titles): throw Stopped(reason: "there is no menu command \(name). There is: \(titles.joined(separator: ", ")).")
+        case .busy: throw Stopped(reason: "the app isn't answering, so \(name) wasn't chosen.")
         case .refused: throw Stopped(reason: "\(name) can't be chosen this way.")
         }
     }

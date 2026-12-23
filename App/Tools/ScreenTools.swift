@@ -132,6 +132,8 @@ private struct ScreenZoomExecutor: ToolExecutor {
         let bundleID = args["bundleID"]?.stringValue
         let observations = worker.observations
 
+        if let picture = await photograph(rect, bundleID: bundleID, context: context) { return ToolResult(callID: call.id, content: picture) }
+
         // A picture from before the last action shows what used to be there, and the driver's live view takes a new one fastest.
         if observations.snapshot(runID: context.runID)?.live == nil, worker.holdsRunWorker(runID: context.runID), !observations.isLiveOff(runID: context.runID) {
             if bundleID == nil || bundleID?.caseInsensitiveCompare(observations.target(runID: context.runID)?.bundleID ?? "") == .orderedSame {
@@ -170,6 +172,23 @@ private struct ScreenZoomExecutor: ToolExecutor {
             )
         }
     }
+
+    /// The driver's picture can be another size than the one the model saw. Perry's own camera leaves that view, and its pixels, as they were.
+    private func photograph(_ rect: CGRect, bundleID: String?, context: ToolContext) async -> [ModelContentPart]? {
+        guard !context.unattended, let seen = worker.observations.snapshot(runID: context.runID), let size = seen.imageSize, let bounds = seen.windowBoundsAX,
+              let front = await NamedStepsTool.front(nil, context.runID),
+              bundleID == nil || bundleID?.caseInsensitiveCompare(front.bundleID ?? "") == .orderedSame,
+              seen.window.map({ $0.windowID == front.windowID }) ?? true,
+              let (camera, image) = await NamedStepsTool.camera(front, runID: context.runID) else { return nil }
+        let window = camera.target, edge = WindowCamera.sizeTolerance
+        guard window.windowID == front.windowID, abs(window.width - bounds.width) <= edge, abs(window.height - bounds.height) <= edge,
+              let data = ScreenCrop.modelJPEG(image, rect: rect, fittedSize: size) else { return nil }
+        PerfMark.write("zoom.photographed", runID: context.runID)
+        return [
+            .text("\(window.bundleID) — \(window.title) @ (\(rect.minX),\(rect.minY),\(rect.width),\(rect.height)). Actions still take pixels from the whole picture, not from this one."),
+            .image(data: data, mimeType: "image/jpeg"),
+        ]
+    }
 }
 
 enum ScreenCrop {
@@ -179,6 +198,10 @@ enum ScreenCrop {
     static func modelJPEG(_ data: Data, rect: CGRect, fittedSize: CGSize? = nil) -> Data? {
         guard let input = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(input, 0, nil) else { return nil }
+        return modelJPEG(image, rect: rect, fittedSize: fittedSize)
+    }
+
+    static func modelJPEG(_ image: CGImage, rect: CGRect, fittedSize: CGSize? = nil) -> Data? {
         let source = CGSize(width: image.width, height: image.height)
         var fitted = ModelImage.fittedSize(of: source)
         if let fittedSize, fittedSize.width >= 1, fittedSize.height >= 1 { fitted = fittedSize }

@@ -8,7 +8,7 @@ struct ToolMenu: Sendable {
     static let core: Set<String> = ["ui.do", "ui.steps", "screen.observe", "screen.zoom"]
     /// `ui.steps` or `ui.do` does each of these.
     private static let covered: Set<String> = [
-        "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.key", "ui.hotkey", "ui.scroll", "ui.verifiedPlan", "ui.menu", "ui.write",
+        "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.key", "ui.hotkey", "ui.scroll", "ui.verifiedPlan", "ui.menu", "ui.write", "app.launch",
     ]
     /// Below this a menu costs more than it saves.
     private static let smallest = 12
@@ -44,7 +44,9 @@ struct ToolMenu: Sendable {
         guard let tool = call.name == Self.name ? tool(name) : hidden[name] else {
             return call.name == Self.name ? "There is no tool called \"\(name)\". Pick one from the list in this tool's description." : nil
         }
-        return "\(tool.name): \(tool.description)\nArguments: \(Self.text(tool.inputSchema))"
+        let needed = tool.inputSchema["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        let example = JSONValue.object(["tool": .string(tool.name), "arguments": .object(Dictionary(needed.map { ($0, .string("…")) }) { $1 })])
+        return "\(tool.name): \(tool.description)\nArguments: \(Self.text(tool.inputSchema))\nThat ran nothing. To run it, call \(Self.name) with \(Self.text(example))"
     }
 
     private static func spec(for tools: [ToolSpec]) -> ToolSpec {

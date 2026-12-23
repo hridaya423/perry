@@ -21,6 +21,8 @@ enum MenuCommand {
         case dimmed(String)
         /// What the menu does hold, as whole paths, so the next try can use one as it stands.
         case missing([String])
+        /// The app answers nothing yet, as while it opens a document.
+        case busy
         case refused
     }
 
@@ -262,9 +264,15 @@ enum MenuCommand {
 
     /// An app opening a document answers nothing for a while, and turns its commands on only once it is open.
     @concurrent static func choose(_ path: String, pid: pid_t, within limit: Duration = .milliseconds(1500)) async -> Outcome {
-        let clock = ContinuousClock(), started = clock.now
+        let clock = ContinuousClock()
+        var started = clock.now
         while true {
             guard let bar = bar(pid) else {
+                if !Keys.isAnswering(pid) {
+                    await Keys.awaken(pid)
+                    guard !Task.isCancelled, Keys.isAnswering(pid) else { return .busy }
+                    started = clock.now
+                }
                 guard clock.now - started < limit, await pause(40) else { return .refused }
                 continue
             }

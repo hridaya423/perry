@@ -775,7 +775,7 @@ struct UIStepsExecutor: ToolExecutor {
                             "text": .object(["type": .string("string"), "description": .string("For type; with no target it goes to the focused field")]),
                             "value": .object(["type": .string("string"), "description": .string("For setValue")]),
                             "key": .object(["type": .string("string"), "description": .string("For key")]),
-                            "modifiers": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
+                            "modifiers": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("For key. A click can't hold any")]),
                             "keys": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("For hotkey, like [\"cmd\", \"s\"]")]),
                             "direction": .object(["type": .string("string"), "enum": .array(directions.map { .string($0) })]),
                             "amount": .object(["type": .string("number"), "description": .string("lines to scroll, default 3")]),
@@ -802,6 +802,10 @@ struct UIStepsExecutor: ToolExecutor {
             case .stale(let result): return result
             case .steps(let same): (steps, call) = (same, ToolCall(id: call.id, name: call.name, arguments: .object((call.arguments.objectValue ?? [:]).merging(["steps": .array(same)]) { $1 })))
             }
+        }
+        if !context.unattended, let names = Self.namedClicks(steps, in: worker.observations.snapshot(runID: context.runID)?.liveOutline ?? "") {
+            let press = (call.arguments.objectValue ?? [:]).merging(["steps": .array(names.map { .string("press \($0)") }), "say": .string("")]) { $1 }
+            return try await NamedStepsTool(worker: worker).run(ToolCall(id: call.id, name: NamedStepsTool.name, arguments: .object(press)), context: context)
         }
         if let outline = worker.observations.snapshot(runID: context.runID)?.liveOutline {
             steps = Self.clickingFirst(steps, in: outline)
@@ -920,11 +924,24 @@ struct UIStepsExecutor: ToolExecutor {
         let isSame = before?.window?.windowID == now.window?.windowID && before?.imageSize == now.imageSize
         guard usesNumbers || (usesPixels && !isSame) else { return .steps(steps) }
         // The first picture is made for looking at, so the same window can be a different number of pixels across in it.
-        if !usesNumbers, let old = before?.imageSize, old.width > 0, let new = now.imageSize, let bounds = before?.windowBoundsAX, bounds == now.windowBoundsAX,
+        if !usesNumbers, let old = before?.imageSize, old.width > 0, let new = now.imageSize, let bounds = before?.windowBoundsAX, let current = now.windowBoundsAX,
+           abs(bounds.width - current.width) <= WindowCamera.sizeTolerance, abs(bounds.height - current.height) <= WindowCamera.sizeTolerance,
            before?.window.map({ $0.windowID == now.window?.windowID }) ?? true {
             return .steps(Self.scaled(steps, by: new.width / old.width))
         }
+        PerfMark.write("steps.stale.\(usesNumbers ? "numbers" : isSame ? "size" : "window")", runID: context.runID)
         return .stale(ToolResult(callID: call.id, content: [.text("ui.steps: the window has changed since the view you used, so I sent nothing. This is the window now. Use its numbers and pixels.")] + seen, isError: true))
+    }
+
+    /// Clicks that all give a name, when one of the names has no number in the list. The driver can't press those, and `ui.do` can.
+    static func namedClicks(_ steps: [JSONValue], in outline: String) -> [String]? {
+        let names = steps.compactMap { step -> String? in
+            guard step["action"]?.stringValue == "click", step["modifiers"] == nil, step["x"] == nil, let name = step["elementID"]?.stringValue,
+                  LiveRows.number(name) == nil, name.contains(#/\p{L}{2}/#), !name.hasPrefix("_NS:") else { return nil }
+            return name.replacing(#/^[0-9]{1,9}:/#, with: "")
+        }
+        guard !steps.isEmpty, names.count == steps.count, names.contains(where: { LiveRows.row(named: $0, in: outline) == nil }) else { return nil }
+        return names
     }
 
     /// A key sent to a box is a click in the box, then the key.

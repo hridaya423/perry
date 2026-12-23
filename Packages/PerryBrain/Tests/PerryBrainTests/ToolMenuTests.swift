@@ -48,6 +48,7 @@ final class ToolMenuTests: XCTestCase {
         func text(_ index: Int) -> String { if case .text(let text)? = results[index].content.first { text } else { "" } }
         XCTAssertEqual(results.count, 4)
         XCTAssertTrue(text(0).contains("Long story") && text(0).contains("\"button\""), text(0))
+        XCTAssertTrue(text(0).contains("{\"arguments\":") && text(0).contains("That ran nothing"), text(0))
         XCTAssertTrue(results[1].isError && text(1).contains("Long story"), text(1))
         XCTAssertFalse(results[2].isError)
         XCTAssertTrue(text(3).contains("no tool called"), text(3))

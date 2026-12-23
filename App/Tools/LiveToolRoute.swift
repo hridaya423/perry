@@ -251,7 +251,7 @@ enum LiveToolRoute {
             turn = try await handle.liveAct(actions, on: token, settle: settle)
             // A blinking cursor is enough for the driver to hold back. The model would only ask for the same thing again, so while
             // what it aimed at is still there, Perry does.
-            for _ in 0..<2 {
+            for _ in 0..<5 {
                 guard turn.outcome == .notSent, let next = turn.next, let seen, let again = Self.reaimed(actions, from: seen, to: next) else { break }
                 PerfMark.write("live.resent", runID: runID)
                 turn = try await handle.liveAct(again, on: next.token, settle: settle)

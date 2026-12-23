@@ -80,6 +80,20 @@ final class ErrandTests: XCTestCase {
         XCTAssertNil(store.snapshot(runID: run), "another window")
     }
 
+    func testClicksThatGiveNamesWithoutNumbersGoToUIDo() {
+        let chooser = "- [0] AXSheet\n - [1] AXButton \"Close\"\n - AXButton (Quick Action)\n - AXStaticText = \"Basic\""
+        func click(_ fields: [String: JSONValue]) -> JSONValue { .object(["action": .string("click")].merging(fields) { $1 }) }
+        func named(_ steps: JSONValue...) -> [String]? { UIStepsExecutor.namedClicks(steps, in: chooser) }
+        XCTAssertEqual(named(click(["elementID": .string("4:Basic")])), ["Basic"])
+        XCTAssertEqual(named(click(["elementID": .string("Quick Action")]), click(["elementID": .string("Close")])), ["Quick Action", "Close"])
+        XCTAssertNil(named(click(["elementID": .string("Close")])), "it has a number")
+        for id in ["4:12", "12", "[3]", "e12", "_NS:72"] { XCTAssertNil(named(click(["elementID": .string(id)])), id) }
+        XCTAssertNil(named(click(["elementID": .string("Basic")]), click(["x": .number(4), "y": .number(5)])))
+        XCTAssertNil(named(click(["elementID": .string("Basic"), "modifiers": .array([.string("cmd")])])))
+        XCTAssertNil(named(click(["action": .string("type"), "elementID": .string("Basic")])))
+        XCTAssertNil(named())
+    }
+
     func testAControlCanBeNamedInsteadOfNumbered() {
         let outline = """
         - [0] AXWindow "Untitled" [id=_NS:18 actions=[raise]]
