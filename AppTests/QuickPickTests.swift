@@ -52,7 +52,7 @@ final class QuickPickTests: XCTestCase {
         }
         for goal in ["don't open settings", "Don\u{2019}t open settings", "open settings, no wait", "open mail then click reply", "open mail and click reply",
                      "what is this", "show me how to add a layer", "type hello", "is it on?", "delete this", "send it", "please never do that",
-                     "actually open mail", "stop", "", String(repeating: "a ", count: 80)] {
+                     "actually open mail", "stop", "", "I'd like to see y equals x squared, a normal flat graph", String(repeating: "a ", count: 80)] {
             XCTAssertFalse(QuickPick.eligible(goal), goal)
         }
     }

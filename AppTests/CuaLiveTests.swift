@@ -179,6 +179,34 @@ final class CuaLiveTests: XCTestCase {
         return try await live.observe(target: editorTarget)
     }
 
+    func testALookAfterTheAppHadNoWindowStartsAFreshSession() async throws {
+        let first = FakeLiveChannel(), second = FakeLiveChannel(), launches = Tally()
+        let live = CuaLiveController(configuration: CuaLiveConfiguration(), driverURL: nil, launcher: { _ in
+            launches.bump()
+            return launches.count == 1 ? first : second
+        })
+        await first.enqueue(liveReply(view: nil, text: ["session ended"], isError: true))
+        await second.enqueue(liveReply(view: 1))
+        let view = try await live.observe(target: editorTarget)
+        XCTAssertEqual(view.token.windowID, 7)
+        XCTAssertEqual(launches.count, 2)
+        let terminated = await first.terminated
+        XCTAssertTrue(terminated)
+    }
+
+    func testALookThatHangsIsTriedOnceMoreInAFreshSession() async throws {
+        let first = FakeLiveChannel(), second = FakeLiveChannel(), launches = Tally()
+        let live = CuaLiveController(configuration: CuaLiveConfiguration(), driverURL: nil, launcher: { _ in
+            launches.bump()
+            return launches.count == 1 ? first : second
+        })
+        await first.failNextCall(with: CuaLiveChannelError.timedOut)
+        await second.enqueue(liveReply(view: 1))
+        let view = try await live.observe(target: editorTarget)
+        XCTAssertEqual(view.token.windowID, 7)
+        XCTAssertEqual(launches.count, 2)
+    }
+
     func testObserveAsksForTheSelectedWindowAndReturnsAFreshSingleUseView() async throws {
         let channel = FakeLiveChannel()
         let live = controller(channel)
@@ -845,9 +873,6 @@ final class CuaLiveTests: XCTestCase {
             .scroll(direction: .down, amount: 3, by: .page, target: nil),
             .scroll(direction: .down, amount: 3, by: nil, target: .label("List", point: nil)),
             .scroll(direction: .down, amount: 3, by: nil, target: .element(id: "e1", label: nil, point: point)),
-            .scroll(direction: .down, amount: 0, by: nil, target: nil),
-            .scroll(direction: .down, amount: 51, by: nil, target: nil),
-            .scroll(direction: .down, amount: Int.max, by: nil, target: nil),
             .drag(from: point, to: ComputerCoordinates(x: 20, y: 20), durationMilliseconds: 500, steps: nil),
             .drag(from: point, to: ComputerCoordinates(x: 20, y: 20), durationMilliseconds: nil, steps: 8),
             .setValue(value: "x", target: .label("Name", point: point)),
@@ -1200,8 +1225,110 @@ final class CuaLiveTests: XCTestCase {
         XCTAssertFalse(changed.result.isError)
         XCTAssertNil(changed.finished, "the model did not say it was done")
         guard case .text(let told)? = changed.result.content.first else { return XCTFail("no text") }
-        XCTAssertTrue(told.contains("not proof"))
-        XCTAssertTrue(told.contains("\"confirmed\":false"))
+        XCTAssertTrue(told.contains("the window changed"))
+        guard case .text(let still)? = same.result.content.first else { return XCTFail("no text") }
+        XCTAssertTrue(still.contains(LiveToolRoute.noChange))
+    }
+
+    func testAnOpenMenuComesWithItsChoices() async {
+        let menu = ToolResult.text("1", "done. controls: window_id=4 pid=6 size=96x285 elements=0 ui_tree_revision=1")
+        let named = await LiveToolRoute.addingMenu(to: menu) { "In front: TextEdit\nmenu choice: None | Bullet" }
+        guard case .text(let told)? = named.content.last else { return XCTFail("no choices") }
+        XCTAssertTrue(told.hasSuffix("menu choice: None | Bullet"))
+        let unread = await LiveToolRoute.addingMenu(to: menu) { "In front: TextEdit" }
+        XCTAssertEqual(unread.content.count, 1)
+        let window = await LiveToolRoute.addingMenu(to: .text("1", "done. size=96x285 elements=12 ")) { "menu choice: None" }
+        XCTAssertEqual(window.content.count, 1)
+    }
+
+    func testOneFailedLookDoesNotGiveUpTheFastWay() {
+        let store = AgentObservationStore(), runID = UUID()
+        for _ in 0..<2 { store.disableLive(runID: runID) }
+        XCTAssertFalse(store.isLiveOff(runID: runID))
+        store.disableLive(runID: runID)
+        XCTAssertTrue(store.isLiveOff(runID: runID))
+        store.remove(runID: runID)
+        XCTAssertFalse(store.isLiveOff(runID: runID))
+        store.disableLive(runID: runID, forGood: true)
+        XCTAssertTrue(store.isLiveOff(runID: runID))
+    }
+
+    func testStepsTheDriverHasNoWordForAreReworded() {
+        XCTAssertEqual([0, 3, 50, 480, .max].map(LiveToolRoute.lines), [1, 3, 50, 12, 50])
+        XCTAssertNotNil(LiveToolRoute.problem(.steps([.click(.point(.init(x: 1, y: 2))), .hotkey(keys: ["cmd", "a"], target: .element(id: "4", label: nil, point: nil))])))
+        XCTAssertNotNil(LiveToolRoute.problem(.scroll(direction: .down, amount: 3, by: nil, target: .element(id: "4", label: nil, point: nil))))
+        XCTAssertNil(LiveToolRoute.problem(.scroll(direction: .down, amount: 3, by: nil, target: .point(.init(x: 1, y: 2)))))
+
+        let outline = "- [1] AXTextArea = \"Hi\"\n- [2] AXButton \"Save\""
+        func step(_ row: String) -> JSONValue { .object(["action": .string("hotkey"), "keys": .array([.string("cmd"), .string("a")]), "elementID": .string(row)]) }
+        let split = UIStepsExecutor.clickingFirst([step("7:1"), step("2")], in: outline)
+        XCTAssertEqual(split.map { $0["action"]?.stringValue }, ["click", "hotkey", "hotkey"])
+        XCTAssertNil(split[1]["elementID"])
+        XCTAssertEqual(split[2]["elementID"], .string("2"), "clicking a button would press it")
+
+        let scaled = UIStepsExecutor.scaled([.object(["action": .string("click"), "x": .number(100), "y": .number(51)])], by: 1.5)
+        XCTAssertEqual(scaled[0]["x"], .number(150))
+        XCTAssertEqual(scaled[0]["y"], .number(77))
+    }
+
+    func testTheControlListKeepsNamesAndDropsNoise() {
+        let list = """
+        - [0] AXWindow [id=_NS:11 actions=[raise]]
+          - [6] AXRulerMarker
+          - [22] AXPopUpButton = "Text Colour" [id=_NS:18 help="Choose a colour [any]" actions=[press]]
+          - [40] AXMenuButton (Insert) [help="Add breaks" actions=[press] custom_actions=["Move previous","Move next"]]
+          - [41] AXButton "Save" [id=save actions=[press]]
+          - AXStaticText = ""
+        """
+        XCTAssertEqual(LiveToolRoute.slim(list), """
+        - [0] AXWindow
+          - [22] AXPopUpButton = "Text Colour" [help="Choose a colour [any]"]
+          - [40] AXMenuButton (Insert) [help="Add breaks"]
+          - [41] AXButton "Save" [id=save]
+        """)
+    }
+
+    func testARefusedActionIsAimedAgainOnlyWhileItsTargetIsStillThere() async throws {
+        let seen = "- [0] AXWindow\n- [3] AXButton \"Save\" @(3,4) 20x10\n- [4] AXButton \"None\"\n- [5] AXButton \"None\""
+        XCTAssertEqual(LiveRows.row(3, of: seen, in: "- [0] AXWindow\n- [1] AXStaticText = \"2 s ago\"\n- [7] AXButton \"Save\" @(9,9) 20x10"), 7)
+        XCTAssertNil(LiveRows.row(3, of: seen, in: "- [0] AXWindow\n- [3] AXButton \"Don't Save\""), "gone")
+        XCTAssertNil(LiveRows.row(3, of: seen, in: "- [3] AXButton \"Save\"\n- [4] AXButton \"Save\""), "two of them now")
+        XCTAssertNil(LiveRows.row(4, of: seen, in: "- [4] AXButton \"None\""), "there were two")
+
+        let channel = FakeLiveChannel()
+        let live = controller(channel)
+        let first = try await observed(live, channel)
+        let store = AgentObservationStore(), run = UUID()
+        _ = LiveToolRoute.present(first, observations: store, runID: run)
+        let before = try XCTUnwrap(store.snapshot(runID: run))
+        func again(_ outline: String, window: Int64 = 7, _ actions: [ScreenLiveAction]) async throws -> [ScreenLiveAction]? {
+            await channel.enqueue(liveReply(view: 2, window: window, outline: outline))
+            return LiveToolRoute.reaimed(actions, from: before, to: try await live.observe(target: editorTarget))
+        }
+        let ticked = "- [0] AXStaticText = \"0:02\"\n- [1] button \"OK\"\n- [2] text field \"Name\""
+        let moved = try await again(ticked, [.click(.row(0)), .click(.point(x: 5, y: 6))])
+        XCTAssertEqual(moved, [.click(.row(1)), .click(.point(x: 5, y: 6))])
+        let asked = try await again("- [0] AXSheet \"Delete?\"\n" + ticked.replacing("[0]", with: "[3]"), [.click(.row(0))])
+        XCTAssertNil(asked, "a dialog came up")
+        let gone = try await again("- [0] text field \"Name\"", [.click(.row(0))])
+        XCTAssertNil(gone)
+
+        func rest(_ outline: String, _ next: ScreenLiveAction) async throws -> [ScreenLiveAction]? {
+            await channel.enqueue(liveReply(view: 2, outline: outline))
+            return LiveToolRoute.afterFilling([.set(.row(1), value: "Ann"), next], done: 1, from: before, to: try await live.observe(target: editorTarget))
+        }
+        let filled = "- [0] text field = \"Ann\"\n- [1] button \"OK\""
+        let pressed = try await rest(filled, .click(.row(0)))
+        XCTAssertEqual(pressed, [.click(.row(1))])
+        let keyed = try await rest(filled, .key(.enter))
+        XCTAssertNil(keyed, "the cursor may be somewhere else")
+        let refused = try await rest("- [0] text field = \"\"\n- [1] button \"OK\"", .click(.row(0)))
+        XCTAssertNil(refused)
+    }
+
+    func testReceiptsDropTheDriversHedges() {
+        XCTAssertEqual(LiveToolRoute.plain("1/1 OK, 0 unattempted. Check effects before retrying. Outcome unconfirmed. Do not repeat one-time actions."), "")
+        XCTAssertEqual(LiveToolRoute.plain("Step 1 refused: pixels changed. Observe again before continuing."), "Step 1 refused: pixels changed.")
     }
 
     func testATaskEndsOnlyWhenWhatTheModelPromisedAppears() async throws {
@@ -1224,6 +1351,25 @@ final class CuaLiveTests: XCTestCase {
         XCTAssertNil(elsewhere.finished, "another window came forward")
         let stopped = try await liveClick(liveReply(view: 2, outline: heading, requested: 1, attempted: 1, completed: 0, text: ["1. click error"], isError: true), finish: done)
         XCTAssertNil(stopped.finished)
+    }
+
+    func testAClickThatOpensAnotherWindowComesBackWithItsPicture() async {
+        func told(_ result: ToolResult) -> String { if case .text(let text)? = result.content.first { text } else { "" } }
+        let blind = ToolResult(callID: "c", content: [.text("ui.steps: sent.\nNo fresh view came back. Run screen.observe before the next step.\noutcome: {}")], isError: true)
+        let picture = ModelContentPart.image(data: Data([1]), mimeType: "image/jpeg")
+        let seen = await LiveToolRoute.addingView(to: blind) { [picture] }
+        XCTAssertEqual(seen.content.count, 2)
+        XCTAssertTrue(seen.isError)
+        XCTAssertFalse(told(seen).contains("screen.observe"))
+        XCTAssertTrue(told(seen).contains("outcome: {}"))
+        let failed = await LiveToolRoute.addingView(to: .text("c", "ui.steps: I couldn’t find that control.", isError: true)) { [picture] }
+        XCTAssertEqual(failed.content.count, 2)
+        let fine = await LiveToolRoute.addingView(to: .text("c", "done")) { XCTFail("nothing failed"); return [] }
+        XCTAssertEqual(fine.content.count, 1)
+        let still = await LiveToolRoute.addingView(to: blind) { throw CancellationError() }
+        XCTAssertEqual(told(still), told(blind))
+        let pictured = await LiveToolRoute.addingView(to: seen) { XCTFail("It has a picture already"); return [] }
+        XCTAssertEqual(pictured.content.count, 2)
     }
 
     func testTextThatWasAlreadyThereProvesNothing() {

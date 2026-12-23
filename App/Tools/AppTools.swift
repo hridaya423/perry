@@ -8,13 +8,13 @@ struct AppTools {
     private struct LaunchTool: ToolExecutor {
         let spec = ToolSpec(
             name: AppTools.launchName,
-            description: "Launch or activate an app by name or bundle identifier.",
+            description: "Launch or activate an app.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
-                    "name": .object(["type": .string("string")]),
-                    "bundleID": .object(["type": .string("string")]),
+                    "name": .object(["type": .string("string"), "description": .string("Its name, like Notes, or its bundle identifier")]),
                 ]),
+                "required": .array([.string("name")]),
             ]),
             tier: .yellow,
             surfaces: [.agent]
@@ -22,7 +22,7 @@ struct AppTools {
 
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             let name = call.arguments["name"]?.stringValue
-            let bundleID = call.arguments["bundleID"]?.stringValue
+            let bundleID = call.arguments["bundleID"]?.stringValue ?? name.flatMap { $0.contains(".") ? $0 : nil }
             guard name != nil || bundleID != nil else {
                 return .text(call.id, "app.launch: pass a name or bundleID", isError: true)
             }

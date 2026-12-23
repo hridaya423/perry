@@ -339,6 +339,10 @@ private func resolveTarget(_ request: UIPlanRequest, exactButton: Bool = false) 
             if let live = observations.liveView(runID: request.runID), LiveRows.number(elementID) != nil {
                 return .failure(ToolResolutionError(message: "\(elementID) is not from the current view. Numbers change after every action"))
             }
+            // Some controls are listed by name alone.
+            if let snapshot = observations.snapshot(runID: request.runID), snapshot.live != nil, let name = snapshot.liveOutline.flatMap({ LiveRows.unnumbered(elementID, in: $0) }) {
+                return .success(ResolvedTarget(target: .label(name, point: nil), bundleID: snapshot.window?.bundleID))
+            }
             return .failure(staleElement(elementID))
         }
         return .success(ResolvedTarget(
@@ -678,6 +682,7 @@ private func liveState(
         return .rejected("a point is outside the screenshot, so I sent nothing. Use x and y inside it.")
     } catch {
         if NamedKeys.steps(operation) != nil { return .keys }
+        if let problem = LiveToolRoute.problem(operation) { return .rejected("I sent nothing: \(problem).") }
         observations.disableLive(runID: runID)
         return .needsObserve
     }
@@ -732,7 +737,7 @@ private func targetProcessID(_ bundleID: String?, observations: AgentObservation
     return await MainActor.run { NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier }
 }
 
-private struct UIStepsExecutor: ToolExecutor {
+struct UIStepsExecutor: ToolExecutor {
     static let name = "ui.steps"
 
     let worker: ToolWorkerContext
@@ -754,7 +759,7 @@ private struct UIStepsExecutor: ToolExecutor {
     var spec: ToolSpec {
         ToolSpec(
             name: Self.name,
-            description: "Run several actions in one call when you already know them, then see the window once: for example click a row, press return, type a name, press return. Steps run in order and stop at the first failure. Element ids come from the latest screen.observe and stay valid through the batch, so end the batch at a step that opens a new screen and observe before going on.",
+            description: "Run several actions in one call when you already know them, then see the window once: for example click a row, press return, type a name, press return. Steps run in order and stop at the first failure. Element ids and pixels are from the latest view and hold through the batch, so end it at a click that opens another screen. The answer shows that screen, so there is no need to observe.",
             inputSchema: objectSchema([
                 "bundleID": .object(["type": .string("string"), "description": .string("App to claim and target")]),
                 "steps": .object([
@@ -773,7 +778,7 @@ private struct UIStepsExecutor: ToolExecutor {
                             "modifiers": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
                             "keys": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("For hotkey, like [\"cmd\", \"s\"]")]),
                             "direction": .object(["type": .string("string"), "enum": .array(directions.map { .string($0) })]),
-                            "amount": .object(["type": .string("number")]),
+                            "amount": .object(["type": .string("number"), "description": .string("lines to scroll, default 3")]),
                         ]),
                         "required": .array([.string("action")]),
                     ]),
@@ -787,11 +792,21 @@ private struct UIStepsExecutor: ToolExecutor {
     }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
-        guard let steps = call.arguments["steps"]?.arrayValue, !steps.isEmpty, steps.count <= 20 else {
+        guard var steps = call.arguments["steps"]?.arrayValue, steps.count <= 20 else {
             return .text(call.id, "ui.steps: needs 1 to 20 steps", isError: true)
         }
-        if !context.unattended, worker.holdsRunWorker(runID: context.runID), !worker.observations.isLiveOff(runID: context.runID),
-           let stale = await refresh(steps, call: call, context: context) { return stale }
+        guard !steps.isEmpty else { return await freshView(call, Self.name, reason: "there were no steps", worker: worker, context: context) }
+        var call = call
+        if !context.unattended, worker.holdsRunWorker(runID: context.runID), !worker.observations.isLiveOff(runID: context.runID) {
+            switch await refresh(steps, call: call, context: context) {
+            case .stale(let result): return result
+            case .steps(let same): (steps, call) = (same, ToolCall(id: call.id, name: call.name, arguments: .object((call.arguments.objectValue ?? [:]).merging(["steps": .array(same)]) { $1 })))
+            }
+        }
+        if let outline = worker.observations.snapshot(runID: context.runID)?.liveOutline {
+            steps = Self.clickingFirst(steps, in: outline)
+            call = ToolCall(id: call.id, name: call.name, arguments: .object((call.arguments.objectValue ?? [:]).merging(["steps": .array(steps)]) { $1 }))
+        }
         var planned: [PlannedStep] = []
         for (index, step) in steps.enumerated() {
             let request = UIPlanRequest(arguments: step, runID: context.runID, observations: worker.observations, locate: nil, sawLatest: context.sawLatestResult)
@@ -828,7 +843,8 @@ private struct UIStepsExecutor: ToolExecutor {
             AppUndoCapture.Step(operation: $0.operation,
                                 point: $0.target?.point.map { CGPoint(x: $0.x, y: $0.y) }, label: $0.target?.label)
         }
-        return try await recordingUndo(touched, pid: targetPID, runID: context.runID) {
+        let result: ToolResult
+        do { result = try await recordingUndo(touched, pid: targetPID, runID: context.runID) {
             try await worker.withWorker(runID: context.runID, resources: targetResources(bundleID)) { [planned] handle in
             if let live {
                 try Task.checkCancellation()
@@ -884,21 +900,51 @@ private struct UIStepsExecutor: ToolExecutor {
             guard let last else { return .text(call.id, "ui.steps: needs 1 to 20 steps", isError: true) }
             return await verifiedResult(call, last, worker: handle, observations: observations, runID: context.runID, settle: settle)
             }
+        } } catch let error as ScreenDriverError where error.isTargetFact && error != .protectedTarget && !context.unattended {
+            result = .text(call.id, "\(Self.name): \(error.localizedDescription)", isError: true)
         }
+        guard !context.unattended else { return result }
+        let seen = await LiveToolRoute.addingView(to: result) { try await observeFront(worker: worker, context: context) }
+        return await LiveToolRoute.addingMenu(to: seen) { await NamedStepsTool.look(runID: context.runID, screenIsChanging: false).text }
     }
 
     /// Reading by name leaves no view to act in. Pixels from the last picture still hold if the window is the same one at the same
     /// size, and control numbers never do.
-    private func refresh(_ steps: [JSONValue], call: ToolCall, context: ToolContext) async -> ToolResult? {
+    private func refresh(_ steps: [JSONValue], call: ToolCall, context: ToolContext) async -> Refreshed {
         let observations = worker.observations
         let before = observations.snapshot(runID: context.runID)
-        guard before?.live == nil, before?.index.entries.isEmpty != false else { return nil }
-        guard let seen = try? await observeFront(worker: worker, context: context), let now = observations.snapshot(runID: context.runID), now.live != nil else { return nil }
+        guard before?.live == nil, before?.index.entries.isEmpty != false else { return .steps(steps) }
+        guard let seen = try? await observeFront(worker: worker, context: context), let now = observations.snapshot(runID: context.runID), now.live != nil else { return .steps(steps) }
         PerfMark.write("steps.refreshed", runID: context.runID)
         let usesPixels = steps.contains { ($0["x"] ?? .null) != .null }, usesNumbers = steps.contains { $0["elementID"]?.stringValue.map { LiveRows.number($0) != nil } == true }
         let isSame = before?.window?.windowID == now.window?.windowID && before?.imageSize == now.imageSize
-        guard usesNumbers || (usesPixels && !isSame) else { return nil }
-        return ToolResult(callID: call.id, content: [.text("ui.steps: the window has changed since the view you used, so I sent nothing. This is the window now. Use its numbers and pixels.")] + seen, isError: true)
+        guard usesNumbers || (usesPixels && !isSame) else { return .steps(steps) }
+        // The first picture is made for looking at, so the same window can be a different number of pixels across in it.
+        if !usesNumbers, let old = before?.imageSize, old.width > 0, let new = now.imageSize, let bounds = before?.windowBoundsAX, bounds == now.windowBoundsAX,
+           before?.window.map({ $0.windowID == now.window?.windowID }) ?? true {
+            return .steps(Self.scaled(steps, by: new.width / old.width))
+        }
+        return .stale(ToolResult(callID: call.id, content: [.text("ui.steps: the window has changed since the view you used, so I sent nothing. This is the window now. Use its numbers and pixels.")] + seen, isError: true))
+    }
+
+    /// A key sent to a box is a click in the box, then the key.
+    static func clickingFirst(_ steps: [JSONValue], in outline: String) -> [JSONValue] {
+        steps.flatMap { step -> [JSONValue] in
+            guard ["key", "hotkey"].contains(step["action"]?.stringValue), var fields = step.objectValue, let id = fields["elementID"], let row = id.stringValue.flatMap(LiveRows.number)?.row,
+                  LiveRows.takesText(row, in: outline) else { return [step] }
+            for name in ["elementID", "x", "y"] { fields[name] = nil }
+            return [.object(["action": .string("click"), "elementID": id]), .object(fields)]
+        }
+    }
+
+    private enum Refreshed { case stale(ToolResult), steps([JSONValue]) }
+
+    static func scaled(_ steps: [JSONValue], by scale: Double) -> [JSONValue] {
+        steps.map { step in
+            guard var fields = step.objectValue else { return step }
+            for name in ["x", "y"] { if let value = fields[name]?.doubleValue { fields[name] = .number((value * scale).rounded()) } }
+            return .object(fields)
+        }
     }
 
     /// The driver does the steps up to the first typing, or key it has no word for, and Perry does the keys and typing from there. A click
@@ -918,7 +964,7 @@ private struct UIStepsExecutor: ToolExecutor {
             for name in ["say", "doneWhen"] { first[name] = nil }
             let result = try await run(ToolCall(id: call.id, name: call.name, arguments: .object(first)), context: context)
             // A click on a canvas changes nothing anyone can read, and the keys after it are why it was made.
-            guard !result.isError || result.content.contains(where: { if case .text(let text) = $0 { text.contains(#""status":"sentUnconfirmed""#) } else { false } }) else { return result }
+            guard !result.isError || result.content.contains(where: { if case .text(let text) = $0 { text.contains(LiveToolRoute.noChange) } else { false } }) else { return result }
         }
         let result = try await NamedStepsTool(worker: worker).run(
             keys.compactMap { NamedKeys.steps($0.operation) }.flatMap(\.self), call: NamedKeys.call(call), context: context, screenIsChanging: split > 0, isAtCursor: true)
@@ -982,6 +1028,9 @@ private struct UIStepsExecutor: ToolExecutor {
         switch step["action"]?.stringValue {
         case "click", "doubleclick", "rightclick":
             guard let pointer else { return .failure(ToolResolutionError(message: "needs elementID or x/y")) }
+            if let held = step["modifiers"]?.arrayValue?.compactMap(\.stringValue), !held.isEmpty {
+                return .failure(ToolResolutionError(message: "a click can't hold \(held.joined(separator: "+")). To select a range, click its start and then use hotkey steps such as shift+down, or drag across it"))
+            }
             switch step["action"]?.stringValue {
             case "doubleclick": return planned(.doubleClick(pointer))
             case "rightclick": return planned(.rightClick(pointer))

@@ -79,6 +79,8 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
                 guard await recovers() else { throw Unverified() }
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
+            // Had Perry been able to check what it did, the task would have ended there.
+            if pending.call.name == NamedStepsTool.name { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }
             advance(past: pending)
         }
         while true {
@@ -106,6 +108,7 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
                 guard await recovers() else { throw Unverified() }
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
+            if choice.call.name == NamedStepsTool.name { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }
             advance(past: choice)
         }
     }
@@ -123,10 +126,15 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
         to events: AsyncThrowingStream<ModelEvent, Error>.Continuation
     ) async throws {
         PerfMark.mark("steps.handed_over")
-        lock.withLock { handedOver = true }
+        // `ui.do` answers with the window as it left it.
+        let wasRead = lock.withLock {
+            handedOver = true
+            return (exchanges.last?.call ?? pending?.call)?.name == NamedStepsTool.name
+        }
         var request = request
+        if wasRead { request.messages = request.messages.map(Self.withoutPictures) }
         request.messages = FirstEvidence.appending(exchanges, to: request.messages, executesTools: executesTools)
-        if let window = await look() {
+        if !wasRead, let window = await look() {
             if !lock.withLock({ receipts }).isEmpty { request.messages = request.messages.map(Self.withoutPictures) }
             let text = ModelContentPart.text(Self.now(window))
             if case .user(let parts)? = request.messages.last {

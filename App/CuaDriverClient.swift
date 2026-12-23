@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import ImageIO
 import os
 import PerryBrain
 import PerryCore
@@ -137,6 +138,8 @@ private struct CuaSessionState: Sendable {
     let snapshotID: String?
     let elementLabels: [String: String]
     var elementInfo: [String: CuaElementInfo] = [:]
+    /// In pixels.
+    var pictureWidth: Double?
 }
 
 private struct CuaConnection {
@@ -436,7 +439,8 @@ actor CuaDriverClient {
             target: resolvedTarget,
             snapshotID: state?.snapshotId,
             elementLabels: state?.labels ?? [:],
-            elementInfo: state?.info ?? [:]
+            elementInfo: state?.info ?? [:],
+            pictureWidth: Self.width(screenshotData)
         )
         sessionTargets[sessionID] = resolvedTarget
         return ScreenCapturedWindow(
@@ -989,7 +993,8 @@ actor CuaDriverClient {
                 target: currentTarget,
                 snapshotID: previous.snapshotID,
                 elementLabels: previous.elementLabels,
-                elementInfo: previous.elementInfo
+                elementInfo: previous.elementInfo,
+                pictureWidth: previous.pictureWidth
             )
             sessionStates[sessionID] = refreshed
             sessionTargets[sessionID] = currentTarget
@@ -1071,7 +1076,30 @@ actor CuaDriverClient {
             guard allowRetarget, operation.target?.hasFreshSelector == true else { throw error }
             let refreshed = try await request(for: operation, state: state, sessionID: sessionID, trustsSnapshotToken: false)
             return try await callTool(refreshed.tool, refreshed.arguments, generation: state.generation)
+        } catch ScreenDriverError.toolRejected(let detail) where detail.hasPrefix("No screenshot frame") && call.arguments.x != nil {
+            // The driver places pixels in its own last picture, and has none once Perry has taken over the pictures.
+            guard let scale = try await driverFrameScale(state, sessionID: sessionID) else { throw ScreenDriverError.toolRejected(detail) }
+            call.arguments.x = call.arguments.x.map { $0 * scale }
+            call.arguments.y = call.arguments.y.map { $0 * scale }
+            PerfMark.mark("cua.frame_renewed")
+            return try await callTool(call.tool, call.arguments, generation: state.generation)
         }
+    }
+
+    /// Has the driver photograph the window, and returns how its picture compares in size with the one the pixels were read from.
+    private func driverFrameScale(_ state: CuaSessionState, sessionID: String) async throws -> Double? {
+        var arguments = windowStateArguments(state.target, sessionID: sessionID, includeScreenshot: true)
+        arguments.includeAccessibilityTree = false
+        let output = try await callTool("get_window_state", arguments, generation: state.generation, timeout: Self.pictureTimeout)
+        guard let seen = state.pictureWidth, seen > 0, let taken = output.images.first.flatMap(Self.width) else { return nil }
+        Self.driverPicturesHang.withLock { $0 = false }
+        return taken / seen
+    }
+
+    private static func width(_ picture: Data) -> Double? {
+        guard let source = CGImageSourceCreateWithData(picture as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+        return (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue
     }
 
     private func renamedInFinder(
@@ -1234,7 +1262,8 @@ actor CuaDriverClient {
             target: state.target,
             snapshotID: window.snapshotId ?? current?.snapshotID,
             elementLabels: (current?.elementLabels ?? [:]).merging(window.labels) { _, newer in newer },
-            elementInfo: (current?.elementInfo ?? [:]).merging(window.info) { _, newer in newer }
+            elementInfo: (current?.elementInfo ?? [:]).merging(window.info) { _, newer in newer },
+            pictureWidth: current?.pictureWidth
         )
         return token
     }

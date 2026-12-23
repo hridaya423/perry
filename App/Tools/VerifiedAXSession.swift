@@ -170,6 +170,15 @@ actor VerifiedAXSession {
         var total = 0
         /// "% CPU, highest first"
         var order: String?
+        var isEmptyList = false
+    }
+
+    /// Column titles from the last read with no row under them, on screen or not.
+    func hasEmptyList() -> Bool {
+        guard let title = held.values.first(where: { $0.control.label.hasSuffix(" column") }),
+              let table = AXQuery.element(title.element, kAXParentAttribute).flatMap({ AXQuery.element($0, kAXParentAttribute) }) else { return false }
+        var rows: CFIndex = 0
+        return AXUIElementGetAttributeValueCount(table, kAXRowsAttribute as CFString, &rows) == .success && rows == 0
     }
 
     /// The text in each row from the last read, which rows are selected, and the names of the columns.
@@ -383,7 +392,7 @@ actor VerifiedAXSession {
                 return fresh
             }
             if values[0] as? Bool == true { throw Failure.modalPresent }
-            if (values[1] as? String ?? "") == target.title,
+            if (values[1] as? String ?? "") == target.title, !quick || AXQuery.windowID(other).map({ $0 == target.windowID }) ?? true,
                let origin = LocalTalkObserver.axCGPoint(values[2]), let size = LocalTalkObserver.axCGSize(values[3]),
                Self.near(CGRect(origin: origin, size: size), frame) {
                 matches += 1

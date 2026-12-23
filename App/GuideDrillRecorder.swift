@@ -47,8 +47,8 @@ enum GuideDrillRecorder {
         if let handle = FileHandle(forWritingAtPath: statePath + ".log")
             ?? (FileManager.default.createFile(atPath: statePath + ".log", contents: nil) ? FileHandle(forWritingAtPath: statePath + ".log") : nil) {
             handle.seekToEndOfFile()
-            handle.write(data)
-            handle.write(Data([0x0a]))
+            try? handle.write(contentsOf: data)
+            try? handle.write(contentsOf: Data([0x0a]))
             try? handle.close()
         }
     }

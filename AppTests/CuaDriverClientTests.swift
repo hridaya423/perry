@@ -127,7 +127,10 @@ final class CuaDriverClientTests: XCTestCase {
                 elif [ "$name" = "list_windows" ]; then
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"windows":[{"bundle_id":"com.example.Editor","pid":4242,"window_id":1003,"layer":21,"title":"Helper","bounds":{"x":0,"y":0,"width":900,"height":700},"z_index":99},{"bundle_id":"com.example.Editor","pid":4242,"window_id":1001,"title":"Editor - Draft","bounds":{"x":10,"y":10,"width":800,"height":600},"z_index":20,"is_on_screen":true,"on_current_space":true},{"bundle_id":"com.example.Editor","pid":4242,"window_id":1002,"title":"Editor - Other","bounds":{"x":40,"y":40,"width":1200,"height":900},"z_index":10,"is_on_screen":true,"on_current_space":true}]},"content":[]}}\n' "$id" | { if [ -f "$root/finder" ]; then sed "s/com.example.Editor/com.apple.finder/g"; elif [ -f "$root/blocked-app" ]; then sed "s/com.example.Editor/com.bitwarden.desktop/g"; else cat; fi; }
                 elif [ "$name" = "get_window_state" ]; then
-                    if [ -f "$root/large-image" ]; then
+                    if [ -f "$root/no-frame" ] && printf '%s\n' "$line" | grep -Fq '"include_screenshot":true'; then
+                        rm "$root/no-frame"
+                        printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAFAAAAA8CAAAAADUTGJQAAAALElEQVR4nO3MMQEAAAwCIPuX1hI7dkAA0mMRCoVCoVAoFAqFQqFQKBQKf4QD/EquT7o/WkYAAAAASUVORK5CYII="}]}}\n' "$id"
+                    elif [ -f "$root/large-image" ]; then
                         printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"image","mimeType":"image/png","data":"' "$id"
                         cat "$root/large-image"
                         printf '"}]}}\n'
@@ -158,6 +161,8 @@ final class CuaDriverClientTests: XCTestCase {
                     else
                         printf '{"jsonrpc":"2.0","id":%s,"result":{"structuredContent":{"effect":"confirmed","verified":true},"content":[]}}\n' "$id"
                     fi
+                elif [ -f "$root/no-frame" ] && [ "$name" = "click" ]; then
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"No screenshot frame for window 1001: its latest read had no screenshot"}]}}\n' "$id"
                 elif [ -f "$root/refuse-background" ] && [ "$name" = "click" ] && printf '%s\n' "$line" | grep -Fq '"delivery_mode":"background"'; then
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"Background input refused (window_not_key): window 1001 is not key"}]}}\n' "$id"
                 elif [ -f "$root/delay-action" ] && [ "$name" = "click" ]; then
@@ -501,6 +506,26 @@ final class CuaDriverClientTests: XCTestCase {
         let stateRequests = requestLines().filter { $0.contains("\"name\":\"get_window_state\"") }
         XCTAssertEqual(stateRequests.count, 1)
         XCTAssertTrue(stateRequests[0].contains("\"include_screenshot\":false"), "asking the driver for a picture would hang again")
+    }
+
+    func testAPixelClickStillLandsAfterPerryTookThePictureItself() async throws {
+        let picture = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAACgAAAAeCAAAAAB7tgMBAAAAGElEQVR4nGP4TyRgGFU4qnBU4ajCwawQADpGq43Q1D75AAAAAElFTkSuQmCC"))
+        let client = makeClient(windowImageCapture: NativeCaptureRecorder(image: NativeWindowImage(data: picture, mimeType: "image/png")).capture)
+        CuaDriverClient.driverPicturesHang.withLock { $0 = true }
+        addTeardownBlock {
+            CuaDriverClient.driverPicturesHang.withLock { $0 = false }
+            await client.shutdown()
+        }
+        try Data().write(to: testDirectory.appendingPathComponent("no-frame"))
+        _ = try await client.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001), sessionID: "own-frame")
+        let result = try await client.execute(
+            ComputerAction(stepID: "click", operation: .click(.point(ComputerCoordinates(x: 10, y: 15)))), sessionID: "own-frame")
+
+        XCTAssertTrue(result.success)
+        let clicks = requestLines().filter { $0.contains("\"name\":\"click\"") }
+        XCTAssertEqual(clicks.count, 2)
+        XCTAssertTrue(clicks[1].contains("\"x\":20") && clicks[1].contains("\"y\":30"), "the driver's picture is twice as wide")
+        XCTAssertFalse(CuaDriverClient.driverPicturesHang.withLock { $0 })
     }
 
     func testDriverCaptureStaysUnchangedWithoutANativeCapturer() async throws {

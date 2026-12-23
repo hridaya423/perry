@@ -35,6 +35,62 @@ final class OnePlanTests: XCTestCase {
         }
     }
 
+    func testShortcutsAndTypingAtTheCursorRunAsOneCall() {
+        let page = "Can you open up an empty page, write Shopping for Saturday, and make those words bold"
+        let steps: [OnePlan.Step] = [.press("New Document"), .press("Blank"), .press("Create"), .type("Shopping for Saturday"), .key("cmd+a"), .key("cmd+b")]
+        XCTAssertEqual(OnePlan(reply: "press New Document\npress Blank\npress Create\ntype Shopping for Saturday\nkey cmd+a\nkey cmd+b\nsay Done it."), OnePlan(steps: steps, say: "Done it."))
+        XCTAssertEqual(OnePlan.oneRun(steps, for: page, editsDocuments: true), steps)
+        XCTAssertEqual(OnePlan.oneRun([.menu("File > New Note"), .type("eggs"), .key("Return"), .type("oat milk"), .key("return"), .type("bananas")], for: "Make a new note with eggs, oat milk and bananas", editsDocuments: true),
+                       [.menu("File > New Note"), .type("eggs\noat milk\nbananas")])
+        XCTAssertNotNil(OnePlan.oneRun([.press("New Document"), .press("Create"), .type("Summer Fete")], for: "Start me a blank document and type Summer Fete", editsDocuments: true))
+        XCTAssertEqual(OnePlan.oneRun([.type("=450/6")], for: "I need a fresh sheet where one cell works out 450 divided by 6", editsDocuments: true), [.type("=450/6")])
+        // Presses, and typing into a box by its name, already have a faster way that Perry can learn from.
+        XCTAssertNil(OnePlan.oneRun([.press("Memory"), .press("search"), .type("safari")], for: "show memory and search for safari", editsDocuments: false))
+        XCTAssertNil(OnePlan.oneRun([.open("Pages"), .type("hello")], for: "open Pages and type hello", editsDocuments: true))
+    }
+
+    func testWhatIsTypedLooksTheWayItWasSaid() {
+        let request = "Start me a blank document and type Village Hall Summer Fete, at the top of it"
+        for (text, wanted) in [("village hall summer fete", "Village Hall Summer Fete"), ("Village hall summer fete.", "Village Hall Summer Fete."), ("something else", "something else"), ("", "")] {
+            XCTAssertEqual(OnePlan.asSaid(text, in: request), wanted)
+        }
+        XCTAssertEqual(OnePlan.asSaid("Remember the milk", in: "write remember the milk"), "Remember the milk")
+        let plan = OnePlan(steps: [.press("Create"), .type("village hall")], say: "Typed village hall.").asSaid(in: request)
+        XCTAssertEqual(plan.steps, [.press("Create"), .type("Village Hall")])
+        XCTAssertEqual(plan.say, "Typed Village Hall.")
+    }
+
+    func testOneCallDoesNothingTheUserDidNotAskFor() {
+        for (steps, goal, edits) in [
+            ([.type("hi Sam"), .key("Return")], "type hi Sam", false),
+            ([.type("hi Sam"), .key("cmd+Return")], "type hi Sam", true),
+            ([.type("hi Sam"), .key("cmd+q")], "type hi Sam", true),
+            ([.type("hi Sam"), .key("Delete")], "type hi Sam", true),
+            ([.press("Send"), .type("hi Sam")], "type hi Sam", true),
+            ([.press("Create"), .type("hi Sam")], "type hi Sam", true),
+            ([.type("Dear Sam, I hope you are well")], "make a new document with a letter to Sam", true),
+            ([.type("=99/3")], "make a new sheet where a cell works out 450 divided by 6", true),
+        ] as [([OnePlan.Step], String, Bool)] {
+            XCTAssertNil(OnePlan.oneRun(steps, for: goal, editsDocuments: edits), "\(steps)")
+        }
+    }
+
+    func testAskingForSomethingToWriteInIsRecognised() {
+        for goal in ["Can you open up an empty page, write Shopping for Saturday", "I need a fresh sheet where one cell works out 450 divided by 6 for me", "Give me a new presentation with a plain white look",
+                     "Make a new blank spreadsheet and stick the numbers 12, 30 and 8 down the first column", "Jot down on a little yellow note that the boiler man comes Tuesday", "New document please, write Remember to water the tomatoes"] {
+            XCTAssertTrue(OnePlan.eligible(goal), goal)
+        }
+        for goal in ["open the budget page", "go to the next page", "Draw a circle on the map", "What sort of templates have I got to choose from if I want to make a poster or a flyer?"] {
+            XCTAssertFalse(OnePlan.makesNew(goal), goal)
+        }
+        XCTAssertFalse(OnePlan.eligible("What's in the new document?"))
+    }
+
+    @MainActor func testOnlyAppsThatWriteDocumentsTakeReturn() {
+        XCTAssertTrue(MenuCommand.editsDocuments("com.apple.TextEdit"))
+        for app in ["com.apple.Safari", "com.apple.mail", "com.apple.MobileSMS", "com.apple.calculator", nil] { XCTAssertFalse(MenuCommand.editsDocuments(app), app ?? "none") }
+    }
+
     func testStepsAreHandedOverOnceTheClosingSentenceHasBegun() {
         XCTAssertEqual(OnePlan.begun("press A\ntype b\nsay I switched to"), [.press("A"), .type("b")])
         for text in ["press A", "press A\n", "press A\nsay I", "press A\nsay I can't", "press A\nsay I can't do that", "no", "Sure!\nsay I did it all", "say I did it all"] {

@@ -1,3 +1,4 @@
+import PerryBrain
 import XCTest
 @testable import Perry
 
@@ -68,6 +69,17 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual(store.finishedText(callID: "2", runID: run), "The stopwatch is running.")
     }
 
+    func testReadingTheSameWindowKeepsThePictureTheModelWasSent() {
+        let store = AgentObservationStore(), run = UUID(), size = CGSize(width: 1600, height: 900)
+        store.setTarget(.init(bundleID: "org.blenderfoundation.blender", windowID: 7), runID: run)
+        store.store(.init(index: ElementIndex(elements: []), window: nil, screenshotData: Data([1]), imageSize: size), runID: run)
+        store.setTarget(.init(bundleID: "org.blenderfoundation.blender", windowID: 7), runID: run)
+        XCTAssertEqual(store.snapshot(runID: run)?.imageSize, size)
+        XCTAssertEqual(store.snapshot(runID: run)?.liveDropped, true, "what it shows may have changed")
+        store.setTarget(.init(bundleID: "org.blenderfoundation.blender", windowID: 8), runID: run)
+        XCTAssertNil(store.snapshot(runID: run), "another window")
+    }
+
     func testAControlCanBeNamedInsteadOfNumbered() {
         let outline = """
         - [0] AXWindow "Untitled" [id=_NS:18 actions=[raise]]
@@ -78,6 +90,10 @@ final class ErrandTests: XCTestCase {
         """
         XCTAssertEqual(LiveRows.row(named: "_NS:72", in: outline), 1)
         XCTAssertEqual(LiveRows.row(named: "Add", in: outline), 1)
+        XCTAssertEqual(LiveRows.row(named: "3:Add", in: outline), 1)
+        let chooser = "- [0] AXSheet\n - AXStaticText = \"Quick Action\"\n  - [1] AXList [enabled=false]\n   - AXButton (Workflow)\n   - AXButton (Quick Action)"
+        XCTAssertEqual(LiveRows.unnumbered("1:quick action", in: chooser), "Quick Action")
+        XCTAssertNil(LiveRows.unnumbered("Folder Action", in: chooser))
         XCTAssertEqual(LiveRows.row(named: "First Text View", in: outline), 2)
         XCTAssertNil(LiveRows.row(named: "Copy", in: outline), "two controls have that name")
         XCTAssertEqual(LiveRows.document(2, in: outline), "Call Sam")

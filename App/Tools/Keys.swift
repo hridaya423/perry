@@ -13,6 +13,9 @@ enum Keys {
             return ["delete", "backspace", "forwarddelete"].contains(name) || (isCommand ? ["x", "v"].contains(name) : name.count == 1 || ["return", "enter", "tab", "space"].contains(name))
         }
 
+        /// Opens and selects nothing that the next key would have to wait for.
+        var isPlain: Bool { CGEventFlags(rawValue: flags).isSubset(of: .maskNumericPad) }
+
         /// What the shortcut does to selected words, in every app that has such words.
         var style: String? { CGEventFlags(rawValue: flags) == .maskCommand ? ["b": "bold", "i": "italic", "u": "underline"][name] : nil }
     }
@@ -69,11 +72,16 @@ enum Keys {
     private static let canvases: Set<String> = [kAXSplitGroupRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole, kAXLayoutAreaRole, kAXWindowRole, "AXTextArea"]
     private static let maxLength = 600
 
-    /// False when nothing was sent.
-    static func type(_ text: String, to pid: pid_t, bundleID: String) async throws -> Bool {
+    /// The cursor is where an editor draws its own cells or text. A bare window can still be getting its document ready.
+    static func isInCanvas(_ pid: pid_t) -> Bool {
+        [kAXSplitGroupRole, kAXGroupRole, kAXScrollAreaRole, kAXLayoutAreaRole].contains(cursorRole(pid) ?? "")
+    }
+
+    /// False when nothing was sent. `isAimed` when something was clicked to take the text: a dial takes digits without ever showing a cursor.
+    static func type(_ text: String, to pid: pid_t, bundleID: String, isAimed: Bool = false) async throws -> Bool {
         guard mayType(to: pid), !NativeDocumentInput.terminals.contains(bundleID), (1...maxLength).contains(text.count),
               !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }), let source = CGEventSource(stateID: .privateState) else { return false }
-        guard canvases.contains(cursorRole(pid) ?? "") else { return false }
+        guard canvases.contains(cursorRole(pid) ?? "") || (isAimed && text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil) else { return false }
         for character in text {
             try Task.checkCancellation()
             guard mayType(to: pid) else { throw ScreenDriverError.targetMismatch }
@@ -93,6 +101,20 @@ enum Keys {
             try await Task.sleep(for: .milliseconds(2))
         }
         return true
+    }
+
+    /// False while an app is too busy to say anything, as when it opens its first document.
+    static func isAnswering(_ pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) != .cannotComplete
+    }
+
+    /// An app that has just opened a document can stop for seconds. What it shows until then is from before.
+    static func awaken(_ pid: pid_t, within limit: Duration = .seconds(8)) async {
+        let deadline = ContinuousClock.now + limit
+        while !isAnswering(pid), ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(40))) != nil {}
     }
 
     static func cursorRole(_ pid: pid_t) -> String? {

@@ -35,26 +35,45 @@ enum WindowEyes {
     // MARK: Reading text on this Mac
 
     /// Small print is read far better from half a window at a time, so a wide window is read in two overlapping bands.
-    static func readText(_ image: CGImage, size: CGSize) -> [SeenText] {
-        guard image.width > lookEdge else { return readBand(image, 0...1, size: size) }
+    static func readText(_ image: CGImage, size: CGSize, isQuick: Bool = false) -> [SeenText] {
+        guard image.width > lookEdge, !isQuick else { return readBand(image, 0...1, size: size, isQuick: isQuick) }
         let bands = [0.48...1.0, 0.0...0.52]
         nonisolated(unsafe) var read = [[SeenText]](repeating: [], count: 2)
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: 2) { index in
-            let text = readBand(image, bands[index], size: size)
+            let text = readBand(image, bands[index], size: size, isQuick: false)
             lock.withLock { read[index] = text }
         }
         return read[0] + read[1].filter { lower in !read[0].contains { $0.box.contains(CGPoint(x: lower.box.midX, y: lower.box.midY)) } }
     }
 
-    private static func readBand(_ image: CGImage, _ band: ClosedRange<Double>, size: CGSize) -> [SeenText] {
+    /// The careful reader fails for good on some releases of macOS 27, after trying for half a minute. The quick one reads clear print in a few milliseconds.
+    private static let carefulReaderFails = OSAllocatedUnfairLock(initialState: false)
+
+    /// The quick reader muddles letters under about 20 pixels tall, which is all small print is on an ordinary display.
+    private static func enlarged(_ image: CGImage) -> CGImage {
+        let scale = min(3, 3200 / Double(max(image.width, 1)))
+        let width = Int(Double(image.width) * scale), height = Int(Double(image.height) * scale)
+        guard scale > 1.1, let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return image }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? image
+    }
+
+    private static func readBand(_ image: CGImage, _ band: ClosedRange<Double>, size: CGSize, isQuick: Bool) -> [SeenText] {
+        let isQuick = isQuick || carefulReaderFails.withLock { $0 }
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = isQuick ? .fast : .accurate
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
         let tall = band.upperBound - band.lowerBound
         request.regionOfInterest = CGRect(x: 0, y: band.lowerBound, width: 1, height: tall)
-        try? VNImageRequestHandler(cgImage: image).perform([request])
+        do { try VNImageRequestHandler(cgImage: isQuick ? enlarged(image) : image).perform([request]) } catch {
+            guard !isQuick else { return [] }
+            carefulReaderFails.withLock { $0 = true }
+            return readBand(image, band, size: size, isQuick: true)
+        }
         let ink = Ink(image)
         let across = size.width / Double(image.width), down = size.height / Double(image.height)
         return (request.results ?? []).flatMap { line -> [SeenText] in
@@ -446,10 +465,13 @@ enum WindowEyes {
         return await find(sight.goal, in: image, size: size, provider: provider)
     }
 
+    private static let readLimit: Duration = .milliseconds(800)
+
     /// Reads the text and asks the model at the same time, so neither waits for the other. Text wins when it matches.
     static func search(_ goal: String, in image: CGImage, text: Task<[SeenText], Never>, size: CGSize, provider: (any ModelProvider)?) async -> Found? {
         async let looked = provider == nil ? nil : see(goal, in: image, size: size, provider: provider!)
-        let text = await text.value
+        // Where macOS can't read the picture it takes many seconds to say so, and nothing found by eye is safe to press unread.
+        guard let text = await AgentCoordinator.within(readLimit, { await text.value }) else { return nil }
         if let match = named(goal, in: text) {
             return Found(point: CGPoint(x: match.box.midX, y: match.box.midY), name: match.text, how: "named")
         }
@@ -545,6 +567,102 @@ enum WindowEyes {
             return !["AXSecureTextField", "AXMenu", "AXMenuItem"].contains(AXQuery.string(hit, kAXRoleAttribute) ?? "")
                 && AXQuery.string(hit, kAXSubroleAttribute) != "AXSecureTextField"
                 && ![kAXTitleAttribute, kAXDescriptionAttribute].contains { PreparedText.isSensitive(AXQuery.string(hit, $0) ?? "") }
+        }
+    }
+
+    /// Sees whether a command changed how a window looks, for commands that change no name: a colour, a zoom, a style.
+    struct Watch {
+        let camera: WindowCamera
+        let before: Pixels
+
+        @concurrent static func begin(_ window: ScreenWindowTarget) async -> Watch? {
+            guard let camera = try? await WindowCamera.open(window, titleMustMatch: false), let before = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { return nil }
+            return Watch(camera: camera, before: before)
+        }
+
+        /// More than a cursor blinking or a button lighting up.
+        @concurrent func sawChange(within limit: Duration = .milliseconds(300)) async -> Bool {
+            let deadline = ContinuousClock.now.advanced(by: limit)
+            repeat {
+                guard let after = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { return false }
+                if isChange(to: after) { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            } while ContinuousClock.now < deadline && !Task.isCancelled
+            return false
+        }
+
+        func isChange(to after: Pixels) -> Bool { Self.isChange(from: before, to: after, width: camera.target.width, height: camera.target.height) }
+
+        static func isChange(from before: Pixels, to after: Pixels, width: Double, height: Double) -> Bool {
+            Double(after.changes(from: before).count) / Double(after.bytes.count) * width * height >= 600
+        }
+    }
+
+    /// Reads typed words off the window, for apps that say nothing about what they hold.
+    struct Writing: @unchecked Sendable {
+        let camera: WindowCamera
+        let before: CGImage
+
+        /// Whether every line is on screen once more than it was before the typing.
+        @concurrent func shows(_ text: String, within limit: Duration = .milliseconds(700)) async -> Bool {
+            let lines = Self.lines(text)
+            guard !lines.isEmpty else { return false }
+            let deadline = ContinuousClock.now.advanced(by: limit)
+            repeat {
+                if let after = await camera.shot(), Self.isNew(lines, from: before, to: after) { return true }
+                try? await Task.sleep(for: .milliseconds(30))
+            } while ContinuousClock.now < deadline && !Task.isCancelled
+            return false
+        }
+
+        static func isNew(_ lines: [String], from before: CGImage, to after: CGImage) -> Bool {
+            guard let area = changed(from: before, to: after) else { return false }
+            let now = read(after, area)
+            guard lines.allSatisfy({ holds($0, in: now) }) else { return false }
+            let was = read(before, area)
+            return lines.allSatisfy { now.ranges(of: $0).count > was.ranges(of: $0).count || !holds($0, in: was) }
+        }
+
+        /// The reader takes an odd letter for another, so one in eight may be wrong.
+        static func holds(_ line: String, in print: String) -> Bool {
+            let line = Array(line), allowed = line.count / 8
+            if print.contains(String(line)) { return true }
+            guard allowed > 0 else { return false }
+            var row = Array(0...line.count), best = line.count
+            for letter in print {
+                var corner = row[0]
+                for index in 1...line.count {
+                    (corner, row[index]) = (row[index], min(corner + (line[index - 1] == letter ? 0 : 1), row[index] + 1, row[index - 1] + 1))
+                }
+                best = min(best, row[line.count])
+            }
+            return best <= allowed
+        }
+
+        /// Letters and digits only, since a reader is unsure of spaces and dots. Empty when a line is too short to be sure of.
+        static func lines(_ text: String) -> [String] {
+            let lines = text.split(whereSeparator: \.isNewline).map { bare(String($0)) }.filter { !$0.isEmpty }
+            return lines.allSatisfy { $0.count >= 4 } ? lines : []
+        }
+
+        static func bare(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
+
+        /// All the print run together, for words that wrapped.
+        private static func read(_ image: CGImage, _ area: CGRect) -> String {
+            guard let part = image.cropping(to: area) else { return "" }
+            return readText(part, size: area.size, isQuick: true).sorted { $0.box.midY < $1.box.midY }.map { bare($0.text) }.joined()
+        }
+
+        /// The box around everything that differs, with room for the words that were only partly redrawn.
+        private static func changed(from before: CGImage, to after: CGImage) -> CGRect? {
+            guard before.width == after.width, before.height == after.height, let old = Pixels(before), let new = Pixels(after) else { return nil }
+            let changes = new.changes(from: old)
+            guard !changes.isEmpty else { return nil }
+            let columns = changes.map { $0 % Pixels.columns }, rows = changes.map { $0 / Pixels.columns }
+            let scale = Double(after.width) / Double(Pixels.columns)
+            return CGRect(x: Double(columns.min()!) * scale, y: Double(rows.min()!) * scale,
+                          width: Double(columns.max()! - columns.min()! + 1) * scale, height: Double(rows.max()! - rows.min()! + 1) * scale)
+                .insetBy(dx: -scale * 8, dy: -scale * 8).intersection(CGRect(x: 0, y: 0, width: after.width, height: after.height)).integral
         }
     }
 

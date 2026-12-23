@@ -15,7 +15,7 @@ struct OpenAIChatWire: WireFormat {
         if !request.system.isEmpty {
             messages.append(.object(["role": .string("system"), "content": .string(request.system)]))
         }
-        for message in ModelMessage.separatingToolImages(in: request.messages) {
+        for message in ModelMessage.separatingToolImages(in: ModelMessage.keepingLatestToolImages(in: request.messages)) {
             messages.append(contentsOf: Self.chatMessages(for: message))
         }
         var body: [String: JSONValue] = [

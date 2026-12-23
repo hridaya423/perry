@@ -1046,7 +1046,8 @@ final class AgentCoordinator: ObservableObject {
         while !Task.isCancelled, let front = frontWindow(runID: runID) {
             switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider, memory: memory) {
             case .made(let plan):
-                return Plan(goal: goal, say: plan.say, ending: plan.ending, result: plan.result, steps: plan.steps, remembered: plan.remembered, app: front.bundleID ?? "")
+                let (steps, say) = plan.asSaid(in: observations.errand(runID: runID).request)
+                return Plan(goal: goal, say: say, ending: plan.ending, result: plan.result, steps: steps, remembered: plan.remembered, app: front.bundleID ?? "")
             case .declined: return nil
             case .unreadable: break
             }
@@ -1079,7 +1080,7 @@ final class AgentCoordinator: ObservableObject {
             }
             guard let found = plan.steps.isEmpty ? .stuck : await placePlanned(in: queue, runID: runID) else { continue }
             guard case .stuck = found else {
-                if case .press(let choice) = found {
+                if case .press(let choice) = found, choice.call.name != NamedStepsTool.name {
                     queue.plan?.done.append(choice.receipt)
                     observations.did(choice.receipt, runID: runID)
                 }
@@ -1160,6 +1161,16 @@ final class AgentCoordinator: ObservableObject {
             queue.plan?.steps.removeFirst()
             queue.plan?.trail?.append(step)
             return .press(launch)
+        }
+        if let run = OnePlan.oneRun(plan.steps, for: plan.goal, editsDocuments: MenuCommand.editsDocuments(frontWindow(runID: runID)?.bundleID)) {
+            var say = plan.say
+            if let ending = plan.ending {
+                guard case .said(let sentence) = await ending.value else { return .stuck }
+                say = sentence
+            }
+            queue.plan?.steps = []
+            PerfMark.write("one.run", runID: runID)
+            return .press(NamedStepsTool.planned(run, say: say))
         }
         if case .menu(let path) = step {
             guard OnePlan.mayChoose(path, for: plan.goal) else { return .stuck }
@@ -1269,7 +1280,7 @@ final class AgentCoordinator: ObservableObject {
 
     /// Nil if the work, which must have no side effects, isn't done in time. It is not waited for, because reading text
     /// from a picture can't be interrupted and takes over a minute the first time.
-    private static func within<Value: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> Value?) async -> Value? {
+    nonisolated static func within<Value: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> Value?) async -> Value? {
         let (results, first) = AsyncStream<Value?>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let working = Task { first.yield(await work()); first.finish() }
         let timer = Task { try await Task.sleep(for: limit); first.yield(nil); first.finish() }

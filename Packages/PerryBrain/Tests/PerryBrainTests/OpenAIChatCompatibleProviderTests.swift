@@ -2,7 +2,49 @@ import Foundation
 @testable import PerryBrain
 import XCTest
 
+/// Answers at once, except for the requests it is told to sit on.
+private final class StallingTransport: HTTPLineStreaming, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private let stalled: Set<Int>
+    var sent: Int { lock.withLock { count } }
+
+    init(stalled: Set<Int>) { self.stalled = stalled }
+
+    func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
+        let number = lock.withLock { count += 1; return count }
+        if stalled.contains(number) { try await Task.sleep(for: .seconds(30)) }
+        let lines = [#"data: {"choices":[{"delta":{"content":"\#(number)"}}]}"#, "", #"data: {"choices":[{"finish_reason":"stop"}]}"#, "", "data: [DONE]", ""]
+        return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, AsyncThrowingStream { stream in
+            lines.forEach { stream.yield($0) }
+            stream.finish()
+        })
+    }
+}
+
 final class OpenAIChatCompatibleProviderTests: XCTestCase {
+    func testAStalledRequestIsSentAgainAndAnsweredOnce() async throws {
+        let transport = StallingTransport(stalled: [1, 7])
+        let provider = HTTPModelProvider.preset("openrouter", baseURL: URL(string: "https://stall.example/api")!, transport: transport)
+        let request = ModelRequest(system: "", messages: [.user([.text("Hi")])], tier: .fast)
+        func answer() async throws -> String {
+            var text = ""
+            for try await event in provider.stream(request) { if case .textDelta(let delta) = event { text += delta } }
+            return text
+        }
+        let first = Task { try await answer() }
+        try await Task.sleep(for: .milliseconds(100))
+        for number in 2...6 { let said = try await answer(); XCTAssertEqual(said, "\(number)") }
+        let started = ContinuousClock.now
+        let said = try await answer()
+        XCTAssertEqual(said, "8")
+        XCTAssertEqual(transport.sent, 8)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        first.cancel()
+        _ = try? await first.value
+        XCTAssertEqual(transport.sent, 8, "nothing is known to be slow until a few answers have been timed")
+    }
+
     func testToolUseIsCommittedBeforeTheUsageTailAndDoneIsNotRepeated() throws {
         var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
         let delta = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}"#

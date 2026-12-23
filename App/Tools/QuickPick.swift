@@ -73,7 +73,7 @@ enum QuickPick {
 
     static func eligible(_ goal: String) -> Bool {
         guard goal.utf8.count <= maxGoalBytes, !asksSomething(goal), !goal.contains(where: \.isNewline),
-              !PreparedText.isSensitive(goal), SpokenSteps(goal).steps.count < 2 else { return false }
+              !PreparedText.isSensitive(goal), SpokenSteps(goal).steps.count < 2, Errand.parts(of: goal).count < 2 else { return false }
         let words = spokenGoal(goal).split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
         guard let first = words.first, !blockedOpeners.contains(first) else { return false }
         return !words.contains(where: blockedWords.contains)
@@ -309,7 +309,7 @@ enum QuickPick {
     static func launch(_ goal: String, bySound: Bool = false) -> Choice? {
         guard let app = bySound ? appThatSoundsLike(goal, installed: installedApps()) : appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier else { return nil }
         return Choice(
-            call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["bundleID": .string(bundleID)])),
+            call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["name": .string(bundleID)])),
             receipt: "Opened \(app.deletingPathExtension().lastPathComponent).", preparation: nil
         )
     }
@@ -371,6 +371,11 @@ enum QuickPick {
         }
         guard !Task.isCancelled else { return nil }
         var choice = choice(index, in: controls, window: window, session: session)
+        // The model is asked for a press that does everything, and still names a first step now and then.
+        if isPicked, let receipt = choice?.receipt, Errand.missing(from: goal, done: [receipt], say: nil) != nil {
+            PerfMark.write("quick.only_a_start", runID: runID)
+            return nil
+        }
         choice?.isPicked = isPicked
         return choice
     }

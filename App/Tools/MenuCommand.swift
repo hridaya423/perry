@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import os
 import PerryBrain
@@ -24,6 +25,14 @@ enum MenuCommand {
     }
 
     static let separator = " > "
+
+    /// True for an app that writes files of its own. In a browser or a mail app Return can send something.
+    static func editsDocuments(_ bundleID: String?) -> Bool {
+        guard let bundleID, let info = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).flatMap(Bundle.init(url:))?.infoDictionary else { return false }
+        let types = info["CFBundleDocumentTypes"] as? [[String: Any]] ?? [], links = info["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        let schemes = links.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() }
+        return types.contains { $0["CFBundleTypeRole"] as? String == "Editor" } && Set(schemes).isDisjoint(with: ["http", "https", "mailto", "imessage", "sms", "slack"])
+    }
 
     private struct Item {
         let element: AXUIElement
@@ -101,17 +110,22 @@ enum MenuCommand {
     }
 
     /// The commands by menu, for a model to choose from.
+    private static let maxWaiting = 12
+
+    /// A menu that is dimmed all through, like Slide before there are slides, is listed too, or a plan has to guess what it holds.
     static func listing(_ entries: [Entry], maxBytes: Int = 3500) -> String {
         var menus: [(name: String, titles: [String])] = [], bytes = 0
         func menu(_ entry: Entry) -> String { entry.path.components(separatedBy: separator).dropLast().joined(separator: separator) }
         let usable = Set(entries.filter(\.isEnabled).map(menu))
         for entry in entries where !PreparedText.isSensitive(entry.title) {
-            let parts = entry.path.components(separatedBy: separator), isWaiting = parts.count > 2 && !usable.contains(menu(entry))
+            let parts = entry.path.components(separatedBy: separator), isWaiting = !usable.contains(menu(entry))
             guard entry.isEnabled || isWaiting else { continue }
             let name = menu(entry) + (isWaiting ? " (dimmed until another command turns it on)" : "")
+            let index = menus.firstIndex { $0.name == name }
+            if isWaiting, let index, menus[index].titles.count >= maxWaiting { continue }
             bytes += (parts.last?.utf8.count ?? 0) + 3
             guard bytes <= maxBytes else { break }
-            if let index = menus.firstIndex(where: { $0.name == name }) { menus[index].titles.append(entry.title) } else { menus.append((name, [entry.title])) }
+            if let index { menus[index].titles.append(entry.title) } else { menus.append((name, [entry.title])) }
         }
         return menus.map { "\($0.name): \($0.titles.joined(separator: " | "))" }.joined(separator: "\n")
     }
@@ -246,8 +260,22 @@ enum MenuCommand {
 
     // MARK: Choosing
 
-    @concurrent static func choose(_ path: String, pid: pid_t) async -> Outcome {
-        guard let bar = bar(pid) else { return .refused }
+    /// An app opening a document answers nothing for a while, and turns its commands on only once it is open.
+    @concurrent static func choose(_ path: String, pid: pid_t, within limit: Duration = .milliseconds(1500)) async -> Outcome {
+        let clock = ContinuousClock(), started = clock.now
+        while true {
+            guard let bar = bar(pid) else {
+                guard clock.now - started < limit, await pause(40) else { return .refused }
+                continue
+            }
+            let outcome = await choose(path, in: bar, pid: pid)
+            guard case .dimmed = outcome, clock.now - started < min(limit, .milliseconds(500)), await pause(40) else { return outcome }
+        }
+    }
+
+    private static func pause(_ milliseconds: Int) async -> Bool { (try? await Task.sleep(for: .milliseconds(milliseconds))) != nil }
+
+    private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t) async -> Outcome {
         // The list read while the user was talking already holds it. Its name is checked again in case the menu has changed.
         if let known = last.withLock({ $0?.pid == pid ? $0?.entries : nil }), let element = await known.value.elements[path], let item = item(element),
            path.hasSuffix(separator + item.title), item.isEnabled { return press(item) }

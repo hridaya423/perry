@@ -101,16 +101,19 @@ final class AgentObservationStore: @unchecked Sendable {
     private var contexts: [UUID: Context] = [:]
     private var generations: [UUID: Int] = [:]
     private var errands: [UUID: Errand] = [:]
-    private var liveOff: Set<UUID> = []
+    private var liveFailures: [UUID: Int] = [:]
     private let lock = NSLock()
 
     func setTarget(_ target: ScreenTargetHint, runID: UUID) {
         lock.lock()
         defer { lock.unlock() }
         // The last picture of this window still says where things are, though what it shows may have changed.
-        if var snapshot = contexts[runID]?.snapshot, snapshot.live != nil || snapshot.liveDropped, snapshot.window?.windowID == target.windowID {
+        if let context = contexts[runID], var snapshot = context.snapshot, snapshot.live != nil || snapshot.liveDropped || snapshot.screenshotData != nil,
+           let window = snapshot.window?.windowID ?? context.target?.windowID, window == target.windowID {
             snapshot.live = nil
             snapshot.liveDropped = true
+            snapshot.index = ElementIndex(elements: [])
+            snapshot.localPlan = nil
             contexts[runID] = Context(target: target, snapshot: snapshot)
         } else {
             contexts[runID] = Context(target: target)
@@ -216,7 +219,7 @@ final class AgentObservationStore: @unchecked Sendable {
         contexts[runID] = nil
         generations[runID] = nil
         errands[runID] = nil
-        liveOff.remove(runID)
+        liveFailures[runID] = nil
         lock.unlock()
         shadow.endRun(runID: runID)
     }
@@ -224,13 +227,16 @@ final class AgentObservationStore: @unchecked Sendable {
     func isLiveOff(runID: UUID) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return liveOff.contains(runID)
+        return liveFailures[runID, default: 0] >= Self.maxLiveFailures
     }
 
-    func disableLive(runID: UUID) {
+    private static let maxLiveFailures = 3
+
+    /// The other way to act is slower and misses more, so an app that was only busy gets another chance.
+    func disableLive(runID: UUID, forGood: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
-        liveOff.insert(runID)
+        liveFailures[runID, default: 0] += forGood ? Self.maxLiveFailures : 1
         dropLocked(runID)
     }
 

@@ -168,8 +168,10 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         }, &observer) == .success, let observer else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
-        for name in names {
-            AXObserverAddNotification(observer, app, name as CFString, refcon)
+        for name in names where AXObserverAddNotification(observer, app, name as CFString, refcon) == .cannotComplete {
+            // The app is busy, and each name still to come would wait just as long.
+            DispatchQueue.main.async { withExtendedLifetime(address) {} }
+            return false
         }
         let runLoop = CFRunLoopGetMain()
         CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
@@ -188,9 +190,8 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         guard let observer = state.observer else { return }
         let app = state.observedPID.map { AXUIElementCreateApplication($0) }
         if let app {
-            for name in state.notificationNames {
-                AXObserverRemoveNotification(observer, app, name as CFString)
-            }
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            for name in state.notificationNames where AXObserverRemoveNotification(observer, app, name as CFString) == .cannotComplete { break }
         }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         // A notification already being delivered on the main thread still uses the address.

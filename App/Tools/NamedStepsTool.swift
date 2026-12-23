@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import PerryBrain
 import PerryCore
@@ -15,27 +16,29 @@ struct NamedStepsTool: ToolExecutor {
         name: Self.name,
         description: """
         The fastest way to act: do steps by name in the front window, each found and checked as it runs, then get back the \
-        names now in the window as text. Use it before anything else, and give every step you already know in one call. Steps:
+        names now in the window as text. Use it before anything else, and give the whole request in one call, with the steps for \
+        windows that open on the way: guess the names those usually have, such as Create, Choose or OK. A name that isn't there does no harm. Steps:
         open <app>
-        press <name of a button, tab, checkbox, link or list row, or of a column to sort by it>
+        press <name of a button, tab, checkbox, link or list row, or of a column to sort by it; for a menu button or pop-up, press it, then press the choice, in the same call>
         type <text> into <field name> (replaces what is there; a search or address field also runs it)
-        type "<text>" (goes where the cursor is, as in a document or a new note; it may have several lines, and in a spreadsheet each \
+        type "<text>" (goes where the cursor is, which in a new document, note, sheet or graph is already the right place, so don't click first; it may have several lines, and in a spreadsheet each \
         line goes in the next cell down)
         menu <menu> > <command>
         key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as 7 where the app takes keys as commands>
         No steps reads the window. Stops at the first step it can't do and says what is there instead. If the steps finish \
         everything the user asked, put one short sentence for them in say and the task ends: say what is done, never what comes \
-        next. Leave say out if any part of the request is left, or if they asked something you haven't read yet. If a control \
+        next. say is "" if any part of the request is left, or if they asked something you haven't read yet. If a control \
         has no name, use ui.steps with the picture you get back, or screen.observe.
         """,
         inputSchema: .object([
             "type": .string("object"),
             "properties": .object([
                 "steps": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "maxItems": .number(24)]),
-                "say": .object(["type": .string("string")]),
+                "say": .object(["type": .string("string"), "description": .string("What to tell the user if these steps finish the whole request, else \"\""), "default": .string("")]),
                 "replaces": .object(["type": .string("boolean"), "description": .string("true only if the user asked for words that are already there to be changed or removed")]),
             ]),
-            "required": .array([.string("steps")]),
+            "required": .array([.string("steps"), .string("say")]),
+            // Asked for every time, because some models otherwise spend another turn just to say it is done.
             // Models add fields they know from ui.steps, and none of them changes what these steps do.
             "additionalProperties": .bool(true),
         ]),
@@ -66,6 +69,16 @@ struct NamedStepsTool: ToolExecutor {
         }
     }
 
+    static func told(_ step: OnePlan.Step) -> String { goal([step]) }
+
+    /// Perry's own plan, all in one call. It was made before any of its windows opened, so what it says at the end is told to the
+    /// user only where Perry can read the result.
+    static func planned(_ steps: [OnePlan.Step], say: String?) -> QuickPick.Choice {
+        .init(call: ToolCall(id: UUID().uuidString, name: name, arguments: .object([
+            "steps": .array(steps.map { .string(told($0)) }), "say": .string(say ?? ""), "planned": .bool(true),
+        ])), receipt: "", preparation: nil)
+    }
+
     private static func unescaped(_ text: String) -> String? {
         guard let match = text.wholeMatch(of: #/(?s)"((?:[^"\\]|\\.)*\\"(?:[^"\\]|\\.)*)"/#) else { return nil }
         return String(match.1).replacing(#/\\(["\\])/#) { $0.1 }
@@ -84,6 +97,8 @@ struct NamedStepsTool: ToolExecutor {
         let reason: String
         /// The control may be there without a name.
         var needsPicture = false
+        var hasActed = false
+        var isWithoutWindow = false
     }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
@@ -102,14 +117,23 @@ struct NamedStepsTool: ToolExecutor {
         var steps = wanted
         let runID = context.runID, wasAsked = !steps.isEmpty, mayReplace = call.arguments["replaces"]?.boolValue == true
         let wasOpened = steps.contains { if case .open = $0 { true } else { false } }
-        var receipts: [String] = [], isProven = true, screenIsChanging = wasChanging
+        var receipts: [String] = [], isProven = true, screenIsChanging = wasChanging, watch: WindowEyes.Watch?
+        let target = await EnvironmentProbe.frontmostTarget(), began = target.windowID
+        if wasAsked { await EnvironmentProbe.raiseFocusedWindow(target) }
+        var lastWindow = began, isDrawn = false, written: [Written?] = []
+        let readsBack = FinishClaim.sentence(call.arguments) != nil && !Self.namesPlace(worker.observations.errand(runID: runID).request)
         PerfMark.write("do.begin", runID: runID)
         defer { PerfMark.write("do.end", runID: runID) }
         do {
             while let step = steps.first {
                 try await context.checkContinuation()
                 let count = receipts.count
+                if steps.count == 1, FinishClaim.sentence(call.arguments) != nil, Self.isCommand(step), let window = await front(runID).flatMap({ VerifiedAXSession.frontTarget($0) }) {
+                    watch = await WindowEyes.Watch.begin(window)
+                }
                 defer { if receipts.count > count { worker.observations.did(receipts[count], runID: runID) } }
+                let pressedIn = lastWindow
+                lastWindow = await EnvironmentProbe.frontmostTarget().windowID
                 switch step {
                 case .menu(let path):
                     let (receipt, changed) = try await choose(path, mayReplace: mayReplace, typesLater: Self.types(steps.dropFirst()), runID: runID)
@@ -117,7 +141,9 @@ struct NamedStepsTool: ToolExecutor {
                     isProven = changed
                     steps.removeFirst()
                 case .key(let keys):
-                    let (receipt, changed) = try await press(keys, mayReplace: mayReplace, typesLater: Self.types(steps.dropFirst()), runID: runID)
+                    let next: OnePlan.Step? = steps.dropFirst().first
+                    let isMidRun = if case .key = next { Keys.parse(keys)?.isPlain == true } else { false }
+                    let (receipt, changed) = try await press(keys, mayReplace: mayReplace, typesLater: Self.types(steps.dropFirst()), isMidRun: isMidRun, isInCanvas: isDrawn, runID: runID)
                     receipts.append(receipt)
                     isProven = changed
                     steps.removeFirst()
@@ -127,21 +153,35 @@ struct NamedStepsTool: ToolExecutor {
                     steps.removeFirst()
                 case .press, .type:
                     let named = steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key: false } }
-                    let (receipt, count, checked) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor, mayReplace: mayReplace, context: context)
+                    let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor, since: pressedIn, mayReplace: mayReplace, readsBack: readsBack, context: context)
+                    if case .type = steps[count - 1], !checked { written.append(typed) }
                     receipts.append(receipt)
                     isProven = checked
+                    // A cell being typed in says it is a text box, but the sheet around it still says nothing.
+                    if case .type = steps[count - 1] { isDrawn = !checked }
                     steps.removeFirst(count)
                 }
                 screenIsChanging = true
             }
         } catch let stopped as Stopped {
-            let done = receipts.isEmpty ? "Nothing was done." : "Done: \(receipts.joined(separator: " "))"
-            let view = await Self.look(observations: worker.observations, runID: runID, screenIsChanging: !receipts.isEmpty)
-            return await answer("\(done)\nThen it stopped: \(stopped.reason)\n\n", view, needsPicture: stopped.needsPicture || isAtCursor, isError: true, call: call, context: context)
+            let done = receipts.isEmpty ? (stopped.hasActed ? "" : "Nothing was done.\n") : "Done: \(receipts.joined(separator: " "))\n"
+            let view = await Self.look(observations: worker.observations, runID: runID, screenIsChanging: !stopped.isWithoutWindow && (!receipts.isEmpty || stopped.hasActed))
+            return await answer("\(done)\(done.isEmpty ? "It" : "Then it") stopped: \(stopped.reason)\n\n", view, needsPicture: stopped.needsPicture || isAtCursor, isError: true, call: call, context: context)
+        }
+        if !isProven, let watch, await watch.sawChange() {
+            PerfMark.write("do.seen_change", runID: runID)
+            isProven = true
         }
         var objection = ""
-        if wasAsked, isProven, let say = FinishClaim.sentence(call.arguments) {
-            let shown = say.contains(where: \.isNumber) ? await Self.look(observations: worker.observations, runID: runID, screenIsChanging: true).shown : []
+        let isCanvas = isDrawn || worker.observations.target(runID: runID)?.processID.map(Keys.isInCanvas) == true
+        // Typing that ends the steps is proven by its words. What a command did to them has been seen above.
+        var isRead = !written.isEmpty && (isProven || Self.types(wanted.suffix(1)))
+        if isRead, let pid = worker.observations.target(runID: runID)?.processID { await Keys.awaken(pid) }
+        for typed in written where isRead { isRead = await typed?.isShown() == true }
+        if isRead { isProven = true }
+        if !written.isEmpty { PerfMark.write(isRead ? "do.read_back" : "do.not_read_back", runID: runID) }
+        if wasAsked, isProven, isRead || !isCanvas || call.arguments["planned"]?.boolValue != true, let say = FinishClaim.sentence(call.arguments) {
+            let shown = !isCanvas && say.contains(where: \.isNumber) ? await Self.look(observations: worker.observations, runID: runID, screenIsChanging: true).shown : []
             if OnePlan.isBorneOut(say, goal: receipts.joined(separator: " "), by: shown) {
                 guard let open = worker.observations.markFinished(callID: call.id, text: say, afterActing: true, runID: runID) else {
                     return .text(call.id, "Done: \(receipts.joined(separator: " "))")
@@ -149,22 +189,71 @@ struct NamedStepsTool: ToolExecutor {
                 objection = open + "\n\n"
             }
         }
-        let view = await Self.look(observations: worker.observations, runID: runID, screenIsChanging: wasAsked)
+        // The picture comes with a list of the controls, and nothing else in a canvas has a name.
+        let view = wasAsked && isCanvas && worker.observations.errand(runID: runID).seesPictures ? View(text: "", isReadable: false)
+            : await Self.look(observations: worker.observations, runID: runID, screenIsChanging: wasAsked)
+        // The names in a new window seldom say enough to go on: its documents, templates and drawings mostly have none.
+        let isNew = wasAsked && (view.window.map { $0.windowID != began } ?? false || isCanvas)
         let commands = wasOpened ? MenuCommand.listing(await MenuCommand.entries(await front(runID)?.processID), maxBytes: 2500) : ""
         return await answer((wasAsked ? "Done: \(receipts.joined(separator: " "))\n\n" : "") + objection, view,
-                            commands: commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)", needsPicture: isAtCursor || !isProven, isError: !wasAsked && !view.isReadable, call: call, context: context)
+                            commands: commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)", needsPicture: isAtCursor || !isProven || isNew, isLastLook: wasAsked && isCanvas && FinishClaim.sentence(call.arguments) != nil,
+                            isError: !wasAsked && !view.isReadable, call: call, context: context)
     }
 
     /// Where names won't do, the picture comes along, so the model needn't spend a turn asking for it.
     private func answer(
-        _ told: String, _ view: View, commands: String = "", needsPicture: Bool = false, isError: Bool, call: ToolCall, context: ToolContext
+        _ told: String, _ view: View, commands: String = "", needsPicture: Bool = false, isLastLook: Bool = false, isError: Bool, call: ToolCall, context: ToolContext
     ) async -> ToolResult {
-        if needsPicture || !view.isReadable, worker.observations.errand(runID: context.runID).seesPictures,
-           let seen = try? await observeFront(worker: worker, context: context) {
+        var seen: [ModelContentPart]?
+        if needsPicture || !view.isReadable, view.hasWindow, worker.observations.errand(runID: context.runID).seesPictures {
+            if isLastLook { seen = await photograph(context.runID) }
+            if seen == nil { seen = try? await observeFront(worker: worker, context: context) }
+        }
+        if let seen {
             PerfMark.write("do.pictured", runID: context.runID)
+            let told = told.replacing("\(Self.unread) check with screen.observe.", with: "\(Self.unread) check it in the picture below.")
             return ToolResult(callID: call.id, content: [.text(told + (view.isReadable ? view.text : "The window now, for ui.steps:") + commands)] + seen, isError: isError && !told.isEmpty)
         }
         return .text(call.id, told + view.text + commands, isError: isError)
+    }
+
+    /// A window that is still opening moves under the camera.
+    private static func camera(_ front: ScreenTargetHint, runID: UUID) async -> (WindowCamera, CGImage)? {
+        var front = front, isFound = false
+        for _ in 0..<8 where !Task.isCancelled {
+            let window = VerifiedAXSession.frontTarget(front)
+            isFound = window != nil
+            if let window, let camera = try? await WindowCamera.open(window, titleMustMatch: false), let shot = await camera.shot() { return (camera, shot) }
+            try? await Task.sleep(for: .milliseconds(25))
+            front = await EnvironmentProbe.frontmostTarget()
+        }
+        PerfMark.write(isFound ? "do.no_photograph" : "do.no_window_to_photograph", runID: runID)
+        return nil
+    }
+
+    /// The driver lists every control along with its picture, which takes a sheet seconds. To see that the work is done, the picture will do.
+    private func photograph(_ runID: UUID) async -> [ModelContentPart]? {
+        if let pid = worker.observations.target(runID: runID)?.processID { await Keys.awaken(pid) }
+        guard let front = await front(runID), let (camera, first) = await Self.camera(front, runID: runID) else { return nil }
+        var image = first
+        let window = camera.target
+        for _ in 0..<6 {
+            try? await Task.sleep(for: .milliseconds(40))
+            guard let next = await camera.shot() else { break }
+            defer { image = next }
+            if WindowEyes.Pixels(next) == WindowEyes.Pixels(image) { break }
+        }
+        let fitted = ModelImage.limitingLongEdge(image)
+        guard let data = ModelImage.jpeg(fitted, quality: 0.85) else { return nil }
+        let observations = worker.observations
+        observations.store(AgentObservationStore.Snapshot(
+            index: ElementIndex(elements: [], prefix: observations.nextIDPrefix(runID: runID)), window: window, screenshotData: data,
+            windowBoundsAX: CGRect(x: window.x, y: window.y, width: window.width, height: window.height),
+            imageSize: CGSize(width: fitted.width, height: fitted.height), driverScale: window.width > 0 ? Double(image.width) / window.width : 1,
+            sourceScreenshotData: fitted.width < image.width ? ModelImage.jpeg(image, quality: 0.9) : nil
+        ), runID: runID)
+        PerfMark.write("do.photographed", runID: runID)
+        return [.text("this is its picture, taken just now. If it shows the work done, answer now without looking again. If not, ui.steps takes pixels from it."), .image(data: data, mimeType: "image/jpeg")]
     }
 
     private func open(_ app: String, context: ToolContext) async throws -> String {
@@ -175,6 +264,15 @@ struct NamedStepsTool: ToolExecutor {
         SharedLook.forget()
         guard !result.isError else { throw Stopped(reason: "no app called \"\(app)\" was found.") }
         return launch?.receipt ?? "Opened \(app)."
+    }
+
+    /// Menu commands and shortcuts do one known thing. A plain key can do anything, so what it did has to be looked at.
+    private static func isCommand(_ step: OnePlan.Step) -> Bool {
+        switch step {
+        case .menu: true
+        case .key(let keys): Keys.parse(keys)?.isPlain == false
+        case .open, .press, .type: false
+        }
     }
 
     private static func types(_ steps: ArraySlice<OnePlan.Step>) -> Bool { steps.contains { if case .type = $0 { true } else { false } } }
@@ -218,6 +316,10 @@ struct NamedStepsTool: ToolExecutor {
         }
     }
 
+    private static let noTerminal = "Perry never types or presses keys in a terminal, however it is asked. Use the app that shows this instead, or tell the user what you couldn't find out."
+
+    private static let unread = "Perry can't read it back here, so"
+
     /// Only names are compared, so this can't say that nothing happened.
     private static let unseen = "(No name changed, as with colour, style, selection or zoom.)"
 
@@ -231,19 +333,30 @@ struct NamedStepsTool: ToolExecutor {
         return false
     }
 
-    private func press(_ keys: String, mayReplace: Bool, typesLater: Bool, runID: UUID) async throws -> (receipt: String, changed: Bool) {
+    /// Between plain keys there is nothing to look at, so a run of them goes out at typing speed and only the last is checked.
+    private func press(_ keys: String, mayReplace: Bool, typesLater: Bool, isMidRun: Bool, isInCanvas: Bool, runID: UUID) async throws -> (receipt: String, changed: Bool) {
         guard let front = await front(runID, orApp: true), let pid = front.processID else { throw Stopped(reason: "no window Perry may use is in front.") }
-        guard !NativeDocumentInput.terminals.contains(front.bundleID ?? "") else { throw Stopped(reason: "keys can't be pressed in a terminal this way.") }
+        guard !NativeDocumentInput.terminals.contains(front.bundleID ?? "") else { throw Stopped(reason: Self.noTerminal) }
         let parsed = Keys.parse(keys)
         if parsed?.erases == true { try mayLose(CursorText.selection(pid), mayReplace: mayReplace, runID: runID) }
         let isStyling = selectWritten(for: parsed?.style.map { [$0] } ?? [], typesLater: typesLater, pid: pid, runID: runID)
         defer { if isStyling { CursorText.deselect(pid) } }
-        let before = await names(front, runID: runID)
+        // A drawing or a sheet has no names that a key would change, and an app busy with one can take seconds to give them.
+        let isCanvas = isInCanvas || Keys.isInCanvas(pid)
+        let before = isMidRun || isCanvas ? [] : await names(front, runID: runID)
         guard let parsed, Keys.send(parsed, to: pid) else { throw Stopped(reason: "\(keys) can't be pressed here.") }
         SharedLook.forget()
         PerfMark.write("do.key", runID: runID)
         AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(front.bundleID ?? ""), summary: "pressed \(keys)", change: .irreversible), run: runID)
-        let changed = await changes(front, from: before, within: .milliseconds(250), runID: runID)
+        guard !isMidRun else {
+            try await Task.sleep(for: .milliseconds(30))
+            return ("Pressed \(keys).", true)
+        }
+        guard !isCanvas else {
+            try await Task.sleep(for: .milliseconds(60))
+            return ("Pressed \(keys). \(Self.unseen)", false)
+        }
+        let changed = await changes(front, from: before, within: .milliseconds(WindowEyes.isBlind(front.bundleID) ? 120 : 250), runID: runID)
         return ("Pressed \(keys).\(changed ? "" : " \(Self.unseen)")", changed)
     }
 
@@ -263,10 +376,10 @@ struct NamedStepsTool: ToolExecutor {
     }
 
     /// Some editors draw their own text and never say what it is. The words go in as keys, and the picture has to show the rest.
-    private func typeUnchecked(_ text: String, context: ToolContext) async throws -> String? {
+    private func typeUnchecked(_ text: String, isAtCursor: Bool, context: ToolContext) async throws -> String? {
         guard let front = await front(context.runID), let pid = front.processID, let bundleID = front.bundleID else { return nil }
         try await context.checkContinuation()
-        guard try await Keys.type(text, to: pid, bundleID: bundleID) else {
+        guard try await Keys.type(text, to: pid, bundleID: bundleID, isAimed: isAtCursor) else {
             PerfMark.write("do.no_cursor.\(Keys.cursorRole(pid) ?? "none")", runID: context.runID)
             return nil
         }
@@ -274,25 +387,50 @@ struct NamedStepsTool: ToolExecutor {
         PerfMark.write("do.typed_unchecked", runID: context.runID)
         worker.observations.wrote(text, runID: context.runID)
         AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(bundleID), summary: "typed “\(text.prefix(60))”", change: .irreversible), run: context.runID)
-        return WriteTool.receipt(text) + " Perry can't read it back here, so check with screen.observe."
+        return "\(WriteTool.receipt(text)) \(Self.unread) check with screen.observe."
+    }
+
+    /// Words Perry can only check by reading them off the window.
+    private struct Written {
+        let text: String
+        let writing: WindowEyes.Writing
+
+        init(text: String, in writing: WindowEyes.Writing) { (self.text, self.writing) = (text, writing) }
+
+        func isShown() async -> Bool { await writing.shows(text) }
+    }
+
+    /// Being on the page isn't enough when the user said where on it.
+    static func namesPlace(_ request: String) -> Bool {
+        request.firstMatch(of: #/(?i)\b(?:cells?|columns?|rows?|corner|bottom|below|under|beside|next to|after the|before the|[a-z]\d{1,3})\b/#) != nil
     }
 
     /// `isAtCursor` when the model has already put the cursor where the words go, so there is no box to look for by name.
-    private func act(_ steps: [OnePlan.Step], screenIsChanging: Bool, isAtCursor: Bool = false, mayReplace: Bool, context: ToolContext) async throws -> (receipt: String, count: Int, isChecked: Bool) {
-        let runID = context.runID, clock = ContinuousClock(), started = clock.now, goal = Self.goal(steps)
-        var readableSince: ContinuousClock.Instant?, isRefused = false
+    private func act(_ steps: [OnePlan.Step], screenIsChanging: Bool, isAtCursor: Bool = false, since window: Int64? = nil, mayReplace: Bool, readsBack: Bool, context: ToolContext) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?) {
+        let runID = context.runID, clock = ContinuousClock(), goal = Self.goal(steps), busyUntil = clock.now + Self.busyLimit
+        var started = clock.now, writing: Task<WindowEyes.Writing?, Never>?
+        func photograph(_ front: ScreenTargetHint) -> Task<WindowEyes.Writing?, Never>? {
+            guard readsBack else { return nil }
+            return Task {
+                await Self.camera(front, runID: runID).map { WindowEyes.Writing(camera: $0, before: $1) }
+            }
+        }
+        var readableSince: ContinuousClock.Instant?, canvas: (window: Int64?, since: ContinuousClock.Instant)?, isRefused = false
         while true {
             try Task.checkCancellation()
-            guard let front = await front(runID, within: Self.settleLimit) else { throw Stopped(reason: "no window Perry may use is in front.") }
-            if case .type(let text) = steps[0], let receipt = try await write(text, mayReplace: mayReplace, context: context) { return (receipt, 1, true) }
-            if !isAtCursor, case .controls(let controls, let session, let window, _) = await SharedLook.open(front, runID: runID) {
+            guard let front = await front(runID, within: Self.settleLimit) else { throw Stopped(reason: "no window Perry may use is in front.", isWithoutWindow: true) }
+            if case .type = steps[0], NativeDocumentInput.terminals.contains(front.bundleID ?? "") { throw Stopped(reason: Self.noTerminal) }
+            if case .type(let text) = steps[0], let receipt = try await write(text, mayReplace: mayReplace, context: context) { return (receipt, 1, true, nil) }
+            // A sheet or a page that has just opened with the cursor in it. Reading its names first can take seconds and says nothing about the cursor.
+            let isNewCanvas = if !isAtCursor, screenIsChanging, case .type = steps[0], front.windowID != window, let pid = front.processID { Keys.isInCanvas(pid) } else { false }
+            if !isAtCursor, !isNewCanvas, case .controls(let controls, let session, let window, _) = await SharedLook.open(front, runID: runID) {
                 readableSince = readableSince ?? clock.now
                 if case .press(let name) = steps[0], PreparedText.isSensitive(name) || SpokenSteps.isConsequential(name) {
                     isRefused = controls.count { PreparedText.key($0.label) == PreparedText.key(name) } == 1
                 }
                 if let batch = OnePlan.batch(steps, goal: goal, in: controls) {
                     let values = batch.fields.isEmpty ? [:] : try await values(batch.fields, session: session)
-                    if let wanted = batch.typed, batch.fields.contains(where: { values[$0] == wanted }) { return (batch.receipt, batch.count, true) }
+                    if let wanted = batch.typed, batch.fields.contains(where: { values[$0] == wanted }) { return (batch.receipt, batch.count, true, nil) }
                     for field in controls where field.role == "AXTextArea" && batch.fields.contains(field.label) { try mayLose(values[field.label], mayReplace: mayReplace, runID: runID) }
                     let call = ToolCall(id: UUID().uuidString, name: VerifiedPlanTool.name, arguments: .object(["steps": .array(batch.wire)]))
                     let preparation = VerifiedAXSession.LocalPreparation(window: window, session: session, callID: call.id, values: values)
@@ -300,15 +438,36 @@ struct NamedStepsTool: ToolExecutor {
                     worker.observations.store(.init(index: ElementIndex(elements: []), window: window, localPlan: preparation), runID: runID)
                     let result: ToolResult
                     do { result = try await VerifiedPlanTool(worker: worker).run(call, context: context) } catch let error as VerifiedPlanError {
-                        throw Stopped(reason: "\(batch.receipt) \(error.description)")
+                        guard error.reason == .nothingChanged, let index = error.step, index < batch.count, batch.found.count == batch.wire.count, batch.wire.count == batch.count else {
+                            throw Stopped(reason: "\(batch.receipt) \(error.description)", hasActed: true)
+                        }
+                        // A map or a drawing changes without any name changing. The same press again is safe, and anything else waits for a look.
+                        let receipt = batch.found.prefix(index + 1).compactMap { if case .press(let name) = $0 { "Clicked \(name)." } else { nil } }.joined(separator: " ") + " \(Self.unseen)"
+                        guard steps.count == index + 1 || steps[index + 1] == steps[index] else { throw Stopped(reason: "\(receipt) The steps after that were not done.", needsPicture: true, hasActed: true) }
+                        return (receipt, index + 1, false, nil)
                     }
                     guard !result.isError else { throw Stopped(reason: Self.text(result)) }
-                    return (batch.receipt, batch.count, true)
+                    return (batch.receipt, batch.count, true, nil)
                 }
             }
-            guard screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else {
-                if case .type(let text) = steps[0], CursorText.isInField(front.processID), let receipt = try await write(text, isInField: true, context: context) { return (receipt, 1, true) }
-                if case .type(let text) = steps[0], let receipt = try await typeUnchecked(text, context: context) { return (receipt, 1, false) }
+            // The click before this one has been seen to land, and the keys queue up behind anything it started.
+            var isCanvasReady = false
+            if isAtCursor || isNewCanvas, case .type = steps[0], let pid = front.processID, Keys.isInCanvas(pid) || WindowEyes.isBlind(front.bundleID) {
+                if canvas?.window != front.windowID || canvas == nil { (canvas, writing) = ((front.windowID, clock.now), photograph(front)) }
+                isCanvasReady = canvas.map { clock.now - $0.since >= Self.canvasLimit } ?? false
+            } else { canvas = nil }
+            guard !isCanvasReady, screenIsChanging, clock.now - started < (isAtCursor ? Self.cursorLimit : Self.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else {
+                if !isCanvasReady, clock.now < busyUntil, let pid = front.processID, !Keys.isAnswering(pid) {
+                    PerfMark.write("do.app_busy", runID: runID)
+                    (started, readableSince) = (clock.now, nil)
+                    try await Task.sleep(for: .milliseconds(50))
+                    continue
+                }
+                if case .type(let text) = steps[0], CursorText.isInField(front.processID), let receipt = try await write(text, isInField: true, context: context) { return (receipt, 1, true, nil) }
+                if case .type(let text) = steps[0] {
+                    let before = await (writing ?? photograph(front))?.value
+                    if let receipt = try await typeUnchecked(text, isAtCursor: isAtCursor, context: context) { return (receipt, 1, false, before.map { Written(text: text, in: $0) }) }
+                }
                 if isRefused { throw Stopped(reason: "\(Self.goal([steps[0]])) is there, but Perry won't do it by name, because it may send, delete, pay or lose something. If the user asked for it, click it with ui.steps.", needsPicture: true) }
                 throw Stopped(reason: readableSince == nil && !isAtCursor ? "Perry can't read this window by name." : Self.missing(steps[0]), needsPicture: true)
             }
@@ -317,8 +476,8 @@ struct NamedStepsTool: ToolExecutor {
         }
     }
 
-    private static let nameLimit: Duration = .milliseconds(400)
-    static let settleLimit: Duration = .milliseconds(1500)
+    private static let nameLimit: Duration = .milliseconds(400), cursorLimit: Duration = .milliseconds(700), canvasLimit: Duration = .milliseconds(150), busyLimit: Duration = .seconds(12)
+    static let settleLimit: Duration = .milliseconds(1500), listLimit: Duration = .seconds(2)
 
     static func goal(_ steps: [OnePlan.Step]) -> String {
         steps.map { step in
@@ -351,11 +510,13 @@ struct NamedStepsTool: ToolExecutor {
         await Self.front(worker.observations, runID, within: limit, orApp: orApp)
     }
 
-    /// Between closing one window and opening the next an app can have none at all, so an absent window gets a moment to come.
+    /// Between closing one window and opening the next an app can have none at all, so an absent window gets a moment to come,
+    /// and longer from an app too busy opening it to answer.
     static func front(_ observations: AgentObservationStore?, _ runID: UUID, within limit: Duration = .zero, orApp: Bool = false) async -> ScreenTargetHint? {
-        let deadline = ContinuousClock.now.advanced(by: limit)
+        let deadline = ContinuousClock.now.advanced(by: limit), busyUntil = ContinuousClock.now.advanced(by: limit > .zero ? max(limit, busyLimit) : .zero)
         var front = await EnvironmentProbe.frontmostTarget()
-        while front.windowID == nil, ContinuousClock.now < deadline, !Task.isCancelled {
+        while front.windowID == nil, !Task.isCancelled,
+              ContinuousClock.now < deadline || (ContinuousClock.now < busyUntil && front.processID.map(Keys.isAnswering) == false) {
             try? await Task.sleep(for: .milliseconds(20))
             front = await EnvironmentProbe.frontmostTarget()
         }
@@ -380,6 +541,7 @@ struct NamedStepsTool: ToolExecutor {
         let text: String
         var shown: [String] = []
         var isReadable = true
+        var hasWindow = true
         var window: ScreenWindowTarget?
 
         /// A picture adds about 200 ms to an answer, so it stays behind when the words on screen will do.
@@ -392,14 +554,19 @@ struct NamedStepsTool: ToolExecutor {
 
     /// What the window holds, once it has stopped changing.
     static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool) async -> View {
-        let clock = ContinuousClock(), deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
+        let clock = ContinuousClock(), listDeadline = clock.now + listLimit, busyUntil = clock.now + busyLimit
+        var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
         var last: [String]?, steadySince = clock.now
         while true {
-            guard let front = await front(observations, runID, within: screenIsChanging ? settleLimit : .zero) else { return View(text: "No window Perry may read is in front.", isReadable: false) }
+            guard let front = await front(observations, runID, within: screenIsChanging ? settleLimit : .zero) else { return await withoutWindow() }
+            if screenIsChanging, clock.now < busyUntil, let pid = front.processID, !Keys.isAnswering(pid), (try? await Task.sleep(for: .milliseconds(40))) != nil {
+                deadline = clock.now + .milliseconds(900)
+                continue
+            }
             let isLast = clock.now >= deadline || Task.isCancelled
             let document = CursorText.document(front.processID).map(Self.told)
-            if case .controls(let controls, let session, let window, _) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit),
-               document != nil || !QuickPick.isBlind(controls, in: window) {
+            let opened = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit)
+            if case .controls(let controls, let session, let window, _) = opened, document != nil || !QuickPick.isBlind(controls, in: window) {
                 // Activity Monitor's rows never stop moving, so they don't count as the window changing.
                 let rows = ["\(front.windowID ?? 0) \(window.title)"] + OnePlan.rows(OnePlan.usable(controls).filter { $0.role != "AXRow" })
                 if rows != last { steadySince = clock.now }
@@ -407,16 +574,32 @@ struct NamedStepsTool: ToolExecutor {
                     let stateful = Set(controls.filter(hasState).map(\.label))
                     let read = stateful.isEmpty ? controls : (try? await session.read(valueLabels: stateful, budget: QuickPick.readLimit)) ?? controls
                     let hasRows = read.contains { $0.role == "AXRow" }
-                    let cells = hasRows ? await session.cells(maxRows: maxRows, budget: .milliseconds(120)) : .init()
+                    let cells = hasRows ? await session.cells(maxRows: maxRows, budget: .milliseconds(120)) : .init(isEmptyList: await session.hasEmptyList())
+                    if cells.isEmptyList, !Task.isCancelled, clock.now < listDeadline {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        continue
+                    }
                     return View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, cells: cells) + (document.map { "\n" + $0 } ?? ""),
                                 shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), window: window)
                 }
                 last = rows
-            } else if isLast {
+                WindowEyes.remember(window.bundleID, isBlind: false)
+            } else if isLast || WindowEyes.isBlind(front.bundleID) {
+                if case .unavailable = opened {} else if screenIsChanging, let bundleID = front.bundleID { WindowEyes.remember(bundleID, isBlind: true) }
                 return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then ui.steps.", isReadable: false)
             }
             try? await Task.sleep(for: .milliseconds(30))
         }
+    }
+
+    /// There is nothing to photograph, and only the menus or another app lead anywhere from here.
+    private static func withoutWindow() async -> View {
+        let front = await EnvironmentProbe.frontmostTarget()
+        guard front.windowID == nil, let pid = front.processID, let bundleID = front.bundleID,
+              !TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundleID, title: "")) else { return View(text: "No window Perry may read is in front.", isReadable: false) }
+        PerfMark.mark("do.no_window")
+        let commands = MenuCommand.listing(await MenuCommand.entries(pid), maxBytes: 2500)
+        return View(text: "In front: \(QuickPick.appName(bundleID)), with no window open\(Keys.isAnswering(pid) ? "" : " yet, because it is busy. Look once more").\(commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")", hasWindow: false)
     }
 
     /// A closing panel and the window that replaces it can each hold still for a frame or two.
@@ -465,6 +648,7 @@ struct NamedStepsTool: ToolExecutor {
             + (usable.count > maxControls ? "\n(\(usable.count - maxControls) more controls not listed)" : "")
             + (table.isEmpty ? "" : "\nlist rows\(cells.columns.contains { !$0.isEmpty } ? " (\(cells.columns.joined(separator: " | ")))" : "")\(extent(of: table.count, cells)):\n" + table.joined(separator: "\n"))
             + (texts.isEmpty ? "" : "\ntext: \(texts.joined(separator: " | "))")
+            + (cells.isEmptyList ? "\nPerry waited, and the list in this window still has no rows. Clicking, searching or looking again won't fill it. Tell the user it hasn't loaded yet, or is empty." : "")
     }
 
     /// A few rows of a long list answer nothing about the rest, so the model has to know that it sees a few.

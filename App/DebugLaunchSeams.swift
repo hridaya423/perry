@@ -240,7 +240,7 @@ extension AppController {
             guard let data = try? JSONSerialization.data(withJSONObject: row),
                   let handle = FileHandle(forWritingAtPath: path) else { return }
             handle.seekToEndOfFile()
-            handle.write(data + Data([0x0a]))
+            try? handle.write(contentsOf: data + Data([0x0a]))
             try? handle.close()
         }
     }
@@ -301,7 +301,7 @@ enum AgentTrace {
         line.append(0x0A)
         if let handle = try? FileHandle(forWritingTo: file) {
             handle.seekToEndOfFile()
-            handle.write(line)
+            try? handle.write(contentsOf: line)
             try? handle.close()
         } else {
             try? line.write(to: file)

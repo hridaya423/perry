@@ -249,9 +249,9 @@ final class EnvironmentProbe {
             ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier
                 && ($0[kCGWindowLayer as String] as? Int) == 0 && !isAdornment($0)
         } ?? []
-        // A list hanging from a box, or a window that is still opening, can lie over the window it belongs to and has no title.
+        // Menu commands and keys go to the focused window, which is not always the one on top.
         var window = own.first
-        if own.count > 1, (window?[kCGWindowName as String] as? String ?? "").isEmpty, let pid = application?.processIdentifier, let focused = focusedWindowID(pid) {
+        if own.count > 1, let pid = application?.processIdentifier, let focused = focusedWindow(pid).flatMap(AXQuery.windowID) {
             window = own.first { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value == focused } ?? window
         }
         return ScreenTargetHint(
@@ -262,11 +262,19 @@ final class EnvironmentProbe {
         )
     }
 
-    private nonisolated static func focusedWindowID(_ pid: pid_t) -> Int64? {
+    /// Puts the window that takes keys and commands on top, so that what Perry reads and what it changes are the same window.
+    static func raiseFocusedWindow(_ target: ScreenTargetHint) {
+        guard let pid = target.processID, let id = target.windowID, let windows = WindowList.copy([.optionOnScreenOnly]) else { return }
+        let top = windows.first { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 && !isAdornment($0) }
+        guard (top?[kCGWindowNumber as String] as? NSNumber)?.int64Value != id, let window = focusedWindow(pid), AXQuery.windowID(window) == id else { return }
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+    }
+
+    private nonisolated static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
         guard pid != ProcessInfo.processInfo.processIdentifier else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
-        return AXQuery.element(app, kAXFocusedWindowAttribute).flatMap(AXQuery.windowID)
+        return AXQuery.element(app, kAXFocusedWindowAttribute)
     }
 
     func targetWindow(for context: ScreenContext) -> WindowContext? {

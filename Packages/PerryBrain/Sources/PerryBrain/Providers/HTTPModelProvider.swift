@@ -85,10 +85,64 @@ public struct HTTPModelProvider: ModelProvider {
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
         let provider = self
-        return BrainHTTP.eventStream { try await provider.run(request, into: $0) }
+        return BrainHTTP.eventStream { try await provider.race(request, into: $0) }
     }
 
-    private func run(_ request: ModelRequest, into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) async throws {
+    private enum Lap { case late, finished(Int), failed(Int, any Error) }
+
+    /// Now and then a server sits on a request for many times what it usually takes. A second copy then goes out, and the first to answer wins.
+    private func race(_ request: ModelRequest, into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) async throws {
+        let key = "\(baseURL.absoluteString) \(models.model(for: request.tier))", started = ContinuousClock.now
+        let leader = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        @Sendable func attempt(_ number: Int) async -> Lap {
+            do {
+                try await run(request) { event in
+                    let (leads, isFirst) = leader.withLock { leader in
+                        let isFirst = leader == nil
+                        leader = leader ?? number
+                        return (leader == number, isFirst)
+                    }
+                    guard leads else { return }
+                    if isFirst, number == 0 { Self.pace.withLock { $0[key, default: Pace()].add(.now - started) } }
+                    continuation.yield(event)
+                }
+                return .finished(number)
+            } catch { return .failed(number, error) }
+        }
+        let patience = capabilities.contains(.local) ? nil : Self.pace.withLock { $0[key]?.patience }
+        try await withThrowingTaskGroup(of: Lap.self) { group in
+            defer { group.cancelAll() }
+            group.addTask { await attempt(0) }
+            if let patience { group.addTask { try await Task.sleep(for: patience); return .late } }
+            var running = 1
+            while let lap = try await group.next() {
+                let leading = leader.withLock { $0 }
+                switch lap {
+                case .late where leading == nil:
+                    mark("http.second.request")
+                    running += 1
+                    group.addTask { await attempt(1) }
+                case .late: continue
+                case .finished(let number) where leading == nil || leading == number: return
+                case .failed(let number, let error) where leading == number || running == 1: throw error
+                case .finished, .failed: running -= 1
+                }
+            }
+        }
+    }
+
+    /// How long a model takes to start answering, and so how long is too long.
+    struct Pace {
+        private var recent: [Duration] = []
+
+        mutating func add(_ time: Duration) { recent = recent.suffix(19) + [time] }
+
+        var patience: Duration? { recent.count < 5 ? nil : max(.seconds(2), recent.sorted()[recent.count / 2] * 3) }
+    }
+
+    private static let pace = OSAllocatedUnfairLock(initialState: [String: Pace]())
+
+    private func run(_ request: ModelRequest, yield: (ModelEvent) -> Void) async throws {
         let lines = try await open(request)
 
         var parser = SSEParser()
@@ -107,7 +161,7 @@ public struct HTTPModelProvider: ModelProvider {
                     mark("http.tool.arguments")
                 default: break
                 }
-                continuation.yield(event)
+                yield(event)
             }
         }
         for try await line in lines {

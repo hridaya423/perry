@@ -65,6 +65,8 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertNil(Keys.parse("cmd"))
         XCTAssertEqual(["delete", "cmd+x", "cmd+v", "Return", "a"].filter { Keys.parse($0)?.erases != true }, [])
         XCTAssertEqual(["cmd+c", "cmd+b", "down", "F3", "Escape"].filter { Keys.parse($0)?.erases == true }, [])
+        XCTAssertEqual(["g", "Return", "numpad7", "down"].filter { Keys.parse($0)?.isPlain != true }, [])
+        XCTAssertEqual(["cmd+a", "shift+down"].filter { Keys.parse($0)?.isPlain == true }, [], "What these select decides what the next key takes away")
     }
 
     func testALineBreakEscapedTwiceIsStillALineBreak() {
@@ -92,6 +94,15 @@ final class NamedStepsToolTests: XCTestCase {
             [row("1", "Blender"), row("2", "Perry"), row("3", "Inbox"), control("Blender", "AXStaticText", value: "Blender"), control("CPU Load", "AXStaticText", value: "CPU Load")],
             app: "Activity Monitor", title: "", cells: .init(columns: ["Process Name", "% CPU"], rows: ["1": ["Blender", "31.2"], "2": ["Perry", "4.0"], "3": ["Inbox"]], selected: ["2", "3"]))
         XCTAssertEqual(text, "In front: Activity Monitor\nlist row: Inbox (selected)\nlist rows (Process Name | % CPU):\nBlender | 31.2\nPerry | 4.0 (selected)\ntext: CPU Load")
+    }
+
+    func testAListWithoutRowsSaysSo() {
+        let columns = [control("Process Name column"), control("% CPU column")]
+        XCTAssertTrue(NamedStepsTool.describe(columns, app: "Activity Monitor", title: "", cells: .init(isEmptyList: true)).contains("still has no rows"))
+        XCTAssertFalse(NamedStepsTool.describe(columns, app: "Activity Monitor", title: "").contains("still has no rows"))
+        let tab = control("CPU", "AXRadioButton")
+        XCTAssertEqual(OnePlan.control("% CPU", for: "press % CPU", in: columns + [tab])?.label, "% CPU column")
+        XCTAssertEqual(OnePlan.control("CPU", for: "press CPU", in: columns + [tab])?.label, "CPU")
     }
 
     func testAPictureIsSentWhenWordsWontDo() {

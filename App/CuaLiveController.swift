@@ -233,10 +233,10 @@ actor CuaLiveController {
             let arguments: JSONValue = .object(["window": .number(Double(target.windowID))])
             let raw: JSONValue
             do {
-                raw = try await live.channel.computer(arguments, timeout: configuration.observeTimeout)
+                raw = try await live.channel.computer(arguments, timeout: attempt == 1 ? min(configuration.firstObserveTimeout, configuration.observeTimeout) : configuration.observeTimeout)
             } catch let error as CuaLiveChannelError {
                 await discard(live)
-                guard attempt == 1, error == .closed, gate.isOpen else { throw ScreenLiveError.unavailable("the driver stopped answering") }
+                guard attempt == 1, gate.isOpen else { throw ScreenLiveError.unavailable("the driver stopped answering") }
                 continue
             } catch is CancellationError {
                 await stopAfterCancellation(live)
@@ -259,6 +259,11 @@ actor CuaLiveController {
                     windowMismatches += 1
                     if windowMismatches >= 2 { degraded = .unsupported("the driver numbers windows differently") }
                     throw ScreenLiveError.windowMismatch
+                }
+                // The driver ends a session for good once its app has no window, such as between closing one and opening the next.
+                if detail.contains("session ended") || detail.contains("no visible windows") {
+                    await discard(live)
+                    if attempt == 1, detail.contains("session ended"), gate.isOpen { continue }
                 }
                 throw ScreenLiveError.unavailable(detail.isEmpty ? "no view came back" : detail)
             }

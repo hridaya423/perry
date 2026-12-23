@@ -161,7 +161,8 @@ final class SpokenStepsTests: XCTestCase {
     }
 
     private struct Press: ToolExecutor {
-        let spec = ToolSpec(name: "press", description: "", inputSchema: .object([:]), tier: .yellow, surfaces: [.agent])
+        var name = "press"
+        var spec: ToolSpec { ToolSpec(name: name, description: "", inputSchema: .object([:]), tier: .yellow, surfaces: [.agent]) }
         let log: @Sendable (String) -> Bool
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             let isFine = log(call.id)
@@ -217,6 +218,25 @@ final class SpokenStepsTests: XCTestCase {
             XCTAssertEqual(run.finish, .completed)
             XCTAssertEqual(run.asked, 1)
             XCTAssertTrue(run.text.hasSuffix("The model finished it."), run.text)
+        }
+    }
+
+    func testAWholePlanPerryCannotCheckIsCheckedByTheModel() async {
+        for executesTools in [false, true] {
+            let asked = Log(), looked = Log(), pressed = Log()
+            let model = Model(executesTools: executesTools) { asked.add("\($0.messages)") }
+            let provider = SpokenStepsProvider(base: model, receipts: [], look: { looked.add(""); return "stale" }) {
+                .press(NamedStepsTool.planned([.press("Create"), .type("Summer Fete"), .key("cmd+b")], say: "Typed it."))
+            }
+            let host = PerryToolHost(executors: [Press(name: NamedStepsTool.name) { pressed.add($0); return true }])
+            var finish: AgentFinish?
+            for await event in AgentLoop(provider: provider, host: host).run(system: "", messages: [.user([.text("go")])], context: ToolContext(surface: .agent, runID: UUID())) {
+                if case .finished(let reason) = event { finish = reason }
+            }
+            XCTAssertEqual(finish, .completed)
+            XCTAssertEqual(pressed.all.count, 1)
+            XCTAssertEqual(asked.all.count, 1)
+            XCTAssertTrue(looked.all.isEmpty, "ui.do has just read the window")
         }
     }
 

@@ -38,6 +38,23 @@ final class ToolImageTransportTests: XCTestCase {
         XCTAssertEqual(result["output"]?.arrayValue?[1]["image_url"], .string("data:image/png;base64,AQID"))
     }
 
+    func testChatSendsOnlyTheNewestScreen() throws {
+        let picture = { (byte: UInt8) in ModelContentPart.image(data: Data([byte]), mimeType: "image/png") }
+        let request = ModelRequest(system: "s", messages: [
+            .user([.text("what is this"), picture(1)]),
+            .assistant(text: "", toolCalls: [ToolCall(id: "a", name: "look", arguments: .object([:]))]),
+            .toolResult(callID: "a", content: [.text("first"), picture(2)], isError: false),
+            .assistant(text: "", toolCalls: [ToolCall(id: "b", name: "look", arguments: .object([:]))]),
+            .toolResult(callID: "b", content: [.text("second"), picture(3)], isError: false),
+        ])
+        let provider = HTTPModelProvider(wire: .openAIChat, id: "test", displayName: "Test", baseURL: URL(string: "https://fixture.invalid")!, models: BrainModelCatalog.openRouter)
+        let body = try JSONValue(parsing: XCTUnwrap(provider.makeRequest(request).httpBody))
+        let messages = try XCTUnwrap(body["messages"]?.arrayValue)
+        let images = messages.flatMap { $0["content"]?.arrayValue ?? [] }.compactMap { $0["image_url"]?["url"]?.stringValue }
+        XCTAssertEqual(images, [Data([1]), Data([3])].map { "data:image/png;base64,\($0.base64EncodedString())" }, "The user's own picture stays")
+        XCTAssertTrue(messages.contains { $0["content"]?.stringValue?.contains("first") == true })
+    }
+
     func testChatPlacesToolImagesAfterAllParallelResults() throws {
         let provider = HTTPModelProvider(wire: .openAIChat, id: "test", displayName: "Test", baseURL: URL(string: "https://fixture.invalid")!, models: BrainModelCatalog.openRouter)
         let body = try JSONValue(parsing: XCTUnwrap(provider.makeRequest(request).httpBody))

@@ -188,7 +188,7 @@ public final class PerryToolHost: Sendable {
             guard case .object(let object) = value else { return "\(path): expected object" }
             let properties = schema["properties"]?.objectValue ?? [:]
             for required in schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? [] {
-                guard object[required] != nil else { return "\(path): missing required key \"\(required)\"" }
+                guard object[required] != nil || properties[required]?["default"] != nil else { return "\(path): missing required key \"\(required)\"" }
             }
             let rejectsUnknownKeys = schema["additionalProperties"].map { $0 == .bool(false) } ?? (schema["properties"] != nil)
             for key in object.keys where rejectsUnknownKeys && properties[key] == nil {

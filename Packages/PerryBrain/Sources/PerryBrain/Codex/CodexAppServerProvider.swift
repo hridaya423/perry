@@ -199,10 +199,15 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
     private var opening: [Bool: Int] = [:]
 
     private func kind(of request: ModelRequest) -> Spare.Kind {
-        Spare.Kind(system: request.stableSystem, tools: request.tools, model: models()?.model(for: request.tier), effort: Self.effort(for: request.tier))
+        Spare.Kind(system: request.stableSystem, tools: request.tools, model: models()?.model(for: request.tier), effort: effort(for: request.tier))
     }
 
-    private static func effort(for tier: ModelTier) -> String? { tier == .fast ? "none" : nil }
+    /// The least a model may think. The largest ones refuse "none".
+    private func effort(for tier: ModelTier) -> String? {
+        guard tier == .fast else { return nil }
+        let model: String = models()?.model(for: tier) ?? ""
+        return model.hasSuffix("-sol") || model.hasSuffix("-astra") ? "low" : "none"
+    }
 
     private func wireNames(_ request: ModelRequest) -> [String] {
         supportsDynamicTools ? request.tools.enumerated().map { Self.wireName(index: $0.offset, name: $0.element.name) } : []
@@ -381,7 +386,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         ]
         // The thread warms up for the model and effort it is opened with, and starts over if its first turn asks for others.
         if let model = models()?.model(for: request.tier) { threadParams["model"] = .string(model) }
-        if let effort = Self.effort(for: request.tier) { threadParams["config"] = .object(["model_reasoning_effort": .string(effort)]) }
+        if let effort = effort(for: request.tier) { threadParams["config"] = .object(["model_reasoning_effort": .string(effort)]) }
         if hasTools {
             threadParams["dynamicTools"] = .array(zip(wireNames, request.tools).map { wire, tool in
                 .object([
@@ -433,7 +438,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         if let model = models()?.model(for: request.tier) {
             turnParams["model"] = .string(model)
         }
-        if let effort = Self.effort(for: request.tier) { turnParams["effort"] = .string(effort) }
+        if let effort = effort(for: request.tier) { turnParams["effort"] = .string(effort) }
         mark("codex.turn.send")
         let result = try await connection.request("turn/start", params: .object(turnParams))
         mark("codex.turn.accepted")

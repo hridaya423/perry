@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import PerryBrain
 import PerryOverlay
@@ -32,6 +33,41 @@ final class WindowEyesTests: XCTestCase {
         let context = try XCTUnwrap(CGContext(data: nil, width: 1000, height: 1000, bitsPerComponent: 8, bytesPerRow: 0,
                                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         return try XCTUnwrap(context.makeImage())
+    }
+
+    private func page(_ lines: [(String, CGFloat)], bold: Bool = false, size: CGFloat = 24) throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 2000, height: 1200, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 2000, height: 1200))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        for (text, y) in lines {
+            (text as NSString).draw(at: CGPoint(x: 300, y: 1200 - y), withAttributes: [.font: bold ? NSFont.boldSystemFont(ofSize: size) : .systemFont(ofSize: size), .foregroundColor: NSColor.black])
+        }
+        return try XCTUnwrap(context.makeImage())
+    }
+
+    func testPerryReadsItsOwnTypingOffThePage() throws {
+        let empty = try page([]), wanted = WindowEyes.Writing.lines("Village Hall Summer Fete")
+        XCTAssertTrue(WindowEyes.Writing.isNew(wanted, from: empty, to: try page([("village hall summer fete", 200)])))
+        XCTAssertTrue(WindowEyes.Writing.isNew(wanted, from: empty, to: try page([("Village Hall", 200), ("Summer Fete", 240)], bold: true)), "wrapped")
+        XCTAssertFalse(WindowEyes.Writing.isNew(wanted, from: empty, to: try page([("Village Hall", 200)])), "only some of it")
+        XCTAssertFalse(WindowEyes.Writing.isNew(wanted, from: empty, to: empty))
+        let once = try page([("Village Hall Summer Fete", 200)])
+        XCTAssertFalse(WindowEyes.Writing.isNew(wanted, from: once, to: try page([("Village Hall Summer Fete", 200), ("Page 1", 900)])), "it was there before")
+        XCTAssertTrue(WindowEyes.Writing.isNew(wanted, from: once, to: try page([("Village Hall Summer Fete", 200), ("Village Hall Summer Fete", 300)])))
+        XCTAssertEqual(WindowEyes.Writing.lines("eggs\noat milk"), ["eggs", "oatmilk"])
+        XCTAssertTrue(WindowEyes.Writing.holds("villagehallsummerfete", in: "bodyvillaghallsummerfeteformat"), "a letter missed")
+        XCTAssertFalse(WindowEyes.Writing.holds("villagehallsummerfete", in: "bodyvillagehallsummerformat"), "a word missed")
+        XCTAssertFalse(WindowEyes.Writing.holds("eggs", in: "eggz"), "too short to guess")
+        for size in [11.0, 13] {
+            XCTAssertTrue(WindowEyes.Writing.isNew(wanted, from: empty, to: try page([("Village Hall Summer Fete", 200)], size: size)), "small print")
+        }
+        XCTAssertEqual(WindowEyes.Writing.lines("12\n30\n8"), [], "too short to be sure of")
+        XCTAssertTrue(NamedStepsTool.namesPlace("stick the numbers down the first column"))
+        XCTAssertFalse(NamedStepsTool.namesPlace("write Shopping for Saturday and make it bold"))
     }
 
     private func find(strict: String, point: String, closeUp: String) async throws -> WindowEyes.Found? {
@@ -96,6 +132,16 @@ final class WindowEyesTests: XCTestCase {
     func testCloseUpsInDifferentPlacesAreRefused() async throws {
         let refused = try await find(strict: "sorry", point: "[[500,500]]", closeUp: #"{"x": 500, "y": 500}"#)
         XCTAssertNil(refused, "one close-up alone")
+    }
+
+    func testTextThatNeverComesIsNotWaitedFor() async throws {
+        let picture = try blank()
+        let text = Task { () -> [WindowEyes.SeenText] in try? await Task.sleep(for: .seconds(8)); return [] }
+        defer { text.cancel() }
+        let start = ContinuousClock.now
+        let found = await WindowEyes.search("Save", in: picture, text: text, size: size, provider: nil)
+        XCTAssertNil(found)
+        XCTAssertLessThan(start.duration(to: .now), .seconds(3))
     }
 
     func testCloseUpStaysInsideTheWindow() throws {
@@ -164,5 +210,19 @@ final class WindowEyesTests: XCTestCase {
         let before = WindowEyes.Pixels(rows: 100, bytes: bytes)
         bytes[50 * WindowEyes.Pixels.columns + 120] = 200
         XCTAssertEqual(WindowEyes.Pixels(rows: 100, bytes: bytes).changes(from: before), [50 * WindowEyes.Pixels.columns + 120])
+    }
+
+    func testACommandIsSeenToWorkOnlyWhenMoreThanACursorChanges() {
+        let columns = WindowEyes.Pixels.columns
+        let before = WindowEyes.Pixels(rows: 300, bytes: .init(repeating: 0, count: columns * 300))
+        func after(_ width: Int, _ height: Int) -> WindowEyes.Pixels {
+            var bytes = before.bytes
+            for row in 0..<height { for column in 0..<width { bytes[row * columns + column] = 200 } }
+            return .init(rows: 300, bytes: bytes)
+        }
+        func isChange(_ after: WindowEyes.Pixels) -> Bool { WindowEyes.Watch.isChange(from: before, to: after, width: 960, height: 600) }
+        XCTAssertFalse(isChange(before))
+        XCTAssertFalse(isChange(after(1, 10)), "a blinking cursor")
+        XCTAssertTrue(isChange(after(60, 8)), "a line made bold")
     }
 }

@@ -18,6 +18,8 @@ struct CuaLiveConfiguration: Sendable, Equatable {
     var mode: ScreenLiveMode = .auto
     var maxViewAge: Duration = .seconds(30)
     var observeTimeout: Duration = .seconds(10)
+    /// A look at a window that has only just opened can hang for good, while a second one answers in 300 ms.
+    var firstObserveTimeout: Duration = .milliseconds(2500)
     var actionTimeout: Duration = .seconds(25)
     var titleRecheck: Duration = .seconds(2)
     var maxRespawns = 3
