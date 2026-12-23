@@ -149,6 +149,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
 #endif
         subsystems.brain.warmSelectedCodex()
+        Keys.readLayout()
         installHotkey()
         if hotkey != nil { PerfMark.mark("launch.hotkey_installed") }
         if let support = subsystems.storageDirectory {

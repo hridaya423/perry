@@ -450,7 +450,9 @@ struct NamedStepsTool: DraftedToolExecutor {
     /// Goes on as soon as the words are there.
     private func wait(_ seconds: Double, for text: String?, isLast: Bool, context: ToolContext) async throws -> String {
         let start = ContinuousClock.now, deadline = start + .seconds(min(seconds, 900)), told = Int(seconds.rounded(.up))
-        var turn = 0, awaited = text == nil ? await emptyList(context.runID) : nil
+        var turn = 0, text = text, awaited = await emptyList(context.runID)
+        // "Energy Impact" over a list with nothing in it is what its column is called, and no sign that it has loaded.
+        if awaited != nil, let named = text { if await isShown(named, looksHard: false, runID: context.runID) { text = nil } else { awaited = nil } }
         while true {
             try await context.checkContinuation()
             if let list = awaited, turn % 5 == 4, await !list.hasEmptyList() {

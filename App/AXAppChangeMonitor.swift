@@ -165,17 +165,22 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         return true
     }
 
+    private struct Past: @unchecked Sendable {
+        let observer: AXObserver, address: Address?, pid: pid_t?, names: [String]
+
+        func stopListening() {
+            guard let app = pid.map(AXUIElementCreateApplication) else { return }
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            for name in names where AXObserverRemoveNotification(observer, app, name as CFString) == .cannotComplete { break }
+        }
+    }
+
     private func tearDownObserverLocked() {
         guard let observer = state.observer else { return }
-        let app = state.observedPID.map { AXUIElementCreateApplication($0) }
-        if let app {
-            AXUIElementSetMessagingTimeout(app, 0.25)
-            for name in state.notificationNames where AXObserverRemoveNotification(observer, app, name as CFString) == .cannotComplete { break }
-        }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        // A notification already being delivered on the main thread still uses the address.
-        let address = state.address
-        DispatchQueue.main.async { withExtendedLifetime(address) {} }
+        // A notification already being delivered on the main thread still uses the observer and the address.
+        let past = Past(observer: observer, address: state.address, pid: state.observedPID, names: state.notificationNames)
+        DispatchQueue.main.async { DispatchQueue.global(qos: .utility).async { past.stopListening() } }
         state.observer = nil
         state.address = nil
         state.observedPID = nil

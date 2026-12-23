@@ -248,14 +248,28 @@ enum Keys {
     /// Letters sit on different keys in different layouts, and some signs, like ">", share a key that needs Shift.
     static func key(for name: String) -> (CGKeyCode, CGEventFlags)? {
         if let code = named[name] { return (CGKeyCode(code), []) }
-        for flags in [CGEventFlags(), .maskShift] {
-            let code = (0..<CGKeyCode(51)).first { code in
-                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else { return false }
-                event.flags = flags
-                return NSEvent(cgEvent: event)?.characters?.lowercased() == name
-            }
-            if let code { return (code, flags) }
-        }
-        return nil
+        if let layout = layout.withLock(\.self) { return layout[name] }
+        return Thread.isMainThread ? MainActor.assumeIsolated { readLayout()[name] } : DispatchQueue.main.sync { readLayout()[name] }
     }
+
+    private static let layout = OSAllocatedUnfairLock(initialState: [String: (CGKeyCode, CGEventFlags)]?.none)
+
+    /// Which key types what. macOS ends an app that asks for it anywhere but on the main thread.
+    @MainActor @discardableResult static func readLayout() -> [String: (CGKeyCode, CGEventFlags)] {
+        _ = layoutChanges
+        var found: [String: (CGKeyCode, CGEventFlags)] = [:]
+        for flags in [CGEventFlags(), .maskShift] {
+            for code in 0..<CGKeyCode(51) {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else { continue }
+                event.flags = flags
+                if let name = NSEvent(cgEvent: event)?.characters?.lowercased(), !name.isEmpty, found[name] == nil { found[name] = (code, flags) }
+            }
+        }
+        layout.withLock { [found] in $0 = found }
+        return found
+    }
+
+    @MainActor private static let layoutChanges = DistributedNotificationCenter.default().addObserver(
+        forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
+    ) { _ in MainActor.assumeIsolated { _ = readLayout() } }
 }
