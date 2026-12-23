@@ -158,17 +158,20 @@ final class ScreenWorkerProcessTests: XCTestCase {
             + UITools(workers: service, lease: lease, observations: observations).executors
         )
         let context = ToolContext(surface: .agent, runID: UUID())
-        try await service.withWorker(scope: .foreground, resources: []) { worker in
-            lease.set(worker, for: context.runID)
-            defer { lease.set(nil, for: context.runID) }
-            let observed = await host.handle(ToolCall(id: "observe", name: "screen.observe", arguments: .object(["bundleID": .string("com.apple.finder")])), context: context)
-            XCTAssertFalse(observed.isError, "\(observed)")
-            let text = observed.content.compactMap { part -> String? in if case .text(let text) = part { return text } else { return nil } }.joined()
-            XCTAssertTrue(text.contains(#""value":"draft-a.txt""#), text)
-            let field = await host.handle(ToolCall(id: "field", name: "ui.click", arguments: .object(["elementID": .string("e2")])), context: context)
-            XCTAssertFalse(field.isError, "\(field)")
-            let button = await host.handle(ToolCall(id: "button", name: "ui.click", arguments: .object(["elementID": .string("v2e1")])), context: context)
-            XCTAssertFalse(button.isError, "\(button)")
+        // A real Finder window in front of the Mac must not be read in place of the fake one.
+        try await EnvironmentProbe.$frontmostOverride.withValue(ScreenTargetHint()) {
+            try await service.withWorker(scope: .foreground, resources: []) { worker in
+                lease.set(worker, for: context.runID)
+                defer { lease.set(nil, for: context.runID) }
+                let observed = await host.handle(ToolCall(id: "observe", name: "screen.observe", arguments: .object(["bundleID": .string("com.apple.finder")])), context: context)
+                XCTAssertFalse(observed.isError, "\(observed)")
+                let text = observed.content.compactMap { part -> String? in if case .text(let text) = part { return text } else { return nil } }.joined()
+                XCTAssertTrue(text.contains(#""value":"draft-a.txt""#), text)
+                let field = await host.handle(ToolCall(id: "field", name: "ui.click", arguments: .object(["elementID": .string("e2")])), context: context)
+                XCTAssertFalse(field.isError, "\(field)")
+                let button = await host.handle(ToolCall(id: "button", name: "ui.click", arguments: .object(["elementID": .string("v2e1")])), context: context)
+                XCTAssertFalse(button.isError, "\(button)")
+            }
         }
         let clicks = driver.calls(named: "click")
         XCTAssertEqual(clicks.map(\.elementToken), ["s1:2", "s1:1"], "\(clicks.map(\.arguments))")

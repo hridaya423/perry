@@ -160,7 +160,11 @@ final class EnvironmentProbe {
     /// Where windows that can be worked in are drawn: ordinary ones, and above them palettes, welcome windows and questions that block the app.
     nonisolated static let layers = 0...Int(CGWindowLevelForKey(.modalPanelWindow))
 
+    /// Tests name the window in front, so a fixture never reads whatever really is.
+    @TaskLocal static var frontmostOverride: ScreenTargetHint?
+
     static func frontmostTarget() -> ScreenTargetHint {
+        if let frontmostOverride { return frontmostOverride }
         let application = NSWorkspace.shared.frontmostApplication
         let windows = WindowList.copy([.optionOnScreenOnly])
         let own = windows?.filter {
