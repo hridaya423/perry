@@ -42,9 +42,6 @@ final class RealtimeVoiceOutputReservationLedger {
     private var reservations: [UUID: RealtimeVoiceOutputReservation] = [:]
     private(set) var reservedFrames = 0
 
-    var reservedBuffers: Int { reservations.count }
-    var allReservations: [RealtimeVoiceOutputReservation] { Array(reservations.values) }
-
     func reserve(
         tag: RealtimeVoicePacketTag,
         responseID: String,
@@ -115,8 +112,6 @@ struct RealtimeVoiceTransportCorrelation: Equatable, Sendable {
     private var pendingCommitTags: [RealtimeVoicePacketTag] = []
     private var itemTags: [String: RealtimeVoicePacketTag] = [:]
 
-    var pendingCommitCount: Int { pendingCommitTags.count }
-    var correlatedItemCount: Int { itemTags.count }
     var isAtCapacity: Bool { itemTags.count >= Self.limit }
 
     mutating func enqueueCommit(tag: RealtimeVoicePacketTag) -> Bool {
@@ -175,7 +170,6 @@ struct RealtimeVoiceResponseTracker: Equatable, Sendable {
     private var ignoredResponseIDs: [String] = []
     private static let ignoredResponseLimit = 128
 
-    var ignoredResponseCount: Int { ignoredResponseIDs.count }
     var authorizedRequestCount: Int {
         pendingRequest == nil && activeRequest == nil ? 0 : 1
     }

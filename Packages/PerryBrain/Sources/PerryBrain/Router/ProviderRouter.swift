@@ -85,12 +85,6 @@ public actor ProviderRouter {
         failures.removeValue(forKey: id)
     }
 
-    public func isHealthy(_ id: ProviderID) -> Bool {
-        guard let state = failures[id], state.count >= 2,
-              let until = state.unhealthyUntil else { return true }
-        return until <= clock()
-    }
-
     static func order(preference: [ProviderID], tier: ModelTier) -> [ProviderID] {
         var order: [ProviderID] = []
         var seen = Set<ProviderID>()

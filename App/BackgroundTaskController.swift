@@ -919,17 +919,6 @@ final class BackgroundTaskController: ObservableObject {
         debugLaunchBarrier = barrier
     }
 
-    func debugSeed(record: TaskRecord, metadata: BackgroundTaskMetadata) async throws {
-        switch record.plan {
-        case .executable(let plan):
-            _ = try await coordinator.enqueue(executablePlan: plan)
-        case .agent(let plan):
-            _ = try await coordinator.enqueue(agentPlan: plan, taskID: record.id)
-        }
-        try await contextStore.save(metadata, for: record.id)
-        await reloadRecords()
-    }
-
     func debugSaveMetadata(_ metadata: BackgroundTaskMetadata, for id: TaskID) async throws {
         try await contextStore.save(metadata, for: id)
     }
@@ -940,19 +929,6 @@ final class BackgroundTaskController: ObservableObject {
 
     func debugMetadata(_ id: TaskID) async -> BackgroundTaskMetadata? {
         await contextStore.metadata(for: id)
-    }
-
-    @discardableResult
-    func debugInstallSetupTask(
-        for id: TaskID,
-        operation: @escaping @MainActor () async -> Void
-    ) -> Task<Void, Never> {
-        let task = Task { @MainActor [weak self] in
-            defer { self?.setHandle(id, \.setup, nil) }
-            await operation()
-        }
-        setHandle(id, \.setup, task)
-        return task
     }
 #endif
 }

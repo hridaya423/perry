@@ -7,7 +7,6 @@ final class RealtimeVoiceSession {
     private let apiKey: String
     private let transport: any RealtimeVoiceTransport
     private let onEvent: (RealtimeVoiceEvent) -> Void
-    private let onTaskSnapshot: (RealtimeTaskSnapshot) -> Void
     private let operationPipeline: RealtimeVoicePipeline
     private let outputReservations = RealtimeVoiceOutputReservationLedger()
     private let transcriptBarrier = RealtimeVoiceCommitBarrier()
@@ -16,17 +15,6 @@ final class RealtimeVoiceSession {
 #if DEBUG
     var audioStartOverrideForTesting: (() throws -> Void)?
     var outputScheduleOverrideForTesting: ((Int, @escaping () -> Void) -> Void)?
-
-    var outputReservationSnapshotForTesting: (frames: Int, buffers: Int) {
-        (
-            frames: outputReservations.reservedFrames,
-            buffers: outputReservations.reservedBuffers
-        )
-    }
-
-    var outputReservationsForTesting: [RealtimeVoiceOutputReservation] {
-        outputReservations.allReservations
-    }
 #endif
     private var startTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
@@ -46,8 +34,6 @@ final class RealtimeVoiceSession {
     private var inputHasAudio = false
     private var inputGeneration = 0
     private var responseTracker = RealtimeVoiceResponseTracker()
-    private var taskLedger = RealtimeTaskLedger()
-    private var pipelineWorkerTokens: [RealtimeWorkerRole: [RealtimeWorkerToken]] = [:]
     private var sessionGeneration = 0
     private(set) var state: RealtimeVoiceSessionState = .idle
     private var meteredHangUp: Task<Void, Never>?
@@ -71,7 +57,6 @@ final class RealtimeVoiceSession {
         configuration: RealtimeVoiceConfiguration,
         apiKey: String,
         transport: (any RealtimeVoiceTransport)? = nil,
-        onTaskSnapshot: @escaping (RealtimeTaskSnapshot) -> Void = { _ in },
         onEvent: @escaping (RealtimeVoiceEvent) -> Void
     ) {
         self.configuration = configuration
@@ -79,7 +64,6 @@ final class RealtimeVoiceSession {
         let resolvedTransport = transport ?? OpenAICompatibleRealtimeVoiceTransport(configuration: configuration, apiKey: apiKey)
         self.transport = resolvedTransport
         self.onEvent = onEvent
-        self.onTaskSnapshot = onTaskSnapshot
         self.operationPipeline = RealtimeVoicePipeline { operation in
             switch operation.kind {
             case .audio(let data):
@@ -106,19 +90,13 @@ final class RealtimeVoiceSession {
             guard let self else { return }
             self.handlePipelineFailure(operation, error: error)
         }
-        self.operationPipeline.onWorker = { [weak self] role, started, tag in
-            self?.recordPipelineWorker(role, started: started, tag: tag)
-        }
         engineConfigurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: audioEngine,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let token = self.startWorker(.routeRecovery)
-                defer { self.finishWorker(token) }
-                self.recoverAudioRoute()
+                self?.recoverAudioRoute()
             }
         }
     }
@@ -142,13 +120,9 @@ final class RealtimeVoiceSession {
         scheduleMeteredHangUp()
         sessionGeneration += 1
         let sessionID = sessionGeneration
-        let workerToken = startWorker(.connection)
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer {
-                startTask = nil
-                finishWorker(workerToken)
-            }
+            defer { startTask = nil }
             do {
                 guard !apiKey.isEmpty else { throw RealtimeVoiceError.missingAPIKey }
                 try await transport.connect()
@@ -167,12 +141,8 @@ final class RealtimeVoiceSession {
                 )
                 transcriptBarrier.advance(to: tag)
                 state = .listening
-                let receiverToken = startWorker(.receiver, tag: tag)
                 receiveTask = Task { @MainActor [weak self] in
-                    defer {
-                        self?.receiveTask = nil
-                        self?.finishWorker(receiverToken)
-                    }
+                    defer { self?.receiveTask = nil }
                     await self?.receiveEvents(sessionID: sessionID)
                 }
                 onEvent(.sessionReady)
@@ -318,12 +288,8 @@ final class RealtimeVoiceSession {
         player.stop()
         let operationPipeline = self.operationPipeline
         let transport = self.transport
-        let shutdownToken = startWorker(.shutdown)
         shutdownTask = Task { @MainActor [weak self] in
-            defer {
-                self?.finishWorker(shutdownToken)
-                self?.shutdownTask = nil
-            }
+            defer { self?.shutdownTask = nil }
             await transport.close()
             await operationPipeline.stop()
             await receiveTask?.value
@@ -356,13 +322,9 @@ final class RealtimeVoiceSession {
         )
         let responseRequest = createsResponse ? RealtimeVoiceResponseRequest(tag: tag) : nil
         let audioDrainTask = finishInputAudio()
-        let commitToken = startWorker(.commit, tag: tag)
         commitTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer {
-                commitTask = nil
-                finishWorker(commitToken)
-            }
+            defer { commitTask = nil }
             await audioDrainTask?.value
             guard self.sessionGeneration == sessionID,
                   self.inputGeneration == generation,
@@ -592,9 +554,7 @@ final class RealtimeVoiceSession {
         tag: RealtimeVoicePacketTag
     ) {
         audioIngress = ingress
-        let ingressToken = startWorker(.audioIngress, tag: tag)
         audioIngressTask = Task { @MainActor [weak self] in
-            defer { self?.finishWorker(ingressToken) }
             for await packet in ingress.stream {
                 guard let self,
                       self.sessionGeneration == tag.sessionID,
@@ -905,18 +865,6 @@ final class RealtimeVoiceSession {
     }
 
     #if DEBUG
-    func submitTranscript(
-        _ text: String,
-        source: RealtimeVoiceTranscriptSource
-    ) {
-        let tag = currentTag
-        guard case .committed(let commit) = transcriptBarrier.offerTranscript(
-            text,
-            source: source,
-            tag: tag
-        ) else { return }
-        publishTranscript(commit)
-    }
 
     func receiveCurrentFixtureEvents() async {
         await receiveEvents(sessionID: sessionGeneration)
@@ -938,40 +886,6 @@ final class RealtimeVoiceSession {
         )
     }
     #endif
-
-    private func startWorker(
-        _ role: RealtimeWorkerRole,
-        tag: RealtimeVoicePacketTag? = nil
-    ) -> RealtimeWorkerToken {
-        let resolvedTag = tag ?? currentTag
-        let (token, snapshot) = taskLedger.start(
-            role,
-            sessionGeneration: resolvedTag.sessionID,
-            utteranceGeneration: resolvedTag.utteranceGeneration
-        )
-        onTaskSnapshot(snapshot)
-        return token
-    }
-
-    private func finishWorker(_ token: RealtimeWorkerToken) {
-        guard let snapshot = taskLedger.finish(token) else { return }
-        onTaskSnapshot(snapshot)
-    }
-
-    private func recordPipelineWorker(
-        _ role: RealtimeWorkerRole,
-        started: Bool,
-        tag: RealtimeVoicePacketTag
-    ) {
-        if started {
-            pipelineWorkerTokens[role, default: []].append(startWorker(role, tag: tag))
-            return
-        }
-        guard var tokens = pipelineWorkerTokens[role], !tokens.isEmpty else { return }
-        let token = tokens.removeFirst()
-        pipelineWorkerTokens[role] = tokens.isEmpty ? nil : tokens
-        finishWorker(token)
-    }
 }
 
 final class RealtimePCM16Encoder: @unchecked Sendable {

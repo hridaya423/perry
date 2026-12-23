@@ -245,9 +245,6 @@ actor OpenAICompatibleRealtimeVoiceTransport: RealtimeVoiceTransport {
     }
 
     #if DEBUG
-    func prepareResponseFixture(_ request: RealtimeVoiceResponseRequest) {
-        unechoedResponseMetadata = request.metadata
-    }
 
     func prepareCommitFixture(tag: RealtimeVoicePacketTag) throws {
         guard correlation.enqueueCommit(tag: tag) else {

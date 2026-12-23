@@ -667,14 +667,6 @@ final class ForegroundTaskController: ObservableObject {
 #if DEBUG
     var debugActivityState: AgentActivityStripState { activityStripState }
 
-    var debugForegroundActivityGeneration: UUID {
-        foregroundActivityGeneration
-    }
-
-    func debugScheduleActivityRetirement(taskID: UUID, generation: UUID, after delay: TimeInterval) {
-        scheduleActivityRetirement(taskID: taskID, generation: generation, after: delay)
-    }
-
     func debugInvokeActivityStop() {
         if NotchPresentation.shared.contains(activityStripID) { cancel() }
     }

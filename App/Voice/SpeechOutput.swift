@@ -60,8 +60,6 @@ extension VoiceController {
         voiceCache.removeAll()
     }
 
-    static var voiceCatalogIsWarm: Bool { allVoicesCache != nil }
-
     static func warmVoiceCatalog() {
         _ = voiceCacheInvalidation
         guard allVoicesCache == nil, !catalogWarming else { return }

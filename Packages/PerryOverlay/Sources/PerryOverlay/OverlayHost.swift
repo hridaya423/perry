@@ -69,8 +69,6 @@ private final class OverlayHost {
         self.boundState = state
     }
 
-    var hasContent: Bool { hostingView != nil }
-
     /// The SwiftUI tree is the expensive part, so it is built only once this display is
     /// actually needed rather than for every connected screen in warmup.
     func attachContent() {
@@ -222,11 +220,4 @@ public class OverlayWindowManager {
         guard let state = supervisorState else { return }
         showOverlay(onScreens: NSScreen.screens, state: state)
     }
-
-    // Warmup accounting: a prepared window is cheap geometry, a content display also owns its
-    // SwiftUI surface, and a presented display is on screen. Tests read these to prove warmup
-    // stops at the invoking display.
-    public var preparedScreenCount: Int { hosts.count }
-    public var contentScreenCount: Int { hosts.values.filter(\.hasContent).count }
-    public var presentedScreenCount: Int { presented.count }
 }

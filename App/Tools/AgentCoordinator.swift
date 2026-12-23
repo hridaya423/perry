@@ -336,10 +336,6 @@ final class AgentCoordinator: ObservableObject {
         for entry in Array(maintenance.values) { await entry.task.value }
     }
 
-    func waitForMaintenance(threadID: UUID) async {
-        await maintenance[threadID]?.task.value
-    }
-
     private func scheduleMaintenance(_ work: @escaping @Sendable () async throws -> Void, threadID: UUID) {
         guard acceptsRuns else { return }
         maintenance[threadID]?.task.cancel()

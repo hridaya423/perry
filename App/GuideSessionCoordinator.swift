@@ -81,16 +81,8 @@ final class GuideSessionCoordinator {
     }
     #endif
 
-    var debugGuideScopeID: UUID? {
-        currentGuideScope?.id
-    }
-
     var debugGuideScopeCount: Int {
         guideScopes.count
-    }
-
-    var debugGuideSpeechIdentity: GuideSpeechIdentity? {
-        lastGuideSpeechIdentity
     }
 
     var currentGuideScope: GuideWorkerSession? {

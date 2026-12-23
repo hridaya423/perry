@@ -61,7 +61,6 @@ final class RealtimeVoicePipeline {
 
     typealias Executor = @Sendable (Operation) async throws -> Void
     typealias FailureHandler = @MainActor (Operation, Error) -> Void
-    typealias WorkerHandler = @MainActor (RealtimeWorkerRole, Bool, RealtimeVoicePacketTag) -> Void
 
     private let capacity: Int
     private let executor: Executor
@@ -74,9 +73,7 @@ final class RealtimeVoicePipeline {
     private var failures: [RealtimeVoicePacketTag: Error] = [:]
     private var isStopped = false
     var onFailure: FailureHandler?
-    var onWorker: WorkerHandler?
 
-    var pendingCount: Int { queue.count }
     var capacityLimit: Int { capacity }
     var hasQueuedResponseCancellation: Bool {
         queue.contains { $0.kind == .cancelResponse }
@@ -216,10 +213,7 @@ final class RealtimeVoicePipeline {
 
     private func startWorkerIfNeeded() {
         guard worker == nil, !isStopped else { return }
-        let tag = activeTag
-        onWorker?(.pipeline, true, tag)
         worker = Task { @MainActor [weak self] in
-            defer { self?.onWorker?(.pipeline, false, tag) }
             await self?.drain()
         }
     }
@@ -275,8 +269,6 @@ final class RealtimeVoicePipeline {
             }
         }, onCancel: { [weak self] in
             Task { @MainActor [weak self] in
-                self?.onWorker?(.cancellationCleanup, true, tag)
-                defer { self?.onWorker?(.cancellationCleanup, false, tag) }
                 self?.cancelCommitWaiter(tag: tag, id: waiterID)
             }
         })
