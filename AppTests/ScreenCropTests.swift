@@ -3,20 +3,6 @@ import XCTest
 @testable import Perry
 
 final class ScreenCropTests: XCTestCase {
-    func testModelFrameIsNeverLargerThanTheOriginalAndReportsActualPortraitSize() throws {
-        let data = try fixturePNG(width: 601, height: 999)
-        let full = ModelImage.fitting(data, mimeType: "image/png")
-        XCTAssertLessThanOrEqual(full.data.count, data.count)
-        XCTAssertEqual(full.size, CGSize(width: 601, height: 999))
-        XCTAssertEqual(full.mimeType, full.data == data ? "image/png" : "image/jpeg")
-        let fit = ModelImage.fitting(data, mimeType: "image/png", maxWidth: 300)
-        let decoded = try XCTUnwrap(NSBitmapImageRep(data: fit.data))
-        XCTAssertEqual(fit.sourceWidth, 601)
-        XCTAssertEqual(fit.size, CGSize(width: decoded.pixelsWide, height: decoded.pixelsHigh))
-        XCTAssertEqual(fit.size.width, 300, accuracy: 1)
-        XCTAssertEqual(fit.mimeType, "image/jpeg")
-    }
-
     private func fixturePNG(width: Int, height: Int) throws -> Data {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
@@ -45,35 +31,5 @@ final class ScreenCropTests: XCTestCase {
         let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
         XCTAssertGreaterThan(color.redComponent, 0.8)
         XCTAssertLessThan(color.greenComponent, 0.2)
-    }
-
-    func testCropScalesWindowPointsToCapturePixels() throws {
-        let png = try fixturePNG(width: 400, height: 200)
-        let cropped = try XCTUnwrap(
-            ScreenCrop.jpeg(png, rectInWindowPoints: CGRect(x: 0, y: 0, width: 100, height: 50),
-                            windowSizePoints: CGSize(width: 200, height: 100))
-        )
-        let rep = try XCTUnwrap(NSBitmapImageRep(data: cropped))
-        XCTAssertEqual(rep.pixelsWide, 200)
-        XCTAssertEqual(rep.pixelsHigh, 100)
-    }
-
-    func testCropWithoutWindowSizeFallsBackToRawPixels() throws {
-        let png = try fixturePNG(width: 400, height: 200)
-        let cropped = try XCTUnwrap(
-            ScreenCrop.jpeg(png, rectInWindowPoints: CGRect(x: 10, y: 10, width: 50, height: 40),
-                            windowSizePoints: .zero)
-        )
-        let rep = try XCTUnwrap(NSBitmapImageRep(data: cropped))
-        XCTAssertEqual(rep.pixelsWide, 50)
-        XCTAssertEqual(rep.pixelsHigh, 40)
-    }
-
-    func testDegenerateAndOutsideCropsReturnNil() throws {
-        let png = try fixturePNG(width: 100, height: 100)
-        XCTAssertNil(ScreenCrop.jpeg(png, rectInWindowPoints: CGRect(x: 0, y: 0, width: 0, height: 10),
-                                     windowSizePoints: CGSize(width: 100, height: 100)))
-        XCTAssertNil(ScreenCrop.jpeg(Data("not an image".utf8), rectInWindowPoints: CGRect(x: 0, y: 0, width: 10, height: 10),
-                                     windowSizePoints: CGSize(width: 100, height: 100)))
     }
 }

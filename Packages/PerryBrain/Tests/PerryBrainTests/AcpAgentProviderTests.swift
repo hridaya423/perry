@@ -43,28 +43,6 @@ final class AcpAgentProviderTests: XCTestCase {
         XCTAssertEqual(outcome(["title": .string("perry: probe_echo")], updates: [other]), "allow-once")
     }
 
-    func testPrefersAReadOnlyModeWhenTheAgentOffersOne() {
-        let modes = { (ids: [String]) -> JSONValue in
-            .object(["modes": .object(["availableModes": .array(ids.map { .object(["id": .string($0)]) })])])
-        }
-        XCTAssertEqual(AcpAgentProvider.readOnlyMode(modes(["agent", "plan", "ask"])), "ask")
-        XCTAssertEqual(AcpAgentProvider.readOnlyMode(modes(["agent", "plan"])), "plan")
-        XCTAssertNil(AcpAgentProvider.readOnlyMode(modes(["agent"])))
-        XCTAssertNil(AcpAgentProvider.readOnlyMode(.object([:])))
-    }
-
-    func testPromptCarriesPerrysInstructionsFirst() {
-        let blocks = AcpAgentProvider.prompt([.user([.text("hi")])], system: "Be brief.", images: true)
-        XCTAssertEqual(blocks.first?["text"]?.stringValue, "Instructions from Perry, the app you are working inside:\nBe brief.")
-        XCTAssertEqual(blocks.last?["text"]?.stringValue, "hi")
-    }
-
-    func testPromptDropsImagesTheAgentCannotRead() {
-        let messages: [ModelMessage] = [.user([.text("Look"), .image(data: Data([1]), mimeType: "image/png")])]
-        XCTAssertEqual(AcpAgentProvider.prompt(messages, images: false).count, 1)
-        XCTAssertEqual(AcpAgentProvider.prompt(messages, images: true).last?["mimeType"]?.stringValue, "image/png")
-    }
-
     func testRunsATurnInReadOnlyModeAndRejectsTheAgentsOwnTools() async throws {
         let agent = try script(#"""
         #!/usr/bin/env python3

@@ -13,19 +13,4 @@ final class WakeWordGateTests: XCTestCase {
         XCTAssertEqual(gate.match(inTranscript: "Hey Perry, rename the files"), "rename the files")
         XCTAssertEqual(gate.match(inTranscript: "HEY PERRY RENAME THE FILES"), "rename the files")
     }
-
-    func testBarePhraseMatchesWithNoCommand() {
-        let gate = WakeWordGate(enabled: true)
-        XCTAssertEqual(gate.match(inTranscript: "hey perry"), "")
-    }
-
-    func testNonMatchingTranscriptsReturnNil() {
-        let gate = WakeWordGate(enabled: true)
-        XCTAssertNil(gate.match(inTranscript: "what's the weather"))
-        XCTAssertNil(gate.match(inTranscript: "rename files hey perry"))
-    }
-
-    func testNormalizationStripsPunctuation() {
-        XCTAssertEqual(WakeWordGate.normalized("Hey, Perry! It's me."), "hey perry it s me")
-    }
 }

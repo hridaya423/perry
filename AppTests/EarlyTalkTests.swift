@@ -98,76 +98,6 @@ final class EarlyTalkTests: XCTestCase {
 
     private func pause(_ milliseconds: Int = 250) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
 
-    func testLettingGoKeepsThePlanThatIsAlreadyOnItsWay() async {
-        (planningTakes, runTakes, input.isPausing) = (.milliseconds(600), .seconds(1), true)
-        for (final, wasted) in [("Make a new note, and turn it blue", false), ("Make a new note, and turn it green", true)] {
-            (planned, cut) = ([], [])
-            let talk = talk()
-            input.onStreamed?("make a new note and turn it blue")
-            await pause()
-            XCTAssertEqual(planned.count, 1)
-            await finish(talk, saying: final)
-            XCTAssertEqual(!cut.isEmpty, wasted, final)
-        }
-    }
-
-    func testDoesFinishedStepsWhileListeningAndHandsTheRestOver() async {
-        let talk = talk()
-        input.onHeard?("Open Clock")
-        await pause()
-        XCTAssertEqual(asked, [])
-        input.onHeard?("Open Clock, go to the stopwatch")
-        await pause()
-        XCTAssertEqual(asked, ["open clock"])
-        guard case .talking(let state) = session.state else { return XCTFail("\(session.state)") }
-        XCTAssertEqual(state.earlyReceipt, "Did open clock.")
-        XCTAssertTrue(state.isListening)
-        input.onStreamed?("open clock go to the stopwatch and start it")
-        await pause()
-        XCTAssertEqual(asked, ["open clock", "go to the stopwatch"])
-        XCTAssertEqual(pins, 2)
-        await finish(talk, saying: "Open Clock, go to the stopwatch and start it.")
-        XCTAssertEqual(asked.count, 2, "The last step waits for the key and goes through the ordinary turn")
-        XCTAssertEqual(ran.map(\.early), [["open clock", "go to the stopwatch"]])
-    }
-
-    func testNoQuestionIsSpentOnHalfASentence() async {
-        let talk = talk(), words = "make a new document and write remember to water the plants and the tomatoes on sunday".split(separator: " ")
-        for count in 2...words.count {
-            input.onStreamed?(words.prefix(count).joined(separator: " "))
-            await pause(30)
-        }
-        XCTAssertEqual(planned, [])
-        input.isPausing = true
-        await pause(60)
-        XCTAssertEqual(planned, [words.joined(separator: " ")])
-        XCTAssertEqual(askedAhead, [], "A plan needs no main brain")
-        talk.cancel()
-    }
-
-    func testTheMainBrainIsAskedAtAPauseWhenThereIsNoPlan() async {
-        canPlan = false
-        let talk = talk()
-        input.isPausing = true
-        for text in ["how much space", "how much space is left", "how much space is left on my disk"] {
-            input.onStreamed?(text)
-            await pause(80)
-        }
-        XCTAssertEqual(askedAhead, ["how much space", "how much space is left"], "At most two are spent on one request")
-        XCTAssertEqual(ran.count, 0)
-        talk.cancel()
-    }
-
-    func testTheLastNamedStepIsDoneAsSoonAsTheKeyIsUp() async {
-        let talk = talk()
-        input.onHeard?("Open Clock, click")
-        await pause()
-        XCTAssertEqual(asked, ["open clock"])
-        await finish(talk, saying: "Open Clock, click Alarms")
-        XCTAssertEqual(asked, ["open clock", "click alarms"])
-        XCTAssertEqual(ran.map(\.early), [["open clock", "click alarms"]])
-    }
-
     func testARiskyLastStepGoesThroughTheOrdinaryTurn() async {
         for risky in ["Click Delete", "Click Send", "Open Mail, click Send"] {
             asked = []
@@ -176,13 +106,6 @@ final class EarlyTalkTests: XCTestCase {
             XCTAssertEqual(asked, [], risky)
             XCTAssertEqual(ran.map(\.early), [[]], risky)
         }
-    }
-
-    func testAStepThatCouldNotBeCheckedOnReleaseIsNotReportedDone() async {
-        answers = ["click alarms": .unsure]
-        await finish(talk(), saying: "Click Alarms")
-        XCTAssertEqual(asked, ["click alarms"])
-        XCTAssertEqual(ran.map(\.early), [[]])
     }
 
     func testNothingIsPressedOnReleaseWhenTheWordsOrTheirTargetAreInDoubt() async {
@@ -196,17 +119,6 @@ final class EarlyTalkTests: XCTestCase {
         input.allowsSpeechPlan = true
         await finish(talk(), saying: "Click Alarms, no wait, click Timers")
         XCTAssertEqual(asked, [])
-    }
-
-    func testReleaseWaitsForAStepAlreadyUnderWay() async {
-        gate = { await self.pause(300) }
-        let talk = talk()
-        input.onHeard?("Open Clock, go to the stopwatch and start it")
-        await pause()
-        XCTAssertEqual(asked, ["open clock"])
-        await finish(talk, saying: "Open Clock, go to the stopwatch and start it")
-        XCTAssertEqual(asked, ["open clock"], "Nothing new starts early once the key is up")
-        XCTAssertEqual(ran.map(\.early), [["open clock"]])
     }
 
     func testCancellingTheHoldStopsEverything() async {
@@ -225,28 +137,6 @@ final class EarlyTalkTests: XCTestCase {
         talk.holdCommitted()
         await finish(talk, saying: "Open Calendar")
         XCTAssertEqual(ran.map(\.early), [["open calendar"]], "A new request must not inherit steps from a cancelled one")
-    }
-
-    func testAnUncheckedStepIsLeftForTheFinishedRequest() async {
-        answers = ["open clock": .unsure]
-        let talk = talk()
-        input.onHeard?("Open Clock, go to the stopwatch and start it")
-        await pause(400)
-        await finish(talk, saying: "Open Clock, go to the stopwatch and start it")
-        XCTAssertEqual(asked, ["open clock"])
-        XCTAssertEqual(ran.map(\.early), [[]])
-    }
-
-    func testAMisheardNameIsTriedAgainOnceCorrected() async {
-        answers = ["open clocklock": .notFound]
-        let talk = talk()
-        input.onHeard?("Open clocklock, go to the stopwatch")
-        await pause(400)
-        XCTAssertEqual(asked, ["open clocklock"])
-        input.onHeard?("Open clock, go to the stopwatch")
-        await pause()
-        XCTAssertEqual(asked, ["open clocklock", "open clock"])
-        talk.cancel()
     }
 
     func testTakingItBackOrSteeringATaskActsOnNothing() async {

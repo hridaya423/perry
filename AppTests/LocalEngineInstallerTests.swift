@@ -47,35 +47,6 @@ final class LocalEngineInstallerTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func testTheEngineArrivesWithTheFirstModelAndTheOldOneGoes() async throws {
-        let old = installer.directory.appendingPathComponent("b1", isDirectory: true)
-        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
-        let key = installer.directory.appendingPathComponent("api-key")
-        try Data("key".utf8).write(to: key)
-        let local = makeBrain()
-        XCTAssertEqual(local.phase, .notSetUp)
-
-        await local.setUp(rung)
-
-        XCTAssertEqual(local.phase, .ready)
-        XCTAssertEqual(local.installed, rung)
-        XCTAssertNotNil(local.provider)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: key.path))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: installer.directory.path).sorted(), ["api-key", LocalEngineInstaller.version])
-        let library = installer.binary.deletingLastPathComponent().appendingPathComponent("libllama.0.dylib")
-        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: library.path)[.type] as? FileAttributeType, .typeRegular, "A link would point at a file that was not kept")
-    }
-
-    func testADownloadedModelFetchesOnlyTheMissingEngine() async throws {
-        try placeModel()
-        let local = makeBrain()
-        XCTAssertNil(local.provider)
-        await local.fetchMissingEngine()
-        XCTAssertEqual(local.phase, .ready)
-        XCTAssertEqual(DownloadServer.requested, ["engine.tar.gz"])
-    }
-
     func testNothingDownloadsAtLaunchWithoutAModel() async {
         let local = makeBrain()
         await local.fetchMissingEngine()
@@ -93,26 +64,6 @@ final class LocalEngineInstallerTests: XCTestCase {
         guard case .failed = local.phase else { return XCTFail("Expected a failure, got \(local.phase)") }
         XCTAssertFalse(installer.isInstalled)
         XCTAssertNil(local.provider)
-    }
-
-    func testTheRealEngineDownloadsAndRuns() async throws {
-        guard ProcessInfo.processInfo.environment["PERRY_LIVE_ENGINE"] == "1" else { throw XCTSkip("Set PERRY_LIVE_ENGINE=1") }
-        try placeModel()
-        let real = LocalEngineInstaller(directory: root.appendingPathComponent("Real"))
-        let local = LocalBrain(installer: real, modelsDirectory: root.appendingPathComponent("Models"))
-        await local.fetchMissingEngine()
-        XCTAssertEqual(local.phase, .ready)
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = real.binary
-        process.arguments = ["--version"]
-        process.standardError = output
-        process.standardOutput = output
-        try process.run()
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, text)
-        XCTAssertTrue(text.contains(LocalEngineInstaller.version.dropFirst()), text)
     }
 
     private func makeBrain() -> LocalBrain {

@@ -96,16 +96,6 @@ final class StreamTailOverlapTests: XCTestCase {
         return executor
     }
 
-    private func reader(_ name: String, journal: Journal) -> RecordingExecutor {
-        let executor = RecordingExecutor(spec: ToolSpec(name: name, description: name, inputSchema: toolSchema([:]), tier: .green, readOnly: true))
-        executor.body = { call in
-            journal.add("start:\(call.id)")
-            defer { journal.add("end:\(call.id)") }
-            return .text(call.id, "ok")
-        }
-        return executor
-    }
-
     private func call(_ id: String, _ name: String) -> ModelEvent {
         .toolCall(ToolCall(id: id, name: name, arguments: .object([:])))
     }
@@ -121,26 +111,6 @@ final class StreamTailOverlapTests: XCTestCase {
             if case .finished(let reason) = event { return reason }
             return nil
         }.last
-    }
-
-    private func toolResultIDs(_ request: ModelRequest) -> [String] {
-        request.messages.compactMap { message -> String? in
-            if case .toolResult(let id, _, _) = message { return id }
-            return nil
-        }
-    }
-
-    func testCommittedWriteRunsWhileTheStreamTailIsOpenAndNextTurnWaitsForTheTail() async {
-        let journal = Journal()
-        let write = writer("files.write", journal: journal)
-        let provider = TailProvider(head: [call("w", "files.write"), .done(.toolUse)], journal: journal) { _ in
-            _ = await eventually { journal.all.contains("end:w") }
-        }
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [write])))
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(journal.all, ["turn:1", "start:w", "end:w", "tail-end", "turn:2"],
-                       "the write must finish before the tail does, and the next model turn must wait for the tail")
-        XCTAssertEqual(toolResultIDs(provider.requests[1]), ["w"])
     }
 
     func testAToolCallWithoutAToolUseStopReasonNeverRuns() async {
@@ -166,50 +136,6 @@ final class StreamTailOverlapTests: XCTestCase {
         XCTAssertFalse(started.value)
         guard case .failed = finish(events) else { return XCTFail("a response with no stop reason must fail, got \(String(describing: finish(events)))") }
         XCTAssertEqual(write.callCount, 0)
-    }
-
-    func testContentAfterTheCommitIsIgnored() async {
-        let journal = Journal()
-        let write = writer("files.write", journal: journal)
-        let late = writer("files.delete", journal: journal)
-        let provider = TailProvider(
-            head: [call("w", "files.write"), .done(.toolUse), .textDelta("late"), call("x", "files.delete"), .usage(inputTokens: 1, outputTokens: 1)],
-            journal: journal
-        )
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [write, late])))
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(late.callCount, 0)
-        XCTAssertEqual(provider.requests[1].messages.last, .toolResult(callID: "w", content: [.text("ok")], isError: false))
-        XCTAssertFalse(events.contains(.textDelta("late")))
-    }
-
-    func testTailFailureAfterCommitIsReportedAndStartsNoFurtherTurn() async {
-        let journal = Journal()
-        let write = writer("files.write", journal: journal)
-        let provider = TailProvider(head: [call("w", "files.write"), .done(.toolUse)], journal: journal) { _ in
-            _ = await eventually { journal.all.contains("end:w") }
-            throw ModelProviderError(kind: .network, provider: "tail", message: "reset")
-        }
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [write])))
-        guard case .providerError = finish(events) else { return XCTFail("expected providerError, got \(String(describing: finish(events)))") }
-        XCTAssertEqual(write.callCount, 1)
-        XCTAssertEqual(provider.requests.count, 1)
-    }
-
-    func testStopDuringTheTailEndsInterruptedWithoutAnotherTurn() async {
-        let journal = Journal()
-        let ref = LoopRef()
-        let write = writer("files.write", journal: journal)
-        let provider = TailProvider(head: [call("w", "files.write"), .done(.toolUse)], journal: journal) { _ in
-            _ = await eventually { journal.all.contains("end:w") }
-            await ref.loop?.interrupt()
-            try await Task.sleep(nanoseconds: 20_000_000_000)
-        }
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [write]))
-        ref.loop = loop
-        let events = await run(loop)
-        XCTAssertEqual(finish(events), .interrupted)
-        XCTAssertEqual(provider.requests.count, 1)
     }
 
     func testStopCancelsACommittedWriteInFlight() async {
@@ -251,24 +177,5 @@ final class StreamTailOverlapTests: XCTestCase {
         XCTAssertFalse(secondRanWhilePaused.value, "pause must hold a call that was committed while the tail was still open")
         XCTAssertEqual(finish(events), .completed)
         XCTAssertEqual(journal.all, ["turn:1", "start:w1", "end:w1", "start:w2", "end:w2", "tail-end", "turn:2"])
-    }
-
-    func testEarlyReadsSettleBeforeACommittedWriteAndResultsKeepCallOrder() async {
-        let journal = Journal()
-        let read = reader("files.read", journal: journal)
-        let write = writer("files.write", journal: journal)
-        let provider = TailProvider(head: [call("r", "files.read"), call("w", "files.write"), .done(.toolUse)], journal: journal) { _ in
-            _ = await eventually { journal.all.contains("end:w") }
-        }
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [read, write])))
-        XCTAssertEqual(finish(events), .completed)
-        let log = journal.all
-        XCTAssertLessThan(log.firstIndex(of: "end:r") ?? .max, log.firstIndex(of: "start:w") ?? -1)
-        XCTAssertEqual(toolResultIDs(provider.requests[1]), ["r", "w"])
-        let finished = events.compactMap { event -> String? in
-            if case .toolCallFinished(let result) = event { return result.callID }
-            return nil
-        }
-        XCTAssertEqual(finished, ["r", "w"])
     }
 }

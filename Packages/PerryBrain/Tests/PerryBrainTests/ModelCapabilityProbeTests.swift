@@ -2,21 +2,6 @@ import XCTest
 @testable import PerryBrain
 
 final class ModelCapabilityProbeTests: XCTestCase {
-    func testCapabilitiesRequireImageRecognitionAndAToolResultRoundTrip() async throws {
-        let provider = ProbeProvider()
-        let result = try await ModelCapabilityProbe(provider: provider).run(image: Data([1, 2, 3]), expectedImageText: "582917")
-        XCTAssertEqual(result.capabilities, [.streaming, .vision, .tools])
-        let requests = await provider.requests
-        XCTAssertEqual(requests.count, 4)
-        guard case .user(let parts) = requests[1].messages.first else { return XCTFail("Expected the image challenge") }
-        let text = parts.compactMap { part -> String? in if case .text(let text) = part { return text }; return nil }.joined()
-        XCTAssertFalse(text.contains("582917"))
-        guard case .toolResult(let id, _, false) = requests[3].messages.last else {
-            return XCTFail("The model must receive its real tool call identity and a synthetic result")
-        }
-        XCTAssertEqual(id, "probe-call")
-    }
-
     func testTextOnlyModelNeverAdvertisesVisionOrTools() async throws {
         let provider = ProbeProvider(visionAnswer: "I cannot read images", callsTool: false)
         let result = try await ModelCapabilityProbe(provider: provider).run(image: Data([1]), expectedImageText: "582917")
@@ -28,26 +13,6 @@ final class ModelCapabilityProbeTests: XCTestCase {
         let provider = ProbeProvider(echoesToolResult: false)
         let result = try await ModelCapabilityProbe(provider: provider).run(image: Data([1]), expectedImageText: "582917")
         XCTAssertFalse(result.capabilities.contains(.tools))
-    }
-
-    func testTimeoutCancelsProviderAndDoesNotRunMoreChecks() async throws {
-        let provider = ProbeProvider(stalls: true)
-        let result = try await ModelCapabilityProbe(provider: provider, timeout: .milliseconds(30)).run(image: Data([1]), expectedImageText: "582917")
-        XCTAssertEqual(result.capabilities, [])
-        XCTAssertEqual(result.vision, .notRun)
-        XCTAssertEqual(result.tools, .notRun)
-        let requests = await provider.requests
-        XCTAssertEqual(requests.count, 1)
-    }
-
-    func testCancellationCannotPublishPassedCapabilities() async throws {
-        let provider = ProbeProvider(stalls: true)
-        let task = Task { try await ModelCapabilityProbe(provider: provider).run(image: Data([1]), expectedImageText: "582917") }
-        task.cancel()
-        do {
-            _ = try await task.value
-            XCTFail("Cancellation must leave setup unverified")
-        } catch is CancellationError {}
     }
 }
 

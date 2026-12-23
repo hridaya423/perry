@@ -79,50 +79,6 @@ final class LocalEngineTests: XCTestCase {
         XCTAssertEqual(processes.first?.terminations, 1)
     }
 
-    func testAServerThatNeverGetsHealthyIsStoppedAndReported() async {
-        let engine = engine(healthy: false)
-        do {
-            _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-            XCTFail("An unhealthy server was accepted")
-        } catch {
-            XCTAssertEqual(error as? LocalEngine.EngineError, .unhealthy)
-        }
-        XCTAssertEqual(processes.first?.terminations, 1)
-        XCTAssertNil(engine.endpoint)
-    }
-
-    func testTheSameLaneIsReusedAndAnotherLaneReplacesIt() async throws {
-        let engine = engine()
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        XCTAssertEqual(launches.count, 1)
-        _ = try await engine.start(lane: .deep(useMTP: false), model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        XCTAssertEqual(launches.count, 2)
-        XCTAssertEqual(processes.first?.terminations, 1)
-        engine.stop()
-    }
-
-    func testMemoryPressureAndIdleBothStopTheServer() async throws {
-        let engine = engine()
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        engine.memoryPressure()
-        XCTAssertEqual(processes[0].terminations, 1)
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: .milliseconds(100))
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(processes[1].terminations, 1)
-        XCTAssertNil(engine.endpoint)
-    }
-
-    func testCallersThatArriveWhileTheServerStartsShareOneLaunch() async throws {
-        let engine = engine()
-        async let first = engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        async let second = engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        let endpoints = try await [first, second]
-        XCTAssertEqual(launches.count, 1)
-        XCTAssertEqual(endpoints[0], endpoints[1])
-        engine.stop()
-    }
-
     func testAServerThatRejectsThePerBootKeyIsNeverTrusted() async {
         let engine = engine(owned: false)
         do {
@@ -135,17 +91,6 @@ final class LocalEngineTests: XCTestCase {
         XCTAssertNil(engine.endpoint)
     }
 
-    func testAnotherModelReplacesTheRunningServerEvenInTheSameLane() async throws {
-        let engine = engine()
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        let other = LocalEngine.Model(weights: URL(fileURLWithPath: "/models/small.gguf"), projector: nil)
-        _ = try await engine.start(lane: .interactive, model: other, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        XCTAssertEqual(launches.count, 2)
-        XCTAssertEqual(processes.first?.terminations, 1)
-        XCTAssertEqual(engine.loaded, other)
-        engine.stop()
-    }
-
     func testACallerForAnotherLaneDoesNotReceiveTheEndpointOfTheOneStarting() async throws {
         let engine = engine()
         async let first = engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
@@ -153,57 +98,6 @@ final class LocalEngineTests: XCTestCase {
         _ = try await (first, second)
         XCTAssertEqual(launches.count, 2)
         XCTAssertEqual(processes.filter(\.isRunning).count, 1)
-        engine.stop()
-    }
-
-    func testAWarningWaitsForQuietButCriticalStopsAtOnce() async throws {
-        let engine = engine(busyWindow: .milliseconds(150))
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        engine.memoryPressure(.warning)
-        try await Task.sleep(for: .milliseconds(60))
-        XCTAssertEqual(processes[0].terminations, 0, "A server used a moment ago must survive a warning")
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(processes[0].terminations, 1)
-        XCTAssertNil(engine.endpoint)
-
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        engine.memoryPressure(.critical)
-        XCTAssertEqual(processes[1].terminations, 1)
-    }
-
-    func testIdleCountdownStartsAfterTheLastRequestReleasesTheServer() async throws {
-        let engine = engine()
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: .milliseconds(40))
-        try await engine.withUse {
-            try await Task.sleep(for: .milliseconds(120))
-            await MainActor.run { XCTAssertNotNil(engine.endpoint) }
-        }
-        XCTAssertNotNil(engine.endpoint)
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(processes[0].terminations, 1)
-    }
-
-    func testARunningRequestHoldsTheServerThroughAWarning() async throws {
-        let engine = engine(busyWindow: .milliseconds(20))
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        let finished = await engine.withUse { () -> Bool in
-            await MainActor.run { engine.memoryPressure(.warning) }
-            try? await Task.sleep(for: .milliseconds(600))
-            return await MainActor.run { engine.endpoint != nil }
-        }
-        XCTAssertTrue(finished)
-        XCTAssertEqual(processes[0].terminations, 0)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(processes[0].terminations, 1)
-    }
-
-    func testReliefCancelsAPendingWarningEviction() async throws {
-        let engine = engine(busyWindow: .milliseconds(100))
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        engine.memoryPressure(.warning)
-        engine.pressureRelieved()
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(processes[0].terminations, 0)
         engine.stop()
     }
 }

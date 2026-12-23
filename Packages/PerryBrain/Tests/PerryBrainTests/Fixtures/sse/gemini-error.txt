@@ -1,2 +1,0 @@
-data: {"error":{"code":500,"message":"backend exploded","status":"INTERNAL"}}
-

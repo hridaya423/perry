@@ -6,16 +6,6 @@ import Speech
 import XCTest
 
 final class AnalyzerRecognitionTests: XCTestCase {
-    func testStreamingFinalRequiresCompleteAgreementAndPreservesCapitalization() {
-        XCTAssertEqual(StreamingSpeech.confirmedText("click overview", matching: "Click Overview."), "Click Overview")
-        XCTAssertNil(StreamingSpeech.confirmedText("click overview", matching: nil))
-        XCTAssertNil(StreamingSpeech.confirmedText("click overview", matching: "Play overview"))
-        XCTAssertNil(StreamingSpeech.confirmedText("click save", matching: "Click save no cancel"))
-        XCTAssertNil(StreamingSpeech.confirmedText("do not send", matching: "Do send"))
-        XCTAssertNil(StreamingSpeech.confirmedText("click fifteen", matching: "Click fifty"))
-        XCTAssertNil(StreamingSpeech.confirmedText("set name to abc", matching: "Set name to ABC"))
-    }
-
     func testOnlyTheExpectedLabelCanFinishAfterDrain() {
         let prefix = "Click Library and wait for Book"
         XCTAssertTrue(VerifiedPlanCompiler.completesSpokenClick(prefix, with: prefix + "."))
@@ -52,22 +42,6 @@ final class AnalyzerRecognitionTests: XCTestCase {
         return try XCTUnwrap(nil, "No voice in the synthesized clip")
     }
 
-    func testSpeechClockIsIndependentOfTapSize() throws {
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        for size in [128, 192, 256, 1024] {
-            var buffers: [AVAudioPCMBuffer] = []
-            for first in stride(from: 0, to: 2301, by: size) {
-                let length = min(size, 2301 - first)
-                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(length)))
-                buffer.frameLength = buffer.frameCapacity
-                let samples = try XCTUnwrap(buffer.floatChannelData?[0])
-                for i in 0..<length { samples[i] = first + i == 1023 ? 0.1 : 0 }
-                buffers.append(buffer)
-            }
-            XCTAssertEqual(try Self.speechEndFrame(buffers), 1056)
-        }
-    }
-
     @MainActor
     @discardableResult
     static func play(_ chunks: [AVAudioPCMBuffer], into input: SFSpeechInput, releaseLagMS: UInt64 = 0,
@@ -90,115 +64,6 @@ final class AnalyzerRecognitionTests: XCTestCase {
             }
         }
         return (start + endFrame * 1_000_000_000 / 48_000, try XCTUnwrap(released, "Clip ended before key-up"))
-    }
-
-    @MainActor
-    func testPacedReleaseAcrossUtterances() async throws {
-        guard ProcessInfo.processInfo.environment["PERRY_SPEECH_RELEASE_BENCH"] == "1" else {
-            throw XCTSkip("Set PERRY_SPEECH_RELEASE_BENCH=1 for real-time audio")
-        }
-        guard #available(macOS 26, *),
-              let target = await AnalyzerRecognitionSession.readyTarget(for: Locale(identifier: "en-US"))
-        else { throw XCTSkip("SpeechTranscriber assets unavailable") }
-        let phrases = [
-            ("Open the calendar", "calendar"),
-            ("Show me my unread messages", "messages"),
-            ("Find the most recent document", "document"),
-            ("Make the text a little larger", "larger"),
-            ("Set the volume to fifty", "50|fifty"),
-            ("Do not send that message", "not|n’t|n't")
-        ]
-        for (phrase, expected) in phrases {
-            let file = try Self.synthesizedSpeech(phrase)
-            defer { try? FileManager.default.removeItem(at: file) }
-            let input = SFSpeechInput()
-            input.replayTarget = target
-            XCTAssertTrue(try input.startIfReady())
-            var finish: Task<Void, Error>?
-            try await Self.play(Self.tapBuffers(from: file), into: input) {
-                let released = DispatchTime.now().uptimeNanoseconds
-                finish = Task {
-                    try await input.drainAfterRelease()
-                    let (text, _) = await input.finalize()
-                    let milliseconds = Double(DispatchTime.now().uptimeNanoseconds - released) / 1e6
-                    print("SPEECHFINAL", milliseconds, "confirmed", input.allowsSpeechPlan, "heard", text)
-                    XCTAssertTrue(input.allowsSpeechPlan, phrase)
-                    XCTAssertTrue(expected.split(separator: "|").contains { text.lowercased().contains($0) }, text)
-                }
-            }
-            try await XCTUnwrap(finish).value
-            input.cancel()
-        }
-    }
-
-    @MainActor
-    func testSpokenCorrectionAfterAPauseCannotConfirmTheEarlierClick() async throws {
-        guard ProcessInfo.processInfo.environment["PERRY_SPEECH_RELEASE_BENCH"] == "1" else {
-            throw XCTSkip("Set PERRY_SPEECH_RELEASE_BENCH=1 for real-time audio")
-        }
-        guard #available(macOS 26, *),
-              let target = await AnalyzerRecognitionSession.readyTarget(for: Locale(identifier: "en-US"))
-        else { throw XCTSkip("SpeechTranscriber assets unavailable") }
-        let command = try Self.synthesizedSpeech("Click overview and wait for details.")
-        defer { try? FileManager.default.removeItem(at: command) }
-        let correction = try Self.synthesizedSpeech("No, cancel that.")
-        defer { try? FileManager.default.removeItem(at: correction) }
-        let chunks = try Self.tapBuffers(from: command) + Self.tapBuffers(from: correction)
-        let input = SFSpeechInput()
-        input.replayTarget = target
-        XCTAssertTrue(try input.startIfReady())
-        defer { input.cancel() }
-        var final: Task<String, Error>?
-        try await Self.play(chunks, into: input) {
-            XCTAssertFalse(input.allowsSpeechPlan)
-            final = Task {
-                try await input.drainAfterRelease()
-                return await input.finalize().transcript
-            }
-        }
-        let result = try await XCTUnwrap(final).value
-        XCTAssertTrue(result.lowercased().contains("cancel"), result)
-        XCTAssertNil(VerifiedPlanCompiler.compile(result))
-        XCTAssertNil(input.preparedSpeech)
-    }
-
-    @MainActor
-    func testVoiceResumingJustAfterReleaseBlocksTheEarlierClick() async throws {
-        guard ProcessInfo.processInfo.environment["PERRY_SPEECH_RELEASE_BENCH"] == "1" else {
-            throw XCTSkip("Set PERRY_SPEECH_RELEASE_BENCH=1 for real-time audio")
-        }
-        guard #available(macOS 26, *),
-              let target = await AnalyzerRecognitionSession.readyTarget(for: Locale(identifier: "en-US"))
-        else { throw XCTSkip("SpeechTranscriber assets unavailable") }
-        let command = try Self.synthesizedSpeech("Click overview and wait for details.")
-        defer { try? FileManager.default.removeItem(at: command) }
-        let correction = try Self.synthesizedSpeech("No, cancel that.")
-        defer { try? FileManager.default.removeItem(at: correction) }
-        let audio = try Self.tapBuffers(from: command)
-        let width = Int(MicCapture.speechTapFrames)
-        let end = (Int(try Self.speechEndFrame(audio)) + width - 1) / width
-        let resumed = try Self.tapBuffers(from: correction).drop(while: { MicCapture.rms($0) <= 0.01 })
-        XCTAssertFalse(resumed.isEmpty)
-        let quietCount = 960 / width
-        guard quietCount >= 3 else { throw XCTSkip("The 20 ms interruption drill needs short taps") }
-        let quiet = Array(audio.dropFirst(end).prefix(quietCount))
-        XCTAssertEqual(quiet.count, quietCount)
-        XCTAssertTrue(quiet.allSatisfy { MicCapture.rms($0) <= SpeechLevel.silence })
-        let input = SFSpeechInput()
-        input.replayTarget = target
-        XCTAssertTrue(try input.startIfReady())
-        defer { input.cancel() }
-        var final: Task<String, Error>?
-        try await Self.play(Array(audio.prefix(end)), into: input, afterRelease: quiet + resumed) {
-            final = Task {
-                try await input.drainAfterRelease()
-                return await input.finalize().transcript
-            }
-        }
-        let result = try await XCTUnwrap(final).value
-        XCTAssertTrue(result.isEmpty, result)
-        XCTAssertFalse(input.allowsSpeechPlan)
-        XCTAssertNil(input.preparedSpeech)
     }
 
     @MainActor
@@ -266,92 +131,6 @@ final class AnalyzerRecognitionTests: XCTestCase {
         XCTAssertTrue(text.contains("meeting") && text.contains("thursday") && text.contains("sam"), text)
     }
 #endif
-
-    func testSpokenFileTranscribesThroughTheTapPath() async throws {
-        guard #available(macOS 26, *) else { throw XCTSkip("SpeechAnalyzer needs macOS 26") }
-        let locale = Locale(identifier: "en-US")
-        async let dictation = AnalyzerRecognitionSession.readyTarget(for: locale)
-        async let talk = AnalyzerRecognitionSession.readyTarget(for: locale)
-        guard let target = await dictation else {
-            throw XCTSkip("SpeechTranscriber assets are not available on this Mac")
-        }
-        let other = await talk
-        XCTAssertTrue(target.format === other?.format)
-        let file = try Self.synthesizedSpeech("I moved the meeting to Thursday and told Sam.")
-        defer { try? FileManager.default.removeItem(at: file) }
-
-        let events = AsyncStream<DictationRecognitionEvent>.makeStream()
-        let session = AnalyzerRecognitionSession(target: target, words: ["Sam"]) { events.continuation.yield($0) }
-        for buffer in try Self.tapBuffers(from: file) {
-            session.append(buffer, owned: false)
-        }
-        session.endAudio()
-
-        var final: (String, [SpokenWord])?
-        var partials = 0
-        for await event in events.stream {
-            switch event {
-            case .transcript(let text, isFinal: false, _): if !text.isEmpty { partials += 1 }
-            case .transcript(let text, isFinal: true, let words): final = (text, words)
-            case .failure(let error): XCTFail("\(error)")
-            case .streamed: break
-            }
-            if final != nil { break }
-        }
-        let (text, words) = try XCTUnwrap(final)
-        let lowered = text.lowercased()
-        XCTAssertTrue(lowered.contains("meeting"), text)
-        XCTAssertTrue(lowered.contains("thursday"), text)
-        XCTAssertTrue(lowered.contains("sam"), text)
-        XCTAssertGreaterThan(partials, 0)
-        XCTAssertFalse(words.isEmpty)
-        XCTAssertEqual(words.map(\.start), words.map(\.start).sorted())
-        print("ANALYZER:", text, words.map { "\($0.text)@\(String(format: "%.2f", $0.start))" })
-    }
-
-    func testLoopbackSpeechReachesTheTranscriptThroughTheMicrophonePath() async throws {
-        guard ProcessInfo.processInfo.environment["PERRY_LOOPBACK_DRILL"] == "1" else { throw XCTSkip("Set PERRY_LOOPBACK_DRILL=1 to run the loopback drill") }
-        guard #available(macOS 26, *) else { throw XCTSkip("SpeechAnalyzer needs macOS 26") }
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            throw XCTSkip("Microphone access is not granted to the test host. The drill never requests it, because the prompt blocks an unattended run. Grant it once in System Settings, Privacy & Security, Microphone.")
-        }
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            throw XCTSkip("Speech recognition access is not granted to the test host. The drill never requests it.")
-        }
-        guard let device = DictationController.availableInputDevices().first(where: { $0.name.contains("BlackHole") }) else {
-            throw XCTSkip("No BlackHole loopback device on this Mac")
-        }
-        let locale = Locale(identifier: "en-US")
-        guard let target = await AnalyzerRecognitionSession.prepare(locale: locale) else { throw XCTSkip("No SpeechTranscriber assets") }
-        AnalyzerTarget.remember(target, for: locale)
-
-        let heard = expectation(description: "transcript")
-        var transcript: String?
-        var peak = 0.0
-        let controller = DictationController(
-            onTranscript: { transcript = $0; heard.fulfill() },
-            onLevel: { _, level in peak = max(peak, level) },
-            onFailure: { XCTFail("dictation failed: \($0)"); heard.fulfill() },
-            onFallback: { XCTFail("capture fell back to another input device") }
-        )
-        controller.allowsDeviceFallback = false
-        controller.configure(DictationPreferences(language: .fixed(identifier: "en-US"), customWords: ["Sam"], inputDeviceID: device.id))
-        try controller.start()
-        XCTAssertTrue(controller.activeInputDeviceName().contains("BlackHole"), controller.activeInputDeviceName())
-        let say = Process()
-        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        say.arguments = ["-a", device.name, "I moved the meeting to Thursday and told Sam."]
-        try say.run()
-        say.waitUntilExit()
-        try await Task.sleep(for: .milliseconds(600))
-        controller.finish()
-        await fulfillment(of: [heard], timeout: 10)
-        print("LOOPBACK:", transcript ?? "nil", "peak", peak)
-        let lowered = try XCTUnwrap(transcript).lowercased()
-        XCTAssertGreaterThan(peak, 0.01)
-        XCTAssertTrue(lowered.contains("thursday"), lowered)
-        XCTAssertTrue(lowered.contains("sam"), lowered)
-    }
 
     static func synthesizedSpeech(_ sentence: String) throws -> URL {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).aiff")

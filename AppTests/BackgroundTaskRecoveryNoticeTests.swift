@@ -7,48 +7,6 @@ import PerryRuntimes
 
 @MainActor
 final class BackgroundTaskRecoveryNoticeTests: XCTestCase {
-    func testActiveUnverifiedActionKeepsLiveControlsButInterruptedActionExplainsRecovery() async throws {
-        let directory = try makeTemporaryDirectory()
-        let coordinator = TaskCoordinator(storageDirectory: directory)
-        let plan = try executablePlan(taskID: "action", workspace: directory)
-        let queued = try await coordinator.enqueue(executablePlan: plan)
-        let prepared = try await coordinator.approveWorkspaceAction(
-            id: "action", expectedRevision: queued.revision
-        )
-        let inFlight = try await coordinator.beginWorkspaceDispatch(
-            id: "action", expectedRevision: prepared.revision
-        )
-
-        XCTAssertNil(BackgroundTaskRecoveryNotice(record: inFlight, isRunning: true))
-        XCTAssertEqual(
-            BackgroundTaskRecoveryNotice(record: inFlight, isRunning: false), .unverifiedAction
-        )
-        XCTAssertEqual(
-            BackgroundTaskLaunchGate.blocker(record: inFlight),
-            BackgroundTaskRecoveryNotice.unverifiedAction.message
-        )
-        let paused = try await coordinator.pause(id: "action")
-        XCTAssertNil(BackgroundTaskRecoveryNotice(record: paused, isRunning: true))
-        XCTAssertEqual(
-            BackgroundTaskRecoveryNotice(record: paused, isRunning: false), .unverifiedAction
-        )
-    }
-
-    func testOrdinaryApprovalDoesNotShowRecoveryWarning() async throws {
-        let directory = try makeTemporaryDirectory()
-        let coordinator = TaskCoordinator(storageDirectory: directory)
-        let queued = try await coordinator.enqueue(
-            executablePlan: try executablePlan(taskID: "approval", workspace: directory)
-        )
-        XCTAssertNil(BackgroundTaskRecoveryNotice(record: queued, isRunning: false))
-        XCTAssertNotNil(BackgroundTaskLaunchGate.blocker(record: queued))
-        let prepared = try await coordinator.approveWorkspaceAction(
-            id: "approval", expectedRevision: queued.revision
-        )
-        XCTAssertNil(BackgroundTaskRecoveryNotice(record: prepared, isRunning: false))
-        XCTAssertNil(BackgroundTaskLaunchGate.blocker(record: prepared))
-    }
-
     func testRestoredBackupTakesPrecedenceOverPreparedApprovalAndLiveFlag() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

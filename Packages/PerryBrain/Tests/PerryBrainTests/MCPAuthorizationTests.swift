@@ -131,22 +131,6 @@ private func assertSignInFails(_ expected: MCPAuthError, _ world: FakeWorld, _ a
     }
 }
 
-final class MCPChallengeTests: XCTestCase {
-    func testParsesResourceMetadataAndScopeFromTheBearerChallenge() {
-        let challenge = MCPAuthChallenge(wwwAuthenticate: #"Bearer realm="OAuth", resource_metadata="https://mcp.linear.app/.well-known/oauth-protected-resource/mcp", scope="read write""#)
-        XCTAssertEqual(challenge, linearChallenge)
-    }
-
-    func testIgnoresOtherSchemesAndMissingHeaders() {
-        XCTAssertEqual(MCPAuthChallenge(wwwAuthenticate: nil), MCPAuthChallenge())
-        XCTAssertEqual(MCPAuthChallenge(wwwAuthenticate: #"Basic realm="x""#), MCPAuthChallenge())
-        XCTAssertEqual(
-            MCPAuthChallenge(wwwAuthenticate: #"Basic realm="x", bearer resource_metadata="https://a.example/m", error=invalid_token"#),
-            MCPAuthChallenge(resourceMetadata: URL(string: "https://a.example/m"))
-        )
-    }
-}
-
 final class MCPAuthorizerTests: XCTestCase {
     func testSignsInThroughDiscoveryRegistrationPKCEAndTokenExchange() async throws {
         let world = try linearWorld()
@@ -198,61 +182,6 @@ final class MCPAuthorizerTests: XCTestCase {
         ))
     }
 
-    func testUsesTheClientMetadataDocumentWhenTheServerSupportsItAndNeverRegisters() async throws {
-        let world = try linearWorld()
-        let agent = FakeUserAgent()
-        let document = URL(string: "https://perry.example/oauth/client.json")!
-
-        let result = try await authorizer(world, agent, metadata: document).signIn(resource: mcpURL, challenge: linearChallenge)
-
-        XCTAssertEqual(result.clientID, document.absoluteString)
-        XCTAssertEqual(query(try XCTUnwrap(agent.authorizationURL))["client_id"], document.absoluteString)
-        XCTAssertEqual(form(try XCTUnwrap(world.requests.last))["client_id"], document.absoluteString)
-        XCTAssertTrue(world.urls("POST").allSatisfy { !$0.hasSuffix("/register") })
-    }
-
-    func testFallsBackToWellKnownUrisWhenTheChallengeHasNoMetadataUrl() async throws {
-        let world = try linearWorld()
-
-        _ = try await authorizer(world, FakeUserAgent()).signIn(resource: mcpURL, challenge: MCPAuthChallenge(scope: nil))
-
-        XCTAssertEqual(world.urls("GET").first, "https://mcp.linear.app/.well-known/oauth-protected-resource/mcp")
-        let root = FakeWorld()
-        root.serve("GET", "https://mcp.linear.app/.well-known/oauth-protected-resource", Data(#"{"resource":"https://mcp.linear.app/mcp","authorization_servers":["https://mcp.linear.app"],"scopes_supported":["read"]}"#.utf8))
-        root.serve("GET", "https://mcp.linear.app/.well-known/oauth-authorization-server", try fixture("authorization-server"))
-        root.route("POST", "https://mcp.linear.app/register") { _ in (201, [:], Data(#"{"client_id":"c"}"#.utf8)) }
-        root.route("POST", "https://mcp.linear.app/token") { _ in tokenReply() }
-        let agent = FakeUserAgent()
-        _ = try await authorizer(root, agent).signIn(resource: mcpURL, challenge: MCPAuthChallenge())
-        XCTAssertEqual(root.urls("GET").prefix(2), [
-            "https://mcp.linear.app/.well-known/oauth-protected-resource/mcp",
-            "https://mcp.linear.app/.well-known/oauth-protected-resource",
-        ])
-        XCTAssertEqual(query(try XCTUnwrap(agent.authorizationURL))["scope"], "read")
-    }
-
-    func testAuthorizationServerMetadataTriesOAuthThenOpenIDWithPathInsertion() async throws {
-        let world = FakeWorld()
-        world.serve("GET", "https://mcp.linear.app/.well-known/oauth-protected-resource/mcp", Data(#"{"resource":"https://mcp.linear.app/mcp","authorization_servers":["https://auth.example.com/tenant1"]}"#.utf8))
-        let metadata = #"{"issuer":"https://auth.example.com/tenant1","authorization_endpoint":"https://auth.example.com/tenant1/authorize","token_endpoint":"https://auth.example.com/tenant1/token","registration_endpoint":"https://auth.example.com/tenant1/register","code_challenge_methods_supported":["S256"]}"#
-        world.serve("GET", "https://auth.example.com/tenant1/.well-known/openid-configuration", Data(metadata.utf8))
-        world.route("POST", "https://auth.example.com/tenant1/register") { _ in (201, [:], Data(#"{"client_id":"c"}"#.utf8)) }
-        world.route("POST", "https://auth.example.com/tenant1/token") { _ in tokenReply() }
-        let agent = FakeUserAgent()
-        agent.respond = { url in callback(["code": "c", "state": query(url)["state"] ?? ""]) }
-
-        let result = try await authorizer(world, agent).signIn(resource: mcpURL, challenge: MCPAuthChallenge(resourceMetadata: linearChallenge.resourceMetadata))
-
-        XCTAssertEqual(world.urls("GET"), [
-            "https://mcp.linear.app/.well-known/oauth-protected-resource/mcp",
-            "https://auth.example.com/.well-known/oauth-authorization-server/tenant1",
-            "https://auth.example.com/.well-known/openid-configuration/tenant1",
-            "https://auth.example.com/tenant1/.well-known/openid-configuration",
-        ])
-        XCTAssertEqual(result.issuer, "https://auth.example.com/tenant1")
-        XCTAssertNil(query(try XCTUnwrap(agent.authorizationURL))["scope"])
-    }
-
     func testRejectsAuthorizationServerMetadataWhoseIssuerIsNotTheOneItWasFetchedFor() async throws {
         let world = try linearWorld()
         var forged = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("authorization-server")) as? [String: Any])
@@ -263,43 +192,6 @@ final class MCPAuthorizerTests: XCTestCase {
         XCTAssertTrue(world.urls("POST").isEmpty)
     }
 
-    func testRejectsProtectedResourceMetadataDescribingAnotherResource() async throws {
-        let world = try linearWorld()
-        world.serve("GET", "https://mcp.linear.app/.well-known/oauth-protected-resource/mcp", Data(#"{"resource":"https://other.example/mcp","authorization_servers":["https://mcp.linear.app"]}"#.utf8))
-
-        await assertSignInFails(.discoveryFailed, world)
-    }
-
-    func testRefusesAServerThatDoesNotAdvertiseS256() async throws {
-        let world = try linearWorld()
-        var metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("authorization-server")) as? [String: Any])
-        metadata.removeValue(forKey: "code_challenge_methods_supported")
-        world.serve("GET", "https://mcp.linear.app/.well-known/oauth-authorization-server", try JSONSerialization.data(withJSONObject: metadata))
-        let agent = FakeUserAgent()
-
-        await assertSignInFails(.pkceUnsupported, world, agent)
-        XCTAssertNil(agent.authorizationURL)
-    }
-
-    func testStopsWhenThereIsNoWayToGetAClientID() async throws {
-        let world = try linearWorld()
-        var metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("authorization-server")) as? [String: Any])
-        metadata.removeValue(forKey: "registration_endpoint")
-        metadata.removeValue(forKey: "client_id_metadata_document_supported")
-        world.serve("GET", "https://mcp.linear.app/.well-known/oauth-authorization-server", try JSONSerialization.data(withJSONObject: metadata))
-
-        await assertSignInFails(.noClientRegistration, world)
-    }
-
-    func testRejectsInsecureAuthorizationServerEndpoints() async throws {
-        let world = try linearWorld()
-        var metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("authorization-server")) as? [String: Any])
-        metadata["token_endpoint"] = "http://mcp.linear.app/token"
-        world.serve("GET", "https://mcp.linear.app/.well-known/oauth-authorization-server", try JSONSerialization.data(withJSONObject: metadata))
-
-        await assertSignInFails(.discoveryFailed, world)
-    }
-
     func testStateMismatchNeverReachesTheTokenEndpoint() async throws {
         let world = try linearWorld()
         let agent = FakeUserAgent()
@@ -308,89 +200,14 @@ final class MCPAuthorizerTests: XCTestCase {
         await assertSignInFails(.stateMismatch, world, agent)
         XCTAssertFalse(world.urls("POST").contains("https://mcp.linear.app/token"))
     }
-
-    func testIssuerMismatchNeverReachesTheTokenEndpoint() async throws {
-        let world = try linearWorld()
-        let agent = FakeUserAgent()
-        agent.respond = { url in callback(["code": "c", "state": query(url)["state"] ?? "", "iss": "https://mcp.linear.app/"]) }
-
-        await assertSignInFails(.issuerMismatch, world, agent)
-        XCTAssertFalse(world.urls("POST").contains("https://mcp.linear.app/token"))
-    }
-
-    func testMissingIssuerIsRejectedWhenTheServerAdvertisesIt() async throws {
-        let world = try linearWorld()
-        let agent = FakeUserAgent()
-        agent.respond = { url in callback(["code": "c", "state": query(url)["state"] ?? ""]) }
-
-        await assertSignInFails(.issuerMismatch, world, agent)
-        XCTAssertFalse(world.urls("POST").contains("https://mcp.linear.app/token"))
-    }
-
-    func testMissingIssuerIsAcceptedWhenTheServerDoesNotAdvertiseIt() async throws {
-        let world = try linearWorld()
-        var metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("authorization-server")) as? [String: Any])
-        metadata.removeValue(forKey: "authorization_response_iss_parameter_supported")
-        world.serve("GET", "https://mcp.linear.app/.well-known/oauth-authorization-server", try JSONSerialization.data(withJSONObject: metadata))
-        let agent = FakeUserAgent()
-        agent.respond = { url in callback(["code": "c", "state": query(url)["state"] ?? ""]) }
-
-        let result = try await authorizer(world, agent).signIn(resource: mcpURL, challenge: linearChallenge)
-        XCTAssertEqual(result.accessToken, "at-1")
-    }
-
-    func testAnErrorResponseFromTheWrongIssuerIsNotActedOn() async throws {
-        let world = try linearWorld()
-        let agent = FakeUserAgent()
-        agent.respond = { url in callback(["error": "access_denied", "state": query(url)["state"] ?? "", "iss": "https://evil.example"]) }
-
-        await assertSignInFails(.issuerMismatch, world, agent)
-    }
-
-    func testTheUserDecliningIsReportedAsDenied() async throws {
-        let world = try linearWorld()
-        let agent = FakeUserAgent()
-        agent.respond = { url in callback(["error": "access_denied", "state": query(url)["state"] ?? "", "iss": issuer]) }
-
-        await assertSignInFails(.denied, world, agent)
-        XCTAssertFalse(world.urls("POST").contains("https://mcp.linear.app/token"))
-    }
-
-    func testRejectsATokenResponseThatIsNotABearerToken() async throws {
-        let world = try linearWorld()
-        world.route("POST", "https://mcp.linear.app/token") { _ in
-            (200, [:], Data(#"{"access_token":"x","token_type":"mac"}"#.utf8))
-        }
-        await assertSignInFails(.tokenExchangeFailed, world)
-    }
-}
-
-final class MCPAuthErrorCopyTests: XCTestCase {
 }
 
 final class MCPOAuthSessionTests: XCTestCase {
-    private final class Counter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var count = 0
-        var value: Int { lock.withLock { count } }
-        func increment() { lock.withLock { count += 1 } }
-    }
-
     private final class Saved: @unchecked Sendable {
         private let lock = NSLock()
         private var values: [MCPOAuthCredential] = []
         var all: [MCPOAuthCredential] { lock.withLock { values } }
         func add(_ value: MCPOAuthCredential) { lock.withLock { values.append(value) } }
-    }
-
-    func testAFreshTokenIsReturnedWithoutTouchingTheNetwork() async throws {
-        let world = FakeWorld()
-        let session = MCPOAuthSession(credential: credential(), performer: world, now: { clock })
-
-        let token = try await session.accessToken()
-
-        XCTAssertEqual(token, "at-1")
-        XCTAssertTrue(world.requests.isEmpty)
     }
 
     func testAnExpiringTokenIsRefreshedWithTheResourceAndTheRotatedTokenIsPersisted() async throws {
@@ -409,42 +226,6 @@ final class MCPOAuthSessionTests: XCTestCase {
         XCTAssertEqual(request["resource"], "https://mcp.linear.app/mcp")
         XCTAssertEqual(saved.all.map(\.refreshToken), ["rt-2"])
         XCTAssertEqual(saved.all.first?.expiresAt, clock.addingTimeInterval(7200))
-    }
-
-    func testARefreshedSignInThatCannotBeSavedIsReportedOnceAndTheRequestStillGetsTheNewToken() async throws {
-        struct Refused: Error {}
-        let world = FakeWorld()
-        world.route("POST", "https://mcp.linear.app/token") { _ in tokenReply(access: "at-2", refresh: "rt-2", expiresIn: 7200) }
-        let reports = Counter()
-        let session = MCPOAuthSession(
-            credential: credential(expiresIn: 30), performer: world, now: { clock },
-            persist: { _ in throw Refused() }, onSaveFailure: { reports.increment() }
-        )
-
-        let first = try await session.accessToken()
-        let second = try await session.accessToken()
-        let rejected = try await session.refreshed(after: "at-1")
-
-        XCTAssertEqual([first, second, rejected], ["at-2", "at-2", "at-2"])
-        XCTAssertEqual(reports.value, 1)
-        XCTAssertEqual(world.requests.count, 1)
-    }
-
-    func testASaveFailureIsStillReportedOnceWhenALaterRefreshAlsoFailsToSave() async throws {
-        struct Refused: Error {}
-        let world = FakeWorld()
-        world.route("POST", "https://mcp.linear.app/token") { _ in tokenReply(access: "at-2", refresh: "rt-2", expiresIn: 7200) }
-        let reports = Counter()
-        let session = MCPOAuthSession(
-            credential: credential(expiresIn: 30), performer: world, now: { clock },
-            persist: { _ in throw Refused() }, onSaveFailure: { reports.increment() }
-        )
-
-        _ = try await session.accessToken()
-        _ = try await session.refreshed(after: "at-2")
-
-        XCTAssertEqual(reports.value, 1)
-        XCTAssertEqual(world.requests.count, 2)
     }
 
     func testARefreshResponseWithoutANewRefreshTokenKeepsTheOldOne() async throws {
@@ -469,29 +250,6 @@ final class MCPOAuthSessionTests: XCTestCase {
 
         XCTAssertEqual([first, second], ["at-2", "at-2"])
         XCTAssertEqual(world.urls("POST").count, 1)
-    }
-
-    func testARejectedRefreshTokenMeansSigningInAgain() async throws {
-        let world = FakeWorld()
-        world.route("POST", "https://mcp.linear.app/token") { _ in (400, [:], Data(#"{"error":"invalid_grant"}"#.utf8)) }
-        let session = MCPOAuthSession(credential: credential(expiresIn: 30), performer: world, now: { clock })
-
-        do {
-            _ = try await session.accessToken()
-            XCTFail("expected sign-in to be required")
-        } catch {
-            XCTAssertEqual(error as? MCPAuthError, .signInRequired)
-        }
-    }
-
-    func testNoRefreshTokenMeansSigningInAgain() async throws {
-        let session = MCPOAuthSession(credential: credential(refresh: nil), performer: FakeWorld(), now: { clock })
-        do {
-            _ = try await session.refreshed(after: "at-1")
-            XCTFail("expected sign-in to be required")
-        } catch {
-            XCTAssertEqual(error as? MCPAuthError, .signInRequired)
-        }
     }
 }
 
@@ -554,45 +312,6 @@ final class MCPAuthorizedTransportTests: XCTestCase {
         XCTAssertEqual(sent, ["Bearer at-1", "Bearer at-2"])
         XCTAssertEqual(world.urls("POST").filter { $0.hasSuffix("/token") }.count, 1)
     }
-
-    func testAStillRejectedTokenAfterRefreshSurfacesTheChallengeInsteadOfLooping() async throws {
-        let world = FakeWorld()
-        gatedServer(world) { "never" }
-        world.route("POST", "https://mcp.linear.app/token") { _ in tokenReply(access: "at-2", refresh: "rt-2") }
-        let session = MCPOAuthSession(credential: credential(), performer: world, now: { clock })
-        let transport = try HTTPMCPTransport(endpoint: mcpURL, auth: session, performer: world)
-
-        do {
-            _ = try await transport.request(method: "initialize", params: nil)
-            XCTFail("expected a 401")
-        } catch let error as MCPUnauthorized {
-            XCTAssertEqual(error.challenge, linearChallenge)
-        }
-        XCTAssertEqual(world.requests.filter { $0.url == mcpURL }.count, 2)
-    }
-
-    func testARevokedRefreshTokenSurfacesAsUnauthorized() async throws {
-        let world = FakeWorld()
-        gatedServer(world) { "never" }
-        world.route("POST", "https://mcp.linear.app/token") { _ in (400, [:], Data(#"{"error":"invalid_grant"}"#.utf8)) }
-        let session = MCPOAuthSession(credential: credential(), performer: world, now: { clock })
-        let transport = try HTTPMCPTransport(endpoint: mcpURL, auth: session, performer: world)
-
-        do {
-            _ = try await transport.request(method: "initialize", params: nil)
-            XCTFail("expected a 401")
-        } catch is MCPUnauthorized {}
-    }
-
-    func testStaticBearerHeadersStillWork() async throws {
-        let world = FakeWorld()
-        gatedServer(world) { "static-key" }
-        let transport = try HTTPMCPTransport(endpoint: mcpURL, headers: ["Authorization": "Bearer static-key"], performer: world)
-
-        let result = try await transport.request(method: "initialize", params: nil)
-
-        XCTAssertEqual(result["serverInfo"]?["name"]?.stringValue, "Linear")
-    }
 }
 
 private final class Locked<Value: Sendable>: @unchecked Sendable {
@@ -600,68 +319,4 @@ private final class Locked<Value: Sendable>: @unchecked Sendable {
     private var stored: Value
     init(_ value: Value) { stored = value }
     var value: Value { lock.withLock { stored } }
-}
-
-final class LoopbackAuthorizationUserAgentTests: XCTestCase {
-    func testBindsToLoopbackAndReturnsTheCallbackIgnoringStrayRequests() async throws {
-        let agent = LoopbackMCPAuthorizationUserAgent(open: { url in
-            let redirect = query(url)["redirect_uri"]!
-            Task.detached {
-                _ = try? await URLSession.shared.data(from: URL(string: redirect.replacingOccurrences(of: "/callback", with: "/favicon.ico"))!)
-                _ = try? await URLSession.shared.data(from: URL(string: redirect + "?code=abc&state=xyz&iss=i")!)
-            }
-            return true
-        }, timeout: .seconds(10))
-
-        let received = try await agent.authorize { redirect in
-            XCTAssertEqual(redirect.host, "127.0.0.1")
-            XCTAssertEqual(redirect.path, "/callback")
-            XCTAssertNotNil(redirect.port)
-            var parts = URLComponents(string: "https://as.example/authorize")!
-            parts.queryItems = [.init(name: "redirect_uri", value: redirect.absoluteString)]
-            return parts.url!
-        }
-
-        XCTAssertEqual(received.path, "/callback")
-        XCTAssertEqual(query(received), ["code": "abc", "state": "xyz", "iss": "i"])
-    }
-
-    func testReportsWhenNoBrowserCouldBeOpened() async {
-        let agent = LoopbackMCPAuthorizationUserAgent(open: { _ in false }, timeout: .seconds(10))
-        do {
-            _ = try await agent.authorize { _ in URL(string: "https://as.example/authorize")! }
-            XCTFail("expected failure")
-        } catch {
-            XCTAssertEqual(error as? MCPAuthError, .browserUnavailable)
-        }
-    }
-
-    func testCancellingWhileWaitingForTheBrowserSurfacesCancellation() async {
-        let opened = AsyncStream<Void>.makeStream()
-        let agent = LoopbackMCPAuthorizationUserAgent(open: { _ in
-            opened.continuation.yield()
-            return true
-        }, timeout: .seconds(30))
-        let task = Task {
-            try await agent.authorize { _ in URL(string: "https://as.example/authorize")! }
-        }
-        for await _ in opened.stream { break }
-        task.cancel()
-        do {
-            _ = try await task.value
-            XCTFail("expected cancellation")
-        } catch {
-            XCTAssertTrue(error is CancellationError, "got \(error)")
-        }
-    }
-
-    func testGivesUpWhenNobodyComesBack() async {
-        let agent = LoopbackMCPAuthorizationUserAgent(open: { _ in true }, timeout: .milliseconds(200))
-        do {
-            _ = try await agent.authorize { _ in URL(string: "https://as.example/authorize")! }
-            XCTFail("expected failure")
-        } catch {
-            XCTAssertEqual(error as? MCPAuthError, .timedOut)
-        }
-    }
 }

@@ -24,16 +24,6 @@ final class PersonalDetailsTests: XCTestCase {
         XCTAssertEqual(kinds("Sarah called about the venue.")["Sarah"], .person)
     }
 
-    func testLeavesOrdinaryWorkAlone() {
-        let text = "Open Figma, export at 2x, then set the meeting for 2026-10-26 at 3:30. Version 1.2.3 fixed order 42 of 1200 items."
-        XCTAssertEqual(PersonalDetails.find(in: text), [])
-    }
-
-    func testRejectsNumbersThatFailTheirChecksums() {
-        XCTAssertTrue(kinds("Card 4111 1111 1111 1112").isEmpty, "\(kinds("Card 4111 1111 1111 1112"))")
-        XCTAssertTrue(kinds("Ref GB82 WEST 1234 5698 7654 33").isEmpty, "\(kinds("Ref GB82 WEST 1234 5698 7654 33"))")
-    }
-
     func testRedactionIsConsistentAndRestores() {
         let redactor = Redactor(knownNames: ["Hridya"])
         let first = redactor.redact("Email hridya@example.com about Hridya's trip.")

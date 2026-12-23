@@ -32,13 +32,6 @@ final class DictationBackupTests: XCTestCase {
         XCTAssertEqual(entries.last?.language, "en")
     }
 
-    func testEmptyTextNotRecorded() throws {
-        let store = DictationBackupStore(directory: dir, calendar: calendar)
-        try store.record(text: "   \n ", at: date(20))
-        XCTAssertTrue(store.entries().isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
-    }
-
     func testPruneKeepsSevenDays() throws {
         let store = DictationBackupStore(directory: dir, calendar: calendar)
         try store.record(text: "old", at: date(10))

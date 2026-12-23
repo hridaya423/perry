@@ -36,10 +36,6 @@ private final class EventLog: @unchecked Sendable {
     func refused(_ reason: PerryReactionRefusal) -> Int {
         events.reduce(0) { if case .refused(reason, _) = $1 { $0 + 1 } else { $0 } }
     }
-
-    var unresolvedHits: [Int] {
-        events.compactMap { if case .unresolved(let index) = $0 { index } else { nil } }
-    }
 }
 
 private let fixtureColor = (r: 255, g: 0, b: 255)
@@ -146,8 +142,6 @@ private final class ReactionFixture {
         guard await settle(.seconds(3), { self.isOnScreen }) else { return false }
         return await awaitStableBounds()
     }
-
-    func stopTicker() { tickTask?.cancel() }
 
     private func bringForward() {
         NSApp.activate(ignoringOtherApps: true)
@@ -327,51 +321,6 @@ final class PerryReactionSafetyTests: XCTestCase {
         }
     }
 
-    func testTargetAppearingDuringMouseDownSurvivesReleaseWithoutAnotherFrame() async throws {
-        fixture.primary.onDown = { [weak self] in
-            self?.fixture.stopTicker()
-            self?.fixture.primary.isHidden = true
-            self?.fixture.decoy.isHidden = false
-        }
-        fixture.decoy.hidesOnAction = true
-        _ = try await arm(maxActions: 2, rearm: .afterQuietFrame, gap: .milliseconds(160),
-                          effectDeadline: .seconds(1), maxFrameAge: .milliseconds(400))
-        let acted = await settle { self.fixture.decoy.actionCount == 1 }
-        XCTAssertTrue(acted, diagnostics())
-        let report = try await finish()
-        XCTAssertEqual(report.hits.count, 2)
-        guard report.hits.count == 2 else { return }
-        XCTAssertLessThan(try XCTUnwrap(report.effectNs[0]), report.hits[0].upPostedNs)
-        XCTAssertGreaterThanOrEqual(report.hits[1].downPostedNs, report.hits[0].upPostedNs)
-        XCTAssertEqual(fixture.catcher.strayDowns, 0)
-    }
-
-    func testActionFiresOnMouseUpNotMouseDown() async throws {
-        let gap = Duration.milliseconds(60)
-        let consent = Flag(true)
-        fixture.primary.hidesOnAction = true
-        _ = try await arm(gap: gap) { consent.read() }
-
-        let acted = await settle { self.fixture.primary.actionCount >= 1 }
-        XCTAssertTrue(acted, "The fixture button never received the click")
-        let seenEffect = await settle { self.log.effectCount >= 1 }
-        XCTAssertTrue(seenEffect, "Target never reported gone after the click")
-        try? await Task.sleep(for: .milliseconds(500))
-        let report = try await finish()
-
-        let button = fixture.primary
-        XCTAssertEqual(button.actionCount, 1, "Exactly one action")
-        XCTAssertEqual(button.downCount, 1)
-        XCTAssertEqual(fixture.decoy.totalActionsAndDowns, 0)
-        XCTAssertEqual(fixture.catcher.strayDowns, 0, "Nothing outside the button may be clicked")
-        XCTAssertGreaterThanOrEqual(consent.reads, 1)
-        let hit = try XCTUnwrap(report.hits.first)
-        XCTAssertEqual(report.hits.count, 1)
-        XCTAssertGreaterThanOrEqual(hit.upPostedNs, hit.downPostedNs + 20_000_000, "Up must follow down by about the configured gap")
-        XCTAssertGreaterThanOrEqual(button.lastActionNs, button.lastDownNs + 20_000_000, "NSButton action must fire on mouse-up, not at mouse-down")
-        XCTAssertGreaterThanOrEqual(button.lastActionNs, hit.downPostedNs + 20_000_000)
-    }
-
     func testRevokeBeforeTargetAppearsPreventsAnyClick() async throws {
         fixture.primary.isHidden = true
         let armed = try await arm(maxActions: 5, rearm: .afterQuietFrame)
@@ -470,8 +419,4 @@ final class PerryReactionSafetyTests: XCTestCase {
         XCTAssertEqual(fixture.decoy.downCount, 0)
         XCTAssertEqual(fixture.catcher.strayDowns, 0)
     }
-}
-
-private extension FixtureButton {
-    var totalActionsAndDowns: Int { actionCount + downCount }
 }

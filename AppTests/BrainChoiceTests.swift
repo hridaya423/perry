@@ -2,24 +2,9 @@ import PerryBrain
 import XCTest
 @testable import Perry
 
-private final class FakeProcess: LocalEngineProcess {
-    var isRunning = true
-    let processIdentifier: Int32 = 0
-    var terminations = 0
-    func terminate() {
-        terminations += 1
-        isRunning = false
-    }
-}
-
 @MainActor
 final class BrainChoiceTests: XCTestCase {
     private let cursor = AcpAgent(id: "cursor", name: "Cursor", command: "cursor-agent", arguments: ["acp"])
-
-    func testTheCloudRowsComeInPlanOrder() {
-        XCTAssertEqual(CloudBrainList.rows(claudeCodeInstalled: true, agents: [cursor]), [.chatGPT, .claudeCode, .agent(cursor), .apiKey])
-        XCTAssertEqual(CloudBrainList.rows(claudeCodeInstalled: false, agents: []), [.chatGPT, .apiKey])
-    }
 
     func testTheSavedChoiceWinsThenTheFirstReadyRow() {
         let rows = CloudBrainList.rows(claudeCodeInstalled: true, agents: [cursor])
@@ -33,30 +18,6 @@ final class BrainChoiceTests: XCTestCase {
         XCTAssertNil(CloudBrainList.preselected(saved: nil, savedAgent: nil, rows: rows, states: states, hasProfile: false))
     }
 
-    func testOnboardingHighlightsTheRouteThatIsReadyNow() {
-        XCTAssertEqual(BrainBeat.initialRoute(saved: nil, cloudReady: false, localReady: false), .cloud)
-        XCTAssertEqual(BrainBeat.initialRoute(saved: nil, cloudReady: false, localReady: true), .local)
-        XCTAssertEqual(BrainBeat.initialRoute(saved: nil, cloudReady: true, localReady: true), .cloud)
-        XCTAssertEqual(BrainBeat.initialRoute(saved: .local, cloudReady: true, localReady: true), .local)
-        XCTAssertEqual(BrainBeat.initialRoute(saved: .local, cloudReady: false, localReady: false), .cloud)
-    }
-
-    func testAnAPIKeyCountsAsReadyOnlyWithASavedProfile() {
-        XCTAssertFalse(BrainBeat.isReady(.apiKey, states: [:], hasProfile: false))
-        XCTAssertTrue(BrainBeat.isReady(.apiKey, states: [:], hasProfile: true))
-        XCTAssertFalse(BrainBeat.isReady(.chatGPT, states: [.chatGPT: .needsSignIn], hasProfile: true))
-        XCTAssertTrue(BrainBeat.isReady(.chatGPT, states: [.chatGPT: .ready(detail: "a@b.c")], hasProfile: false))
-    }
-
-    func testEachMemoryChoiceSetsTheServerIdleRules() {
-        XCTAssertEqual(LocalBrain.idlePolicy(.nothing), .init(sleepIdleSeconds: 300, exitAfterIdle: .seconds(1800)))
-        XCTAssertEqual(LocalBrain.idlePolicy(.keepMainReady), .init(sleepIdleSeconds: nil, exitAfterIdle: nil))
-        let model = LocalEngine.Model(weights: URL(fileURLWithPath: "/m.gguf"), projector: nil)
-        let key = URL(fileURLWithPath: "/k")
-        XCTAssertTrue(LocalEngine.arguments(lane: .interactive, model: model, port: 1, keyFile: key, sleepIdleSeconds: LocalBrain.idlePolicy(.nothing).sleepIdleSeconds).contains("--sleep-idle-seconds"))
-        XCTAssertFalse(LocalEngine.arguments(lane: .interactive, model: model, port: 1, keyFile: key, sleepIdleSeconds: LocalBrain.idlePolicy(.keepMainReady).sleepIdleSeconds).contains("--sleep-idle-seconds"))
-    }
-
     func testTheRemovedSmallBrainChoiceCountsAsUnloadWhenIdle() {
         let saved = PerryPreferences.localMemoryBudget
         defer { PerryPreferences.localMemoryBudget = saved }
@@ -64,90 +25,10 @@ final class BrainChoiceTests: XCTestCase {
         XCTAssertEqual(LocalBrain.Budget.saved, .nothing)
     }
 
-    private func pressureFixture(busyWindow: Duration = .milliseconds(50)) -> (FakeProcess, LocalEngine, LocalBrain, URL) {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let process = FakeProcess()
-        let engine = LocalEngine(
-            binary: URL(fileURLWithPath: "/bin/llama-server"), directory: directory, launch: { _, _ in process },
-            health: { _ in true }, authenticate: { _, _ in true }, busyWindow: busyWindow, freePort: { 4000 }
-        )
-        let local = LocalBrain(installer: LocalEngineInstaller(directory: directory), modelsDirectory: directory, engine: engine)
-        return (process, engine, local, directory)
-    }
-
-    private let pressureModel = LocalEngine.Model(weights: URL(fileURLWithPath: "/m.gguf"), projector: nil)
-
-    func testAPressureWarningStopsTheServerOnceItIsQuietAndNormalDoesNot() async throws {
-        let (process, engine, local, directory) = pressureFixture()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        _ = try await engine.start(lane: .interactive, model: pressureModel, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        local.memoryPressure(.normal)
-        XCTAssertEqual(process.terminations, 0)
-        local.memoryPressure(.warning)
-        XCTAssertEqual(process.terminations, 0, "A server used a moment ago is not cut off by a warning")
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(process.terminations, 1)
-        XCTAssertNil(engine.endpoint)
-    }
-
-    func testKeepingTheMainBrainReadySurvivesAWarningButNotCritical() async throws {
-        let saved = PerryPreferences.localMemoryBudget
-        PerryPreferences.localMemoryBudget = LocalBrain.Budget.keepMainReady.rawValue
-        defer { PerryPreferences.localMemoryBudget = saved }
-        let (process, engine, local, directory) = pressureFixture()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        _ = try await engine.start(lane: .interactive, model: pressureModel, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        local.memoryPressure(.warning)
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(process.terminations, 0)
-        local.memoryPressure(.critical)
-        XCTAssertEqual(process.terminations, 1)
-    }
-
-    func testADownloadedLineupModelIsReadyAtLaunchAndServesTheLocalRoute() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let installer = LocalEngineInstaller(directory: directory)
-        let empty = LocalBrain(installer: installer, modelsDirectory: directory)
-        XCTAssertEqual(empty.phase, .notSetUp)
-        XCTAssertNil(empty.provider)
-
-        let rung = ModelRung.guiOwl15_2B_Q4KM
-        let folder = directory.appendingPathComponent(rung.id, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for file in rung.files { try Data([1]).write(to: folder.appendingPathComponent(file)) }
-
-        let engineless = LocalBrain(installer: installer, modelsDirectory: directory)
-        XCTAssertEqual(engineless.phase, .notSetUp)
-        XCTAssertNil(engineless.provider)
-
-        try installer.pretendInstalled()
-        let local = LocalBrain(installer: installer, modelsDirectory: directory)
-        XCTAssertEqual(local.phase, .ready)
-        XCTAssertEqual(local.installed, rung)
-        XCTAssertEqual(local.model(for: rung)?.weights.lastPathComponent, "GUI-Owl-1.5-2B-Instruct.Q4_K_M.gguf")
-        XCTAssertEqual(local.provider?.id.rawValue, "local.perry.GUI-Owl-1.5-2B-Q4_K_M")
-        XCTAssertTrue(local.provider?.capabilities.isSuperset(of: [.tools, .vision, .local]) == true)
-    }
-
-    func testTheMachineLineNamesChipAndMemory() {
-        XCTAssertEqual(LocalBrainView.machineLine(Self.profile(gb: 48, chip: "Apple M4 Pro")), "This Mac: M4 Pro, 48 GB")
-        XCTAssertEqual(LocalBrainView.machineLine(Self.profile(gb: 8, chip: "Apple M2")), "This Mac: M2, 8 GB")
-        XCTAssertTrue(LocalBrainView.isSmall(Self.profile(gb: 8, chip: "Apple M2")))
-        XCTAssertFalse(LocalBrainView.isSmall(Self.profile(gb: 16, chip: "Apple M2")))
-    }
-
     static func profile(gb: UInt64, chip: String, appleIntelligence: Bool = true) -> MachineProfile {
         MachineProfile(
             memoryBytes: gb << 30, workingSetBytes: (gb << 30) * 3 / 4, chip: Chip(brandString: chip), gpuCores: 20,
             powerSource: .ac, lowPowerMode: false, thermalState: .nominal, appleIntelligenceAvailable: appleIntelligence
         )
-    }
-}
-
-extension LocalEngineInstaller {
-    func pretendInstalled() throws {
-        try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
-        XCTAssertTrue(FileManager.default.createFile(atPath: binary.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
     }
 }

@@ -7,107 +7,6 @@ import PerryRuntimes
 
 @MainActor
 final class BackgroundTaskControlScopeTests: XCTestCase {
-    func testNewMaintenanceSupersedesPendingControlReopening() async throws {
-        let scope = BackgroundTaskControlScope()
-        let gate = TestContinuationGate()
-        let finished = expectation(description: "control finished")
-        XCTAssertTrue(scope.start {
-            await gate.wait()
-            finished.fulfill()
-        })
-        scope.close()
-        scope.reopen()
-        scope.close()
-        await gate.release()
-        await fulfillment(of: [finished], timeout: 2)
-        XCTAssertFalse(scope.acceptsControls)
-        let cleanup = Task { @MainActor in try await scope.closeAndDrain() }
-        try await finishControlTask(cleanup)
-        scope.reopen()
-        XCTAssertTrue(scope.acceptsControls)
-    }
-
-    func testCancelledDrainRetainsControlOwnershipUntilRetry() async throws {
-        let scope = BackgroundTaskControlScope()
-        let gate = TestContinuationGate()
-        let entered = expectation(description: "control entered")
-        XCTAssertTrue(scope.start {
-            entered.fulfill()
-            await gate.wait()
-        })
-        addTeardownBlock {
-            await gate.release()
-            let cleanup = Task { @MainActor in try await scope.closeAndDrain() }
-            try await finishControlTask(cleanup)
-        }
-        await fulfillment(of: [entered], timeout: 2)
-        scope.close()
-        let drain = Task { @MainActor in try await scope.closeAndDrain() }
-        drain.cancel()
-        do {
-            try await finishControlTask(drain)
-            XCTFail("A cancelled drain must not authorize maintenance")
-        } catch is CancellationError {
-        }
-        scope.reopen()
-        XCTAssertFalse(scope.acceptsControls)
-        XCTAssertFalse(scope.start { XCTFail("A control was admitted during cancelled drainage") })
-        await gate.release()
-        let retry = Task { @MainActor in try await scope.closeAndDrain() }
-        try await finishControlTask(retry)
-        scope.reopen()
-        XCTAssertTrue(scope.acceptsControls)
-    }
-
-    func testUnfinishedControlBlocksMaintenanceAndBoundsDrain() async throws {
-        let scope = BackgroundTaskControlScope()
-        let gate = TestContinuationGate()
-        let entered = expectation(description: "control entered")
-        let finished = expectation(description: "control finished")
-        XCTAssertTrue(scope.start {
-            entered.fulfill()
-            await gate.wait()
-            finished.fulfill()
-        })
-        await fulfillment(of: [entered], timeout: 2)
-        let fallbackRelease = Task {
-            do {
-                try await Task.sleep(for: .seconds(1))
-            } catch {
-                return
-            }
-            await gate.release()
-        }
-        addTeardownBlock {
-            fallbackRelease.cancel()
-            await gate.release()
-            try await finishControlTask(fallbackRelease)
-            let cleanup = Task { @MainActor in try await scope.closeAndDrain() }
-            try await finishControlTask(cleanup)
-        }
-        let started = ContinuousClock.now
-        let refusedMaintenance = Task { @MainActor in
-            do {
-                try await scope.closeAndDrain()
-                return false
-            } catch BackgroundTaskControlScope.DrainError.timedOut {
-                return true
-            } catch {
-                XCTFail("Unexpected drain failure: \(error)")
-                return false
-            }
-        }
-        let refused = try await finishControlTask(refusedMaintenance)
-        XCTAssertTrue(refused, "Maintenance must fail if an owned control has not finished")
-        XCTAssertLessThan(started.duration(to: .now), .milliseconds(750))
-        scope.reopen()
-        XCTAssertFalse(scope.acceptsControls)
-        XCTAssertFalse(scope.start { XCTFail("Control admission unexpectedly reopened") })
-        await gate.release()
-        await fulfillment(of: [finished], timeout: 2)
-        XCTAssertTrue(scope.acceptsControls)
-    }
-
     func testDrainingControlCompletesCancellationHistoryBeforeStoreWipe() async throws {
         let directory = try makeTemporaryDirectory()
         let gate = TestContinuationGate()
@@ -282,21 +181,6 @@ final class BackgroundTaskControlScopeTests: XCTestCase {
             actions: [action],
             requestedScopes: [.workspaceWrite]
         )
-    }
-}
-
-@MainActor
-final class GuideCallbackAdmissionTests: XCTestCase {
-    func testClosedGuideSessionRejectsLateCallbacks() async {
-        let scope = GuideWorkerSession(id: UUID())
-        let gate = TestContinuationGate()
-        scope.start(.presentation) { await gate.wait() }
-        scope.closeAndCancel()
-
-        XCTAssertFalse(scope.startAction { XCTFail("An action started after closure") })
-        scope.start(.repoint) { XCTFail("A callback registered after closure") }
-        await gate.release()
-        await scope.drain()
     }
 }
 

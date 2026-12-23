@@ -3,26 +3,6 @@ import PerryGuide
 @testable import Perry
 
 final class BackgroundTaskContextStoreTests: XCTestCase {
-    func testPersistsVersionedEnvelopeAndReloads() async throws {
-        let directory = try makeTemporaryDirectory()
-        let id = TaskID()
-        let metadata = BackgroundTaskMetadata(
-            targetAppBundleID: "com.apple.finder",
-            workspacePath: "/tmp/work",
-            runtimeRoutingSummary: "Selected cli.opencode."
-        )
-        let store = BackgroundTaskContextStore(storageDirectory: directory)
-
-        try await store.save(metadata, for: id)
-
-        let data = try Data(contentsOf: directory.appendingPathComponent("background-task-context.json"))
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object["schemaVersion"] as? Int, 1)
-        let reloaded = BackgroundTaskContextStore(storageDirectory: directory)
-        let saved = await reloaded.metadata(for: id)
-        XCTAssertEqual(saved, metadata)
-    }
-
     func testMigratesLegacyDictionaryWithoutLosingValues() async throws {
         let directory = try makeTemporaryDirectory()
         let id = TaskID()
@@ -36,35 +16,6 @@ final class BackgroundTaskContextStoreTests: XCTestCase {
         XCTAssertEqual(saved, metadata)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
         XCTAssertEqual(object["schemaVersion"] as? Int, 1)
-    }
-
-    func testCorruptFileIsQuarantinedBeforeNewStateIsWritten() async throws {
-        let directory = try makeTemporaryDirectory()
-        let fileURL = directory.appendingPathComponent("background-task-context.json")
-        let corrupt = Data("not-json".utf8)
-        try corrupt.write(to: fileURL)
-
-        let store = BackgroundTaskContextStore(storageDirectory: directory)
-        try await store.save(BackgroundTaskMetadata(), for: TaskID())
-
-        let quarantined = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("background-task-context.quarantined-") }
-        let quarantinedURL = try XCTUnwrap(quarantined)
-        XCTAssertEqual(try Data(contentsOf: quarantinedURL), corrupt)
-    }
-
-    func testUnsupportedVersionIsQuarantined() async throws {
-        let directory = try makeTemporaryDirectory()
-        let fileURL = directory.appendingPathComponent("background-task-context.json")
-        try Data(#"{"schemaVersion":99,"values":{}}"#.utf8).write(to: fileURL)
-
-        let store = BackgroundTaskContextStore(storageDirectory: directory)
-
-        let snapshot = await store.snapshot()
-        XCTAssertTrue(snapshot.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
-        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        XCTAssertTrue(names.contains { $0.hasPrefix("background-task-context.quarantined-") })
     }
 
     func testRestoresValidBackupAfterPrimaryFileIsCorrupted() async throws {

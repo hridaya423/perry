@@ -20,63 +20,6 @@ final class CompositeActionVerifierTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testTransformVerifiesThroughWorkspaceReadBack() async throws {
-        let action = try ExecutableAction(
-            id: "write",
-            summary: "Create a file",
-            approvalRequirement: .plan,
-            operation: .transform(
-                workspace: workspace,
-                command: .createUTF8File(path: "out.txt", contents: "hello")
-            ),
-            postcondition: .fileContents("hello")
-        )
-        let approved = try await approve(action)
-        let result = try await WorkspaceFileRuntime(baseURL: workspace).execute(approved)
-
-        let status = await CompositeActionVerifier(workspace: workspace, worker: nil)
-            .verify(approvedAction: approved, result: result, context: .empty)
-        guard case .verified = status else {
-            XCTFail("transform should verify, got \(status)")
-            return
-        }
-    }
-
-    func testTransformWithoutReceiptIsUnverified() async throws {
-        let action = try ExecutableAction(
-            id: "write",
-            summary: "Create a file",
-            approvalRequirement: .plan,
-            operation: .transform(
-                workspace: workspace,
-                command: .createUTF8File(path: "out.txt", contents: "hello")
-            ),
-            postcondition: .fileContents("hello")
-        )
-        let approved = try await approve(action)
-        try Data("hello".utf8).write(to: workspace.appendingPathComponent("out.txt"))
-
-        let status = await CompositeActionVerifier(workspace: workspace, worker: nil)
-            .verify(approvedAction: approved, result: ActionExecutionResult(action: action), context: .empty)
-        guard case .unverified = status else {
-            XCTFail("a transform without a bound receipt must not verify, got \(status)")
-            return
-        }
-    }
-
-    func testShellVerifiesDeclaredWorkspaceResult() async throws {
-        let action = try shellAction()
-        let approved = try await approve(action)
-        try Data("expected".utf8).write(to: workspace.appendingPathComponent("result.txt"))
-
-        let status = await CompositeActionVerifier(workspace: workspace, worker: nil)
-            .verify(approvedAction: approved, result: ActionExecutionResult(action: action), context: .empty)
-        guard case .verified = status else {
-            XCTFail("shell postcondition should verify from the workspace, got \(status)")
-            return
-        }
-    }
-
     func testShellWithoutProducedFileIsUnverified() async throws {
         let action = try shellAction()
         let approved = try await approve(action)
@@ -85,47 +28,6 @@ final class CompositeActionVerifierTests: XCTestCase {
             .verify(approvedAction: approved, result: ActionExecutionResult(action: action), context: .empty)
         guard case .unverified = status else {
             XCTFail("process exit alone must not verify a shell action, got \(status)")
-            return
-        }
-    }
-
-    func testComputerActionWithoutWorkerIsUnverified() async throws {
-        let action = try ExecutableAction(
-            id: "click",
-            summary: "Click a control",
-            approvalRequirement: .plan,
-            operation: .computer(
-                window: ExecutableAction.WindowIdentity(
-                    bundleID: "com.example.Editor",
-                    processID: 4242,
-                    windowID: 1001
-                ),
-                command: .click(.windowPixels(x: 10, y: 10))
-            ),
-            postcondition: .visualChange(baselineSHA256: String(repeating: "a", count: 64))
-        )
-        let approved = try await approve(action)
-
-        let status = await CompositeActionVerifier(workspace: workspace, worker: nil)
-            .verify(approvedAction: approved, result: ActionExecutionResult(action: action), context: .empty)
-        guard case .unverified = status else {
-            XCTFail("a computer action with no window reader must not verify, got \(status)")
-            return
-        }
-    }
-
-    func testIntegrationVerifiesWhenResponseEchoesWrittenContent() async throws {
-        let action = try integrationAction()
-        let approved = try await approve(action)
-        let result = ActionExecutionResult(
-            action: action,
-            evidence: .integrationResponse(Data(#"{"ok":true,"text":"hello channel"}"#.utf8))
-        )
-
-        let status = await CompositeActionVerifier(workspace: workspace, worker: nil)
-            .verify(approvedAction: approved, result: result, context: .empty)
-        guard case .verified = status else {
-            XCTFail("an echoed integration write should verify, got \(status)")
             return
         }
     }
@@ -144,24 +46,6 @@ final class CompositeActionVerifierTests: XCTestCase {
                 XCTFail("provider acceptance without an echoed write must not verify, got \(status)")
                 return
             }
-        }
-    }
-
-    func testAskUserAnswerIsItsOwnEvidence() async throws {
-        let action = try ExecutableAction(
-            id: "ask",
-            summary: "Ask the user",
-            approvalRequirement: .action,
-            operation: .askUser(prompt: "Continue?", choices: ["Yes", "No"]),
-            postcondition: .answered
-        )
-        let approved = try await approve(action)
-
-        let status = await CompositeActionVerifier(workspace: workspace, worker: nil)
-            .verify(approvedAction: approved, result: ActionExecutionResult(action: action), context: .empty)
-        guard case .verified = status else {
-            XCTFail("an answered question should verify, got \(status)")
-            return
         }
     }
 

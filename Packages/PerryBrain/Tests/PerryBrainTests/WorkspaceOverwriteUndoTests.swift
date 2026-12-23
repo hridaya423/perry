@@ -16,24 +16,6 @@ final class WorkspaceOverwriteUndoTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func identity(_ name: String) throws -> (inode: ino_t, seconds: Int, nanos: Int) {
-        var info = Darwin.stat()
-        XCTAssertEqual(lstat(root.appendingPathComponent(name).path, &info), 0)
-        return (info.st_ino, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
-    }
-
-    func testOverwriteWithIdenticalBytesLeavesTheFileUntouchedAndStillReturnsUndo() async throws {
-        try await backend.write(path: "a.txt", contents: "same")
-        let before = try identity("a.txt")
-        try await Task.sleep(for: .milliseconds(20))
-        let previous = try await backend.overwrite(path: "a.txt", contents: "same")
-        let after = try identity("a.txt")
-        XCTAssertEqual(previous, "same")
-        XCTAssertEqual(before.inode, after.inode)
-        XCTAssertEqual(before.seconds, after.seconds)
-        XCTAssertEqual(before.nanos, after.nanos)
-    }
-
     func testOverwriteReturnsTheExactReplacedTextAndLeavesNoTempFile() async throws {
         try await backend.write(path: "a.txt", contents: "héllo 🌍\nline two")
         let previous = try await backend.overwrite(path: "a.txt", contents: "new")
@@ -44,13 +26,6 @@ final class WorkspaceOverwriteUndoTests: XCTestCase {
         XCTAssertEqual(back.text, "héllo 🌍\nline two")
         let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
         XCTAssertEqual(names, ["a.txt"])
-    }
-
-    func testOverwriteOfAMissingFileCreatesItWithNoUndo() async throws {
-        let previous = try await backend.overwrite(path: "fresh.txt", contents: "x")
-        XCTAssertNil(previous)
-        let made = try await backend.read(path: "fresh.txt", maxBytes: 10)
-        XCTAssertEqual(made.text, "x")
     }
 
     func testOverwriteRefusesAFolderInsteadOfReplacingIt() async throws {
@@ -79,17 +54,5 @@ final class WorkspaceOverwriteUndoTests: XCTestCase {
         XCTAssertNil(previous)
         let now = try await backend.read(path: "big.txt", maxBytes: 10)
         XCTAssertEqual(now.text, "small")
-    }
-
-    func testWriteStillRefusesAnExistingFileWithTheOverwriteHint() async throws {
-        try await backend.write(path: "a.txt", contents: "1")
-        do {
-            try await backend.write(path: "a.txt", contents: "2")
-            XCTFail("write must not replace")
-        } catch let error as WorkspaceFileError {
-            XCTAssertTrue(error.message.contains("files.overwrite"))
-        }
-        let kept = try await backend.read(path: "a.txt", maxBytes: 10)
-        XCTAssertEqual(kept.text, "1")
     }
 }

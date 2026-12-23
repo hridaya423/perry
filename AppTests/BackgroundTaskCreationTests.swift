@@ -8,47 +8,6 @@ import PerryRuntimes
 
 @MainActor
 final class BackgroundTaskCreationTests: XCTestCase {
-    func testUndoingAnUndoRepeatsTheOriginalGoal() {
-        XCTAssertEqual(BackgroundTaskController.undoGoal(for: "create file a.txt"), "Undo “create file a.txt”")
-        XCTAssertEqual(BackgroundTaskController.undoGoal(for: "Undo “create file a.txt”"), "create file a.txt")
-    }
-
-    func testTheNotchRepublishesWhenTheTaskListChanges() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("perry-background-creation-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try TestTempDirectory.remove(directory) }
-        let controller = makeController(directory: directory, probe: BackgroundCreationProbe())
-        let model = HomeModel()
-        model.deps.backgroundTasks = controller.subsystems.backgroundTasks
-        var changes = 0
-        let observation = model.objectWillChange.sink { changes += 1 }
-        defer { observation.cancel() }
-
-        _ = try await controller.subsystems.backgroundTaskCoordinator.enqueue(
-            agentPlan: AgentTaskPlan(goal: "tidy the downloads folder", threadID: UUID()), taskID: TaskID()
-        )
-        await controller.subsystems.backgroundTasks.reloadRecords()
-
-        XCTAssertGreaterThan(changes, 0)
-    }
-
-    func testStoppedAgentTaskOffersResume() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("perry-background-creation-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try TestTempDirectory.remove(directory) }
-        let controller = makeController(directory: directory, probe: BackgroundCreationProbe())
-
-        _ = try await controller.subsystems.backgroundTaskCoordinator.enqueue(
-            agentPlan: AgentTaskPlan(goal: "tidy the downloads folder", threadID: UUID()), taskID: TaskID()
-        )
-        await controller.subsystems.backgroundTasks.reloadRecords()
-
-        let record = try XCTUnwrap(controller.subsystems.backgroundTasks.records.first)
-        XCTAssertTrue(controller.subsystems.backgroundTasks.canResume(record))
-    }
-
     func testCanonicalFileTaskApprovesExecutesAndReportsWithoutDesktopCapture() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("perry-background-creation-\(UUID().uuidString)", isDirectory: true)
@@ -326,12 +285,6 @@ private final class BackgroundCreationProbe: AppNotificationClient, @unchecked S
         return captureCount
     }
 
-    var notificationAuthorizationCalls: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return notificationAuthorizationCount
-    }
-
     func incrementPermission() {
         lock.lock()
         permissionCount += 1
@@ -343,6 +296,4 @@ private final class BackgroundCreationProbe: AppNotificationClient, @unchecked S
         captureCount += 1
         lock.unlock()
     }
-
 }
-

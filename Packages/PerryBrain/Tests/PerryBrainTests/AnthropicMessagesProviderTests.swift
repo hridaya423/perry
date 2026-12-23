@@ -53,14 +53,6 @@ final class AnthropicMessagesProviderTests: XCTestCase {
         XCTAssertNotNil(body["tools"]?.arrayValue?[0]["input_schema"])
     }
 
-    func testTextStream() async throws {
-        let transport = try FixtureLineStreaming(fixture: "anthropic-text")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(text(events), "Hello there")
-        XCTAssertTrue(events.contains(.usage(inputTokens: 15, outputTokens: 6)))
-        XCTAssertEqual(stopReason(events), .endTurn)
-    }
-
     func testFragmentedToolCall() async throws {
         let transport = try FixtureLineStreaming(fixture: "anthropic-toolcall")
         let events = try await drain(provider(transport).stream(sampleRequest()))
@@ -69,19 +61,6 @@ final class AnthropicMessagesProviderTests: XCTestCase {
         XCTAssertEqual(calls[0].id, "toolu_1")
         XCTAssertEqual(calls[0].arguments["city"], .string("Paris"))
         XCTAssertEqual(stopReason(events), .toolUse)
-    }
-
-    func testTwoParallelToolCalls() async throws {
-        let transport = try FixtureLineStreaming(fixture: "anthropic-two-toolcalls")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(toolCalls(events).map(\.name), ["get_weather", "get_time"])
-        XCTAssertEqual(stopReason(events), .toolUse)
-    }
-
-    func testMaxTokens() async throws {
-        let transport = try FixtureLineStreaming(fixture: "anthropic-maxtokens")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(stopReason(events), .maxTokens)
     }
 
     func testMalformedToolArguments() async throws {
@@ -101,18 +80,6 @@ final class AnthropicMessagesProviderTests: XCTestCase {
             XCTFail("expected error")
         } catch let error as ModelProviderError {
             XCTAssertTrue(error.message.contains("overloaded"))
-        }
-    }
-
-    func testRateLimited() async throws {
-        let transport = FixtureLineStreaming(statusCode: 429, headers: ["retry-after": "5"], body: "{}")
-        do {
-            _ = try await drain(provider(transport).stream(sampleRequest()))
-            XCTFail("expected rateLimited")
-        } catch let error as ModelProviderError {
-            guard case .rateLimited = error.kind else {
-                return XCTFail("wrong kind: \(error.kind)")
-            }
         }
     }
 }

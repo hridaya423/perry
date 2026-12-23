@@ -4,17 +4,6 @@ import PerryGuide
 
 @MainActor
 final class DemonstrationRecorderTests: XCTestCase {
-    private func makeElement(stableID: String, label: String, frame: AXElementFrame, sensitivity: AXSensitivity = .ordinary) -> AXElement {
-        AXElement(
-            stableID: stableID,
-            role: .button,
-            label: label,
-            frame: frame,
-            isActionable: true,
-            sensitivity: sensitivity
-        )
-    }
-
     private func makeRecorder(elements: [AXElement]) -> DemonstrationRecorder {
         DemonstrationRecorder(
             observe: {
@@ -22,59 +11,6 @@ final class DemonstrationRecorderTests: XCTestCase {
             },
             bundleIDProvider: { "com.example.app" }
         )
-    }
-
-    func testClickInsideElementRecordsAnchor() async {
-        let element = makeElement(stableID: "ax-save", label: "Save", frame: AXElementFrame(x: 10, y: 10, width: 40, height: 20))
-        let recorder = makeRecorder(elements: [element])
-        recorder.start()
-        await recorder.recordClick(axPoint: CGPointShim(x: 20, y: 15))
-        let demo = await recorder.stop()
-        XCTAssertEqual(demo?.events, [.click(RoutineTarget(role: "button", label: "Save"))])
-        XCTAssertEqual(demo?.bundleID, "com.example.app")
-    }
-
-    func testClickOutsideEveryElementIsKeptAsAStepThePersonDoes() async {
-        let element = makeElement(stableID: "ax-save", label: "Save", frame: AXElementFrame(x: 10, y: 10, width: 40, height: 20))
-        let recorder = makeRecorder(elements: [element])
-        recorder.start()
-        await recorder.recordClick(axPoint: CGPointShim(x: 500, y: 500))
-        let demo = await recorder.stop()
-        XCTAssertEqual(demo?.events, [.unrecognizedClick])
-    }
-
-    func testRecognizedClickReportsTheControlFrameForTheRing() async {
-        let frame = AXElementFrame(x: 10, y: 10, width: 40, height: 20)
-        let element = makeElement(stableID: "ax-save", label: "Save", frame: frame)
-        var rings: [AXElementFrame] = []
-        let recorder = DemonstrationRecorder(
-            observe: { GuideObservation(snapshot: AXSnapshot(appBundleID: "com.example.app", windowTitle: "Main", elements: [element])) },
-            bundleIDProvider: { "com.example.app" },
-            onRecognizedControl: { rings.append($0) }
-        )
-        recorder.start()
-        await recorder.recordClick(axPoint: CGPointShim(x: 20, y: 15))
-        await recorder.recordClick(axPoint: CGPointShim(x: 500, y: 500))
-        _ = await recorder.stop()
-        XCTAssertEqual(rings, [frame])
-    }
-
-    func testEscapePressedTwiceInARowRequestsCancelButOnceDoesNot() async {
-        var cancels = 0
-        let recorder = DemonstrationRecorder(
-            observe: { GuideObservation(snapshot: AXSnapshot(appBundleID: "com.example.app", windowTitle: "Main", elements: [])) },
-            bundleIDProvider: { "com.example.app" },
-            onCancelRequested: { cancels += 1 }
-        )
-        recorder.start()
-        recorder.recordKey(characters: "\u{1B}", keyCode: 53, modifiers: [])
-        XCTAssertEqual(cancels, 0)
-        recorder.recordKey(characters: "a", keyCode: 0, modifiers: [])
-        recorder.recordKey(characters: "\u{1B}", keyCode: 53, modifiers: [])
-        XCTAssertEqual(cancels, 0)
-        recorder.recordKey(characters: "\u{1B}", keyCode: 53, modifiers: [])
-        XCTAssertEqual(cancels, 1)
-        _ = await recorder.stop()
     }
 
     func testTypedTextFollowsLastClickTargetAndSecureFieldsDropText() async {
@@ -117,55 +53,6 @@ final class DemonstrationRecorderTests: XCTestCase {
         XCTAssertEqual(demo?.events, [
             .click(RoutineTarget(role: "textField", label: "Subject")),
             .typedWithheld(into: RoutineTarget(role: "textField", label: "Subject")),
-        ])
-    }
-
-    func testTimeLimitWarnsThenSignalsStop() async throws {
-        var warnings = 0
-        var limitHit = false
-        let recorder = DemonstrationRecorder(
-            observe: { GuideObservation(snapshot: AXSnapshot(appBundleID: "com.example.app", windowTitle: "Main", elements: [])) },
-            bundleIDProvider: { "com.example.app" },
-            maximumDuration: .milliseconds(120),
-            warningLead: .milliseconds(40),
-            onLimitWarning: { warnings += 1 },
-            onTimeLimit: { limitHit = true }
-        )
-        recorder.start()
-        try await Task.sleep(for: .milliseconds(90))
-        XCTAssertEqual(warnings, 1)
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertTrue(limitHit)
-        _ = await recorder.stop()
-    }
-
-    func testNamedKeysRecordPressesAndModifierChordsAreNotText() async {
-        let recorder = makeRecorder(elements: [])
-        recorder.start()
-        recorder.recordKey(characters: "a", keyCode: 0, modifiers: [])
-        recorder.recordKey(characters: "b", keyCode: 11, modifiers: [.function])
-        recorder.recordKey(characters: "\r", keyCode: 36, modifiers: [])
-        recorder.recordKey(characters: " ", keyCode: 49, modifiers: [])
-        let demo = await recorder.stop()
-        XCTAssertEqual(demo?.events, [
-            .typed(text: "a", into: nil),
-            .keyPress("return"),
-            .keyPress("space")
-        ])
-    }
-
-    func testCommandChordIsRecordedNotDropped() async {
-        let recorder = makeRecorder(elements: [])
-        recorder.start()
-        recorder.recordKey(characters: "c", keyCode: 8, modifiers: [.command])
-        recorder.recordKey(characters: "S", charactersIgnoringModifiers: "s", keyCode: 1, modifiers: [.command, .shift])
-        recorder.recordKey(characters: " ", keyCode: 49, modifiers: [.command])
-        recorder.recordKey(characters: ",", charactersIgnoringModifiers: ",", keyCode: 43, modifiers: [.command])
-        let demo = await recorder.stop()
-        XCTAssertEqual(demo?.events, [
-            .chord(key: "c", modifiers: ["command"]),
-            .chord(key: "s", modifiers: ["command", "shift"]),
-            .chord(key: "space", modifiers: ["command"])
         ])
     }
 

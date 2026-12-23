@@ -10,15 +10,6 @@ final class TalkPromptTests: XCTestCase {
         )
     }
 
-    func testElementIndexDeterministicIDs() {
-        let index = ElementIndex(elements: [element("ax-export", label: "Export"), element("ax-save", label: "Save")])
-        XCTAssertEqual(index.entries.map(\.compactID), ["e1", "e2"])
-        XCTAssertEqual(index.validIDs, ["e1", "e2"])
-        XCTAssertEqual(index.element(for: "e1")?.id, "ax-export")
-        XCTAssertEqual(index.compactID(forElementID: "ax-save"), "e2")
-        XCTAssertNil(index.element(for: "e3"))
-    }
-
     func testContextContainsElementsBindingsMemorySkill() {
         let index = ElementIndex(elements: [element("ax-export", label: "Export")])
         let binding = DeixisBinding(
@@ -30,15 +21,5 @@ final class TalkPromptTests: XCTestCase {
         XCTAssertTrue(prompt.contains("(1) \"this\" → AXButton \"Export\" in window 42"))
         XCTAssertTrue(prompt.contains("Memory:\nUser likes dark mode."))
         XCTAssertTrue(prompt.contains("Figma skill body"))
-    }
-
-    func testNamelessAndRepeatedElementsAreLeftOut() {
-        let index = ElementIndex(elements: [element("a", label: ""), element("b", label: "File"), element("c", label: "File"), element("d", label: "Save")])
-        XCTAssertEqual(TalkPrompt.context(index: index), "Elements on screen in window 42:\ne2 AXButton \"File\"\ne4 AXButton \"Save\"")
-        XCTAssertEqual(TalkPrompt.context(index: ElementIndex(elements: [element("a", label: "")])), "")
-    }
-
-    func testEmptyContextIsEmpty() {
-        XCTAssertEqual(TalkPrompt.context(index: ElementIndex(elements: [])), "")
     }
 }

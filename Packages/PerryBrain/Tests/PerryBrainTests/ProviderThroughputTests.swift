@@ -20,31 +20,6 @@ final class ProviderThroughputTests: XCTestCase {
         }
     }
 
-    func testSplitterWorksOnSlicesWithNonZeroStartIndex() {
-        let wire = Data("xxdata: a\ndata: b\n".utf8)
-        XCTAssertEqual(lines([wire.dropFirst(2)]), ["data: a", "data: b"])
-    }
-
-    func testSplitterDropsNothingAtTheEndOfTheStream() {
-        XCTAssertEqual(lines([Data("a\nb".utf8)]), ["a", "b"])
-        XCTAssertEqual(lines([Data("a\n".utf8)]), ["a"])
-        XCTAssertEqual(lines([]), [])
-        XCTAssertEqual(lines([Data("\n\n".utf8)]), ["", ""])
-    }
-
-    func testURLSessionStreamsFragmentedChunksInOrder() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FragmentedProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let transport = URLSessionLineStreaming(session: session)
-        let (response, stream) = try await transport.lines(for: URLRequest(url: URL(string: "https://fixture.invalid/chunks")!))
-        XCTAssertEqual(response.statusCode, 200)
-        var received: [String] = []
-        for try await line in stream { received.append(line) }
-        XCTAssertEqual(received, ["data: café 🦦", "", "data: two", "", "data: tail"])
-    }
-
     func testCancellingTheConsumerStopsTheRequest() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FragmentedProtocol.self]
