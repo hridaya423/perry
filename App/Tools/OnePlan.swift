@@ -322,11 +322,13 @@ struct OnePlan: Equatable, Sendable {
         guard isCalculator(controls) else { return nil }
         let buttons = Dictionary(grouping: controls.filter { $0.role == "AXButton" }) { symbol($0.label) }
         let wanted = symbol(name)
-        guard calculatorKeys.contains(wanted), let found = buttons[wanted], found.count == 1 else { return nil }
-        return found[0]
+        guard calculatorKeys.contains(wanted), let found = buttons[wanted] else { return nil }
+        // C is also a digit when counting in sixteens.
+        let exact = found.filter { PreparedText.key($0.label) == PreparedText.key(name) }
+        return found.count == 1 ? found[0] : exact.count == 1 ? exact[0] : nil
     }
 
-    private static let calculatorKeys = Set(["clear", "all clear", "percent", "divide", "multiply", "subtract", "add", "equals", "point", "change sign"] + (0...9).map(String.init))
+    private static let calculatorKeys = Set(["clear", "percent", "divide", "multiply", "subtract", "add", "equals", "point", "change sign"] + (0...9).map(String.init))
 
     /// Where to type. Activity Monitor's magnifier button is called "search", and so is the box around it.
     private static func field(_ name: String?, in controls: [VerifiedControl]) -> VerifiedControl? {

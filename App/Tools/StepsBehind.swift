@@ -9,7 +9,7 @@ struct StepsBehind {
     let worker: ToolWorkerContext
 
     private typealias Stopped = NamedStepsTool.Stopped
-    private static let settleLimit: Duration = .milliseconds(1500), openLimit: Duration = .seconds(5)
+    private static let settleLimit: Duration = .milliseconds(1500), firstReadLimit: Duration = .milliseconds(600), openLimit: Duration = .seconds(5)
     private static let fields: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
     /// These take a value, and so does every field.
     private static let choosers: Set<String> = [kAXPopUpButtonRole, kAXSliderRole, kAXIncrementorRole]
@@ -25,13 +25,22 @@ struct StepsBehind {
         let observations = worker.observations, runID = context.runID
         let seen = observations.snapshot(runID: runID), mayReplace = call.arguments["replaces"]?.boolValue == true
         return try await worker.withWorker(runID: runID) { handle in
-            var rest = steps[...], receipts: [String] = [], stopped: String?, isProven = false
+            var rest = steps[...], receipts: [String] = [], stopped: String?, isProven = false, staleLooks = 0
             do {
                 while let step = rest.first {
                     try await context.checkContinuation()
                     let front = NSWorkspace.shared.frontmostApplication, start = ContinuousClock.now
                     defer { staysBehind(front, since: start, context) }
-                    let (receipt, count, isChecked) = try await perform(step, then: rest.dropFirst().first, isFirst: receipts.isEmpty, seen: seen, mayReplace: mayReplace, in: handle, context: context)
+                    let receipt: String, count: Int, isChecked: Bool
+                    do {
+                        (receipt, count, isChecked) = try await perform(step, then: rest.dropFirst().first, isFirst: receipts.isEmpty, seen: seen, mayReplace: mayReplace, in: handle, context: context)
+                    } catch ScreenError.staleTarget where staleLooks < 3 {
+                        // A web page replaces its controls when they are first read. Nothing was sent to the old one.
+                        staleLooks += 1
+                        try await Task.sleep(for: .milliseconds(50))
+                        continue
+                    }
+                    staleLooks = 0
                     receipts.append(receipt)
                     observations.did(receipt, runID: runID)
                     isProven = isChecked
@@ -126,9 +135,9 @@ struct StepsBehind {
         return Look(window: window)
     }
 
-    /// What the step before this one opened can still be on its way.
+    /// What the step before this one opened can still be on its way, and a web page lists its controls only after it is first read.
     private func find(_ name: String, waits: Bool, in handle: ScreenWorkerHandle, context: ToolContext) async throws -> (Look, AXElement) {
-        let deadline = ContinuousClock.now + (waits ? Self.settleLimit : .zero)
+        let deadline = ContinuousClock.now + (waits ? Self.settleLimit : Self.firstReadLimit)
         // By the id it had in the last list, which says nothing about where it is in this one.
         let known = worker.observations.resolveElement(name, runID: context.runID), wanted = PreparedText.key(known?.label ?? name)
         while true {
@@ -145,7 +154,7 @@ struct StepsBehind {
                 }
                 if found.count == 1 { return (look, found[0]) }
             } catch let error as ScreenError where error == .noTargetWindow && ContinuousClock.now < deadline {}
-            guard ContinuousClock.now < deadline else {
+            guard ContinuousClock.now < deadline, waits || found.isEmpty else {
                 throw Stopped(reason: found.isEmpty ? "nothing here is called “\(known?.label ?? name)” now." : "\(found.count) things here are called “\(name)”. Give the id of the right one instead of its name.")
             }
             try await Task.sleep(for: .milliseconds(50))
