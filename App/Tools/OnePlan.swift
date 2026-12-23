@@ -286,9 +286,11 @@ struct OnePlan: Equatable, Sendable {
     static func control(_ name: String, for goal: String, in controls: [VerifiedControl]) -> VerifiedControl? {
         if let key = calculatorKey(name, in: controls) { return key }
         let found: VerifiedControl
-        let named = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, buttons = named.filter { buttonRoles.contains($0.role) }
+        let named = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, all = named.filter { buttonRoles.contains($0.role) }
+        // A menu often goes by what is chosen in it, as the one for the font's style does beside the button called bold.
+        let own = all.filter { $0.role != "AXPopUpButton" }, buttons = own.isEmpty ? all : own
         // A file can be called New Document too. Pressing is what buttons are for.
-        let isClear = named.count == 1 || buttons.count == 1 && named.allSatisfy { $0 == buttons[0] || ["AXRow", "AXImage"].contains($0.role) }
+        let isClear = named.count == 1 || buttons.count == 1 && named.allSatisfy { $0 == buttons[0] || ["AXRow", "AXImage", "AXPopUpButton"].contains($0.role) }
         // The picture shows a column as "% CPU", which is no other control's name.
         func titled(_ name: String) -> [VerifiedControl] { controls.filter { $0.label.caseInsensitiveCompare(name) == .orderedSame } }
         if case let columns = titled("\(name) column"), columns.count == 1, titled(name).isEmpty {
@@ -324,7 +326,7 @@ struct OnePlan: Equatable, Sendable {
         return found[0]
     }
 
-    private static let calculatorKeys = Set(["clear", "percent", "divide", "multiply", "subtract", "add", "equals", "point", "change sign"] + (0...9).map(String.init))
+    private static let calculatorKeys = Set(["clear", "all clear", "percent", "divide", "multiply", "subtract", "add", "equals", "point", "change sign"] + (0...9).map(String.init))
 
     /// Where to type. Activity Monitor's magnifier button is called "search", and so is the box around it.
     private static func field(_ name: String?, in controls: [VerifiedControl]) -> VerifiedControl? {
