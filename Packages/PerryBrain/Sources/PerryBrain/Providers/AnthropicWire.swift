@@ -153,6 +153,7 @@ struct AnthropicWire: WireFormat {
                 case "input_json_delta":
                     if let partial = delta["partial_json"]?.stringValue {
                         blocks[Int(index)]?.json += partial
+                        if let block = blocks[Int(index)], !partial.isEmpty { return [.toolCallPart(id: block.id, name: block.name, json: partial)] }
                     }
                 default:
                     break

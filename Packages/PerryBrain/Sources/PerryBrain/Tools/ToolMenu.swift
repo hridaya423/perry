@@ -5,10 +5,10 @@ import Foundation
 /// `more` for the tool it names before anything runs, so consent, limits and receipts see the real tool.
 struct ToolMenu: Sendable {
     static let name = "more"
-    static let core: Set<String> = ["ui.do", "ui.steps", "screen.observe", "screen.zoom"]
-    /// `ui.steps` or `ui.do` does each of these.
+    static let core: Set<String> = ["ui.do", "screen.observe", "screen.zoom"]
+    /// `ui.do` does each of these.
     private static let covered: Set<String> = [
-        "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.key", "ui.hotkey", "ui.scroll", "ui.verifiedPlan", "ui.menu", "ui.write", "app.launch",
+        "ui.steps", "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.key", "ui.hotkey", "ui.scroll", "ui.verifiedPlan", "ui.menu", "ui.write", "app.launch",
     ]
     /// Below this a menu costs more than it saves.
     private static let smallest = 12

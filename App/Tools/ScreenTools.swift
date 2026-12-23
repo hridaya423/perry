@@ -277,7 +277,7 @@ private func observeSettled(
     }
 }
 
-/// The window in front with its picture, ready for ui.steps.
+/// The window in front with its picture, ready to act in.
 func observeFront(worker: ToolWorkerContext, context: ToolContext) async throws -> [ModelContentPart] {
     let observations = worker.observations
     await followFront(nil, observations: observations, context: context)
@@ -341,6 +341,7 @@ func observeWindow(
             return .object(fields)
         }),
     ]
+    if let age = observations.age(runID: runID) { summary["taken"] = .string(age) }
     if purpose == .guide {
         summary["coordinates"] = .string("Read-only preview. Run screen.observe again before acting or zooming.")
     }

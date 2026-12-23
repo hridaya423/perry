@@ -126,6 +126,8 @@ public enum ModelStopReason: Sendable, Equatable {
 
 public enum ModelEvent: Sendable, Equatable {
     case textDelta(String)
+    /// The next piece of a call's arguments, as JSON. The whole call follows in `toolCall`.
+    case toolCallPart(id: String, name: String, json: String)
     case toolCall(ToolCall)
     case usage(inputTokens: Int, outputTokens: Int)
     case done(ModelStopReason)

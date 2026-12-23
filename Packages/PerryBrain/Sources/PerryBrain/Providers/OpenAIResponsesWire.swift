@@ -112,6 +112,7 @@ struct OpenAIResponsesWire: WireFormat {
             case "response.function_call_arguments.delta":
                 if let itemID = payload["item_id"]?.stringValue, let delta = payload["delta"]?.stringValue {
                     pendingCalls[itemID]?.arguments += delta
+                    if let call = pendingCalls[itemID] { return [.toolCallPart(id: call.callID, name: call.name, json: delta)] }
                 }
                 return []
             case "response.output_item.done":

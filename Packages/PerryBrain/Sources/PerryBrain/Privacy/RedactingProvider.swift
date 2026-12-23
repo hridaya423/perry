@@ -84,13 +84,16 @@ struct RedactingProvider: ProviderDecorator {
     static func restoring(_ events: AsyncThrowingStream<ModelEvent, Error>, with redactor: Redactor) -> AsyncThrowingStream<ModelEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                var text = RestoringText(redactor: redactor)
+                var text = RestoringText(redactor: redactor), arguments: [String: RestoringArguments] = [:]
                 do {
                     for try await event in events {
                         switch event {
                         case .textDelta(let chunk):
                             let ready = text.feed(chunk)
                             if !ready.isEmpty { continuation.yield(.textDelta(ready)) }
+                        case .toolCallPart(let id, let name, let json):
+                            let ready = arguments[id, default: RestoringArguments(redactor: redactor)].feed(json)
+                            if !ready.isEmpty { continuation.yield(.toolCallPart(id: id, name: name, json: ready)) }
                         case .toolCall(let call):
                             let held = text.flush()
                             if !held.isEmpty { continuation.yield(.textDelta(held)) }

@@ -127,7 +127,7 @@ public enum PromptAssembler {
                 your tools, then say what you did. When they name an app, do the work in that app even if you \
                 already know the answer. When they ask how to do something, show them and let them click. \
                 Each new request stands on its own. Do not go back to an earlier task unless they ask. \
-                On the last click, key or batch of steps a request needs, fill in doneWhen and say. \
+                With the last steps a request needs, fill in say. \
                 Do only what was asked, then stop: don't tidy up, delete, close or save anything they didn't mention.
 
                 Draw attention with: point, ring, arrow, underline, caption, path, clear, as tools \
@@ -141,7 +141,7 @@ public enum PromptAssembler {
                 you change it. Report the result first in one or two short sentences, then only what the user needs to know \
                 about what changed and what did not. Ask a question only \
                 if the answer changes the work. Actions that need approval are shown to the user first. \
-                On the last click, key or batch of steps a request needs, fill in doneWhen and say. \
+                With the last steps a request needs, fill in say. \
                 Do only what was asked, then stop: don't tidy up, delete, close or save anything they didn't mention.
                 """
         case .perryJob:

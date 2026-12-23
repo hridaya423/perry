@@ -10,6 +10,7 @@ struct Errand: Equatable, Sendable {
     /// answering without a tool, which always ends the task. A claim that comes with more steps has only skipped the question.
     var asked: [String: Int] = [:]
     var answersHeld = 0
+    var actedAt: ContinuousClock.Instant?
     private static let maxAsked = 3
 
     /// Why a sentence from the model can't end the task yet, in words the model can act on.
@@ -26,7 +27,9 @@ struct Errand: Equatable, Sendable {
             "say told the user something was typed, and nothing has been."
         } else if let twice = typedTwice {
             "“\(twice.prefix(60))” was typed twice. If the first copy is still there and the user didn't ask for two, take it out."
-        } else if let part = Self.missing(from: request, done: done, say: ([say] + typed).joined(separator: " ")) {
+        } else if let shortfall {
+            shortfall
+        } else if let part = Self.missing(from: request, done: done + (typed.isEmpty ? [] : Self.length(asked: request).map { ["\($0)"] } ?? []), say: ([say] + typed).joined(separator: " ")) {
             "the user also asked: “\(part)”."
         } else {
             nil
@@ -34,6 +37,12 @@ struct Errand: Equatable, Sendable {
         guard let reason, asked[reason, default: 0] < Self.maxAsked else { return nil }
         asked[reason, default: 0] += 1
         return "The task is still open: \(reason) Do what is left now. If nothing is, answer the user in one sentence, without a tool."
+    }
+
+    /// A long text the user gave a length for, and what is still to be written of it.
+    var shortfall: String? {
+        guard let asked = Self.length(asked: request), case let count = typed.reduce(0, { $0 + WriteTool.words($1) }), count > 0, count < asked * 17 / 20 else { return nil }
+        return "the user asked for \(asked) words, and only \(count) are written. Go on from where they end, with one more write step of about \(asked - count) words."
     }
 
     /// A second go in the right place leaves the first one behind in the wrong place, unless something took it out.
@@ -99,6 +108,11 @@ struct Errand: Equatable, Sendable {
     }
 
     // MARK: Kinds of request
+
+    /// "A two thousand word story". Short lengths are left to the model.
+    static func length(asked request: String) -> Int? {
+        SpokenNumbers.key(request).replacing(#/(\d),(?=\d{3}\b)/#, with: { String($0.1) }).firstMatch(of: #/\b(\d{3,5})[ -]?words?\b/#).flatMap { Int($0.1) }
+    }
 
     static func isPromise(_ say: String) -> Bool {
         say.replacing("’", with: "'").firstMatch(of: #/(?i)\b(?:I'll|I will|let me|I'm going to|I am going to|I'm about to)\b/#) != nil

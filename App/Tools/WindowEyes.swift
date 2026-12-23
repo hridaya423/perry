@@ -519,7 +519,7 @@ enum WindowEyes {
 
         /// Presses once, after proving the window still looks the same around the point. Returns once the press visibly does something.
         /// An app that draws itself often needs a moment to notice the pointer first, and what the pointer alone changes proves nothing.
-        @concurrent func press(clicks: Int = 1, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
+        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
             let window = camera.target
             async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
@@ -534,7 +534,7 @@ enum WindowEyes {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.processID,
                   VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID) else { throw VerifiedAXSession.Failure.notFrontmost }
             let frame = CGRect(x: window.x, y: window.y, width: window.width, height: window.height)
-            guard let events = VerifiedAXSession.clickEvents(at: screenPoint, in: window, window: frame, hoverFirst: true, clicks: clicks) else {
+            guard let events = VerifiedAXSession.clickEvents(at: screenPoint, in: window, window: frame, hoverFirst: true, clicks: clicks, held: held) else {
                 throw VerifiedAXSession.Failure.unsupported
             }
             events[0].postToPid(window.processID)
@@ -587,7 +587,7 @@ enum WindowEyes {
         /// An app's own menus and panels can float above its window without being the front window. The press is addressed to the
         /// window, so what belongs to another app, like Perry's notch or a notification, never gets it.
         /// On the main thread, because Perry itself answers for a point under its own notch.
-        @MainActor private static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
+        @MainActor static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
             func element(in root: AXUIElement) -> (element: AXUIElement, owner: pid_t)? {
                 AXUIElementSetMessagingTimeout(root, 0.05)
                 var hit: AXUIElement?

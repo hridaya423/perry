@@ -195,6 +195,9 @@ struct OpenAIChatWire: WireFormat {
                         name: function?["name"]?.stringValue,
                         arguments: function?["arguments"]?.stringValue
                     )
+                    if let buffer = toolBuffers[index], !buffer.id.isEmpty, !buffer.name.isEmpty, let piece = function?["arguments"]?.stringValue, !piece.isEmpty {
+                        events.append(.toolCallPart(id: buffer.id, name: buffer.name, json: piece))
+                    }
                     events += releaseCompleted()
                 }
             }

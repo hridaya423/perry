@@ -6,29 +6,33 @@ import PerryGuide
 
 /// Steps the model gives by name, found and checked by Perry on this Mac in the time a picture would take to capture.
 /// The answer lists what the window holds afterwards, so the model needs no picture to go on.
-struct NamedStepsTool: ToolExecutor {
-    static let name = "ui.do"
+struct NamedStepsTool: DraftedToolExecutor {
+    static let name = "ui.do", draftedList = "steps"
     let worker: ToolWorkerContext
+    var onActuation: (@Sendable (CGPoint, String?) -> Void)?
 
     var spec: ToolSpec { Self.schema }
 
     static let schema = ToolSpec(
         name: Self.name,
         description: """
-        The fastest way to act: do steps by name in the front window, each found and checked as it runs, then get back the \
-        names now in the window as text. Use it before anything else, and give the whole request in one call, with the steps for \
-        windows that open on the way: guess the names those usually have, such as Create, Choose or OK. A name that isn't there does no harm. Steps:
+        The way to act on this Mac. Give the whole request in one call, with the steps for windows that open on the way: guess the \
+        names those usually have, such as Create, Choose or OK. A name that isn't there does no harm. Each step is found and checked as it \
+        runs, and the names now in the window come back as text. Steps:
         open <app>
         press <name of a button, tab, checkbox, link or list row, or of a column to sort by it; for a menu button or pop-up, press it, then press the choice, in the same call>
-        type <text> into <field name> (replaces what is there; a search or address field also runs it)
-        type "<text>" (goes where the cursor is, which in a new document, note, sheet or graph is already the right place, so don't click first; it may have several lines, and in a spreadsheet each \
+        write <text> (goes where the cursor is, which in a new document, note, sheet or graph is already the right place, so don't click first; it may have several lines, and in a spreadsheet each \
         line goes in the next cell down)
+        type <text> into <field name> (replaces what is there; a search or address field also runs it)
         menu <menu> > <command>
         key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands; key down 3 times repeats it>
+        click <x>,<y> (a place in the latest picture, only for what has no name; also doubleclick, rightclick, and shift click or cmd click to select more)
+        scroll down 5
+        chase <x>,<y> 30 times (clicks that thing, then again at once wherever it turns up next, as in a reaction game)
+        press and click take 10 times at the end as well.
         No steps reads the window. Stops at the first step it can't do and says what is there instead. If the steps finish \
         everything the user asked, put one short sentence for them in say and the task ends: say what is done, never what comes \
-        next. say is "" if any part of the request is left, or if they asked something you haven't read yet. If a control \
-        has no name, use ui.steps with the picture you get back, or screen.observe.
+        next. say is "" if any part of the request is left, or if they asked something you haven't read yet.
         """,
         inputSchema: .object([
             "type": .string("object"),
@@ -39,7 +43,7 @@ struct NamedStepsTool: ToolExecutor {
             ]),
             "required": .array([.string("steps"), .string("say")]),
             // Asked for every time, because some models otherwise spend another turn just to say it is done.
-            // Models add fields they know from ui.steps, and none of them changes what these steps do.
+            // Models add fields they know from other tools, and none of them changes what these steps do.
             "additionalProperties": .bool(true),
         ]),
         tier: .yellow, surfaces: [.agent], requiredCapabilities: [.tools]
@@ -47,17 +51,26 @@ struct NamedStepsTool: ToolExecutor {
 
     // MARK: Reading the steps
 
+    private static let maxTextBytes = 40_000
+
     static func parse(_ text: String) -> [OnePlan.Step]? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf8.count <= 2000, let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|tap|type|menu|key|hotkey)\s+(.+)/#) else { return nil }
+        if text.utf8.count <= 300, let spot = Spot(text) { return [.spot(spot)] }
+        if let match = text.wholeMatch(of: #/(?i)((?:click|tap|press)\s.{1,200}?),?\s+(\d{1,2})\s+times/#), let count = Int(match.2), (1...50).contains(count), let once = parse(String(match.1)) {
+            return Array(repeating: once, count: count).flatMap(\.self)
+        }
+        guard let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|tap|type|write|menu|key|hotkey)\s+(.+)/#) else { return nil }
+        let isText = ["type", "write"].contains(match.1.lowercased())
+        guard text.utf8.count <= (isText ? maxTextBytes : 2000) else { return nil }
         var rest = String(match.2).trimmingCharacters(in: .whitespaces)
         switch match.1.lowercased() {
         case "open": return [.open(plain(rest))]
-        case "type":
+        case "type", "write":
             // Some models escape a line break twice. In code, which has quotes of its own, \n can be meant.
             if !rest.contains("\n"), !plain(rest).contains("\"") { rest = rest.replacing("\\n", with: "\n").replacing("\\t", with: "\t") }
             // Or its quotes, though a string within a string keeps its own.
             if let words = unescaped(rest) { return [.type(words)] }
+            guard match.1.lowercased() == "type" else { return [.type(plain(rest))] }
             let whole = plain(rest)
             guard whole == rest || whole.contains(where: { "\"“”".contains($0) }) else { return [.type(whole)] }
             // The words can hold "into" as well, so the last one names the field.
@@ -65,11 +78,25 @@ struct NamedStepsTool: ToolExecutor {
             return [.press(plain(String(rest[split.upperBound...]))), .type(plain(String(rest[..<split.lowerBound])))]
         case "menu": return [.menu(plain(rest))]
         case "key", "hotkey": return Keys.presses(plain(rest))?.map { .key($0) }
-        default: return [.press(plain(rest))]
+        default:
+            // The number is from the list of controls, and the name says the same thing for longer.
+            if let numbered = rest.wholeMatch(of: #/\[?\d{1,5}\]?[:\s]\s*(\p{L}{2}.*)/#), rest.contains(#/^\[?\d+\]?:|^\[/#) { rest = String(numbered.1) }
+            return [.press(plain(rest))]
         }
     }
 
+    /// "click 12" means the control numbered 12 in the view the model has just read, unless something there is called 12.
+    static func numbered(_ name: String, in seen: AgentObservationStore.Snapshot?, sawLatest: Bool) -> Spot? {
+        guard let seen, let live = seen.live, let number = LiveRows.number(name), number.view == nil, !seen.liveNames.values.contains(String(number.row)),
+              seen.liveControl(name, sawLatest: sawLatest) != nil else { return nil }
+        return Spot("click \(live.id):\(number.row)")
+    }
+
     static func told(_ step: OnePlan.Step) -> String { goal([step]) }
+
+    static func unreadable(_ text: String) -> String {
+        "can't read the step \"\(text.prefix(80))\". Start each step with open, press, write, type, menu, key, click, scroll or chase."
+    }
 
     /// Perry's own plan, all in one call. It was made before any of its windows opened, so what it says at the end is told to the
     /// user only where Perry can read the result.
@@ -84,7 +111,7 @@ struct NamedStepsTool: ToolExecutor {
         return String(match.1).replacing(#/\\(["\\])/#) { $0.1 }
     }
 
-    private static func plain(_ text: String) -> String {
+    static func plain(_ text: String) -> String {
         for (open, close) in [("\"", "\""), ("“", "”"), ("<", ">")] where text.count > 2 && text.hasPrefix(open) && text.hasSuffix(close) {
             return String(text.dropFirst().dropLast())
         }
@@ -95,6 +122,8 @@ struct NamedStepsTool: ToolExecutor {
 
     struct Stopped: Error {
         let reason: String
+        /// Set when the user's own words would go. The call may allow that further on.
+        var losesText = false
         /// The control may be there without a name.
         var needsPicture = false
         var hasActed = false
@@ -103,66 +132,117 @@ struct NamedStepsTool: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         guard !context.unattended else { return .text(call.id, "ui.do needs the user's own window in front. Use screen.observe.", isError: true) }
+        if let draft = context.draft { return try await run(StepFeed(call: call, draft: draft), context: context) }
         var steps: [OnePlan.Step] = []
         for text in call.arguments["steps"]?.arrayValue?.compactMap(\.stringValue) ?? [] {
-            guard let step = Self.parse(text) else {
-                return .text(call.id, "ui.do: can't read the step \"\(text.prefix(80))\". Nothing was done. Start each step with open, press, type, menu or key.", isError: true)
-            }
+            guard let step = Self.parse(text) else { return .text(call.id, "ui.do: \(Self.unreadable(text)) Nothing was done.", isError: true) }
             steps += step
         }
-        return try await run(steps, call: call, context: context)
+        return try await run(StepFeed(steps, call: call), context: context)
     }
 
-    func run(_ wanted: [OnePlan.Step], call: ToolCall, context: ToolContext, screenIsChanging wasChanging: Bool = false, isAtCursor: Bool = false, isMidway: Bool = false) async throws -> ToolResult {
-        var steps = wanted
-        let runID = context.runID, wasAsked = !steps.isEmpty, mayReplace = call.arguments["replaces"]?.boolValue == true
-        let wasOpened = steps.contains { if case .open = $0 { true } else { false } }
+    func run(_ given: StepFeed, context: ToolContext, screenIsChanging wasChanging: Bool = false, isAtCursor startsAtCursor: Bool = false, isMidway: Bool = false) async throws -> ToolResult {
+        var feed = given, isAtCursor = startsAtCursor
+        let call = given.call, runID = context.runID, wasAsked = feed.isOpen || !feed.steps.isEmpty
+        var mayReplace = feed.call.arguments["replaces"]?.boolValue == true, wasOpened = false, last: OnePlan.Step?
         var receipts: [String] = [], isProven = true, screenIsChanging = wasChanging, watch: WindowEyes.Watch?
         let target = await EnvironmentProbe.frontmostTarget(), began = target.windowID
         if wasAsked { await EnvironmentProbe.raiseFocusedWindow(target) }
         var lastWindow = began, isDrawn = false, written: [Written?] = []
-        let readsBack = FinishClaim.sentence(call.arguments) != nil && !Self.namesPlace(worker.observations.errand(runID: runID).request)
-        PerfMark.write("do.begin", runID: runID)
+        let readsBack = (feed.isOpen || FinishClaim.sentence(call.arguments) != nil) && !Self.namesPlace(worker.observations.errand(runID: runID).request)
+        PerfMark.write(feed.isOpen ? "do.begin_drafted" : "do.begin", runID: runID)
         defer { PerfMark.write("do.end", runID: runID) }
         do {
-            while let step = steps.first {
+            while true {
+                try feed.refresh()
+                if feed.steps.isEmpty, feed.isOpen {
+                    if feed.writing != nil, let (receipt, isShown) = try await writeAlong(&feed, mayReplace: mayReplace, context: context) {
+                        receipts.append(receipt)
+                        worker.observations.did(receipt, runID: runID)
+                        (last, isProven, screenIsChanging) = (.type(""), isShown, true)
+                    } else {
+                        try await feed.wait()
+                    }
+                    continue
+                }
+                guard let step = feed.steps.first else { break }
+                if feed.isOpen {
+                    // On a fast host the rest is a few milliseconds away, and steps that go together are quicker done together.
+                    if feed.steps.count == 1, last == nil { try await Task.sleep(for: .milliseconds(15)); try feed.refresh() }
+                    // Whether a style is for what was written or for what comes next depends on what comes next.
+                    if Self.isStyle(step) { try await feed.waitForEnd() }
+                }
                 try await context.checkContinuation()
                 let count = receipts.count
-                if steps.count == 1, FinishClaim.sentence(call.arguments) != nil, Self.isCommand(step), let window = await front(runID).flatMap({ VerifiedAXSession.frontTarget($0) }) {
+                if count == 0, case .press(let name) = step, let spot = Self.numbered(name, in: worker.observations.snapshot(runID: runID), sawLatest: context.sawLatestResult) {
+                    feed.replaceFirst(with: .spot(spot))
+                    continue
+                }
+                if feed.steps.count == 1, feed.isOpen || FinishClaim.sentence(feed.call.arguments) != nil, Self.isCommand(step), let window = await front(runID).flatMap({ VerifiedAXSession.frontTarget($0) }) {
                     watch = await WindowEyes.Watch.begin(window)
                 }
                 defer { if receipts.count > count { worker.observations.did(receipts[count], runID: runID) } }
                 let pressedIn = lastWindow
                 lastWindow = await EnvironmentProbe.frontmostTarget().windowID
-                switch step {
-                case .menu(let path):
-                    let (receipt, changed) = try await choose(path, mayReplace: mayReplace, typesLater: Self.types(steps.dropFirst()), runID: runID)
-                    receipts.append(receipt)
-                    isProven = changed
-                    steps.removeFirst()
-                case .key(let keys):
-                    let next: OnePlan.Step? = steps.dropFirst().first
-                    let isMidRun = if case .key(let following) = next { following == keys || Keys.parse(keys)?.isPlain == true } else { false }
-                    let (receipt, changed) = try await press(keys, mayReplace: mayReplace, typesLater: Self.types(steps.dropFirst()), isMidRun: isMidRun, isInCanvas: isDrawn, runID: runID)
-                    receipts.append(receipt)
-                    isProven = changed
-                    steps.removeFirst()
-                case .open(let app):
-                    receipts.append(try await open(app, context: context))
-                    isProven = true
-                    steps.removeFirst()
-                case .press, .type:
-                    let named = steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key: false } }
-                    let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor, since: pressedIn, mayReplace: mayReplace, readsBack: readsBack, context: context)
-                    if case .type = steps[count - 1], !checked { written.append(typed) }
-                    receipts.append(receipt)
-                    isProven = checked
-                    // A cell being typed in says it is a text box, but the sheet around it still says nothing.
-                    if case .type = steps[count - 1] { isDrawn = !checked }
-                    steps.removeFirst(count)
+                do {
+                    switch step {
+                    case .menu(let path):
+                        let (receipt, changed) = try await choose(path, mayReplace: mayReplace, typesLater: Self.types(feed.steps.dropFirst()), runID: runID)
+                        receipts.append(receipt)
+                        isProven = changed
+                        feed.removeFirst()
+                    case .key(let keys):
+                        let next: OnePlan.Step? = feed.steps.dropFirst().first
+                        let isMidRun = if case .key(let following) = next { following == keys || Keys.parse(keys)?.isPlain == true } else { false }
+                        let (receipt, changed) = try await press(keys, mayReplace: mayReplace, typesLater: Self.types(feed.steps.dropFirst()), isMidRun: isMidRun, isInCanvas: isDrawn, runID: runID)
+                        receipts.append(receipt)
+                        isProven = changed
+                        feed.removeFirst()
+                    case .open(let app):
+                        receipts.append(try await open(app, context: context))
+                        (isProven, wasOpened) = (true, true)
+                        feed.removeFirst()
+                    case .spot(let spot) where spot.action == .chase:
+                        receipts.append(try await chase(spot, context: context))
+                        (isProven, isDrawn) = (false, self.isDrawn(runID))
+                        feed.removeFirst()
+                    case .spot:
+                        let spots = feed.steps.prefix(UIStepsExecutor.maxSpots).prefix { if case .spot(let spot) = $0 { spot.action != .chase } else { false } }.compactMap { if case .spot(let spot) = $0 { spot } else { nil } }
+                        let result = try await UIStepsExecutor(worker: worker, onActuation: onActuation).run(spots, isFresh: receipts.isEmpty, callID: call.id, context: context)
+                        let hasView = result.content.contains { if case .image = $0 { true } else { false } }
+                        feed.removeFirst(spots.count)
+                        try feed.refresh()
+                        // It came with the window as it is now, so there is nothing left to look at.
+                        if result.isError || (hasView && feed.steps.isEmpty && !feed.isOpen) {
+                            let before = receipts.isEmpty ? [] : [ModelContentPart.text("Done: \(receipts.joined(separator: " "))")]
+                            receipts += spots.map(\.receipt)
+                            return ToolResult(callID: call.id, content: before + result.content, isError: result.isError)
+                        }
+                        receipts.append(hasView ? spots.map(\.receipt).joined(separator: " ") : Self.text(result))
+                        (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), spots.last?.action != .scroll)
+                    case .press, .type:
+                        let named = feed.steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key, .spot: false } }
+                        let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor, since: pressedIn, mayReplace: mayReplace, readsBack: readsBack, context: context)
+                        if case .type = feed.steps[count - 1], !checked { written.append(typed) }
+                        receipts.append(receipt)
+                        isProven = checked
+                        // A cell being typed in says it is a text box, but the sheet around it still says nothing.
+                        if case .type = feed.steps[count - 1] { isDrawn = !checked }
+                        last = feed.steps[count - 1]
+                        feed.removeFirst(count)
+                        screenIsChanging = true
+                        continue
+                    }
+                } catch let stopped as Stopped where stopped.losesText && !mayReplace && feed.isOpen {
+                    try await feed.waitForEnd()
+                    mayReplace = feed.call.arguments["replaces"]?.boolValue == true
+                    guard mayReplace else { throw stopped }
+                    continue
                 }
+                last = step
                 screenIsChanging = true
             }
+            if feed.isCut { return .text(call.id, "Done: \(receipts.joined(separator: " ")) The rest of these steps never arrived, so they were not done.", isError: true) }
         } catch let stopped as Stopped {
             let done = receipts.isEmpty ? (stopped.hasActed ? "" : "Nothing was done.\n") : "Done: \(receipts.joined(separator: " "))\n"
             let view = await Self.look(observations: worker.observations, runID: runID, screenIsChanging: !stopped.isWithoutWindow && (!receipts.isEmpty || stopped.hasActed))
@@ -177,12 +257,12 @@ struct NamedStepsTool: ToolExecutor {
         var objection = ""
         let isCanvas = isDrawn || worker.observations.target(runID: runID)?.processID.map(Keys.isInCanvas) == true
         // Typing that ends the steps is proven by its words. What a command did to them has been seen above.
-        var isRead = !written.isEmpty && (isProven || Self.types(wanted.suffix(1)))
+        var isRead = !written.isEmpty && (isProven || Self.types([last].compactMap(\.self)[...]))
         if isRead, let pid = worker.observations.target(runID: runID)?.processID { await Keys.awaken(pid) }
         for typed in written where isRead { isRead = await typed?.isShown() == true }
         if isRead { isProven = true }
         if !written.isEmpty { PerfMark.write(isRead ? "do.read_back" : "do.not_read_back", runID: runID) }
-        if wasAsked, isProven, isRead || !isCanvas || call.arguments["planned"]?.boolValue != true, let say = FinishClaim.sentence(call.arguments) {
+        if wasAsked, isProven, isRead || !isCanvas || feed.call.arguments["planned"]?.boolValue != true, let say = FinishClaim.sentence(feed.call.arguments) {
             let shown = !isCanvas && say.contains(where: \.isNumber) ? await Self.look(observations: worker.observations, runID: runID, screenIsChanging: true).shown : []
             if OnePlan.isBorneOut(say, goal: receipts.joined(separator: " "), by: shown) {
                 guard let open = worker.observations.markFinished(callID: call.id, text: say, afterActing: true, runID: runID) else {
@@ -190,6 +270,9 @@ struct NamedStepsTool: ToolExecutor {
                 }
                 objection = open + "\n\n"
             }
+        }
+        if objection.isEmpty, Self.types([last].compactMap(\.self)[...]), let shortfall = worker.observations.errand(runID: runID).shortfall {
+            objection = "The task is still open: \(shortfall)\n\n"
         }
         // The picture comes with a list of the controls, and nothing else in a canvas has a name.
         let view = wasAsked && isCanvas && worker.observations.errand(runID: runID).seesPictures ? View(text: "", isReadable: false)
@@ -226,7 +309,7 @@ struct NamedStepsTool: ToolExecutor {
         if let seen {
             PerfMark.write("do.pictured", runID: context.runID)
             let told = told.replacing("\(Self.unread) check with screen.observe.", with: "\(Self.unread) check it in the picture below.")
-            return ToolResult(callID: call.id, content: [.text(told + (view.isReadable || view.isFrozen ? view.text + commands + "\n\nAlso," : "The window now, for ui.steps:" + commands))] + seen, isError: isError && !told.isEmpty)
+            return ToolResult(callID: call.id, content: [.text(told + (view.isReadable || view.isFrozen ? view.text + commands + "\n\nAlso," : "The window now:" + commands))] + seen, isError: isError && !told.isEmpty)
         }
         return .text(call.id, told + view.text + commands, isError: isError)
     }
@@ -249,12 +332,12 @@ struct NamedStepsTool: ToolExecutor {
     private func photograph(_ runID: UUID, isFrozen: Bool = false) async -> [ModelContentPart]? {
         if !isFrozen, let pid = worker.observations.target(runID: runID)?.processID { await Keys.awaken(pid) }
         guard let front = await front(runID), let (camera, first) = await Self.camera(front, runID: runID) else { return nil }
-        var image = first
+        var image = first, taken = ContinuousClock.now
         let window = camera.target
         for _ in 0..<6 {
             try? await Task.sleep(for: .milliseconds(40))
             guard let next = await camera.shot() else { break }
-            defer { image = next }
+            defer { (image, taken) = (next, .now) }
             if WindowEyes.Pixels(next) == WindowEyes.Pixels(image) { break }
         }
         let fitted = ModelImage.limitingLongEdge(image)
@@ -267,7 +350,31 @@ struct NamedStepsTool: ToolExecutor {
             sourceScreenshotData: fitted.width < image.width ? ModelImage.jpeg(image, quality: 0.9) : nil
         ), runID: runID)
         PerfMark.write("do.photographed", runID: runID)
-        return [.text("this is its picture, taken just now. If it shows the work done, answer now without looking again. If not, ui.steps takes pixels from it."), .image(data: data, mimeType: "image/jpeg")]
+        return [.text("this is its picture, taken \(observations.age(at: taken, runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes pixels from it."), .image(data: data, mimeType: "image/jpeg")]
+    }
+
+    private func chase(_ spot: Spot, context: ToolContext) async throws -> String {
+        let observations = worker.observations, runID = context.runID
+        guard let point = spot.point, let seen = observations.snapshot(runID: runID), let size = seen.imageSize, size.width > 0,
+              let front = await front(runID), seen.window.map({ $0.windowID == front.windowID }) ?? true, let (camera, image) = await Self.camera(front, runID: runID) else {
+            throw Stopped(reason: "chase needs a place in a picture of the window in front.", needsPicture: true)
+        }
+        let window = camera.target, scale = Double(image.width) / size.width, times = min(max(spot.amount ?? 20, 1), Chase.maxClicks)
+        guard let chase = Chase(at: CGPoint(x: point.x * scale, y: point.y * scale), in: image) else {
+            throw Stopped(reason: "there is nothing at \(Int(point.x)),\(Int(point.y)) that stands out from what is around it. Aim at a part of the thing that is all one color.", needsPicture: true)
+        }
+        await EnvironmentProbe.raiseFocusedWindow(front)
+        guard await WindowEyes.Target.isUncovered(CGPoint(x: window.x + point.x / size.width * window.width, y: window.y + point.y / size.width * window.width), in: window) else {
+            throw Stopped(reason: "something covers that place, or it is not one to click over and over.", needsPicture: true)
+        }
+        let (hits, reason) = try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+            try await chase.run(in: window, times: times, context: context) { onActuation?($0, nil) }
+        }
+        observations.acted(runID: runID)
+        SharedLook.forget()
+        guard hits > 0 else { throw Stopped(reason: "nothing like the thing at \(Int(point.x)),\(Int(point.y)) could be told apart from everything else on the window, so nothing was clicked.", needsPicture: true) }
+        AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(window.bundleID), summary: "clicked \(hits) times", change: .irreversible), run: runID)
+        return "Clicked it \(hits) \(hits == 1 ? "time" : "times"), wherever it was." + (reason.map { " " + $0 } ?? "")
     }
 
     private func open(_ app: String, context: ToolContext) async throws -> String {
@@ -285,7 +392,15 @@ struct NamedStepsTool: ToolExecutor {
         switch step {
         case .menu: true
         case .key(let keys): Keys.parse(keys)?.isPlain == false
-        case .open, .press, .type: false
+        case .open, .press, .type, .spot: false
+        }
+    }
+
+    private static func isStyle(_ step: OnePlan.Step) -> Bool {
+        switch step {
+        case .menu(let path): !CursorText.styles.isDisjoint(with: MenuCommand.words(path.components(separatedBy: MenuCommand.separator).last ?? path))
+        case .key(let keys): Keys.parse(keys)?.style != nil
+        case .open, .press, .type, .spot: false
         }
     }
 
@@ -302,7 +417,7 @@ struct NamedStepsTool: ToolExecutor {
     private func mayLose(_ text: String?, mayReplace: Bool, runID: UUID) throws {
         guard !mayReplace, let objection = worker.observations.errand(runID: runID).objection(toLosing: text) else { return }
         PerfMark.write("do.kept_text", runID: runID)
-        throw Stopped(reason: objection)
+        throw Stopped(reason: objection, losesText: true)
     }
 
     func choose(_ path: String, mayReplace: Bool = false, typesLater: Bool = false, runID: UUID) async throws -> (receipt: String, changed: Bool) {
@@ -388,6 +503,62 @@ struct NamedStepsTool: ToolExecutor {
         PerfMark.write("do.wrote", runID: context.runID)
         worker.observations.wrote(text, runID: context.runID)
         return WriteTool.receipt(text)
+    }
+
+    /// Types a long text while the model is still writing it, a few words at a time. Nil when nothing was typed, because the cursor isn't
+    /// in a document Perry can read back.
+    private func writeAlong(_ feed: inout StepFeed, mayReplace: Bool, context: ToolContext) async throws -> (receipt: String, isShown: Bool)? {
+        let runID = context.runID, deadline = ContinuousClock.now + Self.settleLimit
+        while CursorText.document(await front(runID)?.processID) == nil {
+            guard ContinuousClock.now < deadline, feed.isOpen, feed.steps.isEmpty else { return nil }
+            try await Task.sleep(for: .milliseconds(30))
+            try feed.refresh()
+        }
+        guard let pid = await front(runID)?.processID else { return nil }
+        try mayLose(CursorText.selection(pid), mayReplace: mayReplace, runID: runID)
+        let undo = AppUndoCapture([.init(operation: .typeText(text: "", target: nil), point: nil, label: nil)], pid: pid)
+        var typed = "", isWhole = false, cursor: CursorText.Cursor?
+        do {
+            while !isWhole {
+                try feed.refresh()
+                var text = feed.writing.map(StepFeed.wholeWords)
+                if case .type(let whole)? = feed.steps.first { (text, isWhole) = (whole, true) }
+                guard let text, text.count > typed.count else {
+                    guard feed.isOpen, !isWhole else { break }
+                    try await feed.wait()
+                    continue
+                }
+                guard text.hasPrefix(typed) else { throw Stopped(reason: "the words may not all have gone in.", hasActed: true) }
+                try await context.checkContinuation()
+                if let cursor {
+                    try await cursor.write(String(text.dropFirst(typed.count)))
+                    typed = text
+                    continue
+                }
+                // The first words prove that this is a place that takes them. Editors swap quotes and dashes for better ones, which would look like a failure.
+                let plain = StepFeed.wholeWords(String(text.prefix { !"'\"-.".contains($0) })), first = plain.isEmpty ? text : plain
+                guard let front = await front(runID), front.processID == pid, let window = VerifiedAXSession.frontTarget(front),
+                      try await NativeDocumentInput.perform(.typeText(text: first, target: nil), target: window, sessionID: runID.uuidString) != nil else { return nil }
+                PerfMark.write("do.wrote_first", runID: runID)
+                typed = first
+                isWhole = isWhole && first.count == text.count
+                guard let found = CursorText.Cursor(pid) else { throw ScreenDriverError.targetMismatch }
+                cursor = found
+            }
+        } catch {
+            undo.record(runID: runID, succeeded: false)
+            SharedLook.forget()
+            if !typed.isEmpty { worker.observations.wrote(typed, runID: runID) }
+            guard let error = error as? ScreenDriverError else { throw error }
+            throw Stopped(reason: "it typed as far as “\(typed.suffix(60))”, and the words after that may not have gone in. \(error.localizedDescription)", hasActed: true)
+        }
+        undo.record(runID: runID, succeeded: true)
+        SharedLook.forget()
+        PerfMark.write("do.wrote_along", runID: runID)
+        worker.observations.wrote(typed, runID: runID)
+        if isWhole { feed.removeFirst() }
+        let isShown = cursor?.shows(typed) != false
+        return (WriteTool.receipt(typed) + (isShown ? "" : " \(Self.unread) check with screen.observe."), isShown)
     }
 
     /// Some editors draw their own text and never say what it is. The words go in as keys, and the picture has to show the rest.
@@ -483,7 +654,7 @@ struct NamedStepsTool: ToolExecutor {
                     let before = await (writing ?? photograph(front))?.value
                     if let receipt = try await typeUnchecked(text, isAtCursor: isAtCursor, context: context) { return (receipt, 1, false, before.map { Written(text: text, in: $0) }) }
                 }
-                if isRefused { throw Stopped(reason: "\(Self.goal([steps[0]])) is there, but Perry won't do it by name, because it may send, delete, pay or lose something. If the user asked for it, click it with ui.steps.", needsPicture: true) }
+                if isRefused { throw Stopped(reason: "\(Self.goal([steps[0]])) is there, but Perry won't do it by name, because it may send, delete, pay or lose something. If the user asked for it, click its place in the picture.", needsPicture: true) }
                 throw Stopped(reason: readableSince == nil && !isAtCursor ? "Perry can't read this window by name." : Self.missing(steps[0]), needsPicture: true)
             }
             SharedLook.forget()
@@ -502,15 +673,17 @@ struct NamedStepsTool: ToolExecutor {
             case .type(let text): "type \(text)"
             case .menu(let path): "menu \(path)"
             case .key(let keys): "key \(keys)"
+            case .spot(let spot): spot.told
             }
         }.joined(separator: ", ")
     }
 
     private static func missing(_ step: OnePlan.Step) -> String {
         switch step {
-        case .press(let name): "no single control you can use here is called \"\(name)\"."
+        case .press(let name): "no single control you can use here is called \"\(name)\"." + (LiveRows.number(name) == nil ? "" : " Numbers only hold for the list they came with, and as the first step. Use its name, or its pixels.")
         case .type: "the cursor isn't in anything Perry can type into. Press a field or document first, or name the field."
         case .open(let name), .menu(let name), .key(let name): "\"\(name)\" was not found."
+        case .spot(let spot): "\(spot.told) can't be done here."
         }
     }
 
@@ -608,7 +781,7 @@ struct NamedStepsTool: ToolExecutor {
                 WindowEyes.remember(window.bundleID, isBlind: false)
             } else if isLast || WindowEyes.isBlind(front.bundleID) {
                 if case .unavailable = opened {} else if screenIsChanging, let bundleID = front.bundleID { WindowEyes.remember(bundleID, isBlind: true) }
-                return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then ui.steps.", isReadable: false)
+                return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then click takes pixels from its picture.", isReadable: false)
             }
             try? await Task.sleep(for: .milliseconds(30))
         }
@@ -638,7 +811,7 @@ struct NamedStepsTool: ToolExecutor {
         (VerifiedPlan.isField(control.role) || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(control.role)) && !PreparedText.isSensitive(control.label)
     }
 
-    private static let maxControls = 120, maxTexts = 60, maxTextBytes = 4000, maxRows = 30, maxCellBytes = 3000
+    private static let maxControls = 120, maxTexts = 60, maxShownBytes = 4000, maxRows = 30, maxCellBytes = 3000
 
     static func describe(
         _ everything: [VerifiedControl], app: String, title: String, cells: VerifiedAXSession.Cells = .init()
@@ -662,7 +835,7 @@ struct NamedStepsTool: ToolExecutor {
         var texts: [String] = [], bytes = 0
         for text in OnePlan.texts(everything) where !text.isEmpty && texts.count < maxTexts && !texts.contains(text) && !inTable.contains(text) {
             bytes += text.utf8.count
-            guard bytes <= maxTextBytes else { break }
+            guard bytes <= maxShownBytes else { break }
             texts.append(text)
         }
         return "In front: \(app)\(title.isEmpty || title == app ? "" : ", “\(title)”")\n"

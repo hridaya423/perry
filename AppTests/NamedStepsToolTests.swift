@@ -20,7 +20,7 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(NamedStepsTool.parse("type \"Ada\" into \"Name\""), [.press("Name"), .type("Ada")])
         XCTAssertEqual(NamedStepsTool.parse("key cmd+b"), [.key("cmd+b")])
         XCTAssertEqual(NamedStepsTool.parse("key Return"), [.key("Return")])
-        for wrong in ["key banana", "key hyper+x", "", "press", "scroll down", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
+        for wrong in ["key banana", "key hyper+x", "", "press", "scroll sideways", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
     }
 
     func testWhatTheModelTypesIsAllowedButSecretsAreNot() {
@@ -136,5 +136,20 @@ final class NamedStepsToolTests: XCTestCase {
     func testAnExtraFieldDoesNotRefuseTheWholeCall() {
         let call = JSONValue.object(["steps": .array([.string("press Save")]), "doneWhen": .string("Saved")])
         XCTAssertNil(PerryToolHost.validate(call, against: NamedStepsTool.schema.inputSchema))
+    }
+
+    func testControlsAnswerToTheirNumbers() {
+        XCTAssertEqual(NamedStepsTool.parse("click 33:list style"), [.press("list style")])
+        XCTAssertEqual(NamedStepsTool.parse("press [12] Save"), [.press("Save")])
+        XCTAssertEqual(NamedStepsTool.parse("press 3 Days"), [.press("3 Days")])
+        var seen = AgentObservationStore.Snapshot(index: ElementIndex(elements: []))
+        XCTAssertNil(NamedStepsTool.numbered("12", in: seen, sawLatest: true), "nothing has been listed")
+        seen.live = ScreenLiveViewToken(id: 7, windowID: 1, processID: 1, session: UUID())
+        seen.liveNames = [12: "Body", 13: "4"]
+        XCTAssertEqual(NamedStepsTool.numbered("12", in: seen, sawLatest: true)?.control, "7:12")
+        XCTAssertNil(NamedStepsTool.numbered("12", in: seen, sawLatest: false))
+        XCTAssertNil(NamedStepsTool.numbered("99", in: seen, sawLatest: true))
+        seen.liveNames[4] = "Table"
+        XCTAssertNil(NamedStepsTool.numbered("4", in: seen, sawLatest: true), "a key called 4 is what they mean")
     }
 }

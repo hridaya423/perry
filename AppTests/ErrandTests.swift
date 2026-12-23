@@ -69,6 +69,29 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual(store.finishedText(callID: "2", runID: run), "The stopwatch is running.")
     }
 
+    func testALengthTheUserAskedForIsKept() {
+        XCTAssertEqual(Errand.length(asked: "write a two thousand word short story"), 2000)
+        XCTAssertEqual(Errand.length(asked: "a 2,000-word essay please"), 2000)
+        XCTAssertNil(Errand.length(asked: "write five words"))
+        XCTAssertNil(Errand.length(asked: "make a new document"))
+        var errand = Errand(request: "write a two hundred word story", seesPictures: true, done: ["Typed “Once”."], typed: [Array(repeating: "word", count: 90).joined(separator: " ")])
+        XCTAssertTrue(errand.objection(to: "The story is written.", afterActing: true)?.contains("200 words, and only 90") == true)
+        errand.typed.append(Array(repeating: "more", count: 100).joined(separator: " "))
+        XCTAssertNil(errand.objection(to: "The story is written.", afterActing: true))
+        XCTAssertEqual(WriteTool.receipt("Milk and eggs"), "Typed “Milk and eggs”.")
+        let long = WriteTool.receipt("Once " + Array(repeating: "more", count: 100).joined(separator: " ") + " ended")
+        XCTAssertTrue(long.hasPrefix("Typed all 102 words, from “Once more") && long.hasSuffix("more ended”."), long)
+    }
+
+    func testAPictureSaysHowLongAfterTheLastStepItWasTaken() {
+        let store = AgentObservationStore(), run = UUID()
+        store.begin("open Clock", seesPictures: true, runID: run)
+        XCTAssertNil(store.age(runID: run), "nothing has been done yet")
+        store.did("Opened Clock.", runID: run)
+        XCTAssertEqual(store.age(at: .now + .milliseconds(1240), runID: run), "1.2 s after your last step")
+        XCTAssertEqual(store.age(at: .now - .seconds(3), runID: run), "0.0 s after your last step")
+    }
+
     func testReadingTheSameWindowKeepsThePictureTheModelWasSent() {
         let store = AgentObservationStore(), run = UUID(), size = CGSize(width: 1600, height: 900)
         store.setTarget(.init(bundleID: "org.blenderfoundation.blender", windowID: 7), runID: run)
@@ -89,7 +112,9 @@ final class ErrandTests: XCTestCase {
                        [.spot(CGPoint(x: 420, y: 300)), .keys([.key("return"), .key("f3"), .type("UV Sphere")]), .spot(CGPoint(x: 4, y: 3), clicks: 2)])
         XCTAssertNil(UIStepsExecutor.native([step(["action": .string("click"), "elementID": .string("3:12")])]))
         XCTAssertNil(UIStepsExecutor.native([spot, step(["action": .string("scroll"), "direction": .string("down")])]))
-        XCTAssertNil(UIStepsExecutor.native([step(["action": .string("click"), "x": .number(1), "y": .number(1), "modifiers": .array([.string("shift")])])]))
+        XCTAssertEqual(UIStepsExecutor.native([step(["action": .string("click"), "x": .number(1), "y": .number(1), "modifiers": .array([.string("shift")])])]),
+                       [.spot(CGPoint(x: 1, y: 1), held: .maskShift)])
+        XCTAssertNil(UIStepsExecutor.native([step(["action": .string("click"), "x": .number(1), "y": .number(1), "modifiers": .array([.string("hyper")])])]))
         XCTAssertNil(UIStepsExecutor.native([step(["action": .string("type"), "text": .string("Tea"), "x": .number(1), "y": .number(1)])]))
     }
 

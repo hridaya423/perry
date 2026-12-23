@@ -173,7 +173,7 @@ final class PlanMemory: Sendable {
             case .press(let name): Step(kind: .press, name: name)
             case .type: Step(kind: .type, name: "")
             case .menu(let path): Step(kind: .menu, name: path)
-            case .key: nil
+            case .key, .spot: nil
             }
         }
         guard kept.count == steps.count, !kept.contains(where: { PreparedText.isSensitive($0.name) }) else { return nil }

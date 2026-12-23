@@ -50,10 +50,10 @@ Once these are committed, re-read the table against that commit and record it he
 | `CoordinatorCreatesLoop` | `AgentCoordinator.agentTurn`: `AgentLoop(..., paused: pausedThreads.contains(threadID))`, then `loops[threadID] = loop`, after `await provider(...)` and `await systemPrompt(...)` |
 | `TurnCancelledBeforeLoop` | `AgentCoordinator.execute`/`agentTurn`: `Task.checkCancellation()` before the loop exists |
 | `LoopReceivesMessage` | `AgentLoop.pause()` / `resume()` / `steer()`, delivered by a `Task` from `AgentCoordinator.pause/resume/steer`. A steer before the loop exists waits in `pendingSteers` and is in the first request |
-| `LoopModelReturns` | `AgentLoop.loop` reads tool calls from a model call; `epoch = steerCount` is taken before the call |
+| `LoopModelReturns` | `AgentLoop.loop` reads tool calls from a model call; `epoch = steerCount` is taken before the call. A tool that takes a `ToolDraft` starts from `.toolCallPart` while the reply is still arriving, which is this action and `LoopStartsTool` in one: the same guards run first, and the loop awaits it (`endDraft` or `runCalls`) before it finishes or calls the model again |
 | `LoopDropsSupersededCalls` | `runCalls` breaks or catches `Superseded` when `steerCount != epoch`; a superseded model call is cut and its calls discarded |
 | `UserSteers` | `ForegroundTaskController.steer` → `AgentRunHandle.steer` → `AgentCoordinator.steer`. It changes neither phase nor pause state |
-| `LoopStartsTool` | `AgentLoop.runTool`: `if pauseRequested` ... `guard steerCount == epoch` ... `sink.yield(.toolCallStarted(call))` |
+| `LoopStartsTool` | `AgentLoop.runTool`: `if pauseRequested` ... `guard steerCount == epoch` ... `sink.yield(.toolCallStarted(call))`. Between the steps of a drafted call, `ToolContext.checkContinuation` asks again, and `Chase` asks every 10 ms: its clicks end when the last yes is over 150 ms old |
 | `ToolRuns` / `ToolSkippedAfterCancel` | `PerryToolHost.handle`: `guard !Task.isCancelled else { return fail(.cancelled) }` before `executor.run`. A tool that ran yields `.toolCallFinished` with a non-error result |
 | `LoopFinishes` | `AgentLoop.loop` returns `finish(...)`. While paused it waits in `suspendUntilResumed` unless cancelled |
 | `MainRecordsStep` | `executeAgentRun`'s `onEvent`. `.toolCallStarted` records only while `.running`. A successful `.toolCallFinished` records with `finished: true`, accepted in any phase before finalization. Steps dedupe by call id, so the model counts only finished steps |

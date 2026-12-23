@@ -13,6 +13,8 @@ struct OnePlan: Equatable, Sendable {
         case menu(String)
         /// "Return" or "cmd+b". Only `ui.do` has these.
         case key(String)
+        /// Only `ui.do` has these as well.
+        case spot(Spot)
     }
 
     struct Question: Equatable, Sendable {
@@ -400,7 +402,7 @@ struct OnePlan: Equatable, Sendable {
         var run: [Step] = [], isAtCursor = false
         for (index, step) in steps.enumerated() {
             switch step {
-            case .open: return nil
+            case .open, .spot: return nil
             case .press(let name):
                 guard !PreparedText.isSensitive(name), !SpokenSteps.isConsequential(name) || wasSaid(name, in: goal) else { return nil }
             case .menu(let path):

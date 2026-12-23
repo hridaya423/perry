@@ -17,6 +17,9 @@ enum AppToolHost {
     ) -> PerryToolHost {
         let observations = AgentObservationStore.shared
         let ghost = AgentGhostCursor(overlayState: overlayState)
+        let onActuation: @Sendable (CGPoint, String?) -> Void = { point, label in
+            Task { @MainActor in ghost.track(axPoint: point, label: label) }
+        }
         return PerryToolHost(executors:
             DrawTools(overlayState: overlayState, observations: observations).executors
             + ScreenTools(workers: workers, lease: lease, observations: observations, skills: AppSkillLibrary(storageDirectory: supportDirectory)).executors
@@ -24,12 +27,10 @@ enum AppToolHost {
                 workers: workers,
                 lease: lease,
                 observations: observations,
-                onActuation: { point, label in
-                    Task { @MainActor in ghost.track(axPoint: point, label: label) }
-                },
+                onActuation: onActuation,
                 locate: locate
             ).executors
-            + [NamedStepsTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
+            + [NamedStepsTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations), onActuation: onActuation)]
             + [MenuTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
             + [WriteTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
             + (VerifiedPlanTool.enabled ? [VerifiedPlanTool(worker: ToolWorkerContext(

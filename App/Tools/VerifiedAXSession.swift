@@ -321,7 +321,7 @@ actor VerifiedAXSession {
     }
 
     /// One left click, or a double one, addressed to a window, so the user's pointer never moves.
-    static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, hoverFirst: Bool = false, clicks: Int = 1) -> [CGEvent]? {
+    static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, hoverFirst: Bool = false, clicks: Int = 1, held: CGEventFlags = []) -> [CGEvent]? {
         guard PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
               CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else { return nil }
         let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
@@ -331,6 +331,7 @@ actor VerifiedAXSession {
         let events = types.compactMap {
             PerryReactionSession.mouseEvent($0.0, at: point, local: local, clickState: $0.1, group: group, target: address, source: source)
         }
+        if !held.isEmpty { for event in events { event.flags = held } }
         return events.count == types.count ? events : nil
     }
 

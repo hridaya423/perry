@@ -708,7 +708,7 @@ final class AgentCoordinator: ObservableObject {
                 + String(decoding: try metadata.data(), as: UTF8.self)
             if selected.capabilities.contains([.tools, .vision]), view == nil {
                 block += spatialImage != nil && WindowEyes.isBlind(target.bundleID)
-                    ? "\nIts controls have no names, and its picture comes with this message. Act on that at once, with ui.steps for pixels and ui.do for keys and menus. Looking again shows the same."
+                    ? "\nIts controls have no names, and its picture comes with this message. Act on that at once with ui.do: click for places in the picture, key and menu for the rest. Looking again shows the same."
                     : "\nUse ui.do with no steps to read the selected window, or screen.observe without target overrides to see it. If it is unavailable, ask the user to select it again."
             }
             contextParts.append(block)

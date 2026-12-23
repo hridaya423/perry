@@ -34,6 +34,8 @@ public struct ToolContext: Sendable {
     public internal(set) var sawLatestResult = false
     /// The same, for a provider that runs the calls itself and sees when each one arrives.
     @TaskLocal static var arrivedAfterLatestResult = false
+    /// Set when the model is still writing the call. Its arguments are then in here and not in the call.
+    public internal(set) var draft: ToolDraft?
     public internal(set) var checkContinuation: @Sendable () async throws -> Void = { try Task.checkCancellation() }
 
     public init(
@@ -121,6 +123,13 @@ public final class PerryToolHost: Sendable {
         return Self.validate(call.arguments, against: spec.inputSchema) == nil
     }
 
+    /// The list to read the steps from, when this tool may start before its call is finished.
+    func draftedList(of name: String, context: ToolContext) -> String? {
+        guard !context.unattended, let tool = executor(named: name) as? any DraftedToolExecutor, [.green, .yellow].contains(tool.spec.tier),
+              tool.spec.isOffered(on: context.surface), ToolGate.allows(name, on: context.surface) else { return nil }
+        return type(of: tool).draftedList
+    }
+
     public func handle(_ call: ToolCall, context: ToolContext) async -> ToolResult {
         func fail(_ error: ToolHostError) -> ToolResult {
             .text(call.id, error.localizedDescription, isError: true)
@@ -136,7 +145,7 @@ public final class PerryToolHost: Sendable {
         guard spec.isOffered(on: context.surface) else {
             return fail(.surfaceDenied(name: call.name, surface: context.surface))
         }
-        if let detail = Self.validate(call.arguments, against: spec.inputSchema) {
+        if context.draft == nil, let detail = Self.validate(call.arguments, against: spec.inputSchema) {
             return fail(.schemaViolation(name: call.name, detail: detail))
         }
         switch spec.tier {

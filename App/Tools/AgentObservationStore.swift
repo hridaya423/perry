@@ -126,7 +126,21 @@ final class AgentObservationStore: @unchecked Sendable {
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
 
-    func did(_ receipt: String, runID: UUID) { lock.withLock { _ = errands[runID]?.done.append(receipt) } }
+    func did(_ receipt: String, runID: UUID) {
+        lock.withLock {
+            errands[runID]?.done.append(receipt)
+            errands[runID]?.actedAt = .now
+        }
+    }
+
+    func acted(runID: UUID) { lock.withLock { errands[runID]?.actedAt = .now } }
+
+    /// Without it a model takes a picture that caught the app halfway for proof that nothing happened, and does the step again.
+    func age(at taken: ContinuousClock.Instant = .now, runID: UUID) -> String? {
+        guard let actedAt = errand(runID: runID).actedAt else { return nil }
+        let passed = actedAt.duration(to: taken) / .seconds(1)
+        return "\(max(passed, 0).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_US_POSIX")).grouping(.never))) s after your last step"
+    }
 
     func wrote(_ text: String, runID: UUID) { lock.withLock { _ = errands[runID]?.typed.append(text) } }
 

@@ -66,12 +66,15 @@ enum MenuCommand {
 
     private static let last = OSAllocatedUnfairLock<Taken?>(initialState: nil)
     private static let life: Duration = .seconds(10)
+    /// An app that is busy, like a browser that has just opened, can take 17 seconds to say what is in its menus. The reading goes on by
+    /// itself, and whoever asks next has it.
+    private static let readLimit: Duration = .milliseconds(900)
 
     /// Starts reading and returns at once. A new word cancels what else was being prepared, but the menus stay the same.
     static func take(_ pid: pid_t?) { _ = reading(pid) }
 
     static func entries(_ pid: pid_t?) async -> [Entry] {
-        guard let found = await reading(pid)?.value.entries else { return [] }
+        guard let found = await AgentCoordinator.within(readLimit, { await reading(pid)?.value.entries }) else { return [] }
         if found.isEmpty { forget() }
         return found
     }
@@ -205,7 +208,7 @@ enum MenuCommand {
     }
 
     static func whereabouts(_ goal: String, app: String, pid: pid_t?) async -> String? {
-        guard QuickPick.languageSupported, let menus = await reading(pid)?.value, let entry = asked(goal, app: app, in: menus.entries) else { return nil }
+        guard QuickPick.languageSupported, let menus = await AgentCoordinator.within(readLimit, { await reading(pid)?.value }), let entry = asked(goal, app: app, in: menus.entries) else { return nil }
         let keys = menus.elements[entry.path].flatMap { element -> String? in
             guard let values = AXQuery.batch(element, [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute]) else { return nil }
             return shortcut(values[0] as? String, modifiers: values[1] as? Int ?? 0)

@@ -15,7 +15,7 @@ final class ToolMenuTests: XCTestCase {
 
     func testTheModelSeesAFewToolsAndCanReachTheRest() throws {
         let menu = try XCTUnwrap(ToolMenu(tools().map(\.spec)))
-        XCTAssertEqual(menu.offered.map(\.name), ["ui.do", "ui.steps", "more"])
+        XCTAssertEqual(menu.offered.map(\.name), ["ui.do", "more"])
         let list = try XCTUnwrap(menu.offered.last?.description)
         XCTAssertTrue(list.contains("browser.click(x, button?: left|right) Click in a page"), list)
         XCTAssertTrue(list.contains("starting with browser.page"))
@@ -52,9 +52,33 @@ final class ToolMenuTests: XCTestCase {
         XCTAssertTrue(results[1].isError && text(1).contains("Long story"), text(1))
         XCTAssertFalse(results[2].isError)
         XCTAssertTrue(text(3).contains("no tool called"), text(3))
-        XCTAssertEqual(provider.requests.first?.tools.map(\.name), ["ui.do", "ui.steps", "more"])
+        XCTAssertEqual(provider.requests.first?.tools.map(\.name), ["ui.do", "more"])
         guard case .assistant(_, let calls)? = provider.requests[1].messages.dropFirst().first else { return XCTFail() }
         XCTAssertEqual(calls.map(\.name), ["more"], "the model reads back what it wrote")
+    }
+
+    func testItThinksOnlyOnceSomethingWentWrong() async throws {
+        let tools = ["note.read", "note.write"].map { RecordingExecutor(spec: ToolSpec(name: $0, description: "Notes", inputSchema: toolSchema([:]))) }
+        tools[1].body = { .text($0.id, "The note is locked.", isError: true) }
+        func call(_ id: String, _ name: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: name, arguments: .object([:]))), .done(.toolUse)] }
+        let provider = ScriptedProvider(responses: [
+            call("1", "note.read"), call("2", "note.write"), [.done(.maxTokens)], [.textDelta("Read it."), .done(.endTurn)],
+        ])
+        var finish: AgentFinish?
+        for await event in AgentLoop(provider: provider, host: PerryToolHost(executors: tools)).run(system: "s", messages: [.user([.text("read it")])], context: ToolContext(surface: .talk)) {
+            if case .finished(let reason) = event { finish = reason }
+        }
+        XCTAssertEqual(finish, .completed, "running out of room once is not the end")
+        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, false, true])
+    }
+
+    func testItNoticesThatItIsGoingInCircles() async throws {
+        let tool = RecordingExecutor(spec: ToolSpec(name: "note.write", description: "Notes", inputSchema: toolSchema(["text": .object(["type": .string("string")])])))
+        func call(_ id: String, _ text: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: "note.write", arguments: .object(["text": .string(text)]))), .done(.toolUse)] }
+        let provider = ScriptedProvider(responses: [call("1", "milk"), call("2", "eggs"), call("3", "milk"), call("4", "tea"), [.textDelta("Done."), .done(.endTurn)]])
+        for await _ in AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])).run(system: "s", messages: [.user([.text("write it")])], context: ToolContext(surface: .talk)) {}
+        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, true, false, true])
+        XCTAssertEqual(provider.requests.map { "\($0.messages.last!)".contains("already ran exactly these steps") }, [false, false, false, true, false])
     }
 
     func testAToolIsFoundUnderTheNamesModelsUse() throws {

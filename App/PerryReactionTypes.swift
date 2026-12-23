@@ -58,6 +58,8 @@ struct PerryReactionPolicy: Sendable {
     var maxFrameAge: Duration = .milliseconds(40)
     /// Time between the window-addressed mouse-move primer and the mouse-down. AppKit controls ignore a down with no prior move.
     var primerSettle: Duration = .milliseconds(12)
+    /// Whether another app's window over the point ends it. The clicks are addressed to the target window, so they can't land on the other one.
+    var mindsOtherApps = true
 }
 
 struct PerryReactionDecision: Sendable {

@@ -541,6 +541,7 @@ private func verifiedResult(
     observations: AgentObservationStore, runID: UUID, located: String? = nil, settle: SettleWatch? = nil
 ) async -> ToolResult {
     let message = [located, result.message].compactMap { $0 }.joined(separator: "\n")
+    observations.acted(runID: runID)
     if result.success, !Task.isCancelled { await settle?.wait() }
     guard result.success,
           !Task.isCancelled,
@@ -604,7 +605,7 @@ private struct UIToolExecutor: ToolExecutor {
         case .needsObserve: return await freshView(call, definition.name, worker: worker, context: context)
         case .keys:
             guard !context.unattended, let steps = NamedKeys.steps(plan.operation) else { return await freshView(call, definition.name, worker: worker, context: context) }
-            return try await NamedStepsTool(worker: worker).run(steps, call: NamedKeys.call(call), context: context, isAtCursor: true)
+            return try await NamedStepsTool(worker: worker).run(StepFeed(steps, call: NamedKeys.call(call)), context: context, isAtCursor: true)
         case .rejected(let reason): return .text(call.id, "\(definition.name): \(reason)", isError: true)
         }
         return try await recordingUndo([touched], pid: targetPID, runID: context.runID) {
@@ -822,7 +823,7 @@ struct UIStepsExecutor: ToolExecutor {
             }
         }
         if !context.unattended, call.arguments["replaces"]?.boolValue != true, let objection = losesText(planned.map(\.operation), context: context) {
-            return .text(call.id, "ui.steps: I sent nothing: \(objection)", isError: true)
+            return .text(call.id, "I sent nothing: \(objection)", isError: true)
         }
         for step in planned {
             worker.observations.shadow.ordinary(
@@ -914,6 +915,15 @@ struct UIStepsExecutor: ToolExecutor {
         return await LiveToolRoute.addingMenu(to: seen) { await NamedStepsTool.look(runID: context.runID, screenIsChanging: false).text }
     }
 
+    /// Steps at places in the picture, from the middle of a `ui.do` call. The answer holds a view only when the driver had to do them.
+    static let maxSpots = 20
+
+    func run(_ spots: [Spot], isFresh: Bool, callID: String, context: ToolContext) async throws -> ToolResult {
+        let steps = spots.map(\.wire), call = ToolCall(id: callID, name: Self.name, arguments: .object(["steps": .array(steps)]))
+        if let result = try await runNatively(steps, call: call, context: context, isFresh: isFresh, isMidway: true) { return result }
+        return try await run(call, context: context)
+    }
+
     /// Reading by name leaves no view to act in. Pixels from the last picture still hold if the window is the same one at the same
     /// size, and control numbers never do.
     private func refresh(_ steps: [JSONValue], call: ToolCall, context: ToolContext) async -> Refreshed {
@@ -937,7 +947,7 @@ struct UIStepsExecutor: ToolExecutor {
 
     enum NativeStep: Equatable {
         /// In pixels of the picture the model saw.
-        case spot(CGPoint, clicks: Int = 1)
+        case spot(CGPoint, clicks: Int = 1, held: CGEventFlags = [])
         case keys([OnePlan.Step])
     }
 
@@ -947,8 +957,8 @@ struct UIStepsExecutor: ToolExecutor {
         for step in steps {
             guard (step["elementID"] ?? .null) == .null else { return nil }
             if let clicks = ["click": 1, "doubleclick": 2][step["action"]?.stringValue ?? ""] {
-                guard let x = step["x"]?.doubleValue, let y = step["y"]?.doubleValue, step["modifiers"]?.arrayValue?.isEmpty != false else { return nil }
-                result.append(.spot(CGPoint(x: x, y: y), clicks: clicks))
+                guard let x = step["x"]?.doubleValue, let y = step["y"]?.doubleValue, let held = Keys.flags(step["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? []) else { return nil }
+                result.append(.spot(CGPoint(x: x, y: y), clicks: clicks, held: held))
                 continue
             }
             guard (step["x"] ?? .null) == .null, (step["y"] ?? .null) == .null, let keys = operation(step).flatMap(NamedKeys.steps) else { return nil }
@@ -968,27 +978,33 @@ struct UIStepsExecutor: ToolExecutor {
 
     /// The driver lists every control before and after it acts, which clicks on a spot and keys don't need, and in a window that draws its own
     /// contents it takes a second or more to find nothing. Perry does these itself. Nil when nothing was sent and the driver should try.
-    private func runNatively(_ steps: [JSONValue], call: ToolCall, context: ToolContext) async throws -> ToolResult? {
+    private func runNatively(_ steps: [JSONValue], call: ToolCall, context: ToolContext, isFresh: Bool = true, isMidway: Bool = false) async throws -> ToolResult? {
         let observations = worker.observations, runID = context.runID
         guard let parts = Self.native(steps), let seen = observations.snapshot(runID: runID), let window = await Self.window(of: seen), let size = seen.imageSize, size.width > 0,
               let picture = seen.screenshotData, observations.errand(runID: runID).seesPictures,
               WindowEyes.isBlind(window.bundleID) || FinishClaim(call.arguments) == nil, !NativeDocumentInput.terminals.contains(window.bundleID),
               await EnvironmentProbe.frontmostTarget().windowID == window.windowID else { return nil }
         if call.arguments["replaces"]?.boolValue != true, let objection = losesText(steps.compactMap { Self.operation($0) ?? .click(.point(ComputerCoordinates(x: 0, y: 0))) }, context: context) {
-            return .text(call.id, "ui.steps: I sent nothing: \(objection)", isError: true)
+            return .text(call.id, "I sent nothing: \(objection)", isError: true)
         }
         let tool = NamedStepsTool(worker: worker)
         var receipts: [String] = []
         for (index, part) in parts.enumerated() {
             let isLast = index == parts.count - 1
             switch part {
-            case .spot(let pixel, let clicks):
-                let receipt = "\(clicks == 1 ? "Clicked" : "Double-clicked") at \(Int(pixel.x)), \(Int(pixel.y))"
+            case .spot(let pixel, let clicks, let held):
+                let receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(clicks == 1 ? "Clicked" : "Double-clicked") at \(Int(pixel.x)), \(Int(pixel.y))"
                 let point = CGPoint(x: pixel.x / size.width * window.width, y: pixel.y / size.width * window.width)
-                let spot = await WindowEyes.Target.spot(point, in: window, asSeenIn: index == 0 ? picture : nil)
+                if clicks == 1, held.isEmpty, let choice = MenuChoice(at: CGPoint(x: window.x + point.x, y: window.y + point.y), pid: window.processID) {
+                    receipts.append(try await press(choice, in: window, context: context))
+                    if isLast, isMidway { return .text(call.id, receipts.joined(separator: " ")) }
+                    if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, call: call, context: context) }
+                    continue
+                }
+                let spot = await WindowEyes.Target.spot(point, in: window, asSeenIn: index == 0 && isFresh ? picture : nil)
                 do {
                     guard let spot else { throw VerifiedAXSession.Failure.windowChanged }
-                    try await press(spot, clicks: clicks, context: context)
+                    try await press(spot, clicks: clicks, held: held, context: context)
                     receipts.append("\(receipt).")
                 } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
                     receipts.append("\(receipt), and nothing visible changed.")
@@ -997,9 +1013,10 @@ struct UIStepsExecutor: ToolExecutor {
                     guard index > 0 else { return nil }
                     return await tool.show("Done: \(receipts.joined(separator: " "))\nThen it stopped, because the window changed. The steps after that were not sent.\n\n", isError: true, call: call, context: context)
                 }
+                if isLast, isMidway { return .text(call.id, receipts.joined(separator: " ")) }
                 if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, call: call, context: context) }
             case .keys(let keys):
-                let result = try await tool.run(keys, call: NamedKeys.call(call), context: context, screenIsChanging: index > 0, isAtCursor: true, isMidway: !isLast)
+                let result = try await tool.run(StepFeed(keys, call: NamedKeys.call(call)), context: context, screenIsChanging: index > 0, isAtCursor: true, isMidway: !isLast)
                 guard !isLast, !result.isError else {
                     return receipts.isEmpty ? result : ToolResult(callID: call.id, content: [.text(receipts.joined(separator: " "))] + result.content, isError: result.isError)
                 }
@@ -1018,12 +1035,45 @@ struct UIStepsExecutor: ToolExecutor {
         return front
     }
 
-    private func press(_ spot: WindowEyes.Target, clicks: Int, context: ToolContext) async throws {
+    /// A choice in a menu that is open. Menus float above the window, so a click sent to the window goes to what is underneath.
+    struct MenuChoice {
+        let element: AXUIElement
+        let title: String
+
+        init?(at point: CGPoint, pid: pid_t) {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit,
+                  AXQuery.string(hit, kAXRoleAttribute) == kAXMenuItemRole else { return nil }
+            (element, title) = (hit, AXQuery.string(hit, kAXTitleAttribute) ?? "")
+            guard !title.isEmpty, !SpokenSteps.isConsequential(title) else { return nil }
+        }
+    }
+
+    private func press(_ choice: MenuChoice, in window: ScreenWindowTarget, context: ToolContext) async throws -> String {
+        let runID = context.runID, frame = AXQuery.frame(of: choice.element)
+        try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+            onActuation?(frame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero, nil)
+            try await context.checkContinuation()
+            // An app that goes on to do the work before it answers looks like one that never heard.
+            let sent = AXUIElementPerformAction(choice.element, kAXPressAction as CFString)
+            guard sent == .success || sent == .cannotComplete else { throw ScreenDriverError.targetMismatch }
+            AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(window.bundleID), summary: "chose “\(choice.title.prefix(60))”", change: .irreversible), run: runID)
+            worker.observations.acted(runID: runID)
+            PerfMark.write("steps.menu_choice", runID: runID)
+        }
+        SharedLook.forget()
+        return "Chose \(choice.title)."
+    }
+
+    private func press(_ spot: WindowEyes.Target, clicks: Int, held: CGEventFlags, context: ToolContext) async throws {
         let window = spot.camera.target, runID = context.runID
         try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
             onActuation?(spot.screenPoint, nil)
-            try await spot.press(clicks: clicks, within: .milliseconds(300), mayContinue: { try await context.checkContinuation() }, didPress: {
+            try await spot.press(clicks: clicks, held: held, within: .milliseconds(300), mayContinue: { try await context.checkContinuation() }, didPress: {
                 AppActionJournal.shared.record(AppUndoCapture.planStep(.click, spot.control, pid: window.processID), run: runID)
+                worker.observations.acted(runID: runID)
                 PerfMark.write("steps.spot", runID: runID)
             })
         }
@@ -1081,7 +1131,7 @@ struct UIStepsExecutor: ToolExecutor {
             guard !result.isError || result.content.contains(where: { if case .text(let text) = $0 { text.contains(LiveToolRoute.noChange) } else { false } }) else { return result }
         }
         let result = try await NamedStepsTool(worker: worker).run(
-            keys.compactMap { NamedKeys.steps($0.operation) }.flatMap(\.self), call: NamedKeys.call(call), context: context, screenIsChanging: split > 0, isAtCursor: true)
+            StepFeed(keys.compactMap { NamedKeys.steps($0.operation) }.flatMap(\.self), call: NamedKeys.call(call)), context: context, screenIsChanging: split > 0, isAtCursor: true)
         if left == 0, !result.isError, let finish = FinishClaim(call.arguments), let before = before?.liveRows,
            worker.observations.snapshot(runID: context.runID)?.liveRows?.proves(finish.expect, since: before) == true,
            let objection = worker.observations.markFinished(callID: call.id, text: finish.say, runID: context.runID) {

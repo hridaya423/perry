@@ -56,6 +56,20 @@ enum Keys {
         return Press(name: key, flags: flags.rawValue)
     }
 
+    /// Nil when one of them can't be held.
+    static func flags(_ held: [String]) -> CGEventFlags? {
+        var flags: CGEventFlags = []
+        for name in held {
+            guard let flag = modifiers[name.lowercased()] else { return nil }
+            flags.insert(flag)
+        }
+        return flags
+    }
+
+    static func names(_ flags: CGEventFlags) -> String {
+        ["cmd", "shift", "option", "ctrl"].filter { modifiers[$0].map(flags.contains) == true }.joined(separator: "+")
+    }
+
     /// "cmd+= 10 times", which models write rather than the same line ten times.
     static func presses(_ text: String) -> [String]? {
         if parse(text) != nil { return [text] }

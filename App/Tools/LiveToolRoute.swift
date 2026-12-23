@@ -205,11 +205,12 @@ enum LiveToolRoute {
             "app": .string(view.target.bundleID),
             "window": .string(view.target.title),
             "onScreen": .bool(view.target.isOnScreen),
-            "coordinates": .string("x, y are pixels in the screenshot below, from its top-left corner; ui tools take the same pixels, a label for an exact control name, or as elementID this view and the number a control has in brackets, like \(view.token.id):12"),
+            "coordinates": .string("x, y are pixels in the screenshot below, from its top-left corner; click takes the same pixels, or this view and the number a control has in brackets, like click \(view.token.id):12"),
             "live": .bool(true),
             "elements": .array([]),
         ]
         summary["view"] = .number(Double(view.token.id))
+        if let age = observations.age(runID: runID) { summary["taken"] = .string(age) }
         if let delta = OutlineDelta(previous: previous.flatMap { $0.window?.windowID == view.target.windowID ? $0.liveOutline : nil },
                                     current: outline, fresh: !view.windowChanged && !view.partial) {
             summary["controlsUnchanged"] = .number(Double(delta.unchanged))
@@ -247,6 +248,7 @@ enum LiveToolRoute {
         let seen = observations.snapshot(runID: runID), before = seen?.liveRows
         observations.dropLiveView(runID: runID)
         var turn: ScreenLiveTurn, done = 0
+        observations.acted(runID: runID)
         do {
             turn = try await handle.liveAct(actions, on: token, settle: settle)
             // A blinking cursor is enough for the driver to hold back. The model would only ask for the same thing again, so while

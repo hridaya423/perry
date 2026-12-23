@@ -556,6 +556,7 @@ final class PerryReactionSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         var covered = false
         var proof: Bool?
         for window in above where window.processID != ownPID && window.alpha > 0.05 && window.bounds.contains(global) {
+            guard plan.policy.mindsOtherApps || window.processID == target.processID else { continue }
             if isVerifiedShellOverlay(window) {
                 let proved = proof ?? hitTestProvesTarget(at: global, targetBounds: target.bounds)
                 proof = proved
