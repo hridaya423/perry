@@ -304,6 +304,7 @@ public actor AgentLoop {
         }
 
         var ranOut = false
+        var refused: String?
         var mayPush = !context.unattended && initialToolNames == nil && surfaceToolNames.contains("ui.do")
         while true {
             if Task.isCancelled || interrupted { finish(.interrupted); return }
@@ -434,6 +435,7 @@ public actor AgentLoop {
                                 try Task.checkCancellation()
                                 if interrupted { throw CancellationError() }
                                 if !pauseRequested, steerQueue.isEmpty {
+                                    let text = text == GivingUp.stopped ? refused ?? text : text
                                     verifiedReceipt = text
                                     sink.yield(.textDelta(separated(text)))
                                     return .completed
@@ -599,7 +601,7 @@ public actor AgentLoop {
             }
             if await endDraft() { stopReason = nil }
             if mayPush, calls.isEmpty, stopReason == .endTurn, let held, GivingUp.isIn(held) {
-                mayPush = false
+                (mayPush, refused) = (false, held)
                 keepTurn()
                 messages.append(.user([.text(GivingUp.push)]))
                 continue
@@ -927,7 +929,9 @@ private final class CachedContextWindowProvider: ModelProvider, @unchecked Senda
 
 /// "I can't tell from this window" is not an answer while there are tools left to find out with. The user never sees it:
 /// the model is sent back once, and whatever it says next stands.
-enum GivingUp {
+public enum GivingUp {
+    /// For a task that was ended because its steps led nowhere, unless the model has already said what stood in the way.
+    public static let stopped = "I kept getting the same result, so I've stopped. This isn't finished."
     static let push = """
     That is not an answer yet, and the user has not seen it. You can look at the window with screen.observe, open any app, \
     menu or page, and act there. Find it out or do it now, then answer. If it truly can't be done, say what is in the way in one sentence.

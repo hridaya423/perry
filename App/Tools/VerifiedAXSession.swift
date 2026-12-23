@@ -77,6 +77,8 @@ actor VerifiedAXSession {
     private var generation = 0
     /// True when the last read was of a dialog or sheet, which only quick picks may read.
     private(set) var isDialog = false
+    /// Some apps go on calling the window under a sheet the focused one. Only the sheet can be used then.
+    private var isUnderSheet = false
     private var smallContainers = Set<AXUIElement>()
     private var held: [String: Held] = [:]
     private var readWindow: (element: AXUIElement, frame: CGRect)?
@@ -158,8 +160,8 @@ actor VerifiedAXSession {
             guard depth < Self.maxDepth else { throw Failure.truncated }
             var childClip = clip
             if role == "AXScrollArea", let area = node.frame { childClip = clip.intersection(area) }
-            // An open menu hangs over the edge of its window.
-            if role == kAXMenuRole, let area = node.frame { childClip = area }
+            // An open menu hangs over the edge of its window, and is still growing when it is first read.
+            if role == kAXMenuRole { childClip = .infinite }
             // A file shown as an icon is a picture with a name. Pictures anywhere else are mostly decoration.
             let holdsItems = quick && (isItem || role == kAXBrowserRole || (role == kAXListRole && node.values[1] as? String == "AXCollectionList"))
             for child in children {
@@ -357,6 +359,10 @@ actor VerifiedAXSession {
         else { throw Failure.windowChanged }
         isDialog = quick && (root.role == kAXSheetRole || ["AXDialog", "AXSystemDialog"].contains(root.values[1] as? String ?? "")
             || AXQuery.raw(window, "AXModal") as? Bool == true)
+        if isUnderSheet, let sheet = Self.sheet(in: AXQuery.elements(window, kAXChildrenAttribute)), let area = AXQuery.frame(of: sheet) {
+            isDialog = true
+            return (sheet, area, try Node(sheet, extra: .none))
+        }
         return (window, frame, root)
     }
 
@@ -558,14 +564,21 @@ actor VerifiedAXSession {
         }
         guard matches == 1, containsFocused else { throw Failure.ambiguousWindow }
 
-        if children.contains(where: { AXQuery.string($0, kAXRoleAttribute) == kAXSheetRole }) {
-            throw Failure.modalPresent
+        let sheet = Self.sheet(in: children)
+        guard sheet == nil || quick else { throw Failure.modalPresent }
+        guard isUnderSheet == (sheet != nil) else {
+            isUnderSheet = sheet != nil
+            throw Failure.staleControl
         }
         if let focused = AXQuery.element(appValues[3]), Self.menuRoles.contains(AXQuery.string(focused, kAXRoleAttribute) ?? "") {
             throw Failure.modalPresent
         }
-        return (window, frame)
+        guard let sheet else { return (window, frame) }
+        guard let area = AXQuery.frame(of: sheet) else { throw Failure.staleControl }
+        return (sheet, area)
     }
+
+    private static func sheet(in children: [AXUIElement]) -> AXUIElement? { children.first { AXQuery.string($0, kAXRoleAttribute) == kAXSheetRole } }
 
     private static func check(_ deadline: ContinuousClock.Instant?) throws {
         if Task.isCancelled { throw Failure.cancelled }

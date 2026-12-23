@@ -822,12 +822,11 @@ final class AgentCoordinator: ObservableObject {
             )
             if !context.isEmpty { contextParts.append(context) }
         }
+        let commands = MenuCommand.listing(menus, maxBytes: 2500), menuText = commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)"
         if let view, let spatial {
             if let runID { PerfMark.write("turn.looked", runID: runID) }
             if spatial.bindings.isEmpty, circledArea == nil, view.willDo(for: goal), !SpokenSteps(goal).onlyAsks(after: []) { spatialImage = nil }
-            let commands = MenuCommand.listing(menus, maxBytes: 2500)
-            contextParts.append(SpokenStepsProvider.now(view.text)
-                + (commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")
+            contextParts.append(SpokenStepsProvider.now(view.text) + menuText
                 + (spatialImage == nil ? "\n(No picture was sent. screen.observe gets one.)" : ""))
         }
         contextParts.append(await now)
@@ -848,6 +847,7 @@ final class AgentCoordinator: ObservableObject {
                 block += spatialImage != nil && hasNoNames
                     ? "\nIts controls have no names, and its picture comes with this message. Act on that at once with ui.do: click for places in the picture, key and menu for the rest. Looking again shows the same."
                     : "\nUse ui.do with no steps to read the selected window, or screen.observe without target overrides to see it. If it is unavailable, ask the user to select it again."
+                block += menuText
             }
             contextParts.append(block)
         }

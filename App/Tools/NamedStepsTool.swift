@@ -69,7 +69,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         if worker.observations.errand(runID: context.runID).isOver {
             PerfMark.write("do.gave_up_alone", runID: context.runID)
-            worker.observations.giveUp(callID: call.id, text: "I kept getting the same result, so I've stopped. This isn't finished.", runID: context.runID)
+            worker.observations.giveUp(callID: call.id, text: GivingUp.stopped, runID: context.runID)
             return .text(call.id, "Nothing was done. The task has ended.")
         }
         if let draft = context.draft, !context.unattended { return try await run(StepFeed(call: call, draft: draft), context: context) }
