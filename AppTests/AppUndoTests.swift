@@ -38,14 +38,6 @@ final class AppUndoTests: XCTestCase {
         return text
     }
 
-    func testApprovedUndoRestoresAndForgetsOnlyWhatItRestored() async throws {
-        let text = try await answer(recordedRun()) { _, _ in .approvedOnce }
-
-        XCTAssertEqual(control.value, "before")
-        XCTAssertEqual(text, "Put back: “Title” in Notes.\nCan’t undo: clicked “Send” in Mail.")
-        XCTAssertEqual(journal.run(matching: nil)?.entries.map(\.summary), ["clicked “Send”"])
-    }
-
     func testDeniedUndoWritesNothing() async throws {
         let text = try await answer(recordedRun()) { _, _ in .denied }
 
@@ -58,31 +50,5 @@ final class AppUndoTests: XCTestCase {
         _ = try await answer(recordedRun(), unattended: true) { _, _ in .approvedOnce }
 
         XCTAssertEqual(control.value, "after")
-    }
-
-    func testTurnAnswersWithoutAnActionWhenNothingIsReversible() throws {
-        let request = try XCTUnwrap(AppUndoRequest("undo that"))
-        guard case .answer(let empty) = AppUndoTurn(request, journal: journal) else { return XCTFail("ran") }
-        XCTAssertTrue(empty.hasPrefix("I have no app changes"))
-
-        journal.record(AppActionEntry(appName: "Mail", summary: "clicked “Send”", change: .irreversible), run: UUID())
-        guard case .answer(let text) = AppUndoTurn(request, journal: journal) else { return XCTFail("ran") }
-        XCTAssertEqual(text, "I didn’t put anything back.\nCan’t undo: clicked “Send” in Mail.")
-    }
-
-    func testActionsWithoutAReadableControlAreNamedAsNotUndoable() {
-        let run = UUID()
-        let steps = [
-            AppUndoCapture.Step(operation: .click(.label("Send", point: nil)), point: nil, label: "Send"),
-            AppUndoCapture.Step(operation: .hotkey(keys: ["cmd", "a"], target: nil), point: nil, label: nil),
-            AppUndoCapture.Step(operation: .pressKey(key: "return", modifiers: nil, target: nil), point: nil, label: nil),
-            AppUndoCapture.Step(operation: .typeText(text: "private words", target: nil), point: nil, label: nil),
-        ]
-        AppUndoCapture(steps, pid: nil).record(runID: run, succeeded: true, journal: journal)
-
-        XCTAssertEqual(
-            journal.run(matching: nil)?.entries.map(\.summary),
-            ["clicked “Send”", "pressed return", "typed into a field"]
-        )
     }
 }

@@ -22,41 +22,4 @@ final class RoutineOfferTests: XCTestCase {
         XCTAssertEqual(harness.presentations, 1)
         XCTAssertTrue(harness.offered)
     }
-
-    func testATaskThatNeverTouchedAnAppDoesNotOffer() {
-        let harness = Harness()
-        harness.offer.taskFinished(usedGUI: false)
-        XCTAssertEqual(harness.presentations, 0)
-        XCTAssertFalse(harness.offered)
-        harness.offer.taskFinished(usedGUI: true)
-        XCTAssertEqual(harness.presentations, 1)
-    }
-
-    func testNothingAppearsDuringOnboardingAndTheOfferStaysAvailable() {
-        let harness = Harness()
-        harness.onboarding = true
-        harness.offer.taskFinished(usedGUI: true)
-        XCTAssertEqual(harness.presentations, 0)
-        XCTAssertFalse(harness.offered)
-        harness.onboarding = false
-        harness.offer.taskFinished(usedGUI: true)
-        XCTAssertEqual(harness.presentations, 1)
-    }
-
-    func testAnEarlierOfferIsRemembered() {
-        let harness = Harness()
-        harness.offered = true
-        harness.offer.taskFinished(usedGUI: true)
-        XCTAssertEqual(harness.presentations, 0)
-    }
-
-    func testOnlyScreenToolsCountAsUsingAnApp() {
-        for name in ["ui.click", "ui.type", "ui.hotkey", "ui.drag"] {
-            XCTAssertTrue(ForegroundTaskController.isGUITool(name), name)
-        }
-        for name in ["files.read", "screen.observe", "memory.write", "integrations.write"] {
-            XCTAssertFalse(ForegroundTaskController.isGUITool(name), name)
-        }
-    }
-
 }

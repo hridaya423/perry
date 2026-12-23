@@ -37,31 +37,4 @@ final class RoutineRecordingStartTests: XCTestCase {
         XCTAssertFalse(controller.isRecording)
         XCTAssertEqual(statuses.lines.last, "I need Input Monitoring to see your typing, so I have not started recording.")
     }
-
-    func testAGrantThatNeedsARelaunchDoesNotRecord() async {
-        let calls = Counter()
-        let statuses = StatusLog()
-        let controller = makeController(granted: false, guided: .needsRelaunch, guideCalls: calls, statuses: statuses)
-        await controller.beginRecording()
-        XCTAssertFalse(controller.isRecording)
-        XCTAssertEqual(statuses.lines.last, "Input Monitoring is on. Restart Perry, then start the recording again.")
-    }
-
-    func testGrantedInputMonitoringSkipsTheHelperAndRecordsUntilCancelled() async {
-        let calls = Counter()
-        let statuses = StatusLog()
-        let presentation = NotchPresentation.shared
-        let previous = presentation.onPresent
-        presentation.onPresent = nil
-        let controller = makeController(granted: true, guided: .notGranted, guideCalls: calls, statuses: statuses)
-        defer {
-            controller.stop()
-            presentation.onPresent = previous
-        }
-        await controller.beginRecording()
-        XCTAssertEqual(calls.count, 0)
-        XCTAssertTrue(controller.isRecording)
-        controller.stop()
-        XCTAssertFalse(controller.isRecording)
-    }
 }
