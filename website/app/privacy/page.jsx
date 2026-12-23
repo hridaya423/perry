@@ -24,11 +24,11 @@ export default function Page() {
         <li>Memory is off until you agree to it. You can erase it by category or all at once.</li>
         <li>“Hey Perry” is off by default. When it’s on, your Mac listens for the phrase and keeps no transcript.</li>
       </ul>
-      <h2>Windows Perry refuses</h2>
+      <h2>Windows Perry stays out of</h2>
       <p>
         Perry won’t read or act in Keychain Access, 1Password, LastPass, Bitwarden, Dashlane or Keeper. In every
-        other app, including browsers, it refuses windows whose titles mention a bank, password, payment, billing,
-        checkout or sign-in.
+        other app, including browsers, it asks you before it looks at a window whose title mentions a bank, password,
+        payment, billing, checkout or sign-in, unless your request is about that window.
       </p>
       <p>
         The title check looks for English words, so it can miss a bank’s page with an unusual title or one in another

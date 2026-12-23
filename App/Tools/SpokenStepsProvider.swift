@@ -11,14 +11,9 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
         case stuck
     }
 
-    private struct Unverified: LocalizedError {
-        var errorDescription: String? { "I couldn’t verify the action. Check the window before trying again." }
-    }
-
     private let base: any ModelProvider
     private let next: @Sendable () async -> Next
-    /// A plan can be wrong, so the real model sees what failed. The user's own words can't, so the task stops there.
-    private let recovers: @Sendable () async -> Bool
+    private let didFail: @Sendable () async -> Void
     /// The window as it is now, read on this Mac, so the real model needn't spend its first turn looking.
     private let look: @Sendable () async -> String?
     /// The first step may well not be there, so the real model is asked the whole request while Perry looks for it.
@@ -29,11 +24,10 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
     private var started = false
     private var handedOver = false
 
-    init(base: any ModelProvider, receipts: [String], recovers: @escaping @Sendable () async -> Bool = { false },
-         look: @escaping @Sendable () async -> String? = { nil }, asksAhead: Bool = false, next: @escaping @Sendable () async -> Next) {
+    init(base: any ModelProvider, receipts: [String], didFail: @escaping @Sendable () async -> Void = {}, look: @escaping @Sendable () async -> String? = { nil }, asksAhead: Bool = false, next: @escaping @Sendable () async -> Next) {
         self.base = base
-        self.recovers = recovers
         self.receipts = receipts
+        self.didFail = didFail
         self.look = look
         self.asksAhead = asksAhead && !base.executesTools
         self.next = next
@@ -75,11 +69,14 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
         }
         if !isFirstCall {
             // Anything but the result of the last press means the user cut in, so the steps no longer hold.
-            guard let pending, case .toolResult(pending.call.id, _, let isError)? = request.messages.last else {
+            guard let pending, case .toolResult(pending.call.id, let content, let isError)? = request.messages.last else {
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
+            // What it did may have worked without showing it, and the real model can see for itself.
             if isError {
-                guard await recovers() else { throw Unverified() }
+                await didFail()
+                var request = request
+                request.messages[request.messages.count - 1] = .toolResult(callID: pending.call.id, content: content + [.text(AgentLoop.unproven)], isError: true)
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
             // Had Perry been able to check what it did, the task would have ended there.
@@ -112,11 +109,14 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
                 events.yield(.done(.toolUse))
                 return
             }
-            let result = try await executeTool(choice.call)
+            var result = try await executeTool(choice.call)
             try Task.checkCancellation()
+            if result.isError {
+                await didFail()
+                result.content.append(.text(AgentLoop.unproven))
+            }
             exchanges.append((choice.call, result))
             if result.isError {
-                guard await recovers() else { throw Unverified() }
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
             if choice.call.name == NamedStepsTool.name { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }

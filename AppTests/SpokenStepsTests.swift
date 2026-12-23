@@ -145,13 +145,12 @@ final class SpokenStepsTests: XCTestCase {
         return (text, finish, pressed.all, asked.all.count)
     }
 
-    func testAnUnverifiedStepStopsEverythingAfterIt() async {
+    func testAnUnprovenStepGoesToTheModelAndNothingElseIsPressed() async {
         for executesTools in [false, true] {
             let run = await finish(steps: 3, failing: "1", executesTools: executesTools)
             XCTAssertEqual(run.pressed, ["0", "1"])
-            XCTAssertEqual(run.asked, 0)
-            guard case .providerError(let reason)? = run.finish else { return XCTFail("\(String(describing: run.finish))") }
-            XCTAssertTrue(reason.contains("couldn’t verify"), reason)
+            XCTAssertEqual(run.asked, 1)
+            XCTAssertEqual(run.finish, .completed)
         }
     }
 

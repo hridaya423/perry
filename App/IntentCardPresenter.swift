@@ -18,15 +18,17 @@ final class IntentCardPresenter {
     func present(
         id: UUID = UUID(),
         card: IntentCard,
+        isQuiet: Bool = false,
         alwaysAllowLabel: String? = nil,
         onAlwaysAllow: (() -> Void)? = nil
     ) async -> Bool {
+        // A second card waits for the first. Replacing it would answer no for the user, or put their click on another question.
+        while currentID != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
         guard !Task.isCancelled else { return false }
-        dismiss()
         currentID = id
         let frontmost = NSWorkspace.shared.frontmostApplication
         let previousApplication = frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost
-        let decision = await presentation.ask(id: id, priority: .approval, title: card.title, cancelled: false) { answer in
+        let decision = await presentation.ask(id: id, priority: isQuiet ? .notice : .approval, title: card.title, cancelled: false) { answer in
             IntentCardView(
                 card: card,
                 alwaysAllowLabel: alwaysAllowLabel,
@@ -35,7 +37,7 @@ final class IntentCardPresenter {
             )
         }
         if currentID == id { currentID = nil }
-        if currentID == nil { previousApplication?.activate(options: [.activateAllWindows]) }
+        if currentID == nil, !isQuiet { previousApplication?.activate(options: [.activateAllWindows]) }
         return decision
     }
 

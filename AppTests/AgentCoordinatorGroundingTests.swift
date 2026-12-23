@@ -68,7 +68,7 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         )
     }
 
-    func testPreparedPressNeverRetriesAnUncertainResultOrIgnoresSteering() async throws {
+    func testAnUnprovenPressGoesToTheModelAndIsNeverSentAgain() async throws {
         let counter = CallCounter()
         let tool = selectTool(counter, isError: true)
         let call = ToolCall(id: "one", name: tool.spec.name, arguments: .object(["query": .string("report.pdf")]))
@@ -79,14 +79,22 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
             if steered { await loop.steer("Do nothing instead") }
             let events = await collect(loop.run(system: "", messages: [.user([.text("select report.pdf")])],
                 context: ToolContext(surface: .agent), prepared: (call, "Selected report.pdf.")))
-            if !steered {
-                guard case .finished(.failed) = events.last else { return XCTFail("Expected verification failure") }
-                XCTAssertTrue(provider.requests.isEmpty)
-            } else {
-                XCTAssertEqual(provider.requests.count, 1)
-            }
+            XCTAssertEqual(events.last, .finished(.completed))
+            XCTAssertEqual(provider.requests.count, steered ? 2 : 1)
             XCTAssertEqual(counter.value, 1)
         }
+    }
+
+    func testWhatAPasswordManagerShowsNeverReachesTheModel() {
+        func shown(_ bundleID: String, _ title: String, _ goal: String) -> [String] {
+            let secret = AXElement(stableID: "1", role: .staticText, label: "hunter2", frame: AXElementFrame(x: 0, y: 0, width: 9, height: 9), isActionable: false)
+            let observation = GuideObservation(snapshot: AXSnapshot(appBundleID: bundleID, windowTitle: title, elements: [secret]), processID: 9, windowID: 9)
+            let spatial = AgentCoordinator.SpatialContext(observation: observation, bindings: [], skill: nil)
+            return AgentCoordinator.shown(spatial, for: goal, runID: UUID())?.observation.snapshot.elements.compactMap(\.label) ?? []
+        }
+        XCTAssertEqual(shown("com.agilebits.onepassword-osx", "Vault", "What is this?"), [])
+        XCTAssertEqual(shown("com.example.a", "My Bank", "Open my notes"), [], "Nobody asked about the bank")
+        XCTAssertEqual(shown("com.example.b", "My Bank", "What is on this page?"), ["hunter2"], "The user pointed at it")
     }
 
     func testTaskWithNoScreenCueGetsNoScreenshotAheadOfTheModel() async throws {

@@ -100,8 +100,8 @@ final class ToolDraftTests: XCTestCase {
         }
         let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])))
         XCTAssertEqual(results(events), ["cut: one"])
-        guard case .finished(.providerError(let message))? = events.last else { return XCTFail("\(events)") }
-        XCTAssertTrue(message.contains("after tools ran"), message)
+        XCTAssertEqual(tool.did, ["one"])
+        guard case .finished(.completed)? = events.last else { return XCTFail("\(events)") }
     }
 
     func testACorrectionStopsTheStepsAndTheModelSeesWhatWasDone() async {

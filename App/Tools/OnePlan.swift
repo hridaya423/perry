@@ -15,6 +15,17 @@ struct OnePlan: Equatable, Sendable {
         case key(String)
         /// Only `ui.do` has these as well.
         case spot(Spot)
+        /// So many seconds, or until the window shows these words.
+        case wait(Double, String?)
+        case hold(String, Double)
+
+        var name: String {
+            switch self {
+            case .open(let name), .press(let name), .type(let name), .menu(let name), .key(let name), .hold(let name, _): name
+            case .spot(let spot): spot.told
+            case .wait(_, let text): text ?? ""
+            }
+        }
     }
 
     struct Question: Equatable, Sendable {
@@ -160,7 +171,7 @@ struct OnePlan: Equatable, Sendable {
     }
 
     static func usable(_ controls: [VerifiedControl]) -> [VerifiedControl] {
-        QuickPick.pressable(controls) + controls.filter { VerifiedPlan.isField($0.role) && $0.enabled && !PreparedText.isSecret($0.label) }
+        QuickPick.pressable(controls) + controls.filter { VerifiedPlan.isField($0.role) && $0.enabled && !PreparedText.isPassword($0.label) }
     }
 
     private static func prompt(_ goal: String, already: String, app: String, controls: [VerifiedControl], everything: [VerifiedControl], menus: [MenuCommand.Entry], isInDocument: Bool) -> String {
@@ -305,7 +316,7 @@ struct OnePlan: Equatable, Sendable {
             guard alike.count == 1 else { return nil }
             found = alike[0]
         }
-        guard isClear || controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isField(found.role) ? PreparedText.isSecret(found.label) : PreparedText.isSensitive(found.label)),
+        guard isClear || controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isField(found.role) ? PreparedText.isPassword(found.label) : PreparedText.isSensitive(found.label)),
               !words(found.label).split(separator: " ").contains("back") || words(goal).split(separator: " ").contains("back") else { return nil }
         return !SpokenSteps.isConsequential(found.label) || wasSaid(found.label, in: goal) ? found : nil
     }
@@ -433,7 +444,7 @@ struct OnePlan: Equatable, Sendable {
         var run: [Step] = [], isAtCursor = false
         for (index, step) in steps.enumerated() {
             switch step {
-            case .open, .spot: return nil
+            case .open, .spot, .wait, .hold: return nil
             case .press(let name):
                 guard !PreparedText.isSensitive(name), !SpokenSteps.isConsequential(name) || wasSaid(name, in: goal) else { return nil }
             case .menu(let path):

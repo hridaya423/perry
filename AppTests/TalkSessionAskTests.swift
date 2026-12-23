@@ -211,31 +211,6 @@ final class TalkSessionAskTests: XCTestCase {
         XCTAssertTrue(output.spoken.isEmpty)
     }
 
-    func testProtectedWindowNeverReachesRunner() async {
-        let session = SessionController()
-        let output = OutputStub()
-        var ran = false
-        let protected = GuideObservation(
-            snapshot: AXSnapshot(appBundleID: "com.agilebits.onepassword-osx", windowTitle: "Vault", elements: []),
-            processID: 9, windowID: 9,
-            windowBounds: AXElementFrame(x: 0, y: 0, width: 100, height: 100),
-            observationID: "p1"
-        )
-        let controller = makeController(
-            sessionController: session, overlayState: PerryCursorState(), output: output,
-            capture: { protected },
-            services: scriptedRunner(onRun: { ran = true }) { _ in self.answering("x") }
-        )
-
-        controller.submitComposer(question: "What is this?")
-        await waitForCondition {
-            if case .asking(let ask) = session.state { return !ask.isWorking }
-            return false
-        }
-        XCTAssertFalse(ran)
-        XCTAssertEqual(output.buddyStates.last, .blocked)
-    }
-
     func testCancelStopsPendingAnswer() async {
         let session = SessionController()
         let output = OutputStub()

@@ -17,7 +17,6 @@ struct WindowHands: Sendable {
 
     @concurrent func perform(_ action: ComputerAction) async throws {
         try Task.checkCancellation()
-        guard !NativeDocumentInput.terminals.contains(target.bundleID) else { throw ScreenError.unsupportedAction }
         let now = try WindowReader.resolve(target.hint)
         guard now.isAt(target) else { throw ScreenError.staleTarget }
         switch action {
@@ -28,7 +27,7 @@ struct WindowHands: Sendable {
         case .setValue(let value, let target): try await set(value, in: place(target))
         case .scroll(let direction, let lines, let target):
             let place = try target.map(place) ?? Place(point: CGPoint(x: self.target.frame.midX, y: self.target.frame.midY))
-            try await post(at: place.point, wheel: .init(direction: direction, lines: min(max(lines, 1), 50)))
+            try await post(at: place.point, wheel: .init(direction: direction, lines: min(max(lines, 1), 100)))
         case .press(let keys, let target):
             if let target { try focus(place(target)) }
             guard isInFront else { throw ScreenError.windowNotInFront }
@@ -81,6 +80,7 @@ struct WindowHands: Sendable {
     }
 
     private func post(at point: CGPoint, clicks: Int = 1, button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil) async throws {
+        await VerifiedAXSession.userLetsGo()
         guard target.isOnScreen, target.frame.contains(point), !VerifiedAXSession.userIsPressing,
               let events = VerifiedAXSession.clickEvents(at: point, in: target, window: target.frame, hoverFirst: true, clicks: clicks, button: button, wheel: wheel) else {
             throw ScreenError.unsupportedAction

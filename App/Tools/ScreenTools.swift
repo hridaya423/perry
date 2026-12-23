@@ -310,7 +310,7 @@ func observeWindow(worker: ScreenWorkerHandle, hint: ScreenTargetHint, observati
                 "h": .number(rect.height.rounded()),
             ]
             fields["id"] = .string(entry.compactID)
-            if let value = entry.element.value, value != entry.element.label { fields["value"] = .string(String(value.prefix(200))) }
+            if let value = entry.element.value, value != entry.element.label { fields["value"] = .string(String(value.prefix(2000))) }
             return .object(fields)
         }),
     ]

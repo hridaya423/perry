@@ -9,7 +9,7 @@ struct MenuChoice {
     init?(at point: CGPoint, pid: pid_t) {
         guard let hit = Self.hit(point, pid), AXQuery.string(hit, kAXRoleAttribute) == kAXMenuItemRole else { return nil }
         (element, title) = (hit, AXQuery.string(hit, kAXTitleAttribute) ?? "")
-        guard !title.isEmpty, !PreparedText.isSensitive(title) else { return nil }
+        guard !title.isEmpty else { return nil }
     }
 
     /// One of the choices in a menu opened at this place.
@@ -36,7 +36,7 @@ struct MenuChoice {
         return []
     }
 
-    static func told(_ choices: [MenuChoice]) -> String { choices.prefix(40).map(\.title).joined(separator: " | ") }
+    static func told(_ choices: [MenuChoice]) -> String { choices.prefix(120).map(\.title).joined(separator: " | ") + (choices.count > 120 ? " | and \(choices.count - 120) more" : "") }
 
     /// False when it is still open after `limit`. A choice that opens more choices stays open.
     func closes(at point: CGPoint, pid: pid_t, within limit: Duration) async -> Bool {

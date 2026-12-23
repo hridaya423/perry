@@ -156,7 +156,7 @@ actor BrowserLane {
     @discardableResult
     func attach(run: UUID, to target: String) async throws -> Tab {
         let tab = try await tabs().first { $0.id == target } ?? Tab(id: target, title: "", url: "")
-        try Self.ensureAllowed(tab)
+        try await Self.ensureAllowed(tab)
         let session = try await devTools.send("Target.attachToTarget", ["targetId": .string(target), "flatten": .bool(true)])["sessionId"]?.stringValue
         guard let session else { throw BrowserError.chrome("Chrome didn’t attach to that tab.") }
         let epoch = await devTools.track(session: session, target: target)
@@ -176,12 +176,12 @@ actor BrowserLane {
     func resolve(_ reference: String) async throws -> Tab {
         let all = try await tabs()
         if let exact = all.first(where: { $0.id == reference }) {
-            try Self.ensureAllowed(exact)
+            try await Self.ensureAllowed(exact)
             return exact
         }
         let matches = all.filter { $0.id.hasPrefix(reference) || $0.url.contains(reference) || $0.title.localizedCaseInsensitiveContains(reference) }
         guard let tab = matches.first else { throw BrowserError.chrome("No tab matches “\(reference)”.") }
-        try Self.ensureAllowed(tab)
+        try await Self.ensureAllowed(tab)
         return tab
     }
 
@@ -211,7 +211,7 @@ actor BrowserLane {
         }
         let before = await snapshot(of: current)
         let tab = try await info(of: current.target)
-        try Self.ensureAllowed(tab)
+        try await Self.ensureAllowed(tab)
         current.verified = before
         attachments[run] = current
         return (current, tab)
@@ -226,7 +226,7 @@ actor BrowserLane {
         if let existing = attachments[run] {
             if await devTools.isLive(session: existing.session, epoch: existing.epoch) { return existing }
             let tab = try await info(of: existing.target)
-            try Self.ensureAllowed(tab)
+            try await Self.ensureAllowed(tab)
             try await attach(run: run, to: existing.target)
             guard let reattached = attachments[run] else { throw BrowserError.tabClosed }
             return reattached
@@ -261,8 +261,8 @@ actor BrowserLane {
         TrustGuard().isWindowBlocked(WindowContext(appBundleID: "", title: tab.title))
     }
 
-    static func ensureAllowed(_ tab: Tab) throws {
-        if isProtected(tab) { throw BrowserError.protectedPage }
+    static func ensureAllowed(_ tab: Tab) async throws {
+        guard await Leave.mayUse("", title: tab.title, name: URL(string: tab.url)?.host() ?? "your browser") else { throw BrowserError.protectedPage }
     }
 }
 

@@ -137,6 +137,14 @@ public struct GuideObservation: Sendable {
         self.screenshotData = screenshotData
         self.screenshotMIMEType = screenshotMIMEType
     }
+
+    /// Which window it is and nothing of what it holds.
+    public var withheld: GuideObservation {
+        GuideObservation(
+            snapshot: AXSnapshot(appBundleID: snapshot.appBundleID, windowTitle: "", elements: []),
+            processID: processID, windowID: windowID, windowBounds: windowBounds, observationID: observationID
+        )
+    }
 }
 
 public protocol GuideObserving: Sendable {
@@ -229,14 +237,12 @@ public enum GuidePlannerError: Error, Equatable, Sendable, LocalizedError {
 }
 
 public enum GuideTargetValidator {
+    public static func isProtected(_ observation: GuideObservation) -> Bool {
+        TrustGuard().isWindowBlocked(WindowContext(appBundleID: observation.snapshot.appBundleID, title: observation.snapshot.windowTitle))
+    }
+
     public static func requireUnprotected(_ observation: GuideObservation) throws {
-        let window = WindowContext(
-            appBundleID: observation.snapshot.appBundleID,
-            title: observation.snapshot.windowTitle
-        )
-        if TrustGuard().isWindowBlocked(window) {
-            throw GuidePlannerError.protectedWindow
-        }
+        if isProtected(observation) { throw GuidePlannerError.protectedWindow }
     }
 
     @discardableResult

@@ -73,7 +73,7 @@ Move the commit above forward only after you have read the covered code at the n
 - Stop cancels the loop task at once. In the code, `tasks[threadID]?.cancel()` reaches the loop through the `AsyncStream` cancellation handler (`continuation.onTermination`) and also through `AgentLoop.interrupt()`.
 - Pause and resume messages reach the loop in the order they were sent. Swift does not promise this for unstructured `Task`s, so a real reorder is a further risk the model does not cover.
 - One run per thread. A Pause that arrives after the run's task ended must not carry into the next run; `pause` checks `tasks[threadID]` for that, and the model does not cover it.
-- Not modeled: the routine path (`ForegroundTaskController+Routine.swift`, `SupervisorRunHandle`), approval cards (orange and red tools count as one pending step), take over, budgets, the model provider, background tasks.
+- Not modeled: the routine path (`ForegroundTaskController+Routine.swift`, `SupervisorRunHandle`), approval cards (orange and red tools count as one pending step), take over, the model provider, background tasks.
 
 ## Findings
 

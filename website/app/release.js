@@ -53,7 +53,7 @@ function questions(version) {
     },
     {
       q: 'What can it see?',
-      a: `Only the window you’re working in, and only during a session you start. Perry never reads or acts in banking, password manager or checkout windows. It explains Accessibility, Screen Recording and Microphone access before macOS asks for each one.`,
+      a: `Only the window you’re working in, and only during a session you start. Perry never reads or acts in a password manager, and it asks before it looks at a banking, sign-in or checkout window. It explains Accessibility, Screen Recording and Microphone access before macOS asks for each one.`,
     },
     {
       q: 'Does it keep my screenshots?',

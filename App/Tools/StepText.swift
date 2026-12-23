@@ -8,8 +8,15 @@ extension NamedStepsTool {
     static func parse(_ text: String) -> [OnePlan.Step]? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.utf8.count <= 300, let spot = Spot(text) { return [.spot(spot)] }
-        if let match = text.wholeMatch(of: #/(?i)((?:click|tap|press)\s.{1,200}?),?\s+(\d{1,2})\s+times/#), let count = Int(match.2), (1...50).contains(count), let once = parse(String(match.1)) {
+        if let match = text.wholeMatch(of: #/(?i)((?:click|tap|press)\s.{1,200}?),?\s+(\d{1,3})\s+times/#), let count = Int(match.2), (1...500).contains(count), let once = parse(String(match.1)) {
             return Array(repeating: once, count: count).flatMap(\.self)
+        }
+        if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for\s+)?(\d{1,3}(?:\.\d+)?)\s*(?:s|secs?|seconds?)?/#), let seconds = Double(match.1) { return [.wait(seconds, nil)] }
+        if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for|until)\s+(.{1,200}?)(?:,?\s+(?:for\s+)?(?:up to\s+|at most\s+)?(\d{1,3})\s*(?:s|secs?|seconds?))?/#) {
+            return [.wait(match.2.flatMap { Double($0) } ?? 15, plain(String(match.1)))]
+        }
+        if let match = text.wholeMatch(of: #/(?i)(?:hold|key|press)\s+(?:down\s+)?(\S{1,30})\s+(?:for\s+)?(\d{1,2}(?:\.\d+)?)\s*(?:s|secs?|seconds?)/#), Keys.parse(plain(String(match.1))) != nil, let seconds = Double(match.2) {
+            return [.hold(plain(String(match.1)), seconds)]
         }
         if text.contains(#/(?i)^(?:cmd|command|ctrl|control|opt|option|alt|shift)\+\S{1,9}$/#) { return Keys.presses(text)?.map { .key($0) } }
         guard let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|tap|type|write|menu|key|hotkey)\s+(.+)/#) else { return nil }
@@ -41,7 +48,7 @@ extension NamedStepsTool {
     static func told(_ step: OnePlan.Step) -> String { goal([step]) }
 
     static func unreadable(_ text: String) -> String {
-        "can't read the step \"\(text.prefix(80))\". Start each step with open, press, write, type, menu, key, click, drag, scroll or chase."
+        "can't read the step \"\(text.prefix(80))\". Start each step with open, press, write, type, menu, key, click, drag, scroll, hover, hold, wait or chase."
     }
 
     /// Perry's own plan, all in one call. It was made before any of its windows opened, so what it says at the end is told to the
@@ -78,6 +85,8 @@ extension NamedStepsTool {
             case .menu(let path): "menu \(path)"
             case .key(let keys): "key \(keys)"
             case .spot(let spot): spot.told
+            case .wait(let seconds, let text): text.map { "wait for \($0), \(Int(seconds)) seconds" } ?? "wait \(seconds.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))"
+            case .hold(let keys, let seconds): "hold \(keys) \(seconds.formatted(.number.locale(Locale(identifier: "en_US_POSIX")))) seconds"
             }
         }.joined(separator: ", ")
     }
@@ -85,9 +94,10 @@ extension NamedStepsTool {
     static func missing(_ step: OnePlan.Step) -> String {
         switch step {
         case .press(let name): "no single control you can use here is called \"\(name)\"."
-        case .type: "the cursor isn't in anything Perry can type into. Press a field or document first, or name the field."
-        case .open(let name), .menu(let name), .key(let name): "\"\(name)\" was not found."
+        case .type: "the cursor isn't in anything that says it takes words. Press a field or document first, or name the field. If it does take them, send the same step again and Perry types anyway."
+        case .open(let name), .menu(let name), .key(let name), .hold(let name, _): "\"\(name)\" was not found."
         case .spot(let spot): "\(spot.told) can't be done here."
+        case .wait(_, let text): "“\(text ?? "")” hasn't come up."
         }
     }
 }

@@ -301,7 +301,7 @@ struct BrowserTools {
         if let failure = result["errorText"]?.stringValue { throw BrowserError.chrome("The page didn’t load: \(failure)") }
         _ = try? await waitUntil(selector: nil, text: nil, requireLoad: true, seconds: 15, lane: lane, run: run, verification: .stamped)
         let tab = try await lane.currentTab(run: run)
-        try BrowserLane.ensureAllowed(tab)
+        try await BrowserLane.ensureAllowed(tab)
         return "loaded \(tab.title) — \(tab.url)"
     }
 

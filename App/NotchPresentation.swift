@@ -4,7 +4,8 @@ import SwiftUI
 @MainActor
 final class NotchPresentation: ObservableObject {
     enum Priority: Int {
-        case activity, voice, guide, routine, approval
+        /// A `notice` is a question from a task in the background. It takes no keys, so what the user is typing can't answer it.
+        case activity, voice, guide, notice, routine, approval
     }
 
     struct Entry: Identifiable {

@@ -66,7 +66,7 @@ enum ScreenError: Error, LocalizedError, Equatable {
         case .noScreenshot: "I couldn’t capture that window. Check that Screen Recording is on for Perry."
         case .targetNotFound: "I couldn’t find that control in the window anymore."
         case .staleTarget: "That control changed since I last looked. I need to look again."
-        case .protectedTarget: "I won’t look at or use a window that holds sensitive information."
+        case .protectedTarget: "That window is private, and Perry may only use it once the user agrees."
         case .unsupportedAction: "I can’t do that in this window."
         case .targetMismatch: "The window changed since I made the plan, so I stopped instead of acting on the wrong window."
         case .appBusy: "The app took too long to answer, so I didn’t act. Try again."

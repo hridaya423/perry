@@ -562,14 +562,14 @@ enum WindowEyes {
 
         /// Presses once, after proving the window still looks the same around the point. Returns once the press visibly does something.
         /// An app that draws itself often needs a moment to notice the pointer first, and what the pointer alone changes proves nothing.
-        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
+        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, isLastTry: Bool = false, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
             let window = camera.target
             async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
             if checked.duration(to: .now) > .milliseconds(120) {
                 guard let now = await camera.pixels() else { throw VerifiedAXSession.Failure.windowChanged }
                 moving = small.changes(from: now)
-                guard !moving.contains(where: { now.isNear($0, point, in: window, within: 16) }) else {
+                guard isLastTry || !moving.contains(where: { now.isNear($0, point, in: window, within: 16) }) else {
                     PerfMark.mark("eyes.press.moving")
                     throw VerifiedAXSession.Failure.controlChanged
                 }
@@ -588,6 +588,7 @@ enum WindowEyes {
                 throw VerifiedAXSession.Failure.controlChanged
             }
             try await mayContinue()
+            await VerifiedAXSession.userLetsGo()
             guard !VerifiedAXSession.userIsPressing else { throw VerifiedAXSession.Failure.controlChanged }
             guard !Self.isInBackground(window.processID) else { throw VerifiedAXSession.Failure.notFrontmost }
             WindowEyes.forgetGlimpse()
@@ -639,9 +640,19 @@ enum WindowEyes {
         @concurrent static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
             var hit: AXUIElement?
             guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(window.processID), Float(point.x), Float(point.y), &hit) == .success, let hit else { return isOnTop(at: point, window: window) }
-            return !["AXSecureTextField", "AXMenu", "AXMenuItem"].contains(AXQuery.string(hit, kAXRoleAttribute) ?? "")
-                && AXQuery.string(hit, kAXSubroleAttribute) != "AXSecureTextField"
-                && ![kAXTitleAttribute, kAXDescriptionAttribute].contains { PreparedText.isSensitive(AXQuery.string(hit, $0) ?? "") }
+            return !["AXMenu", "AXMenuItem"].contains(AXQuery.string(hit, kAXRoleAttribute) ?? "")
+        }
+
+        /// What the app calls the control at this place. Web pages answer with the words on a button instead of the button.
+        @concurrent static func name(at point: CGPoint, in window: ScreenWindowTarget) async -> String? {
+            let app = AXUIElementCreateApplication(window.processID)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
+            func name(_ element: AXUIElement) -> String? { [kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap { AXQuery.string(element, $0) }.first { !$0.isEmpty } }
+            guard AXQuery.string(hit, kAXRoleAttribute) == kAXStaticTextRole else { return name(hit) }
+            guard let parent = AXQuery.element(hit, kAXParentAttribute), [kAXButtonRole, "AXLink", kAXMenuItemRole].contains(AXQuery.string(parent, kAXRoleAttribute) ?? "") else { return nil }
+            return name(parent) ?? AXQuery.string(hit, kAXValueAttribute)
         }
     }
 

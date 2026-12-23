@@ -4,20 +4,21 @@ import PerryBrain
 
 /// A step at a place in the latest picture, or on something by its name.
 struct Spot: Equatable, Sendable {
-    enum Action: String, Sendable { case click, doubleclick, rightclick, scroll, chase, drag }
+    enum Action: String, Sendable { case click, doubleclick, tripleclick, rightclick, hover, scroll, chase, drag }
 
     let action: Action
     var point: CGPoint?
     /// Where a drag ends.
     var end: CGPoint?
     var control: String?
+    var endControl: String?
     var held: [String] = []
     var direction: String?
     var amount: Int?
 
     /// "click 412,310", "shift click 412,310", "doubleclick Report.pdf" and "scroll down 5 at 412,310" and "drag 412,310 to 600,480".
     init?(_ text: String) {
-        if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)(click|tap|press|double[- ]?click|right[- ]?click)\s+(?:at\s+|on\s+)?(.+)/#) {
+        if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)(click|tap|press|double[- ]?click|triple[- ]?click|right[- ]?click|hover)\s+(?:at\s+|on\s+|over\s+)?(.+)/#) {
             let verb = match.2.lowercased().filter(\.isLetter), place = String(match.3).trimmingCharacters(in: .whitespaces)
             action = Action(rawValue: verb) ?? .click
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
@@ -31,10 +32,9 @@ struct Spot: Equatable, Sendable {
             direction = match.1.lowercased()
             amount = match.2.flatMap { Int($0) }
             if let place = match.3 {
-                guard let point = Self.point(String(place)) else { return nil }
-                self.point = point
+                if let point = Self.point(String(place)) { self.point = point } else { control = NamedStepsTool.plain(String(place)) }
             }
-        } else if let match = text.wholeMatch(of: #/(?i)chase\s+(?:at\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)(?:\s+(\d{1,3})(?:\s+times)?)?/#) {
+        } else if let match = text.wholeMatch(of: #/(?i)chase\s+(?:at\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)(?:\s+(\d{1,4})(?:\s+times)?)?/#) {
             guard let point = Self.point(String(match.1)) else { return nil }
             action = .chase
             self.point = point
@@ -44,6 +44,12 @@ struct Spot: Equatable, Sendable {
             action = .drag
             (point, self.end) = (start, end)
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
+        } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(["“<].+?["”>]|[^,]+?)\s+(?:on)?to\s+(.+)/#) {
+            action = .drag
+            held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
+            let start = String(match.2).trimmingCharacters(in: .whitespaces), end = String(match.3).trimmingCharacters(in: .whitespaces)
+            if let point = Self.point(start) { self.point = point } else { control = NamedStepsTool.plain(start) }
+            if let point = Self.point(end) { self.end = point } else { endControl = NamedStepsTool.plain(end) }
         } else { return nil }
     }
 
@@ -59,14 +65,14 @@ struct Spot: Equatable, Sendable {
     var told: String {
         let place = point.map { "\(Int($0.x)),\(Int($0.y))" } ?? control
         if action == .chase { return "chase \(place ?? "") \(amount ?? 20) times" }
-        if action == .drag { return held.map { $0 + " " }.joined() + "drag \(place ?? "") to \(end.map { "\(Int($0.x)),\(Int($0.y))" } ?? "")" }
+        if action == .drag { return held.map { $0 + " " }.joined() + "drag \(place ?? "") to \(end.map { "\(Int($0.x)),\(Int($0.y))" } ?? endControl ?? "")" }
         return action == .scroll ? "scroll \(direction ?? "down") \(amount ?? 3)" + (place.map { " at \($0)" } ?? "")
             : (held.map { $0 + " " }.joined() + action.rawValue + " " + (place ?? ""))
     }
 
     var receipt: String {
         let place = point.map { "at \(Int($0.x)), \(Int($0.y))" } ?? control ?? ""
-        let verb = switch action { case .click: "Clicked"; case .doubleclick: "Double-clicked"; case .rightclick: "Right-clicked"; case .scroll: "Scrolled \(direction ?? "down")"; case .chase: "Chased the thing"; case .drag: "Dragged" }
+        let verb = switch action { case .click: "Clicked"; case .doubleclick: "Double-clicked"; case .tripleclick: "Triple-clicked"; case .rightclick: "Right-clicked"; case .hover: "Pointed"; case .scroll: "Scrolled \(direction ?? "down")"; case .chase: "Chased the thing"; case .drag: "Dragged" }
         if action == .drag, let end { return "Dragged from \(place.dropFirst(3)) to \(Int(end.x)), \(Int(end.y))." }
         return "\(verb) \(place)".trimmingCharacters(in: .whitespaces) + "."
     }

@@ -50,10 +50,20 @@ func withScreenWorker<Value: Sendable>(
         }
     }
     if let lent = lease?.worker(for: runID) {
-        try await lent.claimResources(resources)
+        try await waitingForOthers { try await lent.claimResources(resources) }
         return try await explained(lent)
     }
-    return try await workers.withWorker(scope: .background, resources: resources, operation: explained)
+    return try await waitingForOthers { try await workers.withWorker(scope: .background, resources: resources, operation: explained) }
+}
+
+/// Two of Perry's tasks can want the same app. The second one waits its turn, and gives up only when the first seems stuck.
+func waitingForOthers<Value: Sendable>(within limit: Duration = .seconds(90), _ body: () async throws -> Value) async throws -> Value {
+    let deadline = ContinuousClock.now + limit
+    while true {
+        do { return try await body() } catch let error as ScreenWorkerError where [.resourceBusy, .capacityReached].contains(error) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
 }
 
 struct ComputerUseAccessError: LocalizedError {

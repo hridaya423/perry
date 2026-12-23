@@ -614,7 +614,6 @@ final class TalkSession: ObservableObject {
             let observation = if let taken { taken } else { try await observationForTurn(hint: hint) }
             PerfMark.write("voice.observed", runID: runID)
             try Task.checkCancellation()
-            try GuideTargetValidator.requireUnprotected(observation)
             if observation.screenshotData == nil, !Self.screenAccessNoticeShown, !CGPreflightScreenCaptureAccess() {
                 Self.screenAccessNoticeShown = true
                 output?.guideReportFailure(

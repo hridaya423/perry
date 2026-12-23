@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum TrustTier: String, Codable, Sendable, Comparable {
     case green
@@ -70,12 +71,32 @@ public struct TrustGuard: Sendable {
         self.sensitiveTitleKeywords = Set(sensitiveTitleKeywords.map { $0.lowercased() })
     }
 
+    /// Never looked at or used, whatever the user says.
+    public func isAppBlocked(_ bundleID: String) -> Bool { blockedBundleIDs.contains(bundleID.lowercased()) }
+
+    /// A bank, a payment or a sign-in page, by its title. Perry asks the user before it looks at one.
+    public func asksFirst(_ window: WindowContext) -> Bool {
+        guard !isAppBlocked(window.appBundleID), isPrivate(window.title) else { return false }
+        return !Self.allowed.withLock { $0.values.contains { $0.contains(window.appBundleID.lowercased()) } }
+    }
+
     public func isWindowBlocked(_ window: WindowContext?) -> Bool {
         guard let window else { return false }
-        if blockedBundleIDs.contains(window.appBundleID.lowercased()) {
-            return true
-        }
-        let title = window.title.lowercased()
-        return sensitiveTitleKeywords.contains { title.contains($0) }
+        return isAppBlocked(window.appBundleID) || asksFirst(window)
     }
+
+    private func isPrivate(_ title: String) -> Bool {
+        sensitiveTitleKeywords.contains {
+            title.range(of: "\\b\(NSRegularExpression.escapedPattern(for: $0))(?:s|ing)?\\b", options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
+    /// The apps whose private windows the user has said yes to, for as long as the task lasts.
+    private static let allowed = OSAllocatedUnfairLock(initialState: [UUID: Set<String>]())
+
+    public static func allow(_ bundleID: String, for task: UUID) {
+        allowed.withLock { _ = $0[task, default: []].insert(bundleID.lowercased()) }
+    }
+
+    public static func forget(_ task: UUID) { allowed.withLock { $0[task] = nil } }
 }

@@ -18,7 +18,7 @@ final class BackgroundApprovalOutcomeTests: XCTestCase {
 
         XCTAssertEqual(
             tally.outcome(for: .completed),
-            .blocked(reason: "Needs your OK to create a file. Run it again in front of you to approve it.")
+            .blocked(reason: "Perry asked to create a file, and you said no.")
         )
         XCTAssertEqual(tally.actions, ["Taking the next step"])
     }

@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import os
 
-/// Keys sent straight to one app. Nothing is sent while a password is being typed anywhere.
+/// Keys sent straight to one app, and never into a password box.
 enum Keys {
     struct Press: Equatable, Sendable {
         let name: String
@@ -87,18 +87,40 @@ enum Keys {
     /// "cmd+= 10 times", which models write rather than the same line ten times.
     static func presses(_ text: String) -> [String]? {
         if parse(text) != nil { return [text] }
-        guard let match = text.wholeMatch(of: #/(?i)(.+?)\s+(?:[x×]\s*([0-9]{1,2})|([0-9]{1,2})\s*(?:times|x|×))/#), parse(String(match.1)) != nil,
-              let count = Int(match.2 ?? match.3 ?? ""), (1...20).contains(count) else { return nil }
+        guard let match = text.wholeMatch(of: #/(?i)(.+?)\s+(?:[x×]\s*([0-9]{1,3})|([0-9]{1,3})\s*(?:times|x|×))/#), parse(String(match.1)) != nil,
+              let count = Int(match.2 ?? match.3 ?? ""), (1...500).contains(count) else { return nil }
         return Array(repeating: String(match.1), count: count)
     }
 
     static func send(_ press: Press, to pid: pid_t) -> Bool {
-        guard mayType(to: pid), let (code, extra) = key(for: press.name),
+        guard mayType(to: pid, press), let (code, extra) = key(for: press.name),
               let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] { event.flags = CGEventFlags(rawValue: press.flags).union(extra) }
         post([down, up], to: pid)
+        return true
+    }
+
+    /// Held as a person holds it: down, then over and over while it is down.
+    static func hold(_ press: Press, for seconds: Double, in pid: pid_t, mayContinue: () async throws -> Void) async throws -> Bool {
+        guard mayType(to: pid, press), let (code, extra) = key(for: press.name), let source = CGEventSource(stateID: .privateState) else { return false }
+        func send(isDown: Bool, isRepeat: Bool = false) {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown) else { return }
+            event.flags = CGEventFlags(rawValue: press.flags).union(extra)
+            if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+            post([event], to: pid)
+        }
+        let deadline = ContinuousClock.now + .seconds(min(max(seconds, 0.05), 60))
+        send(isDown: true)
+        // Never left held down, even if the task is cancelled here.
+        defer { send(isDown: false) }
+        try? await Task.sleep(for: .milliseconds(min(250, Int(seconds * 1000))))
+        while ContinuousClock.now < deadline, !Task.isCancelled, mayType(to: pid, press) {
+            try await mayContinue()
+            send(isDown: true, isRepeat: true)
+            try? await Task.sleep(for: .milliseconds(33))
+        }
         return true
     }
 
@@ -123,7 +145,7 @@ enum Keys {
     private static let canvases: Set<String> = [kAXSplitGroupRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole, kAXLayoutAreaRole, kAXWindowRole, "AXTextArea"]
     /// What apps give when they won't say that the cursor is in a name being edited.
     static let vague: Set<String> = ["AXApplication", kAXStaticTextRole]
-    private static let maxLength = 600
+    private static let maxLength = 40_000
 
     /// The cursor is where an editor draws its own cells or text. A bare window can still be getting its document ready.
     static func isInCanvas(_ pid: pid_t) -> Bool {
@@ -137,9 +159,9 @@ enum Keys {
     /// and some apps say that they have the cursor themselves while a name in them is being edited. `isInField` when the caller has found the
     /// box and knows that it holds no secret.
     static func type(_ text: String, to pid: pid_t, bundleID: String, isAimed: Bool = false, isInField: Bool = false) async throws -> Bool {
-        guard mayType(to: pid), !NativeDocumentInput.terminals.contains(bundleID), (1...maxLength).contains(text.count),
-              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }), let source = CGEventSource(stateID: .privateState) else { return false }
-        guard isInField || canvases.contains(cursorRole(pid) ?? "") || (isOnlyDrawing(pid, in: bundleID) && !isAnswering(pid)) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
+        let text = CursorText.typable(text)
+        guard mayType(to: pid), (1...maxLength).contains(text.count), let source = CGEventSource(stateID: .privateState) else { return false }
+        guard isInField || NativeDocumentInput.terminals.contains(bundleID) || canvases.contains(cursorRole(pid) ?? "") || (isOnlyDrawing(pid, in: bundleID) && !isAnswering(pid)) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
         for character in text {
             try Task.checkCancellation()
             guard mayType(to: pid) else { throw ScreenError.targetMismatch }
@@ -205,8 +227,19 @@ enum Keys {
         return AXQuery.element(app, kAXFocusedUIElementAttribute).flatMap { AXQuery.string($0, kAXRoleAttribute) }
     }
 
-    private static func mayType(to pid: pid_t) -> Bool {
-        CGPreflightPostEventAccess() && !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    /// Tab, Return and shortcuts do no harm in a password box. Letters are for the user to type.
+    private static func mayType(to pid: pid_t, _ press: Press? = nil) -> Bool {
+        CGPreflightPostEventAccess() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            && (press.map { $0.name.count > 1 || !$0.isPlain } == true || !isInPassword(pid))
+    }
+
+    static func isInPassword(_ pid: pid_t) -> Bool {
+        // Some apps switch this on for good, a terminal's Secure Keyboard Entry for one, so it only says that a password box is possible.
+        guard IsSecureEventInputEnabled() else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        guard let field = AXQuery.element(app, kAXFocusedUIElementAttribute) else { return false }
+        return AXQuery.isSecure(role: AXQuery.string(field, kAXRoleAttribute), subrole: AXQuery.string(field, kAXSubroleAttribute))
     }
 
     /// Letters sit on different keys in different layouts, and some signs, like ">", share a key that needs Shift.

@@ -2,7 +2,7 @@ import Foundation
 import os
 
 public enum AgentFinish: Sendable, Equatable {
-    case completed, interrupted, paused, budgetToolCalls, budgetTime, providerError(String), failed(String)
+    case completed, interrupted, paused, providerError(String), failed(String)
 }
 
 public enum AgentLoopEvent: Sendable, Equatable {
@@ -15,18 +15,8 @@ public enum AgentLoopEvent: Sendable, Equatable {
 }
 
 public actor AgentLoop {
-    public struct Budgets: Sendable {
-        public var maxToolCalls: Int
-        public var wallClock: TimeInterval
-        public init(maxToolCalls: Int = 60, wallClock: TimeInterval = 1200) {
-            self.maxToolCalls = maxToolCalls
-            self.wallClock = wallClock
-        }
-    }
-
     private let provider: any ModelProvider
     private let host: PerryToolHost
-    private let budgets: Budgets
     private var initialToolNames: Set<String>?
     private static let maxConcurrentReads = 6
 
@@ -41,6 +31,9 @@ public actor AgentLoop {
     private var loopTask: Task<Void, Never>?
     private var runningEarly: [Task<ToolResult, Error>] = []
     private var toolCallCount = 0
+    private var sameAnswers: (call: String, content: [ModelContentPart], times: Int)?
+    /// Nothing else ends a task that the model never ends. Waiting for something can take many looks, so this is far more than any task needs.
+    private static let mostSameAnswers = 200
     private var answerTail: Character?
     private var toolCallsAtLastText = 0
     private var menu: ToolMenu?
@@ -79,13 +72,12 @@ public actor AgentLoop {
         }
     }
 
-    public init(provider: any ModelProvider, host: PerryToolHost, budgets: Budgets = .init(), paused: Bool = false,
+    public init(provider: any ModelProvider, host: PerryToolHost, paused: Bool = false,
                 initialToolNames: Set<String>? = nil, steers: [String] = []) {
         self.initialToolNames = steers.isEmpty ? initialToolNames : nil
         steerQueue = steers
         self.provider = CachedContextWindowProvider(provider)
         self.host = host
-        self.budgets = budgets
         pauseRequested = paused
     }
 
@@ -257,8 +249,8 @@ public actor AgentLoop {
         sink: AsyncStream<AgentLoopEvent>.Continuation
     ) async {
         var messages = messages
-        let deadline = Date().addingTimeInterval(budgets.wallClock)
         toolCallCount = 0
+        sameAnswers = nil
         verifiedReceipt = nil
         answerTail = nil
         toolCallsAtLastText = 0
@@ -277,23 +269,16 @@ public actor AgentLoop {
         if let prepared, !context.unattended, !pauseRequested, steerQueue.isEmpty,
            availableNames.contains(prepared.call.name) {
             do {
-                let result = try await executeTool(prepared.call, context: context, allowedTools: availableNames,
-                                                   deadline: deadline, epoch: steerCount, sink: sink)
+                let result = try await executeTool(prepared.call, context: context, allowedTools: availableNames, epoch: steerCount, sink: sink)
                 guard !interrupted, !Task.isCancelled else { finish(.interrupted); return }
-                // A failed verification can follow a successful press. Never replay it through the model unless the user
-                // sent a correction, which is a new request made with the failure in view.
-                guard !result.isError || !steerQueue.isEmpty else {
-                    finish(.failed("I couldn’t verify the action. Check the window before trying again."))
-                    return
-                }
-                if steerQueue.isEmpty && !pauseRequested {
+                if !result.isError && steerQueue.isEmpty && !pauseRequested {
                     verifiedReceipt = prepared.receipt
                     sink.yield(.textDelta(prepared.receipt))
                     finish(.completed)
                     return
                 }
                 messages.append(.assistant(text: "", toolCalls: [prepared.call]))
-                messages.append(.toolResult(callID: result.callID, content: result.content, isError: result.isError))
+                messages.append(.toolResult(callID: result.callID, content: result.content + (result.isError ? [.text(Self.unproven)] : []), isError: result.isError))
             } catch let stopped as ToolExecutionStopped {
                 finish(stopped.reason)
                 return
@@ -303,8 +288,9 @@ public actor AgentLoop {
             }
         }
 
-        var ranOut = false
-        var refused: String?
+        var timesRanOut = 0
+        var timesDropped = 0, cutText = ""
+        var mayDoubt = true
         var mayPush = !context.unattended && initialToolNames == nil && surfaceToolNames.contains("ui.do")
         while true {
             if Task.isCancelled || interrupted { finish(.interrupted); return }
@@ -320,7 +306,6 @@ public actor AgentLoop {
             }
             let epoch = steerCount
             nativeExchanges.removeAll()
-            if Date() > deadline { finish(.budgetTime); return }
 
             menu = initialToolNames == nil ? ToolMenu(available) : nil
             let tools = initialToolNames.map { names in available.filter { names.contains($0.name) } } ?? menu?.offered ?? available
@@ -338,10 +323,10 @@ public actor AgentLoop {
             let (previews, preview) = AsyncStream<ToolResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { preview.finish() }
 
-            let request = { [ranOut] (messages: [ModelMessage]) async throws -> ModelRequest in
+            let request = { [timesRanOut] (messages: [ModelMessage]) async throws -> ModelRequest in
                 try ModelRequest(
                     system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
-                    minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (ranOut || !Self.hasTrouble(messages))
+                    minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (timesRanOut > 0 || !Self.hasTrouble(messages))
                 ).reservingOutput(in: await self.provider.contextWindow(for: tier))
             }
 
@@ -412,7 +397,7 @@ public actor AgentLoop {
                         if steerCount != epoch, begun == nil { break }
                         if allowedTools.contains(call.name), host.canRunWithoutConsentOrSideEffects(call, context: context) {
                             if reads.count >= Self.maxConcurrentReads { try await settle(1) }
-                            reads.append(startEarly(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink))
+                            reads.append(startEarly(call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink))
                         } else {
                             try await settle(reads.count)
                             var context = context
@@ -427,7 +412,7 @@ public actor AgentLoop {
                                 try Task.checkCancellation()
                                 if interrupted { throw CancellationError() }
                             } else {
-                                result = try await executeTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
+                                result = try await executeTool(call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink)
                             }
                             if let receipt, calls.count == 1, !result.isError,
                                !pauseRequested, steerQueue.isEmpty,
@@ -435,7 +420,6 @@ public actor AgentLoop {
                                 try Task.checkCancellation()
                                 if interrupted { throw CancellationError() }
                                 if !pauseRequested, steerQueue.isEmpty {
-                                    let text = text == GivingUp.stopped ? refused ?? text : text
                                     verifiedReceipt = text
                                     sink.yield(.textDelta(separated(text)))
                                     return .completed
@@ -461,16 +445,7 @@ public actor AgentLoop {
                 return nil
             }
 
-            if !provider.capabilities.contains(.vision), messages.contains(where: { message in
-                switch message {
-                case .user(let parts), .toolResult(_, let parts, _):
-                    return parts.contains { if case .image = $0 { return true }; return false }
-                case .assistant: return false
-                }
-            }) {
-                finish(.failed("This conversation contains an image the selected model cannot read. Choose an image-capable model in Settings."))
-                return
-            }
+            if !provider.capabilities.contains(.vision) { Self.describePictures(in: &messages) }
             do {
                 Self.trimStaleObservations(&messages)
                 let request = try await request(messages)
@@ -483,8 +458,7 @@ public actor AgentLoop {
                     var context = context
                     context.sawLatestResult = ToolContext.arrivedAfterLatestResult
                     do {
-                        return try await self.executeTool(menu?.unwrap(call) ?? call, context: context, allowedTools: allowedTools, deadline: deadline,
-                                                          epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)
+                        return try await self.executeTool(menu?.unwrap(call) ?? call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)
                     } catch is Superseded {
                         // A thrown error would end the provider's turn and cancel any action it is still dispatching.
                         return .text(call.id, Self.supersededResult, isError: true)
@@ -527,7 +501,7 @@ public actor AgentLoop {
                         var context = context
                         (context.sawLatestResult, context.draft, context.preview) = (true, draft, { preview.yield($0) })
                         context.isPondering = { [weak self] in await self?.isPondering($0) == true }
-                        drafted?.run = startEarly(draft.call(id: id, name: name), context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
+                        drafted?.run = startEarly(draft.call(id: id, name: name), context: context, allowedTools: allowedTools, epoch: epoch, sink: sink)
                     case .toolCall(let call):
                         guard !provider.executesTools else { break }
                         release()
@@ -540,19 +514,29 @@ public actor AgentLoop {
                         if earlyOpen {
                             if early.count < Self.maxConcurrentReads, allowedTools.contains(call.name),
                                host.canRunWithoutConsentOrSideEffects(call, context: context) {
-                                early.append(startEarly(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink))
+                                early.append(startEarly(call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink))
                             } else {
                                 earlyOpen = false
                             }
                         }
                     case .done(.cancelled): await quit(.interrupted); return
                     case .done(.maxTokens):
-                        // All of it can go on thinking, or on a text longer than one reply holds. Either can go on in another reply, once.
-                        guard !ranOut, text.isEmpty, calls.isEmpty, !provider.executesTools else {
-                            await quit(.failed("The answer reached the model’s output limit."))
+                        // All of it can go on thinking, or on a text longer than one reply holds. Either can go on in another reply.
+                        timesRanOut = text.isEmpty && calls.isEmpty && nativeExchanges.isEmpty ? timesRanOut + 1 : 1
+                        guard timesRanOut < 4 else {
+                            await quit(.failed("The model used up its whole reply on thinking, four times in a row. Try again, or choose another model in Settings."))
                             return
                         }
-                        (ranOut, stopReason) = (true, .maxTokens)
+                        guard text.isEmpty || !calls.isEmpty || text != cutText else {
+                            await quit(.failed("The model’s answer was cut off, and it began the same one again. Try again, or choose another model in Settings."))
+                            return
+                        }
+                        cutText = text
+                        stopReason = .maxTokens
+                        if !calls.isEmpty {
+                            if let reason = await runCalls() { finish(reason); return }
+                            executed = true
+                        }
                     case .done(.toolUse) where !calls.isEmpty:
                         stopReason = .toolUse
                         if let reason = await runCalls() { finish(reason); return }
@@ -579,8 +563,17 @@ public actor AgentLoop {
             } catch {
                 if Task.isCancelled || interrupted { await quit(.interrupted); return }
                 if steerCount == epoch {
-                    if await endDraft() { executed = true }
+                    let wasDrafted = await endDraft()
+                    if wasDrafted { executed = true }
                     if error is CancellationError { finish(.interrupted); return }
+                    // A connection drops now and then, and nothing of this turn is lost by asking again.
+                    if let error = error as? ModelProviderError, wasDrafted || !executed && calls.isEmpty && text.isEmpty && nativeExchanges.isEmpty,
+                       let wait = Self.pause(after: error, times: timesDropped, isUnderWay: toolCallCount > 0) {
+                        timesDropped += 1
+                        try? await Task.sleep(for: wait)
+                        if Task.isCancelled || interrupted { finish(.interrupted); return }
+                        continue
+                    }
                     let detail = (error as? ModelProviderError).map(Self.describe) ?? error.localizedDescription
                     finish(.providerError(executed ? "The model connection failed after tools ran. Check their results before retrying. " + detail : detail))
                     return
@@ -588,7 +581,11 @@ public actor AgentLoop {
             }
 
             if Task.isCancelled || interrupted { await quit(.interrupted); return }
-            if executed { continue }
+            timesDropped = 0
+            if executed {
+                timesRanOut = min(timesRanOut, 1)
+                continue
+            }
             if steerCount != epoch {
                 let wasDrafted = await endDraft()
                 cancelRunningEarly()
@@ -596,12 +593,17 @@ public actor AgentLoop {
                 continue
             }
             if stopReason == .maxTokens {
-                _ = await endDraft()
+                let wasDrafted = await endDraft()
+                release()
+                if !wasDrafted, !text.isEmpty || !nativeExchanges.isEmpty {
+                    keepTurn()
+                    messages.append(.user([.text(Self.goOn)]))
+                }
                 continue
             }
             if await endDraft() { stopReason = nil }
             if mayPush, calls.isEmpty, stopReason == .endTurn, let held, GivingUp.isIn(held) {
-                (mayPush, refused) = (false, held)
+                mayPush = false
                 keepTurn()
                 messages.append(.user([.text(GivingUp.push)]))
                 continue
@@ -612,11 +614,18 @@ public actor AgentLoop {
                 return
             }
             if toolCallCount == 0 {
-                if Self.looksFabricatedToolTranscript(text, toolNames: surfaceToolNames) {
+                let isInvented = Self.looksFabricatedToolTranscript(text, toolNames: surfaceToolNames), isAsking = context.unattended && Self.looksLikeUserQuestion(text)
+                if isInvented || isAsking, mayDoubt {
+                    mayDoubt = false
+                    keepTurn()
+                    messages.append(.user([.text(isInvented ? Self.nothingRan : Self.nobodyIsThere)]))
+                    continue
+                }
+                if Self.looksLikeToolTranscript(text, toolNames: surfaceToolNames) {
                     finish(.failed("The answer describes actions Perry did not run, so nothing happened. Try again, or choose a different model in Settings."))
                     return
                 }
-                if context.unattended, Self.looksLikeUserQuestion(text) {
+                if isAsking {
                     finish(.failed("This Perry asked for confirmation during a scheduled run, and nobody was there to answer. Rewrite its job so it can act on its own, or choose a model that can use tools in Settings."))
                     return
                 }
@@ -664,7 +673,13 @@ public actor AgentLoop {
         content.lazy.compactMap { if case .text(let text) = $0 { return text }; return nil }.first ?? ""
     }
 
+    /// Whether it says that something was done, as a plain answer about files can too.
     static func looksFabricatedToolTranscript(_ text: String, toolNames: Set<String>) -> Bool {
+        let claimPattern = #"(?i)\b(created|wrote|written|saved|deleted|renamed|moved|copied|sent)\b[^.\n]{0,40}\b(file|folder|document|note|message|email|task)\b|\b(files?|folders?|documents?|notes?)\s+(\S+\s+)?(was\s+|were\s+|are\s+|has been\s+|have been\s+|now\s+)?(created|written|saved|deleted|renamed|moved|copied|sent)\b|\b(each|every|all|both|these|those|\d+)\s+files?\s+(now\s+)?(contain|hold|include)s?\b"#
+        return text.range(of: claimPattern, options: .regularExpression) != nil || looksLikeToolTranscript(text, toolNames: toolNames)
+    }
+
+    static func looksLikeToolTranscript(_ text: String, toolNames: Set<String>) -> Bool {
         if text.range(of: #"(?m)^\s*\[(Observation|Action)\s*:"#, options: .regularExpression) != nil {
             return true
         }
@@ -675,10 +690,6 @@ public actor AgentLoop {
             return true
         }
         if text.range(of: #"(?i)\bapproval (was |is )?(not )?(given|granted|denied|declined)\b|\b(not|wasn'?t) approved\b"#, options: .regularExpression) != nil {
-            return true
-        }
-        let claimPattern = #"(?i)\b(created|wrote|written|saved|deleted|renamed|moved|copied|sent)\b[^.\n]{0,40}\b(file|folder|document|note|message|email|task)\b|\b(files?|folders?|documents?|notes?)\s+(\S+\s+)?(was\s+|were\s+|are\s+|has been\s+|have been\s+|now\s+)?(created|written|saved|deleted|renamed|moved|copied|sent)\b|\b(each|every|all|both|these|those|\d+)\s+files?\s+(now\s+)?(contain|hold|include)s?\b"#
-        if text.range(of: claimPattern, options: .regularExpression) != nil {
             return true
         }
         for name in toolNames where name.contains(".") {
@@ -699,6 +710,25 @@ public actor AgentLoop {
         ) != nil
     }
 
+    /// A model that sees no pictures can still do the rest of the task.
+    private static func describePictures(in messages: inout [ModelMessage]) {
+        func described(_ parts: [ModelContentPart]) -> [ModelContentPart] {
+            parts.map { if case .image = $0 { .text("[A picture, which you can't see. Go by the names and words instead.]") } else { $0 } }
+        }
+        for (index, message) in messages.enumerated() {
+            switch message {
+            case .user(let parts): messages[index] = .user(described(parts))
+            case .toolResult(let id, let parts, let isError): messages[index] = .toolResult(callID: id, content: described(parts), isError: isError)
+            case .assistant: break
+            }
+        }
+    }
+
+    public static let unproven = "Perry tried this first, by itself, and couldn't prove that it worked. It may have gone through all the same, so look before doing it again. Then finish what the user asked."
+    private static let goOn = "Your reply was cut off because it was too long. Go on from exactly where it stopped, without repeating any of it."
+    private static let nothingRan = "No tool has run yet, so nothing has been done. If the user asked for something to be done, do it now with the tools. If they only asked a question, answer it again in one sentence."
+    private static let nobodyIsThere = "Nobody is there to answer a question. Decide it yourself from what was asked, do the work with the tools, and then say what you did."
+
     private struct Superseded: Error {}
     private static let supersededResult = "Not run: the user sent a correction first."
 
@@ -716,12 +746,11 @@ public actor AgentLoop {
         _ call: ToolCall,
         context: ToolContext,
         allowedTools: Set<String>,
-        deadline: Date,
         epoch: Int,
         sink: AsyncStream<AgentLoopEvent>.Continuation,
         nativeReceipt: CompletionReceipt? = nil
     ) async throws -> ToolResult {
-        let result = try await runTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
+        let result = try await runTool(call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink)
         sink.yield(.toolCallFinished(result))
         try Task.checkCancellation()
         let count = toolCallCount
@@ -737,18 +766,17 @@ public actor AgentLoop {
         return result
     }
 
-    /// Starts a call without waiting for the model to finish streaming: a read, or an action the model is still writing. Admission, pause and budget checks
+    /// Starts a call without waiting for the model to finish streaming: a read, or an action the model is still writing. Admission and pause checks
     /// run exactly as for a serial call; `toolCallFinished` is left to the caller so results surface in call order.
     private func startEarly(
         _ call: ToolCall,
         context: ToolContext,
         allowedTools: Set<String>,
-        deadline: Date,
         epoch: Int,
         sink: AsyncStream<AgentLoopEvent>.Continuation
     ) -> Task<ToolResult, Error> {
         let task = Task {
-            let result = try await self.runTool(call, context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
+            let result = try await self.runTool(call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink)
             // An action that ran is reported even when the task was stopped meanwhile.
             if context.draft == nil { try Task.checkCancellation() }
             return result
@@ -761,19 +789,18 @@ public actor AgentLoop {
         _ call: ToolCall,
         context: ToolContext,
         allowedTools: Set<String>,
-        deadline: Date,
         epoch: Int,
         sink: AsyncStream<AgentLoopEvent>.Continuation
     ) async throws -> ToolResult {
         try Task.checkCancellation()
         if interrupted { throw CancellationError() }
         if call.name == ToolMenu.name, let help = menu?.help(for: call) {
-            guard toolCallCount < budgets.maxToolCalls else { throw ToolExecutionStopped(reason: .budgetToolCalls) }
             toolCallCount += 1
             return .text(call.id, help)
         }
         guard allowedTools.contains(call.name) else {
-            throw ToolExecutionStopped(reason: .failed("The model requested an action unavailable in this conversation. That action was not run. Review earlier results, then choose a model with the required capabilities in Settings."))
+            toolCallCount += 1
+            return .text(call.id, "There is no tool called \(call.name) here, so nothing was done. There is: \(allowedTools.sorted().joined(separator: ", ")).", isError: true)
         }
         if pauseRequested {
             sink.yield(.note("paused after \(toolCallCount) tool calls"))
@@ -783,14 +810,12 @@ public actor AgentLoop {
             sink.yield(.note("resumed"))
         }
         guard steerCount == epoch else { throw Superseded() }
-        if Date() > deadline { throw ToolExecutionStopped(reason: .budgetTime) }
-        guard toolCallCount < budgets.maxToolCalls else { throw ToolExecutionStopped(reason: .budgetToolCalls) }
         toolCallCount += 1
         sink.yield(.toolCallStarted(call))
         var context = context
         context.checkContinuation = { [weak self] in
             guard let self else { throw CancellationError() }
-            try await self.checkContinuation(deadline: deadline, epoch: epoch)
+            try await self.checkContinuation(epoch: epoch)
         }
         dispatching += 1
         var result = await host.handle(call, context: context)
@@ -800,14 +825,19 @@ public actor AgentLoop {
         }
         if provider.executesTools { nativeExchanges.append((call, result)) }
         cutSupersededModelCall()
+        let asked = "\(call.name) \(call.arguments)"
+        sameAnswers = (asked, result.content, sameAnswers.map { $0.call == asked && $0.content == result.content } == true ? (sameAnswers?.times ?? 0) + 1 : 1)
+        if let times = sameAnswers?.times, times >= Self.mostSameAnswers {
+            throw ToolExecutionStopped(reason: .failed("The model sent the same step \(times) times in a row and got the same answer each time, so I stopped it."))
+        }
         return result
     }
 
     private func unwrapped(_ call: ToolCall) -> ToolCall { menu?.unwrap(call) ?? call }
 
-    private func checkContinuation(deadline: Date, epoch: Int) throws {
+    private func checkContinuation(epoch: Int) throws {
         try Task.checkCancellation()
-        guard !interrupted, !pauseRequested, steerCount == epoch, Date() <= deadline else { throw CancellationError() }
+        guard !interrupted, !pauseRequested, steerCount == epoch else { throw CancellationError() }
     }
 
     private func suspendUntilResumed() async {
@@ -844,6 +874,20 @@ public actor AgentLoop {
         toolCallsAtLastText = toolCallCount
         answerTail = last
         return afterTool ? "\n\n" + delta : delta
+    }
+
+    /// Nil when asking again won't help. A task that has begun is worth a longer wait.
+    static func pause(after error: ModelProviderError, times: Int, isUnderWay: Bool) -> Duration? {
+        let waits: [Duration] = isUnderWay ? [.milliseconds(500), .seconds(2), .seconds(5), .seconds(10)] : [.milliseconds(400)]
+        guard waits.indices.contains(times) else { return nil }
+        switch error.kind {
+        case .network, .http(408), .http(500...599): return waits[times]
+        case .rateLimited(let resetAt?):
+            let left = resetAt.timeIntervalSinceNow
+            return isUnderWay && left < 60 ? max(.seconds(left), waits[times]) : nil
+        case .rateLimited(nil): return isUnderWay ? waits[times] : nil
+        default: return nil
+        }
     }
 
     public static func describe(_ error: ModelProviderError) -> String {
@@ -930,8 +974,6 @@ private final class CachedContextWindowProvider: ModelProvider, @unchecked Senda
 /// "I can't tell from this window" is not an answer while there are tools left to find out with. The user never sees it:
 /// the model is sent back once, and whatever it says next stands.
 public enum GivingUp {
-    /// For a task that was ended because its steps led nowhere, unless the model has already said what stood in the way.
-    public static let stopped = "I kept getting the same result, so I've stopped. This isn't finished."
     static let push = """
     That is not an answer yet, and the user has not seen it. You can look at the window with screen.observe, open any app, \
     menu or page, and act there. Find it out or do it now, then answer. If it truly can't be done, say what is in the way in one sentence.

@@ -38,7 +38,10 @@ struct ScreenWorkerHandle: Sendable {
 
     /// Without a target, the window it read last, or else the one in front.
     func capture(target: ScreenTargetHint? = nil, _ part: WindowReader.Part = .both) async throws -> ScreenCapturedWindow {
-        try await service.capture(target: target, part, allocation: allocation)
+        do { return try await waitingForOthers { try await service.capture(target: target, part, allocation: allocation) } } catch ScreenError.protectedTarget {
+            guard let bundleID = target?.bundleID ?? EnvironmentProbe.frontmostTarget().bundleID, await Leave.letIn(bundleID) else { throw ScreenError.protectedTarget }
+            return try await service.capture(target: target, part, allocation: allocation)
+        }
     }
 
     /// Acts in the window it read last, by the controls it found there.

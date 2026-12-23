@@ -76,14 +76,14 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.withLock { errands[runID]?.did(receipt) }
     }
 
+    /// What the user added while the task was running.
+    func alsoAsked(_ text: String, runID: UUID) { lock.withLock { errands[runID]?.request += ". " + text } }
+
     func menuOpened(at place: CGPoint, runID: UUID) { lock.withLock { errands[runID]?.menuAt = place } }
 
     func progress(_ told: String, isError: Bool, isUnchanged: Bool, runID: UUID) -> Errand.Progress {
         lock.withLock { errands[runID]?.progress(told, isError: isError, isUnchanged: isUnchanged) ?? .fine }
     }
-
-    /// Ends the task however much of it is left.
-    func giveUp(callID: String, text: String, runID: UUID) { lock.withLock { contexts[runID]?.finished = (callID, text) } }
 
     func isGoingRound(_ look: String, runID: UUID) -> Bool { lock.withLock { errands[runID]?.isGoingRound(look) ?? false } }
 
@@ -209,6 +209,7 @@ final class AgentObservationStore: @unchecked Sendable {
         generations[runID] = nil
         errands[runID] = nil
         lock.unlock()
+        Leave.forget(runID)
     }
 
     func restartIDs(runID: UUID) -> String {

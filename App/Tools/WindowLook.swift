@@ -23,7 +23,7 @@ enum WindowLook {
             try? await Task.sleep(for: .milliseconds(20))
             front = EnvironmentProbe.frontmostTarget()
         }
-        guard front.windowID != nil || (orApp && front.processID != nil), !TrustGuard().isWindowBlocked(WindowContext(appBundleID: front.bundleID ?? "", title: front.windowTitle ?? "")) else { return nil }
+        guard front.windowID != nil || (orApp && front.processID != nil), await Leave.mayUse(front.bundleID ?? "", title: front.windowTitle ?? "") else { return nil }
         observations?.setTarget(front, runID: runID)
         WindowFeed.follow(front)
         return front
@@ -85,7 +85,7 @@ enum WindowLook {
             }
             let isLast = clock.now >= deadline || Task.isCancelled
             if isLast { PerfMark.write("do.look.waited_out.\(last == nil ? "unread" : "restless")", runID: runID) }
-            let document = CursorText.document(front.processID).map(Self.told) ?? CursorText.floating(front.processID).map { "The cursor is in a name being edited: “\($0)”. type \"<text>\" replaces it, then key Return keeps it." }
+            let document = CursorText.document(front.processID).map { Self.told($0, isThorough: isThorough) } ?? CursorText.floating(front.processID).map { "The cursor is in a name being edited: “\($0)”. type \"<text>\" replaces it, then key Return keeps it." }
             let opened = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit)
             let isReadable = if case .controls(let controls, _, let window, _) = opened { document != nil || !QuickPick.isBlind(controls, in: window) } else { false }
             let isStill = if isReadable || opened.isUnavailable { false } else { await still.time(at: front) >= .milliseconds(150) }
@@ -96,8 +96,8 @@ enum WindowLook {
                 func view() async -> (View, isEmptyList: Bool) {
                     let read = await session.withValues(controls, for: hasState)
                     let hasRows = read.contains { $0.role == "AXRow" }
-                    let cells = hasRows ? await session.cells(maxRows: maxRows, budget: .milliseconds(120)) : .init(isEmptyList: await session.hasEmptyList())
-                    return (View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, cells: cells, isThorough: isThorough) + (document.map { "\n" + $0 } ?? ""),
+                    let cells = hasRows ? await session.cells(maxRows: isThorough ? 200 : maxRows, budget: .milliseconds(isThorough ? 600 : 120)) : .init(isEmptyList: await session.hasEmptyList())
+                    return (View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, cells: cells, isThorough: isThorough) + (await session.isPartial ? "\n(the window holds more than Perry read: its picture shows the rest)" : "") + (document.map { "\n" + $0 } ?? ""),
                                  shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), window: window, steadySince: steadySince), cells.isEmptyList)
                 }
                 if isLast || (rows == last && (clock.now - steadySince >= steadyFor || hasSettled(window, since: observations?.errand(runID: runID).actedAt))) {
@@ -147,7 +147,7 @@ enum WindowLook {
             return View(text: "macOS is asking the user something, and only they may answer it. Perry can't go on until they have. Tell them so, without a tool.", isReadable: false, hasWindow: false)
         }
         guard front.windowID == nil, let pid = front.processID, let bundleID = front.bundleID,
-              !TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundleID, title: "")) else { return View(text: "No window Perry may read is in front.", isReadable: false) }
+              !TrustGuard().isAppBlocked(bundleID) else { return View(text: NamedStepsTool.noWindow.prefix(1).uppercased() + NamedStepsTool.noWindow.dropFirst(), isReadable: false) }
         PerfMark.mark("do.no_window")
         let commands = MenuCommand.listing(await MenuCommand.entries(pid), maxBytes: 2500)
         return View(text: "In front: \(QuickPick.appName(bundleID)), with no window open\(Keys.isAnswering(pid) ? ". If the user means something they have open, like “this page”, it isn't: ask which one instead of searching for it" : " yet, because it is busy. Look once more").\(commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")", hasWindow: false)
@@ -162,11 +162,11 @@ enum WindowLook {
     /// A closing panel and the window that replaces it can each hold still for a frame or two.
     private static let steadyFor: Duration = .milliseconds(90)
 
-    static func told(_ document: String) -> String {
+    static func told(_ document: String, isThorough: Bool = false) -> String {
         if document.allSatisfy(\.isWhitespace) { return "The cursor is in an empty document. type \"<text>\" writes in it." }
-        guard document.firstMatch(of: #/(?i)passw|passcode|credential|secret|token/#) == nil else { return "The cursor is in a document." }
-        let start = String(decoding: document.utf8.prefix(CursorText.maxShownBytes), as: UTF8.self)
-        return "The cursor is in a document that says\(start.utf8.count < document.utf8.count ? " (the start of it)" : ""):\n\(start)"
+        let document = document.replacing(#/(?i)[^\n]*(?:passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=])[^\n]*/#, with: "(a line about a password or a key, which Perry doesn't pass on)")
+        let start = String(decoding: document.utf8.prefix(isThorough ? 60_000 : CursorText.maxShownBytes), as: UTF8.self)
+        return "The cursor is in a document that says\(start.utf8.count < document.utf8.count ? " (the start of it\(isThorough ? "" : ", screen.observe reads more"))" : ""):\n\(start)"
     }
 
     private static func hasState(_ control: VerifiedControl) -> Bool {
@@ -179,35 +179,38 @@ enum WindowLook {
         _ everything: [VerifiedControl], app: String, title: String, cells: VerifiedAXSession.Cells = .init(), isThorough: Bool = false
     ) -> String {
         // Asking to look means that the usual list was not enough.
-        let maxControls = isThorough ? 250 : maxControls, maxTexts = isThorough ? 200 : maxTexts, maxShownBytes = isThorough ? 12_000 : maxShownBytes
+        let maxControls = isThorough ? 600 : maxControls, maxTexts = isThorough ? 600 : maxTexts, maxShownBytes = isThorough ? 40_000 : maxShownBytes, maxCellBytes = isThorough ? 20_000 : maxCellBytes, maxName = isThorough ? 400 : 100
         var usable = OnePlan.usable(everything), table: [String] = [], tableBytes = 0
         let rows = Set(cells.rows.filter { $0.value.count > 1 }.keys)
         for control in usable where rows.contains(control.id) {
-            let line = (cells.rows[control.id] ?? []).map { String($0.prefix(100)) }.joined(separator: " | ") + (cells.selected.contains(control.id) ? " (selected)" : "")
+            let line = (cells.rows[control.id] ?? []).map { Self.cut($0, maxName) }.joined(separator: " | ") + (cells.selected.contains(control.id) ? " (selected)" : "")
             tableBytes += line.utf8.count
             guard tableBytes <= maxCellBytes else { break }
             table.append(line)
         }
         let inTable = Set(cells.rows.filter { rows.contains($0.key) }.values.flatMap(\.self))
         usable.removeAll { rows.contains($0.id) }
+        usable += everything.filter { VerifiedPlan.isField($0.role) && $0.enabled && PreparedText.isPassword($0.label) }.map {
+            VerifiedControl(id: $0.id, role: $0.role, label: $0.label + " (only the user types here)", value: nil, enabled: true, frame: $0.frame)
+        }
         usable += everything.filter { VerifiedAXSession.sliderRoles.contains($0.role) && $0.enabled }
         var groups: [(kind: String, names: [String])] = []
         for control in usable.prefix(maxControls) {
             let kind = QuickPick.kind(control.role)
-            let name = String(control.label.prefix(100)) + (hasState(control) ? state(control) : cells.selected.contains(control.id) ? " (selected)" : "")
+            let name = cut(control.label, maxName) + (hasState(control) ? state(control, isThorough ? 2000 : 80) : cells.selected.contains(control.id) ? " (selected)" : "")
             if let index = groups.firstIndex(where: { $0.kind == kind }) { groups[index].names.append(name) } else { groups.append((kind, [name])) }
         }
-        var texts: [String] = [], bytes = 0
-        for text in OnePlan.texts(everything) where !text.isEmpty && texts.count < maxTexts && !texts.contains(text) && !inTable.contains(text) {
+        var texts: [String] = [], bytes = 0, isCut = false
+        for text in OnePlan.texts(everything) where !text.isEmpty && !texts.contains(text) && !inTable.contains(text) {
             bytes += text.utf8.count
-            guard bytes <= maxShownBytes else { break }
+            guard bytes <= maxShownBytes, texts.count < maxTexts else { isCut = true; break }
             texts.append(text)
         }
         return "In front: \(app)\(title.isEmpty || title == app ? "" : ", “\(title)”")\n"
             + groups.map { "\($0.kind): \(folded($0.names).joined(separator: " | "))" }.joined(separator: "\n")
-            + (usable.count > maxControls ? "\n(\(usable.count - maxControls) more controls not listed)" : "")
+            + (usable.count > maxControls ? "\n(\(usable.count - maxControls) more controls\(isThorough ? "" : ": screen.observe lists them"))" : "")
             + (table.isEmpty ? "" : "\nlist rows\(cells.columns.contains { !$0.isEmpty } ? " (\(cells.columns.joined(separator: " | ")))" : "")\(extent(of: table.count, cells)):\n" + table.joined(separator: "\n"))
-            + (texts.isEmpty ? "" : "\ntext: \(texts.joined(separator: " | "))")
+            + (texts.isEmpty ? "" : "\ntext: \(texts.joined(separator: " | "))\(isCut ? isThorough ? " (and more further down)" : " (and more: screen.observe lists it)" : "")")
             + (cells.isEmptyList ? "\nPerry waited, and the list in this window still has no rows. Clicking, searching or looking again won't fill it. Tell the user it hasn't loaded yet, or is empty." : "")
     }
 
@@ -229,9 +232,11 @@ enum WindowLook {
             ?? ". The rest are not listed here")
     }
 
-    private static func state(_ control: VerifiedControl) -> String {
+    private static func cut(_ text: String, _ most: Int) -> String { text.count > most ? text.prefix(most) + "…" : text }
+
+    private static func state(_ control: VerifiedControl, _ most: Int) -> String {
         guard let value = control.value, !value.isEmpty else { return "" }
         if ["AXCheckBox", "AXRadioButton"].contains(control.role) { return value == "1" ? " (on)" : value == "0" ? " (off)" : "" }
-        return " = \(value.prefix(80))"
+        return " = \(cut(value, most))"
     }
 }

@@ -6,9 +6,8 @@ struct Errand: Sendable {
     var seesPictures = false
     var done: [String] = []
     var typed: [String] = []
-    /// How often each missing part was asked about. Only the model can tell a reworded part from a missed one, and it says so by
-    /// answering without a tool, which always ends the task. A claim that comes with more steps has only skipped the question.
-    var asked: [String: Int] = [:]
+    /// What was asked about already. Only the model can tell a reworded part from a missed one, so each is asked about once.
+    var asked: Set<String> = []
     var answersHeld = 0
     private(set) var actedAt: ContinuousClock.Instant?
     /// False between an act and its receipt, which can come much later.
@@ -16,13 +15,13 @@ struct Errand: Sendable {
     /// Where the last click landed when nothing came of it, until something else is done.
     private var deadSpot: DeadSpot?
     private struct DeadSpot: Equatable { let spot: CGPoint, clicks: Int, at: ContinuousClock.Instant }
-    private static let maxAsked = 3
+    private static let maxAnswersHeld = 3
 
     /// Why a sentence from the model can't end the task yet, in words the model can act on.
     mutating func objection(to say: String, afterActing: Bool) -> String? {
         guard !request.isEmpty else { return nil }
         // Saying it again without steps always gets through, so this one is asked every time, within reason.
-        if afterActing, answersHeld < Self.maxAsked, Self.wantsAnswer(request), !Self.isSum(request, say) {
+        if afterActing, answersHeld < Self.maxAnswersHeld, Self.wantsAnswer(request), !Self.isSum(request, say) {
             answersHeld += 1
             return "The task is still open: the user asked a question, and you wrote say before seeing the window below. Read it, then answer them in one sentence, without a tool."
         }
@@ -39,8 +38,7 @@ struct Errand: Sendable {
         } else {
             nil
         }
-        guard let reason, asked[reason, default: 0] < Self.maxAsked else { return nil }
-        asked[reason, default: 0] += 1
+        guard let reason, asked.insert(reason).inserted else { return nil }
         return "The task is still open: \(reason) Do what is left now. If nothing is, answer the user in one sentence, without a tool."
     }
 
@@ -89,13 +87,10 @@ struct Errand: Sendable {
         return looks[look, default: 0] > 2
     }
 
-    enum Progress: Equatable { case fine, stuck, repeating, hopeless }
+    enum Progress: Equatable { case fine, stuck, repeating }
     private var results: [String: Int] = [:]
-    private var timesStuck = 0
-    /// Nothing more is done for this task, and all that is left is to tell the user.
-    private(set) var isOver = false
 
-    /// The same search, sentence, or steps with the same outcome, for a third time, or steps that only lead back to a window already seen. Told so and still at it, a model never stops by itself.
+    /// The same search, sentence, or steps with the same outcome, for a third time, or steps that only lead back to a window already seen.
     mutating func progress(_ told: String, isError: Bool, isUnchanged: Bool) -> Progress {
         let searches = told.matches(of: #/Searched for “[^”]*”/#).map { String($0.output) }
         // A short value may belong in many places. A whole sentence going in again and again isn't landing.
@@ -105,9 +100,7 @@ struct Errand: Sendable {
         let isRepeated = isRepeating
         (judged, isNew, isFamiliar) = (done.count, false, false)
         guard isUnchanged || isRepeated || keys.contains(where: { results[$0, default: 0] > 2 }) else { return .fine }
-        timesStuck += 1
-        isOver = timesStuck > 2
-        return isOver ? .hopeless : isUnchanged ? .fine : isRepeated ? .repeating : .stuck
+        return isUnchanged ? .fine : isRepeated ? .repeating : .stuck
     }
 
     /// Everything just done was done twice before, and the window looks as it has looked before. A button that counts up by one is getting
@@ -266,9 +259,12 @@ struct Errand: Sendable {
         return "that would erase words the user already has there (“\(text.prefix(60))\(text.count > 60 ? "…" : "")”), and they didn't ask for that. Make a new document or note, or put the cursor after them with key cmd+down. If the user does want them changed, repeat the step with replaces set to true."
     }
 
+    /// Where a key that deletes takes out letters only.
+    static let texts: Set<String> = ["AXTextField", "AXComboBox", "AXTextArea"]
+
     /// A file, a message or a drawing goes without Perry ever knowing what it was. In a field the key only takes out letters.
     func objection(toRemovingIn role: String?) -> String? {
-        guard !request.isEmpty, !Self.asksToChangeText(request), !["AXTextField", "AXComboBox", "AXTextArea"].contains(role) else { return nil }
-        return "that would delete whatever is selected, and the user didn't ask for anything to be removed. Leave empty boxes, sample words and other extras as they are. To take back your own last step, use key cmd+z. If what they asked is done, tell them now."
+        guard !request.isEmpty, !Self.asksToChangeText(request), !Self.texts.contains(role ?? "") else { return nil }
+        return "that would delete whatever is selected, and the user didn't ask for anything to be removed. To take back your own last step, use key cmd+z. If what they asked is done, tell them. If it does need this, repeat the step with replaces set to true."
     }
 }

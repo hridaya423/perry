@@ -24,7 +24,13 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(NamedStepsTool.parse("key Return"), [.key("Return")])
         XCTAssertEqual(NamedStepsTool.parse("press [12] Save"), [.press("Save")])
         XCTAssertEqual(NamedStepsTool.parse("press 3 Days"), [.press("3 Days")])
-        for wrong in ["key banana", "key hyper+x", "", "press", "scroll sideways", "wait 2 seconds"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
+        for wrong in ["key banana", "key hyper+x", "", "press", "scroll sideways"] { XCTAssertNil(NamedStepsTool.parse(wrong), wrong) }
+        XCTAssertEqual(NamedStepsTool.parse("wait 2 seconds"), [.wait(2, nil)])
+        XCTAssertEqual(NamedStepsTool.parse("wait for Export finished, 40 seconds"), [.wait(40, "Export finished")])
+        XCTAssertEqual(NamedStepsTool.parse("hold w 1.5 seconds"), [.hold("w", 1.5)])
+        XCTAssertEqual(NamedStepsTool.parse("press Edit #2"), [.press("Edit #2")])
+        guard case .spot(let drag)? = NamedStepsTool.parse("drag Notes.txt to Archive")?.first else { return XCTFail("A drag by name wasn't read") }
+        XCTAssertEqual([drag.control, drag.endControl], ["Notes.txt", "Archive"])
     }
 
     func testWhatTheModelTypesIsAllowedButSecretsAreNot() {
@@ -54,7 +60,7 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(["delete", "cmd+x", "cmd+v", "Return", "a"].filter { Keys.parse($0)?.erases != true }, [])
         XCTAssertEqual(["cmd+c", "cmd+b", "down", "F3", "Escape"].filter { Keys.parse($0)?.erases == true }, [])
         XCTAssertEqual(["cmd+a", "shift+down"].filter { Keys.parse($0)?.isPlain == true }, [], "What these select decides what the next key takes away")
-        for wrong in ["cmd+x 10", "cmd+= 99 times", "10 times"] { XCTAssertNil(Keys.presses(wrong), wrong) }
+        for wrong in ["cmd+x 10", "10 times"] { XCTAssertNil(Keys.presses(wrong), wrong) }
     }
 
     func testAButtonIsMeantBeforeAFileOfTheSameName() {

@@ -43,7 +43,7 @@ struct PrivacySettingsPage: View {
                     Text("Forever").tag(0)
                 }
             }
-            SettingsCard(title: "Always blocked", footer: "Perry never looks at or acts in these apps. Banking, sign-in, payment and checkout windows are refused the same way, in any app.") {
+            SettingsCard(title: "Always blocked", footer: "Perry never looks at or acts in these apps. In any other app, it asks before it looks at a banking, sign-in, payment or checkout window.") {
                 ForEach(Array(Self.blockedApps.enumerated()), id: \.element.bundleID) { index, app in
                     if index > 0 { SettingsDivider() }
                     HStack(spacing: 10) {

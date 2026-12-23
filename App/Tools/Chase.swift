@@ -8,7 +8,7 @@ import PerryBrain
 struct Chase: Sendable {
     /// Nothing to click for this long means the thing is gone for good.
     static let patience: Duration = .seconds(2)
-    static let maxClicks = 200
+    static let maxClicks = 2000
 
     let color: (r: Int, g: Int, b: Int)
     /// In pixels of a full-size picture.
@@ -68,7 +68,7 @@ struct Chase: Sendable {
         let tookOver = OSAllocatedUnfairLock(initialState: false)
         let session = try await PerryReactionEngine().arm(PerryReactionPlan(
             runID: runID, window: PerryReactionWindow(processID: window.processID, windowID: CGWindowID(truncatingIfNeeded: window.windowID)), match: match,
-            policy: PerryReactionPolicy(maxActions: times, expiresAfter: .seconds(60), effectDeadline: .seconds(1), mindsOtherApps: false),
+            policy: PerryReactionPolicy(maxActions: times, expiresAfter: .seconds(max(60, times)), effectDeadline: .seconds(1), mindsOtherApps: false),
             consent: {
                 if VerifiedAXSession.userIsPressing { tookOver.withLock { $0 = true } }
                 return allowed.withLock { $0.duration(to: .now) } < .milliseconds(150) && !tookOver.withLock { $0 }

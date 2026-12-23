@@ -31,12 +31,12 @@ struct PeekRow: Equatable, Identifiable {
             guard entry.priority != .activity, !presentation.showsInteraction else { return nil }
             let title = switch entry.priority {
             case .voice: "Listening"
-            case .approval: entry.title ?? "Needs your OK"
+            case .approval, .notice: entry.title ?? "Needs your OK"
             case .guide: "Guide needs you"
             case .routine: "Routine needs you"
             case .activity: ""
             }
-            let status = entry.priority == .approval ? (entry.title == nil ? "Open to review" : "Needs your OK") : "Open to continue"
+            let status = [.approval, .notice].contains(entry.priority) ? (entry.title == nil ? "Open to review" : "Needs your OK") : "Open to continue"
             return PeekRow(id: entry.id.uuidString, kind: .needsYou, title: title, status: status)
         }
         let running = (model.deps.backgroundTasks?.records ?? []).filter { !$0.isTerminal }.map {

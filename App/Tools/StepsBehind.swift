@@ -1,4 +1,5 @@
 import AppKit
+import os
 import PerryBrain
 import PerryCore
 import PerryGuide
@@ -21,11 +22,47 @@ struct StepsBehind {
         var text: [String] { elements.map { "\($0.rawRole ?? "") \($0.label ?? "") \(window.values[$0.stableID] ?? "")" } }
     }
 
+    /// What some of the steps came to.
+    private struct Outcome {
+        var receipts: [String] = [], stopped: String?, isProven = false
+        /// What the window takes only in front.
+        var left: ArraySlice<OnePlan.Step> = []
+    }
+
     func run(_ steps: [OnePlan.Step], call: ToolCall, context: ToolContext) async throws -> ToolResult {
-        let observations = worker.observations, runID = context.runID
-        let seen = observations.snapshot(runID: runID), mayReplace = call.arguments["replaces"]?.boolValue == true
+        let observations = worker.observations, runID = context.runID, mayReplace = call.arguments["replaces"]?.boolValue == true
+        var rest = steps[...], sum = Outcome(), isTurnedDown = false
+        while !rest.isEmpty, sum.stopped == nil {
+            let isInFront = isTurnedDown || Self.needsFront(rest[rest.startIndex]), group = isTurnedDown ? rest.prefix(2) : rest.prefix { Self.needsFront($0) == isInFront }
+            let part = isInFront ? try await inFront(Array(group), mayReplace: mayReplace, context: context)
+                : try await behind(group, isFirst: sum.receipts.isEmpty, mayReplace: mayReplace, context: context)
+            sum = Outcome(receipts: sum.receipts + part.receipts, stopped: part.stopped, isProven: part.isProven)
+            isTurnedDown = !part.left.isEmpty
+            rest = rest.dropFirst(group.count - part.left.count)
+        }
+        let done = sum.receipts.isEmpty ? steps.isEmpty ? "" : "Nothing was done." : "Done: \(sum.receipts.joined(separator: " "))"
+        var told = [done, sum.stopped.map { "\(sum.receipts.isEmpty ? "It" : "Then it") stopped: \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        if sum.stopped == nil, sum.isProven, let say = FinishClaim.sentence(call.arguments) {
+            guard let open = observations.markFinished(callID: call.id, text: say, afterActing: true, runID: runID) else { return .text(call.id, told) }
+            told += "\n\n\(open)"
+        }
+        if observations.progress(told, isError: sum.stopped != nil, isUnchanged: !sum.isProven && !steps.isEmpty, runID: runID) != .fine {
+            told += "\n\nThis keeps coming back the same, so it doesn't work this way. Try something quite different."
+        }
+        return try await worker.withWorker(runID: runID) { [told, isError = sum.stopped != nil] handle in
+            do {
+                let hint = try observations.prepareCapture(runID: runID)
+                return ToolResult(callID: call.id, content: (told.isEmpty ? [] : [.text(told)]) + (try await observeWindow(worker: handle, hint: hint, observations: observations, runID: runID)), isError: isError)
+            } catch let error as ScreenError {
+                return .text(call.id, "\(told)\n\nThe window can't be read now. \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func behind(_ steps: ArraySlice<OnePlan.Step>, isFirst: Bool, mayReplace: Bool, context: ToolContext) async throws -> Outcome {
+        let observations = worker.observations, runID = context.runID, seen = observations.snapshot(runID: runID)
         return try await worker.withWorker(runID: runID) { handle in
-            var rest = steps[...], receipts: [String] = [], stopped: String?, isProven = false, staleLooks = 0
+            var rest = steps, sum = Outcome(), staleLooks = 0
             do {
                 while let step = rest.first {
                     try await context.checkContinuation()
@@ -33,7 +70,7 @@ struct StepsBehind {
                     defer { staysBehind(front, since: start, context) }
                     let receipt: String, count: Int, isChecked: Bool
                     do {
-                        (receipt, count, isChecked) = try await perform(step, then: rest.dropFirst().first, isFirst: receipts.isEmpty, seen: seen, mayReplace: mayReplace, in: handle, context: context)
+                        (receipt, count, isChecked) = try await perform(step, then: rest.dropFirst().first, isFirst: isFirst && sum.receipts.isEmpty, seen: seen, mayReplace: mayReplace, in: handle, context: context)
                     } catch ScreenError.staleTarget where staleLooks < 3 {
                         // A web page replaces its controls when they are first read. Nothing was sent to the old one.
                         staleLooks += 1
@@ -41,34 +78,83 @@ struct StepsBehind {
                         continue
                     }
                     staleLooks = 0
-                    receipts.append(receipt)
+                    sum.receipts.append(receipt)
                     observations.did(receipt, runID: runID)
-                    isProven = isChecked
+                    sum.isProven = isChecked
                     rest = rest.dropFirst(count)
                 }
             } catch let error as Stopped {
-                stopped = error.reason
+                sum.stopped = error.reason
+            } catch ScreenError.windowNotInFront {
+                sum.left = rest
             } catch let error as ScreenError {
-                stopped = error.localizedDescription
+                sum.stopped = error.localizedDescription
             }
-            let done = receipts.isEmpty ? steps.isEmpty ? "" : "Nothing was done." : "Done: \(receipts.joined(separator: " "))"
-            var told = [done, stopped.map { "\(receipts.isEmpty ? "It" : "Then it") stopped: \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
-            if stopped == nil, isProven, let say = FinishClaim.sentence(call.arguments) {
-                guard let open = observations.markFinished(callID: call.id, text: say, afterActing: true, runID: runID) else { return .text(call.id, told) }
-                told += "\n\n\(open)"
-            }
-            switch observations.progress(told, isError: stopped != nil, isUnchanged: !isProven && !steps.isEmpty, runID: runID) {
-            case .fine: break
-            case .stuck, .repeating: told += "\n\nThis keeps coming back the same, so it doesn't work this way. Try something quite different once, or tell the user what is done and what isn't."
-            case .hopeless: told += "\n\nPerry has ended the steps for this task, because they keep coming back to the same place. Tell the user in one sentence what is done and what isn't, without a tool."
-            }
-            do {
-                let hint = try observations.prepareCapture(runID: runID)
-                return ToolResult(callID: call.id, content: (told.isEmpty ? [] : [.text(told)]) + (try await observeWindow(worker: handle, hint: hint, observations: observations, runID: runID)), isError: stopped != nil)
-            } catch let error as ScreenError {
-                return .text(call.id, "\(told)\n\nThe window can't be read now. \(error.localizedDescription)", isError: true)
+            return sum
+        }
+    }
+
+    // MARK: In front for a moment
+
+    /// Menus, shortcuts and the like do nothing in an app that isn't in front.
+    private static func needsFront(_ step: OnePlan.Step) -> Bool {
+        switch step {
+        case .menu, .key, .hold: true
+        case .spot(let spot): !spot.held.isEmpty || [.chase, .hover, .tripleclick].contains(spot.action) || spot.endControl != nil
+        case .open, .press, .type, .wait: false
+        }
+    }
+
+    private static let isTaken = OSAllocatedUnfairLock(initialState: false)
+
+    /// Waits for a pause in the user's typing, brings the window forward, does these steps, and puts back what the user was in.
+    private func inFront(_ steps: [OnePlan.Step], mayReplace: Bool, context: ToolContext) async throws -> Outcome {
+        let runID = context.runID
+        guard let hint = worker.observations.target(runID: runID), let pid = hint.processID else { return Outcome(stopped: "open the app first, so that Perry knows where to work.") }
+        while Self.isTaken.withLock({ taken in defer { taken = true }; return taken }) {
+            try await context.checkContinuation()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        defer { Self.isTaken.withLock { $0 = false } }
+        let isThere = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, patience = ContinuousClock.now + Self.patience
+        while !isThere, VerifiedAXSession.userIsPressing || CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) < 0.7 {
+            guard ContinuousClock.now < patience else { return Outcome(stopped: "this part needs the window in front for a moment, and the user hasn't stopped typing for \(Int(Self.patience / .seconds(1))) seconds. Do the rest first, then try it again.") }
+            try await context.checkContinuation()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let user = NSWorkspace.shared.frontmostApplication, start = ContinuousClock.now
+        if !isThere {
+            PerfMark.write("do.borrowed_front", runID: runID)
+            bringForward(pid, hint)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while EnvironmentProbe.frontmostTarget().processID != pid {
+                guard ContinuousClock.now < deadline else { return Outcome(stopped: "\(QuickPick.appName(hint.bundleID ?? "")) didn't come forward, and this part needs it in front.") }
+                try await Task.sleep(for: .milliseconds(20))
             }
         }
+        defer {
+            // Unless the user has moved on to something themselves.
+            if !isThere, let user, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+               CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown) > start.duration(to: .now) / .seconds(1) {
+                AXUIElementSetAttributeValue(AXUIElementCreateApplication(user.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            }
+        }
+        let call = ToolCall(id: UUID().uuidString, name: NamedStepsTool.name, arguments: .object(["quiet": .bool(true), "replaces": .bool(mayReplace)]))
+        let result = try await NamedStepsTool(worker: worker).run(StepFeed(steps, call: call), context: context)
+        let text = result.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.first ?? ""
+        let parts = text.split(separator: "stopped: ", maxSplits: 1), done = parts.first.map(String.init)?.prefixMatch(of: #/Done: (.*)/#).map { String($0.1) }
+        let stopped = result.isError ? parts.last.flatMap { $0.split(separator: "\n").first.map(String.init) } ?? "it didn't work." : nil
+        worker.observations.setTarget(hint, runID: runID)
+        return Outcome(receipts: done.map { [$0] } ?? [], stopped: stopped, isProven: !result.isError && !text.contains("No name changed"))
+    }
+
+    private static let patience: Duration = .seconds(90)
+
+    private func bringForward(_ pid: pid_t, _ hint: ScreenTargetHint) {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        if let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: { AXQuery.windowID($0) == hint.windowID }) { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
+        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 
     private func perform(
@@ -77,14 +163,13 @@ struct StepsBehind {
         switch step {
         case .open(let app):
             return (try await open(app, in: handle, context: context), 1, true)
-        case .menu:
-            throw Stopped(reason: "menu commands need the app in front, and the user is working in another one. Use a control in the window, or tell the user this part needs them.")
-        case .key(let keys):
-            let look = try await look(handle, context)
-            try await act(.press(keys, nil), at: nil, called: nil, in: look, handle, context)
-            return ("Pressed \(keys).", 1, try await changed(from: look, handle, context))
+        case .menu, .key, .hold:
+            throw ScreenError.windowNotInFront
+        case .wait(let seconds, let text):
+            return (try await wait(seconds, for: text, in: handle, context: context), 1, text != nil)
         case .type(let text):
             let look = try await look(handle, context)
+            try await worker.leaveToType(text, in: look.window.target.bundleID, context: context)
             try await act(.type(text, into: nil), at: nil, called: nil, in: look, handle, context)
             worker.observations.wrote(text, runID: context.runID)
             return (CursorText.receipt(text), 1, true)
@@ -92,14 +177,14 @@ struct StepsBehind {
             let (look, control) = try await find(name, waits: !isFirst, in: handle, context: context)
             let role = control.rawRole ?? "", label = control.label ?? name
             if let value = Self.value(for: role, next) {
-                if Self.fields.contains(role), !mayReplace, role == kAXTextAreaRole, let objection = worker.observations.errand(runID: context.runID).objection(toLosing: look.window.values[control.stableID]) {
+                if Self.fields.contains(role), !mayReplace, role == kAXTextAreaRole, let objection = worker.observations.errand(runID: context.runID).objection(toLosing: look.window.values[control.stableID]), Leave.objects(objection, runID: context.runID) {
                     throw Stopped(reason: objection)
                 }
                 try await act(.setValue(value, .element(control.stableID)), at: control, called: label, in: look, handle, context)
                 if Self.fields.contains(role) { worker.observations.wrote(value, runID: context.runID) }
                 return (Self.fields.contains(role) ? CursorText.receipt(value) : "Set \(label) to \(value).", 2, true)
             }
-            try allows(label, context)
+            try await worker.leave(toPress: label, in: look.window.target.bundleID, context: context)
             try await act(.click(.element(control.stableID)), at: control, called: label, in: look, handle, context)
             let isChanged = try await changed(from: look, handle, context)
             return ("Clicked \(label)\(isChanged ? "" : ", and nothing it says changed").", 1, isChanged)
@@ -151,22 +236,31 @@ struct StepsBehind {
                     // A control and the words on it or beside it often share a name.
                     let controls = found.filter { ![kAXStaticTextRole, kAXImageRole, kAXGroupRole].contains($0.rawRole ?? "") }
                     if !controls.isEmpty { found = controls }
+                    if found.isEmpty, let (name, number) = SpotRunner.numbered(name) {
+                        let all = usable.filter { PreparedText.key($0.label ?? "") == PreparedText.key(name) && ![kAXStaticTextRole, kAXGroupRole].contains($0.rawRole ?? "") }
+                            .sorted { abs($0.frame.y - $1.frame.y) > 4 ? $0.frame.y < $1.frame.y : $0.frame.x < $1.frame.x }
+                        if all.indices.contains(number - 1) { found = [all[number - 1]] }
+                    }
                 }
                 if found.count == 1 { return (look, found[0]) }
             } catch let error as ScreenError where error == .noTargetWindow && ContinuousClock.now < deadline {}
             guard ContinuousClock.now < deadline, waits || found.isEmpty else {
-                throw Stopped(reason: found.isEmpty ? "nothing here is called “\(known?.label ?? name)” now." : "\(found.count) things here are called “\(name)”. Give the id of the right one instead of its name.")
+                throw Stopped(reason: found.isEmpty ? "nothing here is called “\(known?.label ?? name)” now." : "\(found.count) things here are called “\(name)”. Give the id of the right one instead of its name, or say which from the top, as in \(name) #2.")
             }
             try await Task.sleep(for: .milliseconds(50))
         }
     }
 
-    /// The user isn't there to be asked, so only what they asked for may send, pay or remove something.
-    private func allows(_ name: String, _ context: ToolContext) throws {
-        guard SpokenSteps.isConsequential(name) || PreparedText.isSensitive(name) else { return }
-        guard !Set(MenuCommand.words(name)).isDisjoint(with: MenuCommand.words(worker.observations.errand(runID: context.runID).request)) else {
-            throw Stopped(reason: "“\(name)” may send, delete, pay or lose something, and the user didn't ask for it.")
+    private func wait(_ seconds: Double, for text: String?, in handle: ScreenWorkerHandle, context: ToolContext) async throws -> String {
+        let deadline = ContinuousClock.now + .seconds(min(seconds, 900)), wanted = text.map(PreparedText.key), told = Int(seconds.rounded(.up))
+        while true {
+            try await context.checkContinuation()
+            if let wanted, let look = try? await look(handle, context), look.text.contains(where: { PreparedText.key($0).contains(wanted) }) { return "“\(text ?? "")” came up." }
+            guard ContinuousClock.now < deadline else { break }
+            try await Task.sleep(for: .milliseconds(250))
         }
+        guard let text else { return "Waited \(told) \(told == 1 ? "second" : "seconds")." }
+        throw Stopped(reason: "“\(text)” hasn't come up after \(told) seconds.")
     }
 
     // MARK: Acting
@@ -199,7 +293,6 @@ struct StepsBehind {
     }
 
     private func use(_ spot: Spot, seen: AgentObservationStore.Snapshot?, in handle: ScreenWorkerHandle, context: ToolContext) async throws -> String {
-        guard spot.held.isEmpty, spot.action != .chase else { throw Stopped(reason: "this needs the window in front, and the user is working in another one.") }
         var aim: ComputerAction.Target?, control: AXElement?, now: Look
         if let name = spot.control {
             let (look, found) = try await find(name, waits: false, in: handle, context: context)
@@ -209,9 +302,11 @@ struct StepsBehind {
         }
         let window = now.window.target
         func place(_ point: CGPoint) throws -> CGPoint {
-            guard let seen, seen.imageSize != nil, seen.window?.isAt(window) == true else { throw Stopped(reason: "those places are from a picture of another window, or it has moved. Take them from this one.") }
+            guard let seen, seen.imageSize != nil, let old = seen.window, old.windowID == window.windowID, abs(old.width - window.width) <= WindowCamera.sizeTolerance, abs(old.height - window.height) <= WindowCamera.sizeTolerance else {
+                throw Stopped(reason: "those places are from a picture of another window, or its size has changed. Take them from this one.")
+            }
             let onScreen = seen.screenPoint(fromImage: point)
-            return CGPoint(x: onScreen.x - window.x, y: onScreen.y - window.y)
+            return CGPoint(x: onScreen.x - old.x, y: onScreen.y - old.y)
         }
         if let point = spot.point {
             let inWindow = try place(point), onScreen = CGPoint(x: inWindow.x + window.x, y: inWindow.y + window.y)
@@ -224,7 +319,7 @@ struct StepsBehind {
             action = .scroll(.init(rawValue: spot.direction ?? "down") ?? .down, lines: spot.amount ?? 3, aim)
         } else {
             guard let aim else { throw Stopped(reason: "\(spot.told) names no place.") }
-            if let label = control?.label { try allows(label, context) }
+            if let label = control?.label { try await worker.leave(toPress: label, in: window.bundleID, context: context) }
             switch spot.action {
             case .doubleclick: action = .doubleClick(aim)
             case .rightclick: action = .rightClick(aim)
@@ -245,7 +340,7 @@ struct StepsBehind {
         configuration.activates = false
         let running: NSRunningApplication
         do { running = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration) } catch { throw Stopped(reason: "\(app) could not be opened. \(error.localizedDescription)") }
-        guard let bundleID = running.bundleIdentifier, !NativeDocumentInput.terminals.contains(bundleID) else { throw Stopped(reason: "Perry never works in a terminal, however it is asked.") }
+        guard let bundleID = running.bundleIdentifier else { throw Stopped(reason: "\(app) could not be opened.") }
         worker.observations.setTarget(ScreenTargetHint(bundleID: bundleID, processID: running.processIdentifier), runID: context.runID)
         let deadline = ContinuousClock.now + Self.openLimit
         while true {

@@ -25,7 +25,10 @@ enum PreparedText {
         return words.contains { word in sensitiveWords.contains(word) || sensitiveStems.contains { word.hasPrefix($0) } }
     }
 
-    /// The name of a box that Perry neither reads nor fills in. Typing into "Order number" or "Send to" orders and sends nothing.
+    /// Only the user types in one of these. A password shown as plain text sits in an ordinary box.
+    static func isPassword(_ name: String) -> Bool { name.firstMatch(of: #/(?i)pass(?:w|code|phrase)/#) != nil }
+
+    /// The name of a box whose contents never leave this Mac.
     static func isSecret(_ name: String) -> Bool {
         name.firstMatch(of: #/(?i)pass(?:w|code|phrase|key)|credential|secret|\btokens?\b|\bpin\b|\bcv[cv]\b|card number|security code/#) != nil
     }

@@ -4,6 +4,7 @@ import AppKit
 enum NativeDocumentInput {
     static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"]
     private static let limit: Duration = .milliseconds(300)
+    static let maxCompared = 65_536
     static let secureFieldNeedsTheUser = ScreenError.toolRejected("I can’t enter text in a password field. Type it yourself, then continue.")
 
     private static func focus(_ app: AXUIElement) -> (window: AXUIElement, field: AXUIElement)? {
@@ -41,9 +42,7 @@ enum NativeDocumentInput {
         let role = attributes[0] as? String
         let subrole = attributes[1] as? String
         if AXQuery.isSecure(role: role, subrole: subrole) { throw secureFieldNeedsTheUser }
-        guard insertion.utf16.count <= NativeInputPlan.limit, role == kAXTextAreaRole || ![kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].contains(where: { AXQuery.string(field, $0).map(PreparedText.isSecret) == true }), insertion.unicodeScalars.allSatisfy({
-            !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" || $0 == "\u{200D}"
-        }) else { return false }
+        guard insertion.utf16.count <= NativeInputPlan.limit, role == kAXTextAreaRole || ![kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].contains(where: { AXQuery.string(field, $0).map(PreparedText.isPassword) == true }) else { return false }
 
         guard !children.contains(where: { AXQuery.string($0, kAXRoleAttribute) == kAXSheetRole }) else { return false }
 
@@ -56,7 +55,7 @@ enum NativeDocumentInput {
               CursorText.isFloating(field, over: app) || AXQuery.element(attributes[2]).map({ CFEqual($0, window) }) == true || CursorText.isInSheet(field, window),
               AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &editable) == .success,
               editable.boolValue,
-              let before = AXQuery.string(field, kAXValueAttribute), before.utf8.count <= 65536 else { return false }
+              let before = AXQuery.string(field, kAXValueAttribute), before.utf8.count <= maxCompared else { return false }
 
         guard CGPreflightPostEventAccess(),
               role == kAXTextAreaRole || !insertion.contains(where: { $0 == "\n" || $0 == "\t" }),
@@ -98,7 +97,17 @@ enum NativeDocumentInput {
         ) {
             AXQuery.string(field, kAXValueAttribute)?.utf8.elementsEqual(expected.utf8) == true
         }
-        guard landed else { throw ScreenError.toolRejected("Text was sent but could not be verified. Observe again before retrying.") }
+        if !landed {
+            // Editors correct words and swap quotes as they go in, and one that is saving takes a while to say anything.
+            await Keys.awaken(target.processID)
+            let wanted = WindowEyes.Writing.bare(expected), slack = max(8, insertion.count / 10)
+            let changed = try await SettleWait.until(signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16)) {
+                guard let now = AXQuery.string(field, kAXValueAttribute), now != before else { return false }
+                return abs(now.count - expected.count) <= slack || WindowEyes.Writing.bare(now) == wanted
+            }
+            guard changed else { throw ScreenError.toolRejected("Text was sent but could not be verified. Observe again before retrying.") }
+        }
+        if !landed { PerfMark.write("editor.insert.corrected") }
         PerfMark.write("editor.insert.verified")
         return true
     }

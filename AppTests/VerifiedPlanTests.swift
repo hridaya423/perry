@@ -68,7 +68,7 @@ final class VerifiedPlanTests: XCTestCase {
 
     func testSensitiveTargetsAreRefusedAtValidation() {
         let clicks = ["Delete", "Send", "Pay now", "Password", "Sign Out", "Empty Trash", "Confirm purchase"].map { #"["click","\#($0)","Done"]"# }
-        let fields = ["Password", "New passcode", "Card number", "PIN", "API token", "Security code"].map { #"["set","\#($0)","","x"]"# }
+        let fields = ["Password", "New passcode", "Passphrase"].map { #"["set","\#($0)","","x"]"# }
         for json in clicks + fields {
             XCTAssertThrowsError(try plan(step(json)), json) { error in
                 XCTAssertEqual((error as? VerifiedPlanError)?.reason, .sensitiveTarget, json)

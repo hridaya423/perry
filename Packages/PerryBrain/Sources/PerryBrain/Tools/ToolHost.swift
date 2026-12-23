@@ -34,6 +34,8 @@ public struct ToolContext: Sendable {
     public internal(set) var sawLatestResult = false
     /// The same, for a provider that runs the calls itself and sees when each one arrives.
     @TaskLocal static var arrivedAfterLatestResult = false
+    /// What the tool that is running was given, for code below it that has to ask the user something.
+    @TaskLocal public static var current: ToolContext?
     /// Set when the model is still writing the call. Its arguments are then in here and not in the call.
     public internal(set) var draft: ToolDraft?
     /// Takes the result as it looks so far, while the tool makes sure of it. The model is asked at once, and what it answers is used
@@ -179,7 +181,7 @@ public final class PerryToolHost: Sendable {
         }
         guard !Task.isCancelled else { return fail(.cancelled) }
         do {
-            return try await executor.run(call, context: context)
+            return try await ToolContext.$current.withValue(context) { try await executor.run(call, context: context) }
         } catch {
             logger.warning("tool \(call.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             return .text(call.id, "\(call.name) failed: \(error.localizedDescription)", isError: true)

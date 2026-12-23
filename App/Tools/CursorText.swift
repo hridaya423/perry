@@ -200,11 +200,28 @@ enum CursorText {
         return range
     }
 
+    /// Without what no key types. Joined emoji keep what joins them.
+    static func typable(_ text: String) -> String {
+        let text = text.replacing("\r\n", with: "\n").replacing("\r", with: "\n")
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .control || $0 == "\n" || $0 == "\t" }))
+    }
+
     /// False when nothing was sent, because the cursor isn't somewhere Perry can check its own typing.
     static func type(_ text: String, into window: ScreenWindowTarget, runID: UUID) async throws -> Bool {
+        let text = typable(text)
         let undo = AppUndoCapture([.init(action: .type(text, into: nil))], pid: window.processID)
         do {
-            guard try await NativeDocumentInput.insert(text, into: window) else { return false }
+            let first = String(text.prefix(text.utf16.count <= NativeInputPlan.limit ? text.count : 200))
+            if try await NativeDocumentInput.insert(first, into: window) {
+                if first.count < text.count {
+                    guard let cursor = Cursor(window.processID) else { throw ScreenError.targetMismatch }
+                    try await cursor.write(String(text.dropFirst(first.count)))
+                }
+            } else {
+                // A document too long to compare as a whole still says where its cursor is.
+                guard document(window.processID).map({ $0.utf8.count > NativeDocumentInput.maxCompared }) == true, let cursor = Cursor(window.processID) else { return false }
+                try await cursor.write(text)
+            }
         } catch {
             undo.record(runID: runID, succeeded: false)
             throw error

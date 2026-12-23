@@ -110,7 +110,6 @@ extension TalkSession {
             try Task.checkCancellation()
             let baseline = try await services.capture()
             PerfMark.mark("capture.done")
-            try GuideTargetValidator.requireUnprotected(baseline)
             try Task.checkCancellation()
             guard case .asking(let ask) = sessionController.state, ask.id == askID else { throw CancellationError() }
             marks.index = ElementIndex(elements: baseline.observedElements)

@@ -103,7 +103,8 @@ The server uses the `perry-mcp` helper bundled with Perry. If you installed Perr
 ## Privacy
 
 - Screen capture runs only during a session that you start.
-- Perry never reads or acts in banking, password manager or checkout windows.
+- Perry never reads or acts in a password manager, and it asks before it looks at a banking, sign-in or checkout window.
+- Perry asks before it sends, pays or deletes something you didn’t ask for.
 - Memory starts only after you agree during onboarding. Erase it by category or in full.
 - Perry has no server and no telemetry. Requests go only to the brain and the integrations that you choose.
 

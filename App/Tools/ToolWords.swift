@@ -49,12 +49,15 @@ enum ToolWords {
         case .type: "Typing"
         case .menu(let path): "Choosing \(path)"
         case .key(let keys): "Pressing \(keys)"
+        case .hold(let keys, _): "Holding \(keys)"
+        case .wait(_, let text): text.map { "Waiting for \($0)" } ?? "Waiting"
         case .spot(let spot):
             switch spot.action {
             case .scroll: "Scrolling"
             case .drag: "Dragging"
             case .chase: "Clicking each one as it shows"
-            case .click, .doubleclick, .rightclick: spot.control.map { "Clicking \($0)" } ?? "Clicking"
+            case .hover: "Pointing"
+            case .click, .doubleclick, .tripleclick, .rightclick: spot.control.map { "Clicking \($0)" } ?? "Clicking"
             }
         }
     }

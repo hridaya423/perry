@@ -106,7 +106,7 @@ enum WindowReader {
 
     /// Every control and text in the window, in the order the app lists them.
     private struct Tree {
-        private static let mostElements = 1000, mostVisited = 6000, limit: Duration = .seconds(3), mostText = 20_000
+        private static let mostElements = 2000, mostVisited = 12_000, limit: Duration = .seconds(5), mostText = 20_000
         private static let names = [
             kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute,
             kAXHiddenAttribute, kAXPlaceholderValueAttribute, kAXTitleUIElementAttribute, kAXVisibleRowsAttribute, kAXVisibleChildrenAttribute, kAXSelectedAttribute,

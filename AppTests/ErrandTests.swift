@@ -17,14 +17,12 @@ final class ErrandTests: XCTestCase {
                                say: "Created a blank spreadsheet with 12, 30, and 8 entered down the first column."))
     }
 
-    func testAMissingPartHoldsTheTaskOpenEveryTime() {
+    func testEachMissingPartIsAskedAboutOnce() {
         var errand = Errand(request: "Start a new slideshow, any basic theme, and then add two more slides to it", done: ["Clicked New Document."])
         XCTAssertTrue(errand.objection(to: "I started a new slideshow.", afterActing: true)?.contains("any basic theme") == true)
         errand.done += ["Selected Basic.", "Clicked Create."]
         XCTAssertTrue(errand.objection(to: "I started a new slideshow.", afterActing: true)?.contains("add two more slides") == true)
-        errand.done += ["Selected Basic."]
-        for _ in 0..<2 { XCTAssertNotNil(errand.objection(to: "I started a new slideshow.", afterActing: true)) }
-        XCTAssertNil(errand.objection(to: "I started a new slideshow.", afterActing: true), "It can't go on forever")
+        XCTAssertNil(errand.objection(to: "I started a new slideshow.", afterActing: true), "The model has the last word")
     }
 
     func testTheUsersWordsAreKept() {
@@ -76,21 +74,21 @@ final class ErrandTests: XCTestCase {
         }
     }
 
-    func testTheSameResultAgainAndAgainEndsTheTask() {
+    func testTheSameResultAgainAndAgainIsNoticed() {
         var errand = Errand()
         func search(_ words: String) -> Errand.Progress { errand.progress("Done: Searched for “\(words)”.\n\n", isError: false, isUnchanged: false) }
         XCTAssertEqual(["Austin", "Austin, Texas", "Austin", "Austin, Texas"].map(search), [.fine, .fine, .fine, .fine])
-        XCTAssertEqual([search("Austin"), search("Austin, Texas"), search("Austin")], [.stuck, .stuck, .hopeless])
+        XCTAssertEqual([search("Austin"), search("Austin, Texas"), search("Austin")], [.stuck, .stuck, .stuck])
 
         errand = Errand()
         XCTAssertEqual((1...5).map { errand.progress("Done: Searched for “word \($0)”.", isError: false, isUnchanged: false) }, Array(repeating: .fine, count: 5))
         XCTAssertEqual((1...6).map { _ in errand.progress("Done: Clicked Next.", isError: false, isUnchanged: false) }, Array(repeating: .fine, count: 6))
-        XCTAssertEqual((1...5).map { _ in errand.progress("Nothing was done.", isError: true, isUnchanged: false) }, [.fine, .fine, .stuck, .stuck, .hopeless])
+        XCTAssertEqual((1...5).map { _ in errand.progress("Nothing was done.", isError: true, isUnchanged: false) }, [.fine, .fine, .stuck, .stuck, .stuck])
 
         errand = Errand(request: "make a shortcut")
         func type(_ words: String) -> Errand.Progress { errand.progress("Done: Clicked at 8, \(Int.random(in: 1...900)). Typed “\(words)”.", isError: false, isUnchanged: false) }
         XCTAssertEqual((1...6).map { _ in type("Yes") }, Array(repeating: .fine, count: 6))
-        XCTAssertEqual((1...5).map { _ in type("Ask for a distance and divide it by three") }, [.fine, .fine, .stuck, .stuck, .hopeless])
+        XCTAssertEqual((1...5).map { _ in type("Ask for a distance and divide it by three") }, [.fine, .fine, .stuck, .stuck, .stuck])
         errand = Errand(request: "put the same line under each heading")
         XCTAssertEqual((1...5).map { _ in type("Ask for a distance and divide it by three") }, Array(repeating: .fine, count: 5))
     }
@@ -107,7 +105,6 @@ final class ErrandTests: XCTestCase {
         // Each new game has a new number, so no two windows are the same.
         let games = (1...5).flatMap { game in [(steps: ["Pressed cmd+n."], look: "New game"), (steps: ["Clicked at \(480 + game), 18, and nothing visible changed."], look: "Game \(game)")] }
         XCTAssertEqual(progress("Start a two-player game", games).firstIndex(of: .repeating), 5)
-        XCTAssertEqual(progress("Start a two-player game", games).last, .hopeless)
 
         XCTAssertEqual(progress("Turn it up", (1...6).map { (["Clicked Louder."], "Volume \($0)") }), Array(repeating: .fine, count: 6))
         XCTAssertEqual(progress("Find the recipe", ["soup", "bread", "cake", "tart", "stew"].map { (["Clicked at 900, 400."], $0) }), Array(repeating: .fine, count: 5))

@@ -729,7 +729,7 @@ final class BackgroundTaskController: ObservableObject {
         let headline = ToolApprovalPresenter.headline(call, target: nil)
         let question = headline.dropLast()
         let title = headline == "Approve this step?" ? "finish “\(ToolWords.within(call))”" : question.prefix(1).lowercased() + question.dropFirst()
-        return "Needs your OK to \(title). Run it again in front of you to approve it."
+        return "Perry asked to \(title), and you said no."
     }
 
     private func startQueuedTasks() {

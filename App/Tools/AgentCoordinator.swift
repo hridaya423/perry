@@ -120,6 +120,7 @@ final class AgentCoordinator: ObservableObject {
     private let promptEnvironment: () async -> PromptEnvironment
     private var acceptsRuns = true
     private var loops: [UUID: AgentLoop] = [:]
+    private var runIDs: [UUID: UUID] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var pausedThreads: Set<UUID> = []
     private var steeredThreads: Set<UUID> = []
@@ -361,6 +362,7 @@ final class AgentCoordinator: ObservableObject {
             if tasks[threadID] != nil { pendingSteers[threadID, default: []].append(text) }
             return
         }
+        if let runID = runIDs[threadID] { observations.alsoAsked(text, runID: runID) }
         Task { await loop.steer(text) }
     }
 
@@ -462,6 +464,17 @@ final class AgentCoordinator: ObservableObject {
         return ModelImage.fitting(crop, mimeType: "image/jpeg")
     }
 
+    /// A private window is left out until the user has said that Perry may look at it. Asking about it says so.
+    static func shown(_ spatial: SpatialContext?, for goal: String, runID: UUID) -> SpatialContext? {
+        guard let spatial, GuideTargetValidator.isProtected(spatial.observation) else { return spatial }
+        let bundleID = spatial.observation.snapshot.appBundleID
+        if Leave.pointsHere(goal), !TrustGuard().isAppBlocked(bundleID) {
+            TrustGuard.allow(bundleID, for: runID)
+            return spatial
+        }
+        return SpatialContext(observation: spatial.observation.withheld, bindings: [], skill: spatial.skill)
+    }
+
     private func agentTurn(
         _ turn: Turn, thread: PerryThread, request: TurnRequest, kind: RunKind, sink: @escaping Sink
     ) async throws {
@@ -469,7 +482,7 @@ final class AgentCoordinator: ObservableObject {
         let runID = request.runID
         let threadID = request.threadID
         let target = request.target
-        let spatial = kind.spatial
+        let spatial = Self.shown(kind.spatial, for: goal, runID: runID)
         let routeTier = kind.tier
         let mode = kind.promptMode(perryThread: thread.perryID != nil)
         if !kind.unattended, let undo = AppUndoRequest(goal) {
@@ -494,7 +507,6 @@ final class AgentCoordinator: ObservableObject {
         defer { preparingSpeech?.cancel() }
         if let spatial {
             let observation = spatial.observation
-            try GuideTargetValidator.requireUnprotected(observation)
             if let target, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID),
                let command = Self.speechPlan(spatial, goal: goal) {
                 speechCommand = command
@@ -656,9 +668,7 @@ final class AgentCoordinator: ObservableObject {
            FirstEvidence.wanted(goal: goal, target: target),
            host.spec(named: FirstEvidence.toolName)?.isOffered(on: .agent) == true {
             let inspection: Set<String> = [FirstEvidence.toolName, "screen.zoom", "screen.desktop"]
-            if FirstEvidence.inspectionOnly(goal) {
-                initialTools = inspection
-            } else if FirstEvidence.simpleClick(goal), host.spec(named: NamedStepsTool.name)?.isOffered(on: .agent) == true {
+            if FirstEvidence.inspectionOnly(goal) || FirstEvidence.simpleClick(goal), host.spec(named: NamedStepsTool.name)?.isOffered(on: .agent) == true {
                 initialTools = inspection.union([NamedStepsTool.name])
             }
         }
@@ -667,10 +677,8 @@ final class AgentCoordinator: ObservableObject {
         if let steps, quick != nil || searching != nil {
             PerfMark.write("steps.begin", runID: runID)
             steps.first = quick
-            brain = SpokenStepsProvider(base: brain, receipts: earlyReceipts, recovers: { [weak self] in
-                guard let plan = await steps.plan else { return false }
-                if let key = plan.remembered { await self?.spokenRun.planMemory()?.forget(key) }
-                return true
+            brain = SpokenStepsProvider(base: brain, receipts: earlyReceipts, didFail: { [weak self] in
+                if let key = await steps.plan?.remembered { await self?.spokenRun.planMemory()?.forget(key) }
             }, look: { [observations] in
                 let view = await WindowLook.look(observations: observations, runID: runID, screenIsChanging: true)
                 PerfMark.write(view.isReadable ? "steps.looked" : "steps.unreadable", runID: runID)
@@ -683,6 +691,7 @@ final class AgentCoordinator: ObservableObject {
         let loop = AgentLoop(provider: brain, host: host, paused: pausedThreads.contains(threadID),
                              initialToolNames: initialTools, steers: pendingSteers.removeValue(forKey: threadID) ?? [])
         loops[threadID] = loop
+        runIDs[threadID] = runID
         PerfMark.mark("agent.loop.created")
         let parts = [.text(goal)] + opening.images.map { ModelContentPart.image(data: $0.data, mimeType: $0.mimeType) }
         try Task.checkCancellation()
@@ -1169,8 +1178,6 @@ extension AgentFinish {
         case .completed: .completed(stepsRun: stepsRun)
         case .interrupted: .blocked(reason: "stopped by the user")
         case .paused: .blocked(reason: "paused")
-        case .budgetToolCalls: .blocked(reason: "reached the \(AgentLoop.Budgets().maxToolCalls)-action limit")
-        case .budgetTime: .blocked(reason: "reached the \(Int(AgentLoop.Budgets().wallClock / 60))-minute limit")
         case .providerError(let message), .failed(let message): .failed(stepSummary: "the model", reason: message)
         }
     }
@@ -1179,7 +1186,6 @@ extension AgentFinish {
         switch self {
         case .completed: .completed
         case .interrupted, .paused: .interrupted
-        case .budgetToolCalls, .budgetTime: .limited
         case .providerError, .failed: .failed
         }
     }
@@ -1189,8 +1195,6 @@ extension AgentFinish {
         case .completed: nil
         case .interrupted: "I stopped. Check for changes before you try again."
         case .paused: "I paused."
-        case .budgetToolCalls: "I stopped at the \(AgentLoop.Budgets().maxToolCalls)-action limit. Check the result before you continue."
-        case .budgetTime: "I stopped after \(Int(AgentLoop.Budgets().wallClock / 60)) minutes. Check the result before you continue."
         case .providerError(let message), .failed(let message): message
         }
     }

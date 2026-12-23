@@ -25,10 +25,10 @@ enum ToolApprovalPresenter {
             return .approvedOnce
         }
 #endif
-        guard !unattended else { return .denied }
         let target = targetValue(call)
         let card = IntentCard(
             title: headline(call, target: target),
+            detail: call.arguments["detail"]?.stringValue,
             tier: spec.tier,
             targetSummary: "",
             requiredPhrase: spec.tier >= .red ? (target ?? call.name) : nil,
@@ -36,7 +36,8 @@ enum ToolApprovalPresenter {
         )
         let approved = await IntentCardPresenter.shared.present(
             card: card,
-            alwaysAllowLabel: consentScope != nil && spec.tier < .red ? "Always approve" : nil,
+            isQuiet: unattended,
+            alwaysAllowLabel: consentScope != nil && spec.tier < .red && spec.name != "press.pay" ? "Always approve" : nil,
             onAlwaysAllow: consentScope.map { scope in
                 { Task { try? await consentStore.grantAlways(tool: spec.name, threadID: scope) } }
             }
@@ -58,6 +59,9 @@ enum ToolApprovalPresenter {
         case "perry.createPerry": return "Make a new helper?"
         case "perry.schedule": return "Schedule this?"
         case "integrations.write": return "Make a change in a connected app?"
+        case "press.send", "press.pay", "press.remove", "press.goOut": return "Press “\(target ?? "this")”?"
+        case "window.look": return "Let Perry use the private page in \(target ?? "this app")?"
+        case "terminal.type": return "Let Perry type in \(target ?? "your terminal")?"
         case "browser.js": return "Run a script on this page?"
         case "browser.connect": return "Let Perry use \(target ?? "your browser")?"
         default:

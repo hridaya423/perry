@@ -7,7 +7,7 @@ import PerryCore
 actor VerifiedAXSession {
     enum Failure: Error, LocalizedError, Equatable {
         case notFrontmost, windowChanged, ambiguousWindow, modalPresent
-        case truncated, timedOut, staleControl, controlChanged, unsupported, rejected, cancelled
+        case timedOut, staleControl, controlChanged, unsupported, rejected, cancelled
 
         static let leftWindow: [Self] = [.notFrontmost, .windowChanged, .ambiguousWindow, .modalPresent]
 
@@ -17,7 +17,6 @@ actor VerifiedAXSession {
             case .windowChanged: "The window is not the one this task started in."
             case .ambiguousWindow: "I can't tell this window apart from another one."
             case .modalPresent: "A dialog, sheet or menu is open."
-            case .truncated: "The window has more on screen than I can safely read."
             case .timedOut: "The app took too long to answer."
             case .staleControl: "That control is from an earlier look at the window."
             case .controlChanged: "The control changed before I could use it."
@@ -51,10 +50,10 @@ actor VerifiedAXSession {
 
     private static let messagingTimeout: Float = 0.25
     private static let performBudget: Duration = .seconds(1)
-    private static let maxNodes = 2500
-    private static let maxDepth = 40
+    private static let maxNodes = 6000
+    private static let maxDepth = 80
     private static let maxLabelLength = 300
-    private static let maxValueLength = 2000
+    private static let maxValueLength = 40_000
     private static let tolerance: CGFloat = 2
     private static let collectedRoles: Set<String> = [
         "AXButton", "AXTextField", "AXTextArea", "AXStaticText", "AXCheckBox", "AXRadioButton",
@@ -122,9 +121,13 @@ actor VerifiedAXSession {
         }
     }
 
+    /// The window holds more than was read.
+    private(set) var isPartial = false
+
     private func scan(valueLabels: Set<String>, deadline: ContinuousClock.Instant) throws -> [VerifiedControl] {
         if readMark != nil { readMark = changes.changeCount }
         held = [:]
+        isPartial = false
         readWindow = nil
         generation += 1
         let (window, frame, root) = try focusedRoot()
@@ -157,7 +160,7 @@ actor VerifiedAXSession {
             }
             if children.count <= 16 && node.needsAllChildren { nextSmall.insert(element) }
             if children.isEmpty { continue }
-            guard depth < Self.maxDepth else { throw Failure.truncated }
+            guard depth < Self.maxDepth else { isPartial = true; continue }
             var childClip = clip
             if role == "AXScrollArea", let area = node.frame { childClip = clip.intersection(area) }
             // An open menu hangs over the edge of its window, and is still growing when it is first read.
@@ -168,7 +171,7 @@ actor VerifiedAXSession {
                 let key = CFHash(child)
                 if seen[key]?.contains(where: { CFEqual($0, child) }) == true { continue }
                 seen[key, default: []].append(child)
-                guard queue.count < Self.maxNodes else { throw Failure.truncated }
+                guard queue.count < Self.maxNodes else { isPartial = true; break }
                 queue.append((child, depth + 1, childClip, holdsItems, palette))
             }
         }
@@ -269,7 +272,7 @@ actor VerifiedAXSession {
                 try await Task.sleep(for: .milliseconds(8))
             }
         }
-        for _ in 0..<100 {
+        for _ in 0..<2000 {
             try Task.checkCancellation()
             let before = now.value
             didSend()
@@ -468,6 +471,12 @@ actor VerifiedAXSession {
         CGEventSource.buttonState(.combinedSessionState, button: .left) || CGEventSource.buttonState(.combinedSessionState, button: .right)
     }
 
+    /// A click sent while the user drags something would end their drag, so theirs goes first.
+    static func userLetsGo(within limit: Duration = .seconds(3)) async {
+        let deadline = ContinuousClock.now + limit
+        while userIsPressing, ContinuousClock.now < deadline, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
     /// One click, a double one, or turns of the wheel, addressed to a window, so the user's pointer never moves.
     static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, palette: (id: CGWindowID, frame: CGRect)? = nil, hoverFirst: Bool = false, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil) -> [CGEvent]? {
         guard PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
@@ -478,7 +487,7 @@ actor VerifiedAXSession {
         let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
         let press: [CGEventType] = button == .right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         var types: [(CGEventType, Int64)] = hoverFirst ? [(.mouseMoved, 0)] : []
-        if wheel == nil { for click in 1...Int64(clicks) { types += press.map { ($0, click) } } }
+        if wheel == nil, clicks > 0 { for click in 1...Int64(clicks) { types += press.map { ($0, click) } } }
         var events = types.compactMap {
             PerryReactionSession.mouseEvent($0.0, at: point, local: local, clickState: $0.1, group: group, target: address, source: source, button: button)
         }
@@ -700,7 +709,7 @@ actor VerifiedAXSession {
             guard let failure = error as? Failure else { return .unavailable }
             PerfMark.write("quick.read_failed.\(failure)", runID: runID)
             switch failure {
-            case .truncated, .timedOut: return .unreadable(session: session, window: session.target, isEmpty: false)
+            case .timedOut: return .unreadable(session: session, window: session.target, isEmpty: false)
             case .notFrontmost where session.running?.isActive == true: return .unreadable(session: session, window: session.target, isEmpty: true)
             default: return .unavailable
             }
@@ -741,7 +750,7 @@ actor VerifiedAXSession {
     }
 
     private static func isPlainText(_ text: String) -> Bool {
-        text.utf16.count <= maxValueLength && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        text.utf16.count <= maxValueLength && !text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     private static func text(_ element: AXUIElement, _ attribute: String) -> String? {

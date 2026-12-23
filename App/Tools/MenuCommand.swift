@@ -44,7 +44,7 @@ enum MenuCommand {
         let children: [AXUIElement]
     }
 
-    private static let maxEntries = 500, maxListed = 60
+    private static let maxEntries = 2000, maxListed = 150
     /// These hold the user's own pages, files and contacts, not commands.
     private static let personal: Set<String> = [
         "history", "bookmarks", "favorites", "favourites", "open recent", "recent items", "recent folders", "recently closed", "services", "share", "profiles", "tab", "people",
@@ -119,20 +119,20 @@ enum MenuCommand {
 
     /// A menu that is dimmed all through, like Slide before there are slides, is listed too, or a plan has to guess what it holds.
     static func listing(_ entries: [Entry], maxBytes: Int = 3500) -> String {
-        var menus: [(name: String, titles: [String])] = [], bytes = 0
+        var menus: [(name: String, titles: [String])] = [], bytes = 0, isCut = false
         func menu(_ entry: Entry) -> String { entry.path.components(separatedBy: separator).dropLast().joined(separator: separator) }
         let usable = Set(entries.filter(\.isEnabled).map(menu))
-        for entry in entries where !PreparedText.isSensitive(entry.title) {
+        for entry in entries {
             let parts = entry.path.components(separatedBy: separator), isWaiting = !usable.contains(menu(entry))
             guard entry.isEnabled || isWaiting else { continue }
             let name = menu(entry) + (isWaiting ? " (dimmed until another command turns it on)" : "")
             let index = menus.firstIndex { $0.name == name }
             if isWaiting, let index, menus[index].titles.count >= maxWaiting { continue }
             bytes += (parts.last?.utf8.count ?? 0) + 3
-            guard bytes <= maxBytes else { break }
+            guard bytes <= maxBytes else { isCut = true; break }
             if let index { menus[index].titles.append(entry.title) } else { menus.append((name, [entry.title])) }
         }
-        return menus.map { "\($0.name): \($0.titles.joined(separator: " | "))" }.joined(separator: "\n")
+        return menus.map { "\($0.name): \($0.titles.joined(separator: " | "))" }.joined(separator: "\n") + (isCut ? "\n(and more: a menu step with only a menu's name lists what is in it)" : "")
     }
 
     /// Commands whose names are the user's own words, such as a window's title, are not worth remembering.
@@ -297,10 +297,10 @@ enum MenuCommand {
         if let known = last.withLock({ $0?.pid == pid ? $0?.entries : nil }), let element = await known.value.elements[path], let item = item(element),
            path.hasSuffix(separator + item.title), item.isEnabled { return press(item) }
         let path = path.split(whereSeparator: { ">→›".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let menus = items(of: bar).filter { $0.title != "Apple" }
+        let menus = items(of: bar)
         guard let first = path.first else { return .missing(menus.map(\.title)) }
         if path.count == 1, match(first, in: menus) == nil {
-            return match(first, in: menus.flatMap { items(under: $0) }).map(press) ?? .missing(menus.map(\.title))
+            return match(first, in: menus.filter { $0.title != "Apple" }.flatMap { items(under: $0) }).map(press) ?? .missing(menus.map(\.title))
         }
         var level = menus, above: [String] = []
         func paths(_ items: [Item]) -> [String] { items.prefix(maxListed).map { (above + [$0.title]).joined(separator: separator) } }
@@ -315,7 +315,6 @@ enum MenuCommand {
         return .refused
     }
 
-    /// The Apple menu shuts down and logs out, so it is never read or used.
     private static func bar(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
@@ -324,7 +323,6 @@ enum MenuCommand {
 
     private static func press(_ item: Item) -> Outcome {
         guard item.isEnabled else { return .dimmed(item.title) }
-        guard !PreparedText.isSensitive(item.title) else { return .refused }
         // A command that opens a dialog can answer only after the dialog closes.
         let result = AXUIElementPerformAction(item.element, kAXPressAction as CFString)
         return result == .success || result == .cannotComplete ? .chosen(item.title) : .refused

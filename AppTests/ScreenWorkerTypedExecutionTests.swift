@@ -91,14 +91,14 @@ final class ScreenWorkerTypedExecutionTests: XCTestCase {
             lease.set(foreground, for: runID)
             _ = try await foreground.capture()
             for insert in [false, true] {
-                do {
+                let other = Task {
                     try await withScreenWorker(service, lease: lease, runID: UUID(), resources: []) { worker in
                         if insert { try await worker.insertText("must not be sent", target: windows.target.hint) } else { _ = try await worker.capture() }
                     }
-                    XCTFail("An unrelated run used an app that was in use")
-                } catch let error as ScreenWorkerError {
-                    XCTAssertEqual(error, .resourceBusy)
                 }
+                try await Task.sleep(for: .milliseconds(150))
+                other.cancel()
+                if case .success = await other.result { XCTFail("An unrelated run used an app that was in use") }
             }
         }
         XCTAssertEqual(windows.reads, 1)
