@@ -339,7 +339,8 @@ enum MenuCommand {
 
     private static func match(_ name: String, in items: [Item]) -> Item? {
         let found = items.filter { key($0.title) == key(name) }
-        return found.count == 1 ? found[0] : nil
+        // Numbers lists "New…" twice, once for each version of the command that a held key swaps in.
+        return found.count == 1 ? found[0] : Set(found.map(\.title)).count == 1 ? found.first(where: \.isEnabled) ?? found.first : nil
     }
 
     static func key(_ title: String) -> String {

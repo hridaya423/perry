@@ -91,7 +91,7 @@ public struct ToolCall: Sendable, Equatable {
     }
 }
 
-public struct ModelRequest: Sendable {
+public struct ModelRequest: Sendable, Equatable {
     public var system: String
     public var messages: [ModelMessage]
     public var tools: [ToolSpec]

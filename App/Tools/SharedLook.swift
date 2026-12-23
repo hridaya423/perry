@@ -13,7 +13,7 @@ enum SharedLook {
 
     static func take(_ hint: ScreenTargetHint) async {
         last.forget()
-        await last.ask(hint) { Taken(view: await VerifiedAXSession.open(hint, runID: UUID(), budget: QuickPick.readLimit), at: .now) }
+        await last.ask(hint) { Taken(view: await VerifiedAXSession.open(hint, runID: UUID(), budget: QuickPick.readLimit, mayClick: true), at: .now) }
     }
 
     static func open(_ hint: ScreenTargetHint, runID: UUID) async -> VerifiedAXSession.QuickView {
@@ -21,7 +21,7 @@ enum SharedLook {
             PerfMark.write("quick.shared", runID: runID)
             return taken.view
         }
-        return await VerifiedAXSession.open(hint, runID: runID, budget: QuickPick.readLimit)
+        return await VerifiedAXSession.open(hint, runID: runID, budget: QuickPick.readLimit, mayClick: true)
     }
 
     /// A press changes the page.

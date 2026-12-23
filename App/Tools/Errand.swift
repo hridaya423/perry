@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the user asked for and what Perry has done about it so far, kept for as long as the run lasts.
-struct Errand: Equatable, Sendable {
+struct Errand: Sendable {
     var request = ""
     var seesPictures = false
     var done: [String] = []
@@ -11,6 +11,8 @@ struct Errand: Equatable, Sendable {
     var asked: [String: Int] = [:]
     var answersHeld = 0
     private(set) var actedAt: ContinuousClock.Instant?
+    /// False between an act and its receipt, which can come much later.
+    private var isReported = true
     /// Where the last click landed when nothing came of it, until something else is done.
     private var deadSpot: DeadSpot?
     private struct DeadSpot: Equatable { let spot: CGPoint, clicks: Int, at: ContinuousClock.Instant }
@@ -42,14 +44,73 @@ struct Errand: Equatable, Sendable {
         return "The task is still open: \(reason) Do what is left now. If nothing is, answer the user in one sentence, without a tool."
     }
 
-    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, deadSpot) = (now, nil) }
+    /// The model put the cursor somewhere itself, with its last step.
+    var hasJustClicked: Bool { done.last?.contains("licked at ") == true }
+
+    /// The last step may have put a cursor somewhere, even in an app that never says where its cursor is.
+    var hasPlacedCursor: Bool { done.last.map { $0.contains("licked ") || $0.hasPrefix("Chose ") || $0.hasPrefix("Pressed ") } == true }
+
+    /// Where a menu that Perry opened with a right click is. It floats above the window and is no part of it.
+    var menuAt: CGPoint?
+
+    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, isReported, deadSpot, menuAt) = (now, false, nil, nil) }
 
     mutating func did(_ receipt: String, at now: ContinuousClock.Instant = .now) {
         done.append(receipt)
-        let deadSpot = deadSpot
-        acted(at: now)
+        let deadSpot = deadSpot, menuAt = menuAt
+        acted(at: isReported ? now : actedAt ?? now)
+        isReported = true
+        if receipt.contains("Its menu opened") { self.menuAt = menuAt }
         // The receipt for a click comes after what the click did is known.
         if receipt.contains("licked at ") { self.deadSpot = deadSpot }
+    }
+
+    /// How the window looked after each act, for telling when a task goes back and forth.
+    private var looks: [Int: Int] = [:]
+    private var lastLook: Int?
+
+    /// Set once the window has come back a second time to a state it had left. Copying from one window into another also comes
+    /// back to the same one, with something new typed in between.
+    mutating func isGoingRound(_ look: String) -> Bool {
+        var hasher = Hasher()
+        hasher.combine(look)
+        hasher.combine(Set(typed).count)
+        let look = hasher.finalize()
+        guard look != lastLook else { return false }
+        lastLook = look
+        looks[look, default: 0] += 1
+        return looks[look, default: 0] > 2
+    }
+
+    enum Progress: Equatable { case fine, stuck, hopeless }
+    private var results: [String: Int] = [:]
+    private var timesStuck = 0
+    /// Nothing more is done for this task, and all that is left is to tell the user.
+    private(set) var isOver = false
+
+    /// The same search, or the same steps with the same outcome, for a third time. Told so and still at it, a model never stops by itself.
+    mutating func progress(_ told: String, isError: Bool, isUnchanged: Bool) -> Progress {
+        let searches = told.matches(of: #/Searched for “[^”]*”/#).map { String($0.output) }
+        let keys = isError ? searches + [told] : searches
+        for key in Set(keys) { results[key, default: 0] += 1 }
+        guard isUnchanged || keys.contains(where: { results[$0, default: 0] > 2 }) else { return .fine }
+        timesStuck += 1
+        isOver = timesStuck > 2
+        return isOver ? .hopeless : isUnchanged ? .fine : .stuck
+    }
+
+    /// The same for a window that is only a picture.
+    private var pictures: [(pixels: WindowEyes.Pixels, times: Int)] = []
+
+    /// Set once a window has looked the same after three acts or more.
+    mutating func isGoingRound(_ pixels: WindowEyes.Pixels, width: Double, height: Double) -> Bool {
+        if let index = pictures.firstIndex(where: { !WindowEyes.Watch.isChange(from: $0.pixels, to: pixels, width: width, height: height) }) {
+            pictures[index].times += 1
+            return pictures[index].times > 2
+        }
+        pictures.append((pixels, 1))
+        if pictures.count > 12 { pictures.removeFirst() }
+        return false
     }
 
     mutating func missed(_ spot: CGPoint, clicks: Int, at now: ContinuousClock.Instant = .now) { deadSpot = DeadSpot(spot: spot, clicks: clicks, at: now) }
@@ -163,7 +224,8 @@ struct Errand: Equatable, Sendable {
         request.firstMatch(of: #/(?i)\b(?:replac\w*|chang\w*|re-?writ\w*|re-?word\w*|re-?phras\w*|over-?writ\w*|clear\w*|delet\w*|eras\w*|remov\w*|wip\w*|edit\w*|fix\w*|correct\w*|translat\w*|instead|swap\w*|cut|empty|get rid|start (?:over|again)|shorten\w*|updat\w*|renam\w*|scrap|undo|turn .+ into)\b/#) != nil
     }
 
-    private static func bare(_ text: String) -> String { text.filter { !$0.isWhitespace } }
+    /// Editors add bullets, capitals and curly quotes to what is typed.
+    private static func bare(_ text: String) -> String { text.filter { $0.isLetter || $0.isNumber }.lowercased() }
 
     /// What Perry says instead of typing over the user's own words. Nil when it may go ahead.
     func objection(toLosing text: String?) -> String? {

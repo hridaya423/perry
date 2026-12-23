@@ -3,6 +3,8 @@ import PerryBrain
 
 struct AppTools {
     static let launchName = "app.launch"
+    static let quit = "quit by itself as soon as it was opened"
+    static let isLate = "has no window in front yet"
     var executors: [any ToolExecutor] { [LaunchTool()] }
 
     private struct LaunchTool: ToolExecutor {
@@ -37,9 +39,11 @@ struct AppTools {
                 let app = try await NSWorkspace.shared.openApplication(at: resolved, configuration: .init())
                 let deadline = ContinuousClock.now.advanced(by: .seconds(3))
                 while await !Self.isInFront(app.processIdentifier), ContinuousClock.now < deadline {
+                    guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }
                     try await Task.sleep(for: .milliseconds(30))
                 }
-                return .text(call.id, #"{"launched":"\#(resolved.deletingPathExtension().lastPathComponent)","bundleID":"\#(app.bundleIdentifier ?? "")"}"#)
+                return .text(call.id, #"{"launched":"\#(resolved.deletingPathExtension().lastPathComponent)","bundleID":"\#(app.bundleIdentifier ?? "")"}"#
+                    + (await Self.isInFront(app.processIdentifier) ? "" : " It \(AppTools.isLate)."))
             } catch {
                 return .text(call.id, "app.launch failed: \(error.localizedDescription)", isError: true)
             }

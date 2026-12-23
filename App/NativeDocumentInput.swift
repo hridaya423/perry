@@ -54,7 +54,7 @@ enum NativeDocumentInput {
         if let values = AXQuery.batch(app, [kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
            let window = AXQuery.element(values[0]), let field = AXQuery.element(values[1]) { return (window, field) }
         // WebKit can expose a remote focused element only on the individual query.
-        guard let window = AXQuery.element(app, kAXFocusedWindowAttribute),
+        guard let window = AXQuery.frontWindow(app),
               let field = AXQuery.element(app, kAXFocusedUIElementAttribute) else { return nil }
         return (window, field)
     }
@@ -116,7 +116,7 @@ enum NativeDocumentInput {
               (attributes[4] as? Bool) != false,
               !(attributes[5] as? String ?? "").localizedCaseInsensitiveContains("terminal"),
               !terminals.contains(target.bundleID),
-              let owner = AXQuery.element(attributes[2]), CFEqual(owner, window),
+              CursorText.isFloating(field, over: app) || AXQuery.element(attributes[2]).map({ CFEqual($0, window) }) == true,
               AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &editable) == .success,
               editable.boolValue,
               let before = AXQuery.string(field, kAXValueAttribute), before.utf8.count <= 65536 else { return nil }

@@ -77,22 +77,43 @@ struct WindowCamera: @unchecked Sendable {
         return image
     }
 
+    func pixels() async -> WindowEyes.Pixels? {
+        if let feed { return Self.isShareable(target) ? feed.newestPixels : nil }
+        return await shot(width: WindowEyes.Pixels.columns).flatMap(WindowEyes.Pixels.init)
+    }
+
     /// The window once it has stopped changing, or as it is when that takes too long.
     func stillShot(quiet: Duration = .milliseconds(50), within limit: Duration = .milliseconds(480)) async -> (image: CGImage, taken: ContinuousClock.Instant)? {
         let deadline = ContinuousClock.now + limit
         guard var image = await shot() else { return nil }
         // Two screenshots take as long as a feed does to start, and after that each look is free.
         if feed == nil, let live = try? await Self.fed(target) { return await live.stillShot(quiet: quiet, within: limit) ?? (image, .now) }
-        while ContinuousClock.now < deadline {
-            // macOS can go on sending frames in which nothing is new.
-            if let feed, let drawn = feed.newest?.drawn, drawn.duration(to: .now) >= quiet { return await shot().map { ($0, .now) } }
-            guard (try? await Task.sleep(for: .milliseconds(feed == nil ? 40 : 25))) != nil else { break }
-            guard let next = await shot() else { break }
-            defer { image = next }
-            // The cursor in a document fades in and out for as long as it is there.
-            if let now = WindowEyes.Pixels(next), let before = WindowEyes.Pixels(image), !WindowEyes.Watch.isChange(from: before, to: now, width: target.width, height: target.height) { return (next, .now) }
+        guard let feed else {
+            var last = WindowEyes.Pixels(image)
+            while ContinuousClock.now < deadline {
+                guard (try? await Task.sleep(for: .milliseconds(40))) != nil, let next = await shot() else { break }
+                let now = WindowEyes.Pixels(next), isStill = isStill(from: last, to: now)
+                (image, last) = (next, now)
+                if isStill { break }
+            }
+            return (image, .now)
         }
-        return (image, .now)
+        // macOS can go on sending frames in which nothing is new.
+        var last = await pixels(), since = ContinuousClock.now
+        while ContinuousClock.now < deadline, feed.lastDrawn.map({ $0.duration(to: .now) < quiet }) ?? true {
+            guard (try? await Task.sleep(for: .milliseconds(6))) != nil else { break }
+            guard since.duration(to: .now) >= .milliseconds(25) else { continue }
+            guard let now = await pixels() else { break }
+            if isStill(from: last, to: now) { break }
+            (last, since) = (now, .now)
+        }
+        return (await shot() ?? image, .now)
+    }
+
+    /// The cursor in a document fades in and out for as long as it is there.
+    private func isStill(from old: WindowEyes.Pixels?, to new: WindowEyes.Pixels?) -> Bool {
+        guard let old, let new else { return false }
+        return !WindowEyes.Watch.isChange(from: old, to: new, width: target.width, height: target.height)
     }
 
     /// Windows that opt out of sharing are never read natively.

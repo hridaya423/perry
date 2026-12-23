@@ -43,6 +43,32 @@ public actor AgentLoop {
     private var answerTail: Character?
     private var toolCallsAtLastText = 0
     private var menu: ToolMenu?
+    private var ahead: Reply?
+
+    /// A model call that has been sent. What it answers waits in here until somebody reads it.
+    private struct Reply {
+        let request: ModelRequest
+        let events: AsyncThrowingStream<ModelEvent, Error>
+        let cancel: @Sendable () -> Void
+
+        init(to request: ModelRequest, from stream: AsyncThrowingStream<ModelEvent, Error>) {
+            let (events, relay) = AsyncThrowingStream<ModelEvent, Error>.makeStream()
+            let pump = Task {
+                do {
+                    for try await event in stream { relay.yield(event) }
+                    relay.finish()
+                } catch {
+                    relay.finish(throwing: error)
+                }
+            }
+            relay.onTermination = { _ in pump.cancel() }
+            (self.request, self.events) = (request, events)
+            cancel = {
+                relay.finish()
+                pump.cancel()
+            }
+        }
+    }
 
     public init(provider: any ModelProvider, host: PerryToolHost, budgets: Budgets = .init(), paused: Bool = false,
                 initialToolNames: Set<String>? = nil, steers: [String] = []) {
@@ -59,9 +85,13 @@ public actor AgentLoop {
         initialToolNames = nil
         steerQueue.append(text)
         steerCount += 1
+        dropAhead()
         cutSupersededModelCall()
     }
-    public func pause() { pauseRequested = true }
+    public func pause() {
+        pauseRequested = true
+        dropAhead()
+    }
     public func resume() {
         pauseRequested = false
         wakePauseWaiters()
@@ -71,6 +101,7 @@ public actor AgentLoop {
         interrupted = true
         pauseRequested = false
         steerQueue.removeAll()
+        dropAhead()
         loopTask?.cancel()
         cancelRunningEarly()
         wakePauseWaiters()
@@ -81,6 +112,24 @@ public actor AgentLoop {
         guard !steerQueue.isEmpty, !provider.executesTools || dispatching == 0 else { return }
         cutModelCall?()
         cutModelCall = nil
+    }
+
+    private func dropAhead() {
+        ahead?.cancel()
+        ahead = nil
+    }
+
+    /// The last tool is still making sure of its result, and this is what comes next if nothing changes.
+    private func askAhead(_ request: ModelRequest) {
+        guard !Task.isCancelled, !interrupted, !pauseRequested, steerQueue.isEmpty, ahead?.request != request else { return }
+        dropAhead()
+        ahead = Reply(to: request, from: provider.stream(request, executeTool: { call in .text(call.id, Self.supersededResult, isError: true) }, overlaps: { _ in false }))
+    }
+
+    private func takeAhead(for request: ModelRequest) -> Reply? {
+        guard let reply = ahead, reply.request == request else { dropAhead(); return nil }
+        ahead = nil
+        return reply
     }
 
     private func cancelRunningEarly() {
@@ -158,6 +207,11 @@ public actor AgentLoop {
         return made.first.map { last in made.dropFirst().contains { steps($0) == steps(last) } } == true
     }
 
+    private static func noteRepeats(_ messages: inout [ModelMessage]) {
+        guard isRepeating(messages), case .toolResult(let id, let content, let isError)? = messages.last else { return }
+        messages[messages.count - 1] = .toolResult(callID: id, content: content + [.text(repeatedResult)], isError: isError)
+    }
+
     private static let repeatedResult = "You already ran exactly these steps. If they changed nothing this time either, don't run them again: do it another way, go on without it, or tell the user how far it got."
 
     /// Room for about 2,000 words in one step, and some thinking before it.
@@ -199,6 +253,7 @@ public actor AgentLoop {
         let surfaceToolNames = Set(offered.map(\.name))
 
         func finish(_ reason: AgentFinish) {
+            dropAhead()
             cancelRunningEarly()
             sink.yield(.finished(reason))
             sink.finish()
@@ -264,6 +319,15 @@ public actor AgentLoop {
             // The start of an answer waits until it is clear that Perry isn't giving up.
             var held: String? = mayPush ? "" : nil
             var callsBeforeHeld = toolCallCount
+            let (previews, preview) = AsyncStream<ToolResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            defer { preview.finish() }
+
+            let request = { [ranOut] (messages: [ModelMessage]) async throws -> ModelRequest in
+                try ModelRequest(
+                    system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
+                    minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (ranOut || !Self.hasTrouble(messages))
+                ).reservingOutput(in: await self.provider.contextWindow(for: tier))
+            }
 
             func release() {
                 if let text = held, !text.isEmpty { sink.yield(.textDelta(separated(text))) }
@@ -301,6 +365,17 @@ public actor AgentLoop {
 
             func runCalls() async -> AgentFinish? {
                 messages.append(.assistant(text: text, toolCalls: calls))
+                let asking = calls.count == 1 && !context.unattended && !provider.executesTools ? Task { [messages] in
+                    for await result in previews {
+                        var messages = messages
+                        messages.append(.toolResult(callID: result.callID, content: result.content, isError: result.isError))
+                        Self.noteRepeats(&messages)
+                        Self.trimStaleObservations(&messages)
+                        guard let next = try? await request(messages) else { return }
+                        self.askAhead(next)
+                    }
+                } : nil
+                defer { asking?.cancel() }
                 var reads = early
                 var answered = 0
                 func settle(_ count: Int) async throws {
@@ -325,6 +400,7 @@ public actor AgentLoop {
                             try await settle(reads.count)
                             var context = context
                             context.sawLatestResult = call.id == calls.first?.id
+                            context.preview = { preview.yield($0) }
                             let result: ToolResult
                             if let begun {
                                 drafted = nil
@@ -362,9 +438,7 @@ public actor AgentLoop {
                     messages.append(.toolResult(callID: call.id, content: [.text(Self.supersededResult)], isError: true))
                 }
                 runningEarly.removeAll()
-                if Self.isRepeating(messages), case .toolResult(let id, let content, let isError)? = messages.last {
-                    messages[messages.count - 1] = .toolResult(callID: id, content: content + [.text(Self.repeatedResult)], isError: isError)
-                }
+                Self.noteRepeats(&messages)
                 return nil
             }
 
@@ -379,18 +453,14 @@ public actor AgentLoop {
                 return
             }
             do {
-                let capacity = try await provider.contextWindow(for: tier)
+                Self.trimStaleObservations(&messages)
+                let request = try await request(messages)
                 try Task.checkCancellation()
                 if steerCount != epoch { continue }
-                Self.trimStaleObservations(&messages)
-                let request = try ModelRequest(
-                    system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
-                    minimalReasoning: !tools.isEmpty && !context.unattended && !provider.executesTools && (ranOut || !Self.hasTrouble(messages))
-                ).reservingOutput(in: capacity)
                 let host = self.host
                 let nativeReceipt = provider.id == .codex && provider.executesTools && !context.unattended ? receipt : nil
                 let menu = menu
-                let stream = provider.stream(request, executeTool: { call in
+                let reply = takeAhead(for: request) ?? Reply(to: request, from: provider.stream(request, executeTool: { call in
                     var context = context
                     context.sawLatestResult = ToolContext.arrivedAfterLatestResult
                     do {
@@ -403,26 +473,13 @@ public actor AgentLoop {
                 }, overlaps: { call in
                     let call = menu?.unwrap(call) ?? call
                     return allowedTools.contains(call.name) && host.canRunWithoutConsentOrSideEffects(call, context: context)
-                })
-                let (events, relay) = AsyncThrowingStream<ModelEvent, Error>.makeStream()
-                let pump = Task {
-                    do {
-                        for try await event in stream { relay.yield(event) }
-                        relay.finish()
-                    } catch {
-                        relay.finish(throwing: error)
-                    }
-                }
-                relay.onTermination = { _ in pump.cancel() }
-                cutModelCall = {
-                    relay.finish()
-                    pump.cancel()
-                }
+                }))
+                cutModelCall = reply.cancel
                 defer {
                     cutModelCall = nil
-                    pump.cancel()
+                    reply.cancel()
                 }
-                for try await event in events {
+                for try await event in reply.events {
                     if Task.isCancelled { await quit(.interrupted); return }
                     if steerCount != epoch, !provider.executesTools || dispatching == 0 { break }
                     if stopReason != nil { continue }
@@ -449,7 +506,7 @@ public actor AgentLoop {
                         guard drafted?.run == nil, draft.hasWork else { break }
                         release()
                         var context = context
-                        (context.sawLatestResult, context.draft) = (true, draft)
+                        (context.sawLatestResult, context.draft, context.preview) = (true, draft, { preview.yield($0) })
                         drafted?.run = startEarly(draft.call(id: id, name: name), context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
                     case .toolCall(let call):
                         guard !provider.executesTools else { break }
@@ -561,7 +618,7 @@ public actor AgentLoop {
                     let name = call.name == ToolMenu.name ? call.arguments["tool"]?.stringValue ?? "" : call.name
                     return name.hasPrefix("screen.") || name.hasPrefix("ui.") || name == "browser.screenshot" ? call.id : nil
                 })
-            case .toolResult(let id, let content, false) where screens.contains(id):
+            case .toolResult(let id, let content, _) where screens.contains(id):
                 if content.contains(where: { if case .image = $0 { true } else { false } }) || text(in: content).utf8.count > staleHead * 2 {
                     observed.append(index)
                 }
@@ -570,14 +627,14 @@ public actor AgentLoop {
             }
         }
         for (age, index) in observed.reversed().enumerated().dropFirst() {
-            guard case .toolResult(let callID, let content, _) = messages[index] else { continue }
+            guard case .toolResult(let callID, let content, let isError) = messages[index] else { continue }
             let old = text(in: content)
             guard age > 1 else {
                 let kept = content.filter { if case .image = $0 { false } else { true } }
-                if kept.count < content.count { messages[index] = .toolResult(callID: callID, content: kept.isEmpty ? [.text("[Older picture removed.]")] : kept, isError: false) }
+                if kept.count < content.count { messages[index] = .toolResult(callID: callID, content: kept.isEmpty ? [.text("[Older picture removed.]")] : kept, isError: isError) }
                 continue
             }
-            messages[index] = .toolResult(callID: callID, content: [.text("\(old.prefix(staleHead))\n[Older screen removed. Its element ids are stale.]")], isError: false)
+            messages[index] = .toolResult(callID: callID, content: [.text("\(old.prefix(staleHead))\n[Older screen removed. Its element ids are stale.]")], isError: isError)
         }
     }
 

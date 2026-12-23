@@ -26,6 +26,8 @@ private func eventually(_ seconds: Double = 2, _ condition: @Sendable () -> Bool
     return condition()
 }
 
+private final class Holder: @unchecked Sendable { var loop: AgentLoop? }
+
 private final class StagedProvider: ModelProvider, @unchecked Sendable {
     enum Step {
         case emit(ModelEvent)
@@ -122,6 +124,62 @@ final class EarlyToolDispatchTests: XCTestCase {
     func testBrowserReadsStaySerialBecauseTheyCanChangeTabAttachment() {
         let host = PerryToolHost(executors: [read("browser.page")])
         XCTAssertFalse(host.canRunWithoutConsentOrSideEffects(call("1", "browser.page"), context: ToolContext(surface: .agent)))
+    }
+
+    /// A tool that shows its result, waits for the model to have been asked, and then ends with `last`.
+    private struct Previewer: ToolExecutor {
+        let spec = ToolSpec(name: "ui.act", description: "", inputSchema: toolSchema([:]), tier: .yellow)
+        let last: String
+        let settled: @Sendable () async -> Void
+
+        func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+            context.preview?(.text(call.id, "as it looks"))
+            await settled()
+            return .text(call.id, last)
+        }
+    }
+
+    func testTheModelIsAskedWhileAToolMakesSureAndItsAnswerIsUsed() async {
+        let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))], answer])
+        let wasAsked = Flag()
+        let tool = Previewer(last: "as it looks") { wasAsked.set(await eventually { provider.requests.count == 2 }) }
+        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])))
+        XCTAssertTrue(wasAsked.isSet)
+        XCTAssertEqual(finish(events), .completed)
+        XCTAssertEqual(provider.requests.count, 2, "the answer that was already on its way is the one used")
+        XCTAssertTrue(events.contains(.textDelta("Done")))
+    }
+
+    func testAnAnswerToAResultThatChangedIsNeverUsed() async {
+        let wrong: [StagedProvider.Step] = [.emit(.textDelta("Too early")), .emit(.toolCall(call("b", "ui.act"))), .emit(.done(.toolUse))]
+        let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))], wrong, answer])
+        let tool = Previewer(last: "as it is") { _ = await eventually { provider.requests.count == 2 } }
+        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])))
+        XCTAssertEqual(finish(events), .completed)
+        XCTAssertEqual(finishedIDs(events), ["a"], "nothing the early answer asked for was done")
+        XCTAssertFalse(events.contains(.textDelta("Too early")))
+        XCTAssertEqual(provider.requests.last?.messages.last, .toolResult(callID: "a", content: [.text("as it is")], isError: false))
+    }
+
+    func testPausingThrowsAwayAnAnswerAskedForEarly() async {
+        let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))], [.emit(.textDelta("Stale")), .emit(.done(.endTurn))], answer])
+        let paused = Journal(), loop = Holder()
+        let tool = Previewer(last: "as it looks") {
+            _ = await eventually { provider.requests.count == 2 }
+            await loop.loop?.pause()
+            paused.add("paused")
+        }
+        let made = AgentLoop(provider: provider, host: PerryToolHost(executors: [tool]))
+        loop.loop = made
+        async let events = run(made)
+        _ = await eventually { !paused.all.isEmpty }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(provider.requests.count, 2)
+        await made.resume()
+        let seen = await events
+        XCTAssertEqual(finish(seen), .completed)
+        XCTAssertEqual(provider.requests.count, 3)
+        XCTAssertFalse(seen.contains(.textDelta("Stale")))
     }
 
     func testReadOnlyCallRunsWhileTheModelIsStillStreaming() async {
@@ -391,7 +449,7 @@ final class PromptCacheWireTests: XCTestCase {
         let tools = try XCTUnwrap(body["tools"]?.arrayValue)
         XCTAssertNil(tools[0]["cache_control"])
         XCTAssertEqual(tools[1]["cache_control"]?["type"], .string("ephemeral"))
-        XCTAssertEqual(body["system"], .string("be terse"))
+        XCTAssertEqual(body["system"], .array([.object(["type": .string("text"), "text": .string("be terse"), "cache_control": .object(["type": .string("ephemeral")])])]))
         let messages = try XCTUnwrap(body["messages"]?.arrayValue)
         XCTAssertNil(messages[0]["content"]?.arrayValue?.last?["cache_control"])
         let result = try XCTUnwrap(messages[2]["content"]?.arrayValue?.last)

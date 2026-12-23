@@ -25,7 +25,7 @@ final class BrowserLaneTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         try Data(#"{"devtools":{"remote_debugging":{"user-enabled":false}}}"#.utf8).write(to: profile.appendingPathComponent("Local State"))
         do {
-            _ = try await ChromeEndpoint.discover(environment: [:], home: home)
+            _ = try await ChromeEndpoint.discover(environment: [:], home: home, isRunning: { _ in true })
             XCTFail("no browser is listening")
         } catch let error as BrowserError {
             XCTAssertEqual(error, .remoteDebuggingOff)

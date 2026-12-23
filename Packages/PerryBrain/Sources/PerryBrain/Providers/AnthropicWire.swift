@@ -20,7 +20,8 @@ struct AnthropicWire: WireFormat {
             "messages": .array(Self.cachingTail(of: request.messages.map(Self.message))),
         ]
         if !request.system.isEmpty {
-            body["system"] = .string(request.system)
+            // Tools alone are too short for some models to cache.
+            body["system"] = .array([Self.withCacheBreakpoint(.object(["type": .string("text"), "text": .string(request.system)]))])
         }
         if !request.tools.isEmpty {
             var tools = request.tools.map { tool in

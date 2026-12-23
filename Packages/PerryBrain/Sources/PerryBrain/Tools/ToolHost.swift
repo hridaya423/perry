@@ -36,6 +36,9 @@ public struct ToolContext: Sendable {
     @TaskLocal static var arrivedAfterLatestResult = false
     /// Set when the model is still writing the call. Its arguments are then in here and not in the call.
     public internal(set) var draft: ToolDraft?
+    /// Takes the result as it looks so far, while the tool makes sure of it. The model is asked at once, and what it answers is used
+    /// only when this turns out to be the result.
+    public var preview: (@Sendable (ToolResult) -> Void)?
     public internal(set) var checkContinuation: @Sendable () async throws -> Void = { try Task.checkCancellation() }
 
     public init(

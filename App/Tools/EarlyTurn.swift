@@ -11,12 +11,18 @@ final class EarlyTurn: Sendable {
         let windowID: Int64
     }
 
-    /// What the window held when the brain was asked.
-    let view: NamedStepsTool.View?
+    /// What the brain was told besides the conversation. The rest of the run tells it the same, so a provider can reuse what it has read.
+    struct Opening: Sendable {
+        let system: String
+        let context: [String]
+        let images: [AgentCoordinator.FittedImage]
+    }
+
+    let opening: Opening
     private let events: OSAllocatedUnfairLock<AsyncThrowingStream<ModelEvent, Error>?>
 
-    init(view: NamedStepsTool.View?, events: AsyncThrowingStream<ModelEvent, Error>) {
-        self.view = view
+    init(opening: Opening, events: AsyncThrowingStream<ModelEvent, Error>) {
+        self.opening = opening
         self.events = .init(uncheckedState: events)
     }
 

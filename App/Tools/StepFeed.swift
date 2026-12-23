@@ -42,6 +42,10 @@ struct Spot: Equatable, Sendable {
         } else { return nil }
     }
 
+    init(clicking name: String) {
+        (action, control) = (.click, name)
+    }
+
     private static func point(_ text: String) -> CGPoint? {
         guard let match = text.wholeMatch(of: #/\(?\s*(\d{1,5})(?:\.\d+)?\s*,\s*(\d{1,5})(?:\.\d+)?\s*\)?/#), let x = Double(match.1), let y = Double(match.2) else { return nil }
         return CGPoint(x: x, y: y)

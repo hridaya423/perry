@@ -683,17 +683,29 @@ final class PerryReactionSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
     static func mouseEvent(
         _ type: CGEventType, at point: CGPoint, local: CGPoint, clickState: Int64, group: Int64,
-        target: PerryReactionWindow, source: CGEventSource?
+        target: PerryReactionWindow, source: CGEventSource?, button: CGMouseButton = .left
     ) -> CGEvent? {
         guard let setField = Self.setIntegerField, let setLocation = Self.setWindowLocation,
-              let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { return nil }
+              let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return nil }
         let raw = Unmanaged.passUnretained(event).toOpaque()
         setLocation(raw, Double(local.x), Double(local.y))
         let window = Int64(target.windowID)
         let fields: [(UInt32, Int64)] = [
-            (1, clickState), (3, 0), (7, 3), (51, window), (58, group), (91, window), (92, window), (40, Int64(target.processID)),
+            (1, clickState), (3, Int64(button.rawValue)), (7, 3), (51, window), (58, group), (91, window), (92, window), (40, Int64(target.processID)),
         ]
         for (field, value) in fields { setField(raw, field, value) }
+        return event
+    }
+
+    /// One line, the way a mouse wheel sends it.
+    static func wheelEvent(_ lines: (x: Int32, y: Int32), at point: CGPoint, local: CGPoint, target: PerryReactionWindow, source: CGEventSource?) -> CGEvent? {
+        guard let setField = Self.setIntegerField, let setLocation = Self.setWindowLocation,
+              let event = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: lines.y, wheel2: lines.x, wheel3: 0) else { return nil }
+        event.location = point
+        let raw = Unmanaged.passUnretained(event).toOpaque()
+        setLocation(raw, Double(local.x), Double(local.y))
+        let window = Int64(target.windowID)
+        for (field, value) in [(51, window), (91, window), (92, window), (40, Int64(target.processID))] as [(UInt32, Int64)] { setField(raw, field, value) }
         return event
     }
 

@@ -39,7 +39,7 @@ final class AnthropicMessagesProviderTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "anthropic-version"), "2023-06-01")
         let body = try XCTUnwrap(JSONValue(parsing: request.httpBody ?? Data()))
         XCTAssertEqual(body["model"], .string("claude-sonnet-5-5"))
-        XCTAssertEqual(body["system"], .string("be terse"))
+        XCTAssertEqual(body["system"], .array([.object(["type": .string("text"), "text": .string("be terse"), "cache_control": .object(["type": .string("ephemeral")])])]))
         XCTAssertEqual(body["stream"], .bool(true))
         let messages = try XCTUnwrap(body["messages"]?.arrayValue)
         XCTAssertEqual(messages[0]["role"], .string("user"))

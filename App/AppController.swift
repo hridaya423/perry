@@ -110,6 +110,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             if let cue = SoundPlayer.cue(from: self.sessionController.state, to: state) {
                 SoundPlayer.play(cue)
             }
+            self.sessionPanel.rest(state.isTalkingSession && !self.sessionPanel.isVisible)
             self.objectWillChange.send()
         }
         NSWorkspace.shared.notificationCenter.addObserver(

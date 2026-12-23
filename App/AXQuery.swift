@@ -12,6 +12,11 @@ enum AXQuery {
         return Int64(id)
     }
 
+    /// While a name is edited in place, as in Finder, the box for it has the focus and floats outside every window, so no window says it has it.
+    static func frontWindow(_ app: AXUIElement) -> AXUIElement? {
+        element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
+    }
+
     static func batch(_ element: AXUIElement, _ names: [String]) -> [Any]? {
         var result: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &result) == .success,

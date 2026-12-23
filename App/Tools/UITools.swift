@@ -338,6 +338,10 @@ private func resolveTarget(_ request: UIPlanRequest, isClick: Bool = false) asyn
         }
         guard let element = observations.resolveElement(elementID, runID: request.runID) else {
             if let live = observations.liveView(runID: request.runID), LiveRows.number(elementID) != nil {
+                if let control = observations.renumbered(elementID, runID: request.runID) {
+                    PerfMark.write("steps.renumbered", runID: request.runID)
+                    return .success(ResolvedTarget(target: .element(id: String(control.row), label: control.name, point: nil), bundleID: observations.snapshot(runID: request.runID)?.window?.bundleID))
+                }
                 return .failure(ToolResolutionError(message: "\(elementID) is not from the current view. Numbers change after every action"))
             }
             // Some controls are listed by name alone.
@@ -900,14 +904,66 @@ struct UIStepsExecutor: ToolExecutor {
         return await LiveToolRoute.addingMenu(to: seen) { await NamedStepsTool.look(runID: context.runID, screenIsChanging: false).text }
     }
 
+    /// Files, pictures and words can be double-clicked and right-clicked by name too, wherever the window says they are.
+    /// The places are in pixels of the last picture, or in points of `window` when there is no picture of it.
+    private func placed(_ spots: [Spot], context: ToolContext) async -> (spots: [Spot], window: ScreenWindowTarget?) {
+        let runID = context.runID, named = spots.filter { $0.control.map { LiveRows.number($0) == nil } == true }
+        guard !named.isEmpty else { return (spots, nil) }
+        let front = await EnvironmentProbe.frontmostTarget(), seen = worker.observations.snapshot(runID: runID)
+        var picture: (window: ScreenWindowTarget, size: CGSize)?
+        if let size = seen?.imageSize, size.width > 0, worker.observations.errand(runID: runID).seesPictures, let window = if let seen { await Self.window(of: seen) } else { nil as ScreenWindowTarget? }, window.windowID == front.windowID { picture = (window, size) }
+        guard let window = picture?.window ?? VerifiedAXSession.frontTarget(front), picture != nil || named.count == spots.count else { return (spots, nil) }
+        for attempt in 0..<3 {
+            // Things in a list slide to a new place for a moment after one is added or taken away.
+            if attempt > 0 {
+                SharedLook.forget()
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            guard case .controls(let controls, _, _, _) = await SharedLook.open(front, runID: runID) else { return (spots, nil) }
+            let found = named.compactMap { $0.control.flatMap { Self.place(of: $0, in: controls, window: window) } }
+            guard found.count == named.count else { return (spots, nil) }
+            guard attempt == 2 || found.allSatisfy({ Self.isStill($0, pid: window.processID) }) else { continue }
+            PerfMark.write("steps.placed", runID: runID)
+            let scale = picture.map { Double($0.size.width) / window.width } ?? 1
+            var places = found.makeIterator()
+            return (spots.map { spot in
+                guard let name = spot.control, LiveRows.number(name) == nil, let place = places.next()?.frame else { return spot }
+                var spot = spot
+                spot.point = CGPoint(x: ((place.midX - window.x) * scale).rounded(), y: ((place.midY - window.y) * scale).rounded())
+                spot.control = nil
+                return spot
+            }, picture == nil ? window : nil)
+        }
+        return (spots, nil)
+    }
+
+    private static func place(of name: String, in controls: [VerifiedControl], window: ScreenWindowTarget) -> VerifiedControl? {
+        let wanted = PreparedText.key(name)
+        let called = controls.filter { PreparedText.key($0.label) == wanted || $0.value.map { PreparedText.key($0) == wanted } == true }
+        // The same name often shows again in the title and in a pane about the thing itself, to the right of it.
+        func order(_ control: VerifiedControl) -> (Int, CGFloat) { (["AXImage", "AXStaticText"].firstIndex(of: control.role) ?? 2, control.frame.minX) }
+        let inside = called.filter { $0.frame.midY > window.y + 60 }
+        return (inside.isEmpty ? called : inside).min { order($0) < order($1) }
+    }
+
+    /// False when another item is where this one was.
+    private static func isStill(_ control: VerifiedControl, pid: pid_t) -> Bool {
+        guard control.role == kAXImageRole else { return true }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(control.frame.midX), Float(control.frame.midY), &hit) == .success, let hit, AXQuery.string(hit, kAXRoleAttribute) == kAXImageRole else { return true }
+        return [kAXTitleAttribute, kAXDescriptionAttribute].contains { AXQuery.string(hit, $0) == control.label }
+    }
+
     /// Steps at places in the picture, from the middle of a `ui.do` call. The answer holds a view only when the driver had to do them.
     static let maxSpots = 20
 
     /// `beforeKeys` when keys come next. They wait their turn behind the clicks in the app, so what the last click did needn't be seen first.
     func run(_ spots: [Spot], isFresh: Bool, beforeKeys: Bool = false, callID: String, context: ToolContext) async throws -> ToolResult {
-        let steps = spots.map(\.wire), call = ToolCall(id: callID, name: Self.name, arguments: .object(["steps": .array(steps)]))
-        if let result = try await runNatively(steps, call: call, context: context, isFresh: isFresh, isMidway: true, beforeKeys: beforeKeys) { return result }
-        return try await run(call, context: context)
+        let (found, window) = await placed(spots, context: context), steps = found.map(\.wire), call = ToolCall(id: callID, name: Self.name, arguments: .object(["steps": .array(steps)]))
+        if let result = try await runNatively(steps, in: window, call: call, context: context, isFresh: isFresh, isMidway: true, beforeKeys: beforeKeys) { return result }
+        return try await run(window == nil ? call : ToolCall(id: callID, name: Self.name, arguments: .object(["steps": .array(spots.map(\.wire))])), context: context)
     }
 
     /// Reading by name leaves no view to act in. Pixels from the last picture still hold if the window is the same one at the same
@@ -933,18 +989,26 @@ struct UIStepsExecutor: ToolExecutor {
 
     enum NativeStep: Equatable {
         /// In pixels of the picture the model saw.
-        case spot(CGPoint, clicks: Int = 1, held: CGEventFlags = [])
+        case spot(CGPoint, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left)
+        /// In the middle of the window when no place was given.
+        case scroll(CGPoint?, WindowEyes.Wheel)
         case keys([OnePlan.Step])
     }
 
-    /// Nil unless every step is a click on a spot, a key, or typing where the cursor is.
+    /// Nil unless every step is a click on a spot, a scroll, a key, or typing where the cursor is.
     static func native(_ steps: [JSONValue]) -> [NativeStep]? {
         var result: [NativeStep] = []
         for step in steps {
             guard (step["elementID"] ?? .null) == .null else { return nil }
-            if let clicks = ["click": 1, "doubleclick": 2][step["action"]?.stringValue ?? ""] {
+            if let clicks = ["click": 1, "doubleclick": 2, "rightclick": 1][step["action"]?.stringValue ?? ""] {
                 guard let x = step["x"]?.doubleValue, let y = step["y"]?.doubleValue, let held = Keys.flags(step["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? []) else { return nil }
-                result.append(.spot(CGPoint(x: x, y: y), clicks: clicks, held: held))
+                result.append(.spot(CGPoint(x: x, y: y), clicks: clicks, held: held, button: step["action"]?.stringValue == "rightclick" ? .right : .left))
+                continue
+            }
+            if step["action"]?.stringValue == "scroll" {
+                guard let direction = step["direction"]?.stringValue.flatMap(ComputerAction.Direction.init(rawValue:)), step["modifiers"] == nil else { return nil }
+                let place = step["x"]?.doubleValue.flatMap { x in step["y"]?.doubleValue.map { CGPoint(x: x, y: $0) } }
+                result.append(.scroll(place, .init(direction: direction, lines: LiveToolRoute.lines(step["amount"]?.doubleValue.map { Int($0) } ?? 3))))
                 continue
             }
             guard (step["x"] ?? .null) == .null, (step["y"] ?? .null) == .null, let keys = operation(step).flatMap(NamedKeys.steps) else { return nil }
@@ -964,10 +1028,15 @@ struct UIStepsExecutor: ToolExecutor {
 
     /// The driver lists every control before and after it acts, which clicks on a spot and keys don't need, and in a window that draws its own
     /// contents it takes a second or more to find nothing. Perry does these itself. Nil when nothing was sent and the driver should try.
-    private func runNatively(_ steps: [JSONValue], call: ToolCall, context: ToolContext, isFresh: Bool = true, isMidway: Bool = false, beforeKeys: Bool = false) async throws -> ToolResult? {
+    /// Places are in points of `placedIn` when it is given, and in pixels of the last picture otherwise.
+    private func runNatively(_ steps: [JSONValue], in placedIn: ScreenWindowTarget? = nil, call: ToolCall, context: ToolContext, isFresh: Bool = true, isMidway: Bool = false, beforeKeys: Bool = false) async throws -> ToolResult? {
         let observations = worker.observations, runID = context.runID
-        guard let parts = Self.native(steps), let seen = observations.snapshot(runID: runID), let window = await Self.window(of: seen), let size = seen.imageSize, size.width > 0,
-              let picture = seen.screenshotData, observations.errand(runID: runID).seesPictures,
+        guard let parts = Self.native(steps) else { return nil }
+        let seen = observations.snapshot(runID: runID), usesPlaces = parts.contains { switch $0 { case .spot, .scroll(.some, _): true; case .scroll(nil, _), .keys: false } }
+        let known = if let placedIn { placedIn } else if let seen { await Self.window(of: seen) } else { nil as ScreenWindowTarget? }
+        guard let window = usesPlaces ? known : VerifiedAXSession.frontTarget(await EnvironmentProbe.frontmostTarget()),
+              let size = placedIn == nil && seen?.imageSize != nil ? seen?.imageSize : usesPlaces && placedIn == nil ? nil : CGSize(width: window.width, height: window.height), size.width > 0,
+              case let picture = placedIn == nil ? seen?.screenshotData : nil, !usesPlaces || placedIn != nil || (picture != nil && observations.errand(runID: runID).seesPictures),
               WindowEyes.isBlind(window.bundleID) || FinishClaim(call.arguments) == nil, !NativeDocumentInput.terminals.contains(window.bundleID),
               await EnvironmentProbe.frontmostTarget().windowID == window.windowID else { return nil }
         if call.arguments["replaces"]?.boolValue != true, let objection = losesText(steps.compactMap { Self.operation($0) ?? .click(.point(ComputerCoordinates(x: 0, y: 0))) }, context: context) {
@@ -975,34 +1044,65 @@ struct UIStepsExecutor: ToolExecutor {
         }
         let tool = NamedStepsTool(worker: worker)
         var receipts: [String] = [], hasMissed = false
+        // The driver would only look again and then click the same place. A list that has scrolled is caught by the picture the answer brings.
+        func target(_ point: CGPoint, isFirst: Bool) async -> WindowEyes.Target? {
+            if isFirst, let spot = await WindowEyes.Target.spot(point, in: window, asSeenIn: picture, picture == nil ? nil : seen?.pixels) { return spot }
+            if isFirst { PerfMark.write("steps.looks_different", runID: runID) }
+            return await WindowEyes.Target.spot(point, in: window, asSeenIn: nil)
+        }
         for (index, part) in parts.enumerated() {
             let isLast = index == parts.count - 1, next = isLast ? nil : parts[index + 1]
             let isBeforeKeys = if case .keys = next { true } else { isLast && beforeKeys }
             switch part {
-            case .spot(let pixel, let clicks, let held):
-                let receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(clicks == 1 ? "Clicked" : "Double-clicked") at \(Int(pixel.x)), \(Int(pixel.y))"
+            case .spot(let pixel, let clicks, let held, let button):
+                let receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(button == .right ? "Right-clicked" : clicks == 1 ? "Clicked" : "Double-clicked") at \(Int(pixel.x)), \(Int(pixel.y))"
                 let point = CGPoint(x: pixel.x / size.width * window.width, y: pixel.y / size.width * window.width)
-                if clicks == 1, held.isEmpty, let choice = MenuChoice(at: CGPoint(x: window.x + point.x, y: window.y + point.y), pid: window.processID) {
-                    receipts.append(try await press(choice, in: window, context: context))
+                // No picture shows a menu that a right click opened, so a place can only be a guess at what is in it.
+                if button == .left, let place = observations.errand(runID: runID).menuAt, case let choices = MenuChoice.choices(near: place, pid: window.processID), !choices.isEmpty {
+                    return .text(call.id, "\(receipts.isEmpty ? "I sent nothing" : "Done: \(receipts.joined(separator: " "))\nThen it stopped"): the menu you opened is still open, and the picture doesn't show it. Press one of its choices by name, or key Escape to close it: \(choices.prefix(40).map(\.title).joined(separator: " | "))", isError: true)
+                }
+                if clicks == 1, held.isEmpty, button == .left, let choice = MenuChoice(at: CGPoint(x: window.x + point.x, y: window.y + point.y), pid: window.processID) {
+                    do { receipts.append(try await press(choice, in: window, context: context)) } catch let stopped as NamedStepsTool.Stopped {
+                        return .text(call.id, "\(receipts.isEmpty ? "I sent nothing" : "Done: \(receipts.joined(separator: " "))\nThen it stopped"): \(stopped.reason)", isError: true)
+                    }
                     if isLast, isMidway { return .text(call.id, receipts.joined(separator: " ")) }
                     if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, call: call, context: context) }
                     continue
                 }
-                if !isBeforeKeys, held.isEmpty, observations.errand(runID: runID).isDead(pixel, clicks: clicks) {
+                if !isBeforeKeys, held.isEmpty, button == .left, observations.errand(runID: runID).isDead(pixel, clicks: clicks) {
                     PerfMark.write("steps.dead_spot", runID: runID)
                     return await tool.show("\(receipts.isEmpty ? "I sent nothing" : "Done: \(receipts.joined(separator: " "))\nThen it stopped"): a click at \(Int(pixel.x)), \(Int(pixel.y)) just did nothing. It may already be chosen, or not be a control. Press one of the names below or click somewhere else.\n\n", isError: true, wantsNames: true, call: call, context: context)
                 }
-                let spot = await WindowEyes.Target.spot(point, in: window, asSeenIn: index == 0 && isFresh ? picture : nil)
+                // Its menu floats above the window, so the window itself can look the same.
+                func noteMenu() async {
+                    let place = CGPoint(x: window.x + point.x, y: window.y + point.y), deadline = ContinuousClock.now + .milliseconds(300)
+                    while ContinuousClock.now < deadline, !Task.isCancelled {
+                        let choices = MenuChoice.choices(near: place, pid: window.processID)
+                        if !choices.isEmpty {
+                            observations.menuOpened(at: place, runID: runID)
+                            receipts[receipts.count - 1] = "\(receipt). Its menu opened: \(choices.prefix(40).map(\.title).joined(separator: " | ")). Press one by name."
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+                let spot = await target(point, isFirst: index == 0 && isFresh)
                 do {
                     guard let spot else { throw VerifiedAXSession.Failure.windowChanged }
-                    try await press(spot, clicks: clicks, held: held, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
+                    try await press(spot, clicks: clicks, held: held, button: button, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
                     receipts.append("\(receipt).")
+                    if button == .right { await noteMenu() }
                 } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
-                    if !isBeforeKeys, held.isEmpty {
-                        observations.missed(pixel, clicks: clicks, runID: runID)
-                        hasMissed = true
+                    if button == .right {
+                        receipts.append("\(receipt).")
+                        await noteMenu()
+                    } else {
+                        if !isBeforeKeys, held.isEmpty {
+                            observations.missed(pixel, clicks: clicks, runID: runID)
+                            hasMissed = true
+                        }
+                        receipts.append(isBeforeKeys ? "\(receipt)." : "\(receipt), and nothing visible changed.")
                     }
-                    receipts.append(isBeforeKeys ? "\(receipt)." : "\(receipt), and nothing visible changed.")
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("steps.no_spot.\(spot == nil ? "stale" : "\(failure)")", runID: runID)
                     guard index > 0 else { return nil }
@@ -1010,6 +1110,21 @@ struct UIStepsExecutor: ToolExecutor {
                 }
                 if isLast, isMidway { return .text(call.id, receipts.joined(separator: " ")) }
                 if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, wantsNames: hasMissed, call: call, context: context) }
+            case .scroll(let pixel, let wheel):
+                let point = pixel.map { CGPoint(x: $0.x / size.width * window.width, y: $0.y / size.width * window.width) } ?? CGPoint(x: window.width / 2, y: window.height / 2)
+                do {
+                    guard let spot = await target(point, isFirst: false) else { throw VerifiedAXSession.Failure.windowChanged }
+                    try await press(spot, wheel: wheel, within: .milliseconds(300), context: context)
+                    receipts.append("Scrolled \(wheel.direction.rawValue).")
+                } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
+                    receipts.append("Scrolled \(wheel.direction.rawValue), and nothing moved, so this may be the end of it.")
+                } catch is VerifiedAXSession.Failure {
+                    PerfMark.write("steps.no_scroll", runID: runID)
+                    guard index > 0 else { return nil }
+                    return await tool.show("Done: \(receipts.joined(separator: " "))\nThen it stopped, because the window changed. The steps after that were not sent.\n\n", isError: true, call: call, context: context)
+                }
+                if isLast, isMidway { return .text(call.id, receipts.joined(separator: " ")) }
+                if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, call: call, context: context) }
             case .keys(let keys):
                 let result = try await tool.run(StepFeed(keys, call: NamedKeys.call(call)), context: context, screenIsChanging: index > 0, isAtCursor: true, isMidway: !isLast)
                 guard !isLast, !result.isError else {
@@ -1042,12 +1157,80 @@ struct UIStepsExecutor: ToolExecutor {
             guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit,
                   AXQuery.string(hit, kAXRoleAttribute) == kAXMenuItemRole else { return nil }
             (element, title) = (hit, AXQuery.string(hit, kAXTitleAttribute) ?? "")
-            guard !title.isEmpty, !SpokenSteps.isConsequential(title) else { return nil }
+            guard !title.isEmpty, !PreparedText.isSensitive(title) else { return nil }
         }
+
+        /// One of the choices in a menu opened at this place.
+        init?(named name: String, near point: CGPoint, pid: pid_t) {
+            let choices = Self.choices(near: point, pid: pid), wanted = MenuCommand.key(name)
+            let exact = choices.filter { MenuCommand.key($0.title) == wanted }
+            // Finder calls the item that opens its tags "Tags… Customise Folder…".
+            let found = exact.isEmpty ? choices.filter { MenuCommand.key($0.title).hasPrefix(wanted + " ") } : exact
+            guard let first = found.first, Set(found.map(\.title)).count == 1 else { return nil }
+            (element, title) = first
+        }
+
+        static func choices(near point: CGPoint, pid: pid_t) -> [(element: AXUIElement, title: String)] {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            for (x, y) in [(12.0, 12.0), (12.0, -12.0), (-12.0, 12.0)] {
+                var hit: AXUIElement?
+                guard AXUIElementCopyElementAtPosition(app, Float(point.x + x), Float(point.y + y), &hit) == .success, let hit,
+                      let menu = AXQuery.string(hit, kAXRoleAttribute) == kAXMenuRole ? hit : AXQuery.element(hit, kAXParentAttribute),
+                      AXQuery.string(menu, kAXRoleAttribute) == kAXMenuRole, let items = AXQuery.batch(menu, [kAXChildrenAttribute])?.first as? [AXUIElement] else { continue }
+                let choices = items.compactMap { item in AXQuery.string(item, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : (item, $0) } }
+                if !choices.isEmpty { return choices }
+            }
+            return []
+        }
+
+        /// False when it is still open after `limit`. A choice that opens more choices stays open.
+        func closes(at point: CGPoint, pid: pid_t, within limit: Duration) async -> Bool {
+            if let more = AXQuery.batch(element, [kAXChildrenAttribute])?.first as? [AXUIElement], !more.isEmpty { return false }
+            let app = AXUIElementCreateApplication(pid), deadline = ContinuousClock.now + limit
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            while ContinuousClock.now < deadline, !Task.isCancelled {
+                var hit: AXUIElement?
+                let answer = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+                if answer != .cannotComplete, hit.flatMap({ AXQuery.string($0, kAXRoleAttribute) }) != kAXMenuItemRole { return true }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            PerfMark.mark("steps.menu_stayed")
+            return false
+        }
+    }
+
+    /// In the menu a right click has opened. Nil when it has no such choice.
+    func choose(_ name: String, context: ToolContext) async throws -> String? {
+        guard let place = worker.observations.errand(runID: context.runID).menuAt else { return nil }
+        var found = VerifiedAXSession.frontTarget(await EnvironmentProbe.frontmostTarget())
+        // For a moment after a menu opens, macOS counts no window as being in front.
+        for _ in 0..<12 where found == nil && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(20))
+            found = VerifiedAXSession.frontTarget(await EnvironmentProbe.frontmostTarget())
+        }
+        guard let front = found else { return nil }
+        guard let choice = MenuChoice(named: name, near: place, pid: front.processID) else {
+            let choices = MenuChoice.choices(near: place, pid: front.processID)
+            guard !choices.isEmpty else { return nil }
+            throw NamedStepsTool.Stopped(reason: "the open menu has no “\(name)”. It has: \(choices.prefix(40).map(\.title).joined(separator: " | ")). key Escape closes it.")
+        }
+        let request = worker.observations.errand(runID: context.runID).request
+        guard NamedStepsTool.removes(choice.title) || !PreparedText.isSensitive(choice.title) || !Set(MenuCommand.words(choice.title)).isDisjoint(with: MenuCommand.words(request)) else {
+            throw NamedStepsTool.Stopped(reason: "“\(choice.title)” may send, pay or lose something, and the user didn't ask for it.")
+        }
+        return try await press(choice, in: front, context: context)
+    }
+
+    /// Keys would go to a menu that is open, where Return takes whichever choice they landed on.
+    func openMenu(runID: UUID) async -> String? {
+        guard let place = worker.observations.errand(runID: runID).menuAt, let pid = await EnvironmentProbe.frontmostTarget().processID, case let choices = MenuChoice.choices(near: place, pid: pid), !choices.isEmpty else { return nil }
+        return choices.prefix(40).map(\.title).joined(separator: " | ")
     }
 
     private func press(_ choice: MenuChoice, in window: ScreenWindowTarget, context: ToolContext) async throws -> String {
         let runID = context.runID, frame = AXQuery.frame(of: choice.element)
+        if NamedStepsTool.removes(choice.title), let objection = worker.observations.errand(runID: runID).objection(toRemovingIn: nil) { throw NamedStepsTool.Stopped(reason: objection) }
         try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
             onActuation?(frame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero, nil)
             try await context.checkContinuation()
@@ -1057,17 +1240,20 @@ struct UIStepsExecutor: ToolExecutor {
             AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(window.bundleID), summary: "chose “\(choice.title.prefix(60))”", change: .irreversible), run: runID)
             worker.observations.acted(runID: runID)
             PerfMark.write("steps.menu_choice", runID: runID)
+            // Until the menu has gone the app hasn't done what was chosen, and the window still shows every choice.
+            if let frame, await choice.closes(at: CGPoint(x: frame.midX, y: frame.midY), pid: window.processID, within: .milliseconds(600)) { worker.observations.acted(runID: runID) }
         }
         SharedLook.forget()
         return "Chose \(choice.title)."
     }
 
-    private func press(_ spot: WindowEyes.Target, clicks: Int, held: CGEventFlags, within limit: Duration, context: ToolContext) async throws {
+    private func press(_ spot: WindowEyes.Target, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil, within limit: Duration, context: ToolContext) async throws {
         let window = spot.camera.target, runID = context.runID
+        let panelItem = wheel == nil && held.isEmpty ? await PanelItem.at(spot.screenPoint, in: window, runID: runID) : nil
         try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
             onActuation?(spot.screenPoint, nil)
-            try await spot.press(clicks: clicks, held: held, within: limit, mayContinue: { try await context.checkContinuation() }, didPress: {
-                AppActionJournal.shared.record(AppUndoCapture.planStep(.click, spot.control, pid: window.processID), run: runID)
+            try await spot.press(clicks: clicks, held: held, button: button, wheel: wheel, on: panelItem, within: limit, mayContinue: { try await context.checkContinuation() }, didPress: {
+                if wheel == nil { AppActionJournal.shared.record(AppUndoCapture.planStep(.click, spot.control, pid: window.processID), run: runID) }
                 worker.observations.acted(runID: runID)
                 PerfMark.write("steps.spot", runID: runID)
             })

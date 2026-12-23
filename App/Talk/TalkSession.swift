@@ -276,7 +276,7 @@ final class TalkSession: ObservableObject {
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = true }
         let trace = tracer.stop()
         services.output.prewarm()
-        turnTask = Task { @MainActor [weak self] in
+        turnTask = Task.now { [weak self] in
             await self?.run(trace: trace, releasedAt: releasedAt)
         }
     }

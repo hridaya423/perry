@@ -111,11 +111,77 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual(UIStepsExecutor.native([spot, key, search, type, step(["action": .string("doubleclick"), "x": .number(4), "y": .number(3)])]),
                        [.spot(CGPoint(x: 420, y: 300)), .keys([.key("return"), .key("f3"), .type("UV Sphere")]), .spot(CGPoint(x: 4, y: 3), clicks: 2)])
         XCTAssertNil(UIStepsExecutor.native([step(["action": .string("click"), "elementID": .string("3:12")])]))
-        XCTAssertNil(UIStepsExecutor.native([spot, step(["action": .string("scroll"), "direction": .string("down")])]))
+        XCTAssertEqual(UIStepsExecutor.native([spot, step(["action": .string("scroll"), "direction": .string("down")])]),
+                       [.spot(CGPoint(x: 420, y: 300)), .scroll(nil, .init(direction: .down, lines: 3))])
+        XCTAssertEqual(UIStepsExecutor.native([step(["action": .string("scroll"), "direction": .string("up"), "amount": .number(400), "x": .number(9), "y": .number(8)])]),
+                       [.scroll(CGPoint(x: 9, y: 8), .init(direction: .up, lines: 10))])
+        XCTAssertNil(UIStepsExecutor.native([step(["action": .string("scroll")])]))
         XCTAssertEqual(UIStepsExecutor.native([step(["action": .string("click"), "x": .number(1), "y": .number(1), "modifiers": .array([.string("shift")])])]),
                        [.spot(CGPoint(x: 1, y: 1), held: .maskShift)])
         XCTAssertNil(UIStepsExecutor.native([step(["action": .string("click"), "x": .number(1), "y": .number(1), "modifiers": .array([.string("hyper")])])]))
         XCTAssertNil(UIStepsExecutor.native([step(["action": .string("type"), "text": .string("Tea"), "x": .number(1), "y": .number(1)])]))
+    }
+
+    func testOnlyAClickJustBeforePutsTheCursorSomewhere() {
+        var errand = Errand(request: "Put twelve in there")
+        XCTAssertFalse(errand.hasJustClicked)
+        errand.did("Clicked at 470, 350.")
+        XCTAssertTrue(errand.hasJustClicked)
+        errand.did("Pressed tab.")
+        XCTAssertFalse(errand.hasJustClicked)
+    }
+
+    func testGoingBackAndForthIsNoticed() {
+        var errand = Errand(request: "label the ports Preheat and Cook")
+        XCTAssertEqual(["Preheat", "Cook", "Preheat", "Preheat", "Cook", "Preheat"].map { errand.isGoingRound($0) }, [false, false, false, false, false, true])
+        XCTAssertFalse(errand.isGoingRound("Something new"))
+    }
+
+    func testCopyingBetweenTwoWindowsIsNotGoingRound() {
+        var errand = Errand()
+        for word in ["one", "two", "three", "four", "five"] {
+            XCTAssertFalse(errand.isGoingRound("the list"))
+            errand.typed.append(word)
+            XCTAssertFalse(errand.isGoingRound("the form with \(errand.typed)"))
+        }
+    }
+
+    func testTheSameResultAgainAndAgainEndsTheTask() {
+        var errand = Errand()
+        func search(_ words: String) -> Errand.Progress { errand.progress("Done: Searched for “\(words)”.\n\n", isError: false, isUnchanged: false) }
+        XCTAssertEqual(["Austin", "Austin, Texas", "Austin", "Austin, Texas"].map(search), [.fine, .fine, .fine, .fine])
+        XCTAssertEqual([search("Austin"), search("Austin, Texas"), search("Austin")], [.stuck, .stuck, .hopeless])
+
+        errand = Errand()
+        XCTAssertEqual((1...5).map { errand.progress("Done: Searched for “word \($0)”.", isError: false, isUnchanged: false) }, Array(repeating: .fine, count: 5))
+        XCTAssertEqual((1...6).map { _ in errand.progress("Done: Clicked Next.", isError: false, isUnchanged: false) }, Array(repeating: .fine, count: 6))
+        XCTAssertEqual((1...5).map { _ in errand.progress("Nothing was done.", isError: true, isUnchanged: false) }, [.fine, .fine, .stuck, .stuck, .hopeless])
+    }
+
+    func testAWindowThatNeverChangesIsNoticed() {
+        var errand = Errand(request: "search")
+        let blank = WindowEyes.Pixels(rows: 300, bytes: .init(repeating: 200, count: 480 * 300)), full = WindowEyes.Pixels(rows: 300, bytes: .init(repeating: 20, count: 480 * 300))
+        XCTAssertEqual([blank, full, blank, blank].map { errand.isGoingRound($0, width: 800, height: 500) }, [false, false, false, true])
+    }
+
+    func testOnlyCommandsThatTakeThingsAwayAreHeldBack() {
+        for command in ["Move to Bin", "Move to Trash", "Empty Bin…", "Delete", "Remove from Sidebar"] { XCTAssertTrue(NamedStepsTool.removes(command), command) }
+        for command in ["Rename", "Move To…", "Tags…", "Undelete", "Empty"] { XCTAssertFalse(NamedStepsTool.removes(command), command) }
+        XCTAssertNotNil(Errand(request: "give it a green tag").objection(toRemovingIn: nil))
+        XCTAssertNil(Errand(request: "delete that folder").objection(toRemovingIn: nil))
+    }
+
+    func testALineInAListIsToldFromAnyOther() {
+        let list = "Shopping\n\t•\tmilk\n\t2)\teggs\n- tea\n2024. A year\n1.5 litres"
+        func at(_ words: String) -> Bool { CursorText.isListed(list, at: (list as NSString).range(of: words).location) }
+        XCTAssertTrue(at("milk"))
+        XCTAssertTrue(at("eggs"))
+        XCTAssertTrue(at("tea"))
+        XCTAssertFalse(at("Shopping"))
+        XCTAssertFalse(at("year"))
+        XCTAssertFalse(at("litres"))
+        XCTAssertFalse(CursorText.isListed("", at: 0))
+        XCTAssertFalse(CursorText.isListed("a", at: 9))
     }
 
     func testASpotLooksTheSameUnderABlinkingCursorButNotUnderSomethingNew() {

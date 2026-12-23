@@ -3,12 +3,12 @@ import XCTest
 @testable import Perry
 
 final class ScreenCropTests: XCTestCase {
-    func testModelFramePreservesOriginalBytesOrReportsActualPortraitSize() throws {
+    func testModelFrameIsNeverLargerThanTheOriginalAndReportsActualPortraitSize() throws {
         let data = try fixturePNG(width: 601, height: 999)
         let full = ModelImage.fitting(data, mimeType: "image/png")
-        XCTAssertEqual(full.data, data)
+        XCTAssertLessThanOrEqual(full.data.count, data.count)
         XCTAssertEqual(full.size, CGSize(width: 601, height: 999))
-        XCTAssertEqual(full.mimeType, "image/png")
+        XCTAssertEqual(full.mimeType, full.data == data ? "image/png" : "image/jpeg")
         let fit = ModelImage.fitting(data, mimeType: "image/png", maxWidth: 300)
         let decoded = try XCTUnwrap(NSBitmapImageRep(data: fit.data))
         XCTAssertEqual(fit.sourceWidth, 601)

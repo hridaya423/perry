@@ -189,7 +189,7 @@ final class EnvironmentProbe {
         guard pid != ProcessInfo.processInfo.processIdentifier else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
-        return AXQuery.element(app, kAXFocusedWindowAttribute)
+        return AXQuery.frontWindow(app)
     }
 
     func targetWindow(for context: ScreenContext) -> WindowContext? {
@@ -213,6 +213,8 @@ enum SiriButton {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
         guard let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: { AXQuery.windowID($0) == id }) else { return false }
+        // The box a file's name is edited in is a window of its own.
+        if AXQuery.string(window, kAXRoleAttribute) == kAXTextFieldRole { return true }
         let content = AXQuery.elements(window, kAXChildrenAttribute)
         guard content.count == 1, AXQuery.elements(content[0], kAXChildrenAttribute).contains(where: { AXQuery.string($0, kAXIdentifierAttribute) == "siri" }) else { return false }
         known.withLock { _ = $0.insert(id) }

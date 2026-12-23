@@ -599,7 +599,7 @@ final class HomeController {
             inputID: input.request.id
         )
         let target = spatial?.target ?? homeModel.conversationTargets[threadID] ?? homeModel.newConversationTarget
-        homeModel.sidebarSelection = .thread(threadID)
+        if homeModel.sidebarSelection != .thread(threadID) { homeModel.sidebarSelection = .thread(threadID) }
         homeModel.conversationTargets[threadID] = target
         let (events, continuation) = AsyncStream<AgentLoopEvent>.makeStream()
         let task = performWork(cancelOnMaintenance: true, isUrgent: true) {

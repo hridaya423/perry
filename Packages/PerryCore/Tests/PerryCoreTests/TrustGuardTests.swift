@@ -11,6 +11,11 @@ final class TrustGuardTests: XCTestCase {
         XCTAssertTrue(isBlocked("COM.LASTPASS.LASTPASS", "Vault"))
     }
 
+    func testMacOSPermissionPromptsAreNeverPerrysToAnswer() {
+        XCTAssertTrue(isBlocked("com.apple.UserNotificationCenter", ""))
+        XCTAssertTrue(isBlocked("com.apple.SecurityAgent", ""))
+    }
+
     func testASensitiveTitleIsBlocked() {
         XCTAssertTrue(isBlocked("com.apple.Safari", "Apple Store: Checkout"))
         XCTAssertFalse(isBlocked("com.apple.finder", "Desktop"))

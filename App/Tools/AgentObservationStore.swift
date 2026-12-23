@@ -10,6 +10,8 @@ final class AgentObservationStore: @unchecked Sendable {
         var windowBoundsAX: CGRect?
         var imageSize: CGSize?
         var driverScale = 1.0
+        /// The picture itself, small and grey, for telling whether the window still looks like it.
+        var pixels: WindowEyes.Pixels?
         var live: ScreenLiveViewToken?
         var liveDropped = false
         var treeComplete = true
@@ -79,6 +81,8 @@ final class AgentObservationStore: @unchecked Sendable {
     private var generations: [UUID: Int] = [:]
     private var errands: [UUID: Errand] = [:]
     private var liveFailures: [UUID: Int] = [:]
+    /// What the numbers in earlier live views stood for.
+    private var pastNames: [UUID: [Int64: (window: Int64, names: [Int: String])]] = [:]
     private let lock = NSLock()
 
     func setTarget(_ target: ScreenTargetHint, runID: UUID) {
@@ -105,6 +109,21 @@ final class AgentObservationStore: @unchecked Sendable {
 
     func did(_ receipt: String, runID: UUID) {
         lock.withLock { errands[runID]?.did(receipt) }
+    }
+
+    func menuOpened(at place: CGPoint, runID: UUID) { lock.withLock { errands[runID]?.menuAt = place } }
+
+    func progress(_ told: String, isError: Bool, isUnchanged: Bool, runID: UUID) -> Errand.Progress {
+        lock.withLock { errands[runID]?.progress(told, isError: isError, isUnchanged: isUnchanged) ?? .fine }
+    }
+
+    /// Ends the task however much of it is left.
+    func giveUp(callID: String, text: String, runID: UUID) { lock.withLock { contexts[runID]?.finished = (callID, text) } }
+
+    func isGoingRound(_ look: String, runID: UUID) -> Bool { lock.withLock { errands[runID]?.isGoingRound(look) ?? false } }
+
+    func isGoingRound(_ pixels: WindowEyes.Pixels, in window: ScreenWindowTarget, runID: UUID) -> Bool {
+        lock.withLock { errands[runID]?.isGoingRound(pixels, width: window.width, height: window.height) ?? false }
     }
 
     func acted(runID: UUID) { lock.withLock { errands[runID]?.acted() } }
@@ -159,7 +178,18 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.lock()
         let target = snapshot.window?.hint ?? contexts[runID]?.target
         contexts[runID] = Context(target: target, snapshot: snapshot)
+        if let live = snapshot.live, let window = snapshot.window { pastNames[runID, default: [:]][Int64(live.id)] = (window.windowID, snapshot.liveNames) }
         lock.unlock()
+    }
+
+    /// A number from an earlier view of the same window still means the control it named then, if exactly one is called that now.
+    func renumbered(_ id: String, runID: UUID) -> (row: Int, name: String)? {
+        lock.withLock {
+            guard let number = LiveRows.number(id), let view = number.view, let now = contexts[runID]?.snapshot, now.live != nil,
+                  let past = pastNames[runID]?[view], past.window == now.window?.windowID, let name = past.names[number.row], !name.isEmpty else { return nil }
+            let rows = now.liveNames.filter { $0.value == name }
+            return rows.count == 1 ? rows.first.map { ($0.key, $0.value) } : nil
+        }
     }
 
     func snapshot(runID: UUID) -> Snapshot? {
@@ -209,6 +239,7 @@ final class AgentObservationStore: @unchecked Sendable {
         generations[runID] = nil
         errands[runID] = nil
         liveFailures[runID] = nil
+        pastNames[runID] = nil
         lock.unlock()
     }
 

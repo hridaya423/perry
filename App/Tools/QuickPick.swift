@@ -196,6 +196,7 @@ enum QuickPick {
         case "AXRadioButton": "tab or option"
         case "AXPopUpButton", "AXMenuButton": "menu"
         case "AXRow": "list row"
+        case "AXImage": "item"
         case "AXMenuItem": "menu choice"
         case _ where VerifiedPlan.isField(role): "text field"
         default: "button"
@@ -418,7 +419,7 @@ enum QuickPick {
     }
 
     private static func search(_ goal: String, hint: ScreenTargetHint, runID: UUID) async -> NameSearch {
-        guard case .controls(let everything, let session, let window, let isDialog) = await VerifiedAXSession.open(hint, runID: runID, budget: readLimit) else {
+        guard case .controls(let everything, let session, let window, let isDialog) = await VerifiedAXSession.open(hint, runID: runID, budget: readLimit, mayClick: true) else {
             return .unreadable
         }
         let controls = pressable(everything)

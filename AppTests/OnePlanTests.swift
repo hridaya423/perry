@@ -16,6 +16,20 @@ final class OnePlanTests: XCTestCase {
         wire.map { row in if case .array(let row) = row { row.compactMap(\.stringValue).prefix(2).joined(separator: " ") } else { "?" } }
     }
 
+    func testARequestJoinedUpAgainIsTheSameQuestion() {
+        let said = "Open MIDI Studio, add a device named Timer, and label its ports"
+        XCTAssertEqual(OnePlan.Question.key(said), OnePlan.Question.key(SpokenSteps.joined(SpokenSteps(said).steps)))
+        XCTAssertNotEqual(OnePlan.Question.key("open mail and press reply"), OnePlan.Question.key("open mail and press forward"))
+    }
+
+    func testANumberInABoxForWordsIsExplained() {
+        let controls = [control("Timer", "AXTextField"), control("Font size", "AXTextField"), control("Start")]
+        XCTAssertTrue(OnePlan.isMisplaced([.press("Timer"), .type("12")], in: controls))
+        XCTAssertFalse(OnePlan.isMisplaced([.press("Timer"), .type("Pasta")], in: controls))
+        XCTAssertFalse(OnePlan.isMisplaced([.press("Font size"), .type("12")], in: controls))
+        XCTAssertFalse(OnePlan.isMisplaced([.press("Nothing"), .type("12")], in: controls))
+    }
+
     func testReadsStepsAndRefusesAnythingElse() {
         XCTAssertEqual(OnePlan(reply: "open Calculator\npress 7\ntype hello there\nsay Done it."),
                        OnePlan(steps: [.open("Calculator"), .press("7"), .type("hello there")], say: "Done it."))

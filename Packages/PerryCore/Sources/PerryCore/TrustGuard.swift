@@ -31,7 +31,15 @@ public struct WindowContext: Equatable, Sendable {
 }
 
 public struct TrustGuard: Sendable {
-    public static let defaultBlockedBundleIDs: Set<String> = [
+    /// What macOS asks here, such as whether an app may use the microphone, is only ever answered by the user.
+    public static let systemPromptBundleIDs: Set<String> = [
+        "com.apple.usernotificationcenter",
+        "com.apple.securityagent",
+        "com.apple.coreservices.uiagent",
+        "com.apple.localauthentication.uiagent",
+    ]
+
+    public static let defaultBlockedBundleIDs: Set<String> = systemPromptBundleIDs.union([
         "com.apple.KeychainAccess",
         "com.agilebits.onepassword-osx",
         "com.agilebits.onepassword7",
@@ -39,7 +47,7 @@ public struct TrustGuard: Sendable {
         "com.bitwarden.desktop",
         "com.dashlane.dashlanephonehome",
         "com.keepersecurity.KeeperDesktop",
-    ]
+    ])
 
     public static let defaultSensitiveTitleKeywords: Set<String> = [
         "checkout",

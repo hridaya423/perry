@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PerryBrain
 import PerryGuide
 
@@ -7,6 +8,8 @@ struct VerifiedPlanTool: ToolExecutor {
     static let enabled = ProcessInfo.processInfo.environment["PERRY_PREPARED_ACT"].map { $0 == "1" } ?? true
     let worker: ToolWorkerContext
     var didDispatch: (@Sendable () -> Void)?
+    /// A last press that only changes how the window looks ends the plan as soon as the picture is still, as `nothingChanged`.
+    var trustsPicture = false
 
     var spec: ToolSpec { Self.schema }
 
@@ -71,6 +74,9 @@ struct VerifiedPlanTool: ToolExecutor {
                 return .text(call.id, "Pressed once, and the window changed. Observe again before using element IDs.")
             }
             let session = local?.session ?? VerifiedAXSession(target: target)
+            // Colours, a selection or a drawing change without any name changing, and waiting longer for one proves nothing.
+            let settling = trustsPicture && plan.endsWithPlainPress ? await WindowEyes.Watch.begin(target).map(WindowEyes.Watch.Settling.init) : nil
+            let sent = OSAllocatedUnfairLock(initialState: 0)
             PerfMark.write("plan.begin", runID: runID)
             defer { PerfMark.write("plan.end", runID: runID) }
             let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, read: { valueLabels in
@@ -93,11 +99,16 @@ struct VerifiedPlanTool: ToolExecutor {
                 }
                 AppActionJournal.shared.record(undo, run: runID)
                 didDispatch?()
+                sent.withLock { $0 += 1 }
                 PerfMark.write("plan.dispatched", runID: runID)
                 if action == .click { try await session.waitForPostedClick() }
             }, wake: { delay in
                 PerfMark.write("plan.pending", runID: runID)
-                try await session.waitForChange(within: delay)
+                guard let settling, sent.withLock({ $0 }) == plan.count else { return try await session.waitForChange(within: delay) }
+                try await session.waitForChange(within: min(delay, .milliseconds(30)))
+                guard await settling.isDone() else { return }
+                PerfMark.write("plan.seen_only", runID: runID)
+                throw VerifiedPlanError(reason: .nothingChanged, step: plan.count - 1, verified: plan.count - 1, possibleSideEffect: true, detail: nil)
             })
             try Task.checkCancellation()
             PerfMark.write("plan.verified", runID: runID)

@@ -1,0 +1,188 @@
+import AppKit
+import os
+import PerryBrain
+import ScreenCaptureKit
+import XCTest
+@testable import Perry
+
+/// Runs steps through Perry's engine with no model, so every millisecond printed is Perry's own or the app's.
+/// PERRY_STEPS is a file: "app <bundle id>" brings an app to the front, and "do <step> | <step>" is one `ui.do` call.
+@MainActor
+final class EngineStepsLiveTests: XCTestCase {
+    func testLiveSteps() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PERRY_STEPS"] else { throw XCTSkip("Set PERRY_STEPS to run.") }
+        let service = ScreenWorkerService(configuration: nil), observations = AgentObservationStore(), runID = UUID()
+        let tool = NamedStepsTool(worker: ToolWorkerContext(workers: service, lease: ForegroundWorkerLease(), observations: observations))
+        observations.begin("", seesPictures: true, runID: runID)
+        for line in try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n") {
+            let (kind, rest) = (line.prefix { $0 != " " }, line.drop { $0 != " " }.dropFirst())
+            if kind == "app" {
+                let url = try XCTUnwrap(NSWorkspace.shared.urlForApplication(withBundleIdentifier: String(rest))), configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+                try await Task.sleep(for: .milliseconds(1500))
+                continue
+            }
+            if kind == "quit" { try await Self.quit(String(rest)) }
+            if kind == "bounds" { await Self.bounds() }
+            if kind == "frames" { try await FrameProbe().run() }
+            if kind == "ax" { print("EYES AX \(Self.focus())") }
+            if kind == "tree" { print("EYES TREE \(rest)\n\(Self.tree(around: String(rest)))") }
+            if kind == "hit" { Self.hit(String(rest)) }
+            if kind == "select" { await Self.select(String(rest)) }
+            if kind == "raw" { await Self.raw() }
+            if kind == "look" {
+                let look = try XCTUnwrap(ScreenTools(workers: service, lease: nil, observations: observations).executors.first), start = ContinuousClock.now
+                let seen = try await look.run(ToolCall(id: UUID().uuidString, name: "screen.observe", arguments: .object([:])), context: ToolContext(surface: .agent, runID: runID))
+                print("EYES \(Int(start.duration(to: .now) / .milliseconds(1))) ms LOOK | \(seen.content.count) parts => \(seen.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " ").prefix(500).replacing("\n", with: " / "))")
+            }
+            guard kind == "do" else { continue }
+            let steps = rest.components(separatedBy: " | ").map(JSONValue.string), start = ContinuousClock.now
+            let early = OSAllocatedUnfairLock<(ToolResult, ContinuousClock.Instant)?>(initialState: nil)
+            var context = ToolContext(surface: .agent, runID: runID)
+            context.preview = { result in early.withLock { $0 = (result, .now) } }
+            let result = try await tool.run(ToolCall(id: UUID().uuidString, name: NamedStepsTool.name, arguments: .object(["steps": .array(steps)])), context: context)
+            if let (shown, at) = early.withLock({ $0 }) { print("EYES AHEAD \(Int(at.duration(to: .now) / .milliseconds(1))) ms \(shown == result ? "used" : "thrown away")") }
+            let took = Int(start.duration(to: .now) / .milliseconds(1))
+            let text = result.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " ")
+            print("EYES \(took) ms\(result.isError ? " ERROR" : "") | \(rest) => \(text.prefix(900).replacing("\n", with: " / "))")
+        }
+        try? await service.shutdown()
+    }
+
+    private static func quit(_ bundle: String) async throws {
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundle) { app.terminate() }
+        for _ in 0..<40 where !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    /// The size of the front window according to everybody who knows it, twice a second for four seconds.
+    private static func bounds() async {
+        for _ in 0..<8 {
+            let hint = EnvironmentProbe.frontmostTarget(), id = hint.windowID ?? 0
+            let row = await Task.detached { WindowList.copy(.optionIncludingWindow, CGWindowID(id))?.first?[kCGWindowBounds as String] as? NSDictionary }.value
+            let screen = (try? await SCShareableContent.current)?.windows.first { $0.windowID == CGWindowID(id) }
+            let window = hint.processID.flatMap { AXQuery.frontWindow(AXUIElementCreateApplication($0)) }
+            print("EYES BOUNDS \(id) list \(row.flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero) capture \(screen?.frame ?? .zero) app \(window.flatMap(AXQuery.frame) ?? .zero)")
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// What macOS says is at a point of the screen, and which process owns it.
+    private static func hit(_ point: String) {
+        let at = point.split(separator: ",").compactMap { Float($0) }
+        guard at.count == 2, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        for (name, root) in [("app", AXUIElementCreateApplication(pid)), ("screen", AXUIElementCreateSystemWide())] {
+            var hit: AXUIElement?
+            let error = AXUIElementCopyElementAtPosition(root, at[0], at[1], &hit)
+            var owner: pid_t = 0, actions: CFArray?
+            if let hit { AXUIElementGetPid(hit, &owner); AXUIElementCopyActionNames(hit, &actions) }
+            print("EYES HIT \(name) \(error.rawValue) \(hit.flatMap { AXQuery.string($0, kAXRoleAttribute) } ?? "nothing") “\(hit.flatMap { AXQuery.string($0, kAXTitleAttribute) } ?? "")” pid \(owner) of \(pid) \(actions as? [String] ?? [])")
+        }
+    }
+
+    /// Every way there is to select something in a panel, and whether its Open button noticed.
+    private static func select(_ name: String) async {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let window = AXQuery.frontWindow(AXUIElementCreateApplication(pid)) else { return }
+        var found: AXUIElement?, open: AXUIElement?, queue = [window], index = 0
+        while index < queue.count, index < 1500 {
+            let element = queue[index], title = AXQuery.string(element, kAXTitleAttribute), role = AXQuery.string(element, kAXRoleAttribute)
+            index += 1
+            if title == name, role == kAXImageRole { found = element }
+            if title == "Open", role == kAXButtonRole { open = element }
+            queue += AXQuery.elements(element, kAXChildrenAttribute)
+        }
+        guard let found, let open else { return print("EYES SELECT not found") }
+        func settable(_ element: AXUIElement, _ name: String) -> Bool {
+            var answer: DarwinBoolean = false
+            return AXUIElementIsAttributeSettable(element, name as CFString, &answer) == .success && answer.boolValue
+        }
+        func report(_ what: String, _ error: AXError) async {
+            try? await Task.sleep(for: .milliseconds(250))
+            print("EYES SELECT \(what): \(error.rawValue), Open \(AXQuery.bool(open, kAXEnabledAttribute))")
+        }
+        var item = found, chain: [AXUIElement] = []
+        while let parent = AXQuery.element(item, kAXParentAttribute), chain.count < 6 { chain.append(parent); item = parent }
+        for (level, element) in ([found] + chain).enumerated() {
+            let role = AXQuery.string(element, kAXRoleAttribute) ?? "?"
+            print("EYES SELECT level \(level) \(role) selected \(settable(element, kAXSelectedAttribute)) focused \(settable(element, kAXFocusedAttribute)) children \(settable(element, kAXSelectedChildrenAttribute))")
+            if settable(element, kAXSelectedAttribute), level < 2 { await report("\(role) AXSelected", AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)) }
+            if settable(element, kAXFocusedAttribute), level < 2 { await report("\(role) AXFocused", AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)) }
+            if settable(element, kAXSelectedChildrenAttribute) {
+                for (at, child) in ([found] + chain.prefix(level)).enumerated() { await report("\(role) children = level \(at)", AXUIElementSetAttributeValue(element, kAXSelectedChildrenAttribute as CFString, [child] as CFArray)) }
+            }
+        }
+    }
+
+    /// What the quick read finds, before anything decides whether it is enough.
+    private static func raw() async {
+        let hint = EnvironmentProbe.frontmostTarget(), start = ContinuousClock.now
+        let view = await VerifiedAXSession.open(hint, runID: UUID(), budget: .seconds(3)), took = Int(start.duration(to: .now) / .milliseconds(1))
+        guard case .controls(let controls, _, let window, _) = view else { return print("EYES RAW \(took) ms \(view)".prefix(300)) }
+        print("EYES RAW \(took) ms, \(controls.count) found, blind \(QuickPick.isBlind(controls, in: window)), remembered blind \(WindowEyes.isBlind(hint.bundleID))")
+        for control in controls.prefix(60) { print("EYES   \(control.role) “\(control.label.prefix(80))” \(control.value ?? "") \(control.enabled) \(control.frame)") }
+    }
+
+    /// Everything between the window and the elements with this name, and what they can do.
+    private static func tree(around name: String) -> String {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let window = AXQuery.frontWindow(AXUIElementCreateApplication(pid)) else { return "no window" }
+        var lines: [String] = [], visited = 0
+        func names(_ element: AXUIElement) -> [String] { [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { AXQuery.string(element, $0) } }
+        func owner(_ element: AXUIElement) -> pid_t {
+            var pid: pid_t = 0
+            AXUIElementGetPid(element, &pid)
+            return pid
+        }
+        func walk(_ element: AXUIElement, _ path: [String]) {
+            visited += 1
+            guard visited < 1500, path.count < 25, lines.count < 12 else { return }
+            let role = AXQuery.string(element, kAXRoleAttribute) ?? "?", subrole = AXQuery.string(element, kAXSubroleAttribute) ?? ""
+            let children = AXQuery.elements(element, kAXChildrenAttribute), visible = AXQuery.elements(element, kAXVisibleChildrenAttribute)
+            let path = path + ["\(role)\(subrole.isEmpty ? "" : "/" + subrole)[\(children.count)/\(visible.count)]"]
+            if names(element).contains(name) {
+                var actions: CFArray?
+                AXUIElementCopyActionNames(element, &actions)
+                lines.append("EYES   \(path.joined(separator: " > ")) \(names(element)) \(AXQuery.frame(of: element) ?? .zero) \(actions as? [String] ?? []) enabled \(AXQuery.bool(element, kAXEnabledAttribute)) pid \(owner(element)) of \(pid)")
+            }
+            for child in children { walk(child, path) }
+        }
+        walk(window, [])
+        return lines.joined(separator: "\n")
+    }
+
+    /// What macOS says has the focus, for windows Perry can't read.
+    private static func focus() -> String {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return "no app" }
+        let app = AXUIElementCreateApplication(pid), hint = EnvironmentProbe.frontmostTarget()
+        func told(_ element: AXUIElement?) -> String {
+            guard let element else { return "none" }
+            let role = AXQuery.string(element, kAXRoleAttribute) ?? "?", title = AXQuery.string(element, kAXTitleAttribute) ?? ""
+            return "\(role) “\(title)” window \(AXQuery.windowID(element).map(String.init) ?? "-")"
+        }
+        let windows = AXQuery.elements(app, kAXWindowsAttribute).map(told).joined(separator: "; ")
+        let focused = AXQuery.element(app, kAXFocusedUIElementAttribute)
+        return "hint \(hint.windowID ?? 0) “\(hint.windowTitle ?? "")” | focused window \(told(AXQuery.element(app, kAXFocusedWindowAttribute))) | main \(told(AXQuery.element(app, kAXMainWindowAttribute))) | element \(told(focused)) in \(told(focused.flatMap { AXQuery.element($0, kAXParentAttribute) })) | windows \(windows)"
+    }
+}
+
+/// What macOS says about each picture of the front window as it draws it.
+private final class FrameProbe: NSObject, SCStreamOutput, @unchecked Sendable {
+    func run() async throws {
+        let id = CGWindowID(await EnvironmentProbe.frontmostTarget().windowID ?? 0)
+        guard let window = try await SCShareableContent.current.windows.first(where: { $0.windowID == id }) else { return }
+        let configuration = SCStreamConfiguration()
+        (configuration.width, configuration.height) = (Int(window.frame.width), Int(window.frame.height))
+        configuration.ignoreShadowsSingleWindow = true
+        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration, delegate: nil)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "probe"))
+        try await stream.startCapture()
+        try await Task.sleep(for: .milliseconds(700))
+        try await stream.stopCapture()
+        print("EYES FRAMES window \(window.frame)")
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first, info[.contentRect] != nil else { return }
+        func rect(_ key: SCStreamFrameInfo) -> String { (info[key] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }.map { "\($0)" } ?? "none" }
+        print("EYES FRAME content \(rect(.contentRect)) scale \(info[.contentScale] ?? "?") factor \(info[.scaleFactor] ?? "?") screen \(rect(.screenRect)) bounding \(rect(.boundingRect))")
+    }
+}

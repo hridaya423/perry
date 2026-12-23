@@ -46,7 +46,7 @@ struct CompactConversationView: View {
                 interactionBar
             }
             NotchInteractionHost(presentation: presentation) {
-                workspace
+                if !expansion.isResting { workspace }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if presentation.current != nil, !presentation.showsInteraction, !peeking {

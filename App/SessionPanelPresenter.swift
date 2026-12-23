@@ -64,6 +64,7 @@ final class SessionPanelPresenter {
 
     func show(window: NSRect, visible: NSRect, activate: Bool) {
         let panel = ensurePanel()
+        rest(false)
         place(window: window, visible: visible)
         panel.contentView?.layoutSubtreeIfNeeded()
         if activate {
@@ -105,6 +106,10 @@ final class SessionPanelPresenter {
     func focusWithoutActivating() {
         guard let panel, isVisible, !panel.isKeyWindow else { return }
         panel.makeKey()
+    }
+
+    func rest(_ rests: Bool) {
+        if expansion.isResting != rests { expansion.isResting = rests }
     }
 
     func warm() {

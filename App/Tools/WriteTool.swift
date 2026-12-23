@@ -20,6 +20,17 @@ enum CursorText {
         return [kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(field, kAXRoleAttribute))
     }
 
+    /// A box that belongs to no window, such as the one a file's name is edited in.
+    static func isFloating(_ field: AXUIElement, over app: AXUIElement) -> Bool {
+        AXQuery.element(app, kAXFocusedWindowAttribute) == nil && AXQuery.element(field, kAXParentAttribute).map { CFEqual($0, app) } == true
+    }
+
+    /// What the box says while a name is edited in place.
+    static func floating(_ pid: pid_t?) -> String? {
+        guard let pid, let field = field(pid), isFloating(field, over: AXUIElementCreateApplication(pid)), isInField(pid) else { return nil }
+        return AXQuery.string(field, kAXValueAttribute) ?? ""
+    }
+
     /// The words selected in that document, which typing would replace.
     static func selection(_ pid: pid_t?) -> String? {
         guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return nil }
@@ -181,6 +192,39 @@ enum CursorText {
         }
         undo.record(runID: runID, succeeded: true)
         SharedLook.forget()
+        return true
+    }
+
+    /// Whether the line the cursor is on begins with a bullet or a number the editor put there.
+    static func isInList(_ pid: pid_t?) -> Bool {
+        guard let pid, let field = field(pid), let values = AXQuery.batch(field, [kAXValueAttribute, kAXSelectedTextRangeAttribute]),
+              let text = values[0] as? String, let selected = range(values[1]) else { return false }
+        return isListed(text, at: selected.location)
+    }
+
+    static func isListed(_ text: String, at location: Int) -> Bool {
+        let text = text as NSString
+        guard (0...text.length).contains(location) else { return false }
+        return text.substring(with: text.lineRange(for: NSRange(location: location, length: 0))).prefixMatch(of: #/\s*(?:[•◦▪‣⁃–✓☐☑-]|\d{1,3}[.)])[\t ]/#) != nil
+    }
+
+    /// Words put in all at once make one item of a list. Only the Return key begins the next one.
+    static func typeLines(_ text: String, into window: ScreenWindowTarget, runID: UUID) async throws -> Bool {
+        let first = String(text.prefix { $0 != "\n" })
+        if !first.isEmpty { guard try await type(first, into: window, runID: runID) else { return false } }
+        guard let cursor = Cursor(window.processID) else {
+            guard first.isEmpty else { throw ScreenDriverError.targetMismatch }
+            return false
+        }
+        let undo = AppUndoCapture([.init(operation: .typeText(text: "", target: nil), point: nil, label: nil)], pid: window.processID)
+        do { try await cursor.write(String(text.dropFirst(first.count))) } catch {
+            undo.record(runID: runID, succeeded: false)
+            SharedLook.forget()
+            throw error
+        }
+        undo.record(runID: runID, succeeded: true)
+        SharedLook.forget()
+        PerfMark.write("do.typed_lines", runID: runID)
         return true
     }
 

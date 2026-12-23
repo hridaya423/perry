@@ -103,7 +103,7 @@ struct VerifiedPlan: Sendable {
 
     static let maxSteps = 12
     static let pressableRoles: Set<String> = [
-        "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXRow", "AXMenuItem",
+        "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXRow", "AXMenuItem", "AXImage",
     ]
     static let maxLabelBytes = 400
 
@@ -155,6 +155,13 @@ struct VerifiedPlan: Sendable {
               (1...Self.maxSteps).contains(rows.count) else { throw Self.invalid(nil, "expected 1 to 12 steps") }
         steps = try rows.enumerated().map { try Self.parse($1, index: $0) }
         self.timing = timing
+    }
+
+    var count: Int { steps.count }
+
+    /// Tabs, rows and checkboxes say themselves whether they were pressed.
+    var endsWithPlainPress: Bool {
+        if case .press(_, let role) = steps.last { !["AXCheckBox", "AXRadioButton", "AXRow"].contains(role) } else { false }
     }
 
     var isQuickPress: Bool {

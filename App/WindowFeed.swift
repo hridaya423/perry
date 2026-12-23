@@ -12,6 +12,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private struct State {
         var frame: Frame?
         var image: CGImage?
+        var small: WindowEyes.Pixels?
         var usedAt = ContinuousClock.now
         var stream: SCStream?
         var isOver = false
@@ -96,7 +97,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private func take(_ shape: Shape) {
         let stream: SCStream? = lock.withLock {
             guard !state.isOver, state.shape != shape else { return nil }
-            (state.shape, state.frame, state.image) = (shape, nil, nil)
+            (state.shape, state.frame, state.image, state.small) = (shape, nil, nil, nil)
             return state.stream
         }
         guard let stream else { return }
@@ -133,6 +134,8 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         Task.detached { try? await stream.stopCapture() }
     }
 
+    var lastDrawn: ContinuousClock.Instant? { lock.withLock { state.frame?.arrived } }
+
     /// The window as it was last drawn, and when that was.
     var newest: (image: CGImage, drawn: ContinuousClock.Instant)? {
         lock.withLock {
@@ -141,6 +144,17 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             if state.image == nil { state.image = Self.copy(frame.pixels) }
             return state.image.map { ($0, frame.arrived) }
         }
+    }
+
+    /// The same, small and grey, for telling whether anything changed.
+    var newestPixels: WindowEyes.Pixels? {
+        let (frame, small) = lock.withLock {
+            state.usedAt = .now
+            return (state.frame, state.small)
+        }
+        guard small == nil, let frame, let made = WindowEyes.Pixels(frame.pixels) else { return small }
+        lock.withLock { if state.frame?.arrived == frame.arrived { state.small = made } }
+        return made
     }
 
     /// The buffer goes back to macOS, which has only a few.
@@ -167,11 +181,11 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
             let isFirst = lock.withLock {
                 guard !state.isOver, CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return false }
-                defer { (state.frame, state.image) = (Frame(pixels: pixels, arrived: .now), nil) }
+                defer { (state.frame, state.image, state.small) = (Frame(pixels: pixels, arrived: .now), nil, nil) }
                 return state.frame == nil
             }
             if isFirst { PerfMark.mark("feed.live") }
-        case .blank, .suspended: lock.withLock { (state.frame, state.image) = (nil, nil) }
+        case .blank, .suspended: lock.withLock { (state.frame, state.image, state.small) = (nil, nil, nil) }
         case .stopped: end()
         default: break
         }

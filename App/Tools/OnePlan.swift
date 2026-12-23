@@ -22,6 +22,15 @@ struct OnePlan: Equatable, Sendable {
         let already: String
         let bundleID: String
         let controls: [String]
+
+        /// Taking a request apart and joining it up again puts "then" where the user said "and", or only paused.
+        static func key(_ goal: String) -> String {
+            SpokenNumbers.key(goal).split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
+        }
+
+        func changed(to new: Question) -> String {
+            goal != new.goal ? "goal" : already != new.already ? "already" : bundleID != new.bundleID ? "app" : controls != new.controls ? "controls" : "cancelled"
+        }
     }
 
     let steps: [Step]
@@ -203,6 +212,7 @@ struct OnePlan: Equatable, Sendable {
             PerfMark.write("one.early", runID: runID)
             plan = ready
         } else {
+            if let old = early.question { PerfMark.write("one.asked_again.\(old.changed(to: asked.question))", runID: runID) }
             plan = await ask(provider, asked.prompt, mayBeDone: !already.isEmpty)
         }
         PerfMark.write(plan == nil ? "one.declined" : "one.planned", runID: runID)
@@ -234,8 +244,8 @@ struct OnePlan: Equatable, Sendable {
             known?.remembered = found.key
         }
         // Activity Monitor's rows change every second, and the answer is rarely about them. A row that has gone is noticed when it is pressed.
-        let steady = Self.rows(controls.filter { $0.role != "AXRow" })
-        return (Question(goal: SpokenNumbers.key(goal), already: already, bundleID: bundleID, controls: steady),
+        let steady = Self.rows(controls.filter { !["AXRow", "AXImage"].contains($0.role) })
+        return (Question(goal: Question.key(goal), already: already, bundleID: bundleID, controls: steady),
                 prompt(goal, already: already, app: app, controls: controls, everything: everything, menus: menus, isInDocument: CursorText.document(hint.processID) != nil), known)
     }
 
@@ -316,6 +326,12 @@ struct OnePlan: Equatable, Sendable {
         let named = fields.filter { words($0.label) == words(name) }
         if !named.isEmpty { return named.count == 1 ? named[0] : nil }
         return words(name).contains("search") && search.count == 1 ? search[0] : nil
+    }
+
+    /// A number for a box that isn't for one, like the name of a timer.
+    static func isMisplaced(_ steps: [Step], in controls: [VerifiedControl]) -> Bool {
+        guard steps.count > 1, case .press(let name) = steps[0], case .type(let text) = steps[1], !text.contains(where: \.isLetter), let field = field(name, in: usable(controls)) else { return false }
+        return field.label.firstMatch(of: numeric) == nil && !VerifiedPlan.isAddressBar(field) && !VerifiedPlan.runsWhenFilled(field)
     }
 
     /// Pressing Start, Close or New is fine when the user said so. A plan may not add one on its own.
@@ -488,7 +504,7 @@ struct OnePlan: Equatable, Sendable {
             wire.append(.array([.string("press"), .string(control.label), .string(control.role)]))
             if clears { wire.append(.array([.string("press"), .string("All Clear"), .string(control.role)])) }
             found.append(.press(control.label))
-            namesContent = namesContent || ["AXRow", "AXLink"].contains(control.role)
+            namesContent = namesContent || ["AXRow", "AXImage", "AXLink"].contains(control.role)
             receipts.append("\(control.role == "AXRow" ? "Selected" : "Clicked") \(control.label).")
             index += 1
             // Anything but a plain button can bring in a new page, where the same name may mean something else.

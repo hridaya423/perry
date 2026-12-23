@@ -34,6 +34,8 @@ final class EarlyAnswers<Question: Equatable & Sendable, Answer: Sendable>: Send
         return await Self.wait(for: entry.answer)
     }
 
+    var question: Question? { last.withLock { $0?.question } }
+
     func forget() {
         last.withLock { entry in
             entry?.answer.cancel()

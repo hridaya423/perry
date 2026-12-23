@@ -126,7 +126,8 @@ enum ChromeEndpoint {
 
     static func discover(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isRunning: (String) -> Bool = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
     ) async throws -> URL {
         if let override = environment[overrideKey], let url = URL(string: override) {
             if url.scheme == "ws" || url.scheme == "wss" { return url }
@@ -134,7 +135,8 @@ enum ChromeEndpoint {
             return resolved
         }
         var debuggingOff = false
-        for directory in browsers.map({ home.appendingPathComponent($0.profile, isDirectory: true) }) {
+        // macOS asks the user before Perry may read another app's folder, and waits for the answer.
+        for directory in browsers.filter({ isRunning($0.bundleID) }).map({ home.appendingPathComponent($0.profile, isDirectory: true) }) {
             if let localState = try? Data(contentsOf: directory.appendingPathComponent("Local State")),
                remoteDebuggingSetting(localState: localState) == false {
                 debuggingOff = true

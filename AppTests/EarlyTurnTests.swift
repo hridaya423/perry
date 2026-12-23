@@ -83,7 +83,7 @@ final class EarlyTurnTests: XCTestCase {
 
     func testAnEarlyRequestThatFailedIsAskedAgain() async throws {
         let base = GroundingTestProvider(script: [[.textDelta("Fine."), .done(.endTurn)]])
-        let turn = EarlyTurn(view: nil, events: AsyncThrowingStream { $0.finish(throwing: Failing()) })
+        let turn = EarlyTurn(opening: .init(system: "", context: [], images: []), events: AsyncThrowingStream { $0.finish(throwing: Failing()) })
         var text = ""
         for try await event in EarlyTurnProvider(base: base, turn: turn).stream(ModelRequest(messages: [.user([.text("hello")])], tier: .fast)) {
             if case .textDelta(let delta) = event { text += delta }

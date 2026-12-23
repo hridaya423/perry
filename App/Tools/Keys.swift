@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import os
 
 /// Keys sent straight to one app. Nothing is sent while a password is being typed anywhere.
 enum Keys {
@@ -18,6 +19,11 @@ enum Keys {
 
         /// Opens and selects nothing that the next key would have to wait for.
         var isPlain: Bool { CGEventFlags(rawValue: flags).isSubset(of: .maskNumericPad) }
+
+        /// Moves the cursor or selects, and never opens anything, so the next key can queue up behind it.
+        var staysPut: Bool {
+            ["up", "down", "left", "right", "home", "end", "pageup", "pagedown"].contains(name) || (CGEventFlags(rawValue: flags) == .maskCommand && ["a", "c"].contains(name))
+        }
 
         /// What the shortcut does to selected words, in every app that has such words.
         var style: String? { CGEventFlags(rawValue: flags) == .maskCommand ? ["b": "bold", "i": "italic", "u": "underline"][name] : nil }
@@ -100,6 +106,8 @@ enum Keys {
 
     /// Where typing goes in an editor that draws its own text. A list or a button would take each letter as a command.
     private static let canvases: Set<String> = [kAXSplitGroupRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole, kAXLayoutAreaRole, kAXWindowRole, "AXTextArea"]
+    /// What apps give when they won't say that the cursor is in a name being edited.
+    static let vague: Set<String> = ["AXApplication", kAXStaticTextRole]
     private static let maxLength = 600
 
     /// The cursor is where an editor draws its own cells or text. A bare window can still be getting its document ready.
@@ -107,11 +115,15 @@ enum Keys {
         [kAXSplitGroupRole, kAXGroupRole, kAXScrollAreaRole, kAXLayoutAreaRole].contains(cursorRole(pid) ?? "")
     }
 
-    /// False when nothing was sent. `isAimed` when something was clicked to take the text: a dial takes digits without ever showing a cursor.
+    /// Letters typed in a list go to the row that begins with them.
+    static func isInList(_ pid: pid_t) -> Bool { [kAXOutlineRole, kAXTableRole, kAXListRole, kAXBrowserRole].contains(cursorRole(pid) ?? "") }
+
+    /// False when nothing was sent. `isAimed` when something was clicked to take the text: a dial takes digits without ever showing a cursor,
+    /// and some apps say that they have the cursor themselves while a name in them is being edited.
     static func type(_ text: String, to pid: pid_t, bundleID: String, isAimed: Bool = false) async throws -> Bool {
         guard mayType(to: pid), !NativeDocumentInput.terminals.contains(bundleID), (1...maxLength).contains(text.count),
               !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }), let source = CGEventSource(stateID: .privateState) else { return false }
-        guard canvases.contains(cursorRole(pid) ?? "") || (isAimed && text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil) else { return false }
+        guard canvases.contains(cursorRole(pid) ?? "") || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
         for character in text {
             try Task.checkCancellation()
             guard mayType(to: pid) else { throw ScreenDriverError.targetMismatch }
@@ -138,14 +150,27 @@ enum Keys {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
         var role: CFTypeRef?
-        return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) != .cannotComplete
+        let isAnswering = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) != .cannotComplete
+        if isAnswering { _ = stuck.withLock { $0.remove(pid) } }
+        return isAnswering
     }
+
+    private static let stuck = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+
+    /// How long to wait for a busy app. One that has already used all of that up is probably stuck, so it gets a second from then on.
+    static func patience(_ pid: pid_t?, _ usual: Duration) -> Duration {
+        guard let pid else { return usual }
+        return stuck.withLock { $0.contains(pid) } ? min(usual, .seconds(1)) : usual
+    }
+
+    static func gaveUp(on pid: pid_t) { _ = stuck.withLock { $0.insert(pid) } }
 
     /// An app that has just opened a document can stop for seconds. What it shows until then is from before.
     /// Unless it has drawn something since the last step and then come to rest: a sheet can show the result and still be busy for seconds.
     static func awaken(_ pid: pid_t, within limit: Duration = .seconds(8), orDrawnSince acted: ContinuousClock.Instant? = nil) async {
-        let deadline = ContinuousClock.now + limit
-        while !isAnswering(pid), ContinuousClock.now < deadline {
+        let deadline = ContinuousClock.now + patience(pid, limit)
+        while !isAnswering(pid) {
+            guard ContinuousClock.now < deadline else { return gaveUp(on: pid) }
             if let acted, let drawn = WindowFeed.lastDrawn(pid), drawn > acted, drawn.duration(to: .now) > .milliseconds(300) { return }
             guard (try? await Task.sleep(for: .milliseconds(40))) != nil else { return }
         }

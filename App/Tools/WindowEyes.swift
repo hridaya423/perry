@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import os
 import PerryBrain
@@ -153,15 +154,46 @@ enum WindowEyes {
     }
 
     static func grey(_ image: CGImage, width: Int, height: Int) -> [UInt8]? {
-        var bytes = [UInt8](repeating: 0, count: width * height)
-        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            context.interpolationQuality = .medium
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
+        guard width > 0, height > 0 else { return nil }
+        if let isBlueFirst = isBlueFirst(image), let data = image.dataProvider?.data, CFDataGetLength(data) >= image.bytesPerRow * image.height, let bytes = CFDataGetBytePtr(data) {
+            return grey(bytes, from: (image.width, image.height, image.bytesPerRow), isBlueFirst: isBlueFirst, width: width, height: height)
         }
-        return drawn ? bytes : nil
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let bytes = context.data else { return nil }
+        return grey(bytes, from: (width, height, context.bytesPerRow), isBlueFirst: true, width: width, height: height)
+    }
+
+    /// Every picture goes through here, so that two of them only differ where the window does. Drawing one into a grey context takes 25 times as long.
+    static func grey(_ bytes: UnsafeRawPointer, from source: (width: Int, height: Int, rowBytes: Int), isBlueFirst: Bool, width: Int, height: Int) -> [UInt8]? {
+        let isWhole = source.width == width && source.height == height, weights: [Int16] = isBlueFirst ? [29, 150, 77, 0] : [77, 150, 29, 0]
+        func planar(_ width: Int, _ height: Int, _ fill: (inout vImage_Buffer) -> vImage_Error) -> [UInt8]? {
+            var error = kvImageNoError
+            let plane = [UInt8](unsafeUninitializedCapacity: width * height) { out, count in
+                var buffer = vImage_Buffer(data: out.baseAddress, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+                error = fill(&buffer)
+                count = width * height
+            }
+            return error == kvImageNoError ? plane : nil
+        }
+        var colored = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: bytes), height: vImagePixelCount(source.height), width: vImagePixelCount(source.width), rowBytes: source.rowBytes)
+        guard var full = planar(source.width, source.height, { vImageMatrixMultiply_ARGB8888ToPlanar8(&colored, &$0, weights, 256, nil, 0, vImage_Flags(kvImageNoFlags)) }) else { return nil }
+        guard !isWhole else { return full }
+        return full.withUnsafeMutableBytes { pixels in
+            var large = vImage_Buffer(data: pixels.baseAddress, height: vImagePixelCount(source.height), width: vImagePixelCount(source.width), rowBytes: source.width)
+            return planar(width, height) { vImageScale_Planar8(&large, &$0, nil, vImage_Flags(kvImageNoFlags)) }
+        }
+    }
+
+    private static func isBlueFirst(_ image: CGImage) -> Bool? {
+        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8 else { return nil }
+        switch (image.alphaInfo, image.byteOrderInfo) {
+        case (.premultipliedFirst, .order32Little), (.noneSkipFirst, .order32Little): return true
+        case (.premultipliedLast, .orderDefault), (.noneSkipLast, .orderDefault), (.premultipliedLast, .order32Big), (.noneSkipLast, .order32Big): return false
+        default: return nil
+        }
     }
 
     /// The first text read on a Mac loads Apple's model, which can take most of a minute.
@@ -354,7 +386,7 @@ enum WindowEyes {
         var nothingToRead: VerifiedAXSession?
 
         var isUnchanged: Bool {
-            get async { await camera.shot(width: Pixels.columns).flatMap(Pixels.init).map { $0 == small || $0.changes(from: small).isEmpty } == true }
+            get async { await camera.pixels().map { $0.countOfChanges(from: small) == 0 } == true }
         }
 
         func shows(_ window: ScreenWindowTarget) -> Bool {
@@ -419,8 +451,8 @@ enum WindowEyes {
         let last = memory.withLockUnchecked { $0.glimpse }
         if let last, last.shows(window), await last.isUnchanged { return last }
         guard let camera = try? await WindowCamera.open(window, titleMustMatch: false) else { return nil }
-        async let copy = camera.shot(width: Pixels.columns)
-        guard let image = await camera.shot(), let small = await copy.flatMap(Pixels.init) else { return nil }
+        async let copy = camera.pixels()
+        guard let image = await camera.shot(), let small = await copy else { return nil }
         let size = CGSize(width: window.width, height: window.height)
         let fresh = Glimpse(camera: camera, image: image, small: small, text: Task.detached(priority: .userInitiated) {
             readText(resized(image, longEdge: readEdge), size: size)
@@ -491,6 +523,15 @@ enum WindowEyes {
 
     // MARK: Pressing
 
+    struct Wheel: Equatable, Sendable {
+        let direction: ComputerAction.Direction
+        let lines: Int
+
+        var step: (x: Int32, y: Int32) {
+            switch direction { case .up: (0, 1); case .down: (0, -1); case .left: (1, 0); case .right: (-1, 0) }
+        }
+    }
+
     struct Target: @unchecked Sendable {
         let camera: WindowCamera
         let small: Pixels
@@ -506,11 +547,11 @@ enum WindowEyes {
         }
 
         /// A spot the model picked from a picture. Nil when the window is no longer the one in the picture, or looks different there.
-        @concurrent static func spot(_ point: CGPoint, in window: ScreenWindowTarget, asSeenIn picture: Data?) async -> Target? {
+        @concurrent static func spot(_ point: CGPoint, in window: ScreenWindowTarget, asSeenIn picture: Data?, _ known: Pixels? = nil) async -> Target? {
             guard (0..<window.width).contains(point.x), (0..<window.height).contains(point.y),
-                  let camera = try? await WindowCamera.open(window, titleMustMatch: false), let now = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { return nil }
-            if let picture {
-                guard let old = CGImageSourceCreateWithData(picture as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }).flatMap(Pixels.init),
+                  let camera = try? await WindowCamera.open(window, titleMustMatch: false), let now = await camera.pixels() else { return nil }
+            if known != nil || picture != nil {
+                guard let old = known ?? picture.flatMap({ CGImageSourceCreateWithData($0 as CFData, nil) }).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }).flatMap(Pixels.init),
                       now.looksSame(as: old, around: point, in: window) else { return nil }
             }
             return Target(camera: camera, small: now, checked: .now, point: point, label: "")
@@ -518,12 +559,12 @@ enum WindowEyes {
 
         /// Presses once, after proving the window still looks the same around the point. Returns once the press visibly does something.
         /// An app that draws itself often needs a moment to notice the pointer first, and what the pointer alone changes proves nothing.
-        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
+        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
             let window = camera.target
             async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
             if checked.duration(to: .now) > .milliseconds(120) {
-                guard let now = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { throw VerifiedAXSession.Failure.windowChanged }
+                guard let now = await camera.pixels() else { throw VerifiedAXSession.Failure.windowChanged }
                 moving = small.changes(from: now)
                 guard !moving.contains(where: { now.isNear($0, point, in: window, within: 16) }) else {
                     PerfMark.mark("eyes.press.moving")
@@ -533,12 +574,12 @@ enum WindowEyes {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.processID,
                   VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID) else { throw VerifiedAXSession.Failure.notFrontmost }
             let frame = CGRect(x: window.x, y: window.y, width: window.width, height: window.height)
-            guard let events = VerifiedAXSession.clickEvents(at: screenPoint, in: window, window: frame, hoverFirst: true, clicks: clicks, held: held) else {
+            guard let events = VerifiedAXSession.clickEvents(at: screenPoint, in: window, window: frame, hoverFirst: true, clicks: clicks, held: held, button: button, wheel: wheel) else {
                 throw VerifiedAXSession.Failure.unsupported
             }
             events[0].postToPid(window.processID)
             try await Task.sleep(for: .milliseconds(8))
-            guard let before = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { throw VerifiedAXSession.Failure.windowChanged }
+            guard let before = await camera.pixels() else { throw VerifiedAXSession.Failure.windowChanged }
             guard await uncovered else {
                 PerfMark.mark("eyes.press.covered")
                 throw VerifiedAXSession.Failure.controlChanged
@@ -549,20 +590,22 @@ enum WindowEyes {
             WindowEyes.forgetGlimpse()
             PerfMark.mark("eyes.press.down")
             // Never left held down, even if the task is cancelled here.
-            for (index, event) in events.dropFirst().enumerated() {
-                if index > 0 { try? await Task.sleep(for: .milliseconds(8)) }
+            let isPressed = wheel == nil && held.isEmpty && panelItem?.press(clicks: clicks, button: button) == true
+            if isPressed { PerfMark.mark("eyes.press.panel") }
+            for (index, event) in (isPressed ? [] : events.dropFirst()).enumerated() {
+                if index > 0, wheel == nil { try? await Task.sleep(for: .milliseconds(8)) }
                 event.postToPid(window.processID)
             }
             didPress()
             let start = ContinuousClock.now, deadline = start.advanced(by: limit)
             while ContinuousClock.now < deadline {
-                guard let after = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else {
+                guard let after = await camera.pixels() else {
                     try Task.checkCancellation()
                     // A press that closes or swaps the window is a visible change too.
                     if !VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID) { return }
                     continue
                 }
-                let changed = after.changes(from: before).subtracting(moving).count
+                let changed = moving.isEmpty ? after.countOfChanges(from: before) : after.changes(from: before).subtracting(moving).count
                 // A tooltip can turn up by itself later on, so a late change must be bigger than one.
                 let area = Double(changed) / Double(after.bytes.count) * window.width * window.height
                 if changed >= 4, start.duration(to: .now) < .milliseconds(400) || area >= 20_000 {
@@ -621,7 +664,7 @@ enum WindowEyes {
         let before: Pixels
 
         @concurrent static func begin(_ window: ScreenWindowTarget) async -> Watch? {
-            guard let camera = try? await WindowCamera.open(window, titleMustMatch: false), let before = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { return nil }
+            guard let camera = try? await WindowCamera.open(window, titleMustMatch: false), let before = await camera.pixels() else { return nil }
             return Watch(camera: camera, before: before)
         }
 
@@ -629,17 +672,34 @@ enum WindowEyes {
         @concurrent func sawChange(within limit: Duration = .milliseconds(300)) async -> Bool {
             let deadline = ContinuousClock.now.advanced(by: limit)
             repeat {
-                guard let after = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { return false }
+                guard let after = await camera.pixels() else { return false }
                 if isChange(to: after) { return true }
                 try? await Task.sleep(for: .milliseconds(20))
             } while ContinuousClock.now < deadline && !Task.isCancelled
             return false
         }
 
+        @concurrent func hasChanged() async -> Bool { await camera.pixels().map(isChange) ?? false }
+
+        /// Set once the window looks different and has stopped changing. A page that is still loading keeps moving.
+        final class Settling: @unchecked Sendable {
+            private let watch: Watch
+            private var last: (pixels: Pixels, since: ContinuousClock.Instant)?
+
+            init(_ watch: Watch) { self.watch = watch }
+
+            func isDone() async -> Bool {
+                guard let now = await watch.camera.pixels(), watch.isChange(to: now) else { return false }
+                if let last, now.countOfChanges(from: last.pixels) == 0 { return last.since.duration(to: .now) >= .milliseconds(100) }
+                last = (now, .now)
+                return false
+            }
+        }
+
         func isChange(to after: Pixels) -> Bool { Self.isChange(from: before, to: after, width: camera.target.width, height: camera.target.height) }
 
         static func isChange(from before: Pixels, to after: Pixels, width: Double, height: Double) -> Bool {
-            Double(after.changes(from: before).count) / Double(after.bytes.count) * width * height >= 600
+            Double(after.countOfChanges(from: before)) / Double(after.bytes.count) * width * height >= 600
         }
     }
 
@@ -730,10 +790,42 @@ enum WindowEyes {
             self.bytes = bytes
         }
 
+        /// Read where macOS drew it, without a copy of the whole picture first.
+        init?(_ buffer: CVPixelBuffer) {
+            guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            let (width, height) = (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer))
+            guard width > 0, let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            rows = max(1, height * Self.columns / width)
+            guard let bytes = WindowEyes.grey(base, from: (width, height, CVPixelBufferGetBytesPerRow(buffer)), isBlueFirst: true, width: Self.columns, height: rows) else { return nil }
+            self.bytes = bytes
+        }
+
         func changes(from other: Pixels) -> Set<Int> {
             guard rows == other.rows else { return Set(bytes.indices) }
             if bytes == other.bytes { return [] }
             return Set(bytes.indices.filter { abs(Int(bytes[$0]) - Int(other.bytes[$0])) > 8 })
+        }
+
+        /// Nothing but a cursor that came or went.
+        func isSame(as other: Pixels, in window: ScreenWindowTarget) -> Bool {
+            Double(countOfChanges(from: other)) / Double(bytes.count) * window.width * window.height <= 80
+        }
+
+        func countOfChanges(from other: Pixels) -> Int {
+            guard rows == other.rows else { return bytes.count }
+            return bytes.withUnsafeBufferPointer { new in
+                other.bytes.withUnsafeBufferPointer { old in
+                    guard memcmp(new.baseAddress!, old.baseAddress!, new.count) != 0 else { return 0 }
+                    var count = 0, index = 0
+                    while index < new.count {
+                        let (a, b) = (new[index], old[index])
+                        if (a > b ? a - b : b - a) > 8 { count += 1 }
+                        index += 1
+                    }
+                    return count
+                }
+            }
         }
 
         /// The model's picture was shrunk and compressed, so a few squares always differ, as they do under a blinking cursor.
