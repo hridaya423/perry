@@ -312,6 +312,7 @@ final class KokoroHelper: @unchecked Sendable {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         PerfMark.mark("tts.kokoro.spawn")
         try process.run()
         self.process = process

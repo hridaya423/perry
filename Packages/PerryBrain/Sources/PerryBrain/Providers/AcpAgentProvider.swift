@@ -110,7 +110,6 @@ public final class AcpAgentProvider: ModelProvider, @unchecked Sendable {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try process.run()
         defer { if process.isRunning { process.terminate() } }
 

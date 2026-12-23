@@ -69,6 +69,8 @@ public actor JSONRPCConnection {
         self.readHandle = readHandle
         self.writeHandle = writeHandle
         self.stampsVersion = stampsVersion
+        // Writing to a process that has just exited would otherwise end this one too.
+        _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
     }
 
     public var events: AsyncStream<JSONRPCEvent> {
