@@ -985,7 +985,7 @@ public enum GivingUp {
     That is not an answer yet, and the user has not seen it. You can look at the window with screen.observe, open any app, \
     menu or page, and act there. Find it out or do it now, then answer. If it truly can't be done, say what is in the way in one sentence.
     """
-    private static let pattern = #/(?i)\b(?:I|but|so|and) (?:can(?:no|['’])t|could(?:n['’]t| not)|(?:was |am )?unable to|do(?:n['’]t| not) (?:see|have))\b|\bI['’]m unable to\b|\b(?:is|are|was)(?:n['’]t| not) (?:\w+ )?(?:shown|showing|visible|listed|displayed|given|readable)\b|\b(?:doesn['’]t|does not|don['’]t|do not) (?:show|say|list|include)\b|\b(?:I['’]ll|I will|let me|I need to) (?:check|look|open|find|need|try)\b/#
+    private static let pattern = #/(?i)\b(?:I|but|so|and) (?:can(?:no|['’])t|could(?:n['’]t| not)|(?:was |am )?unable to|do(?:n['’]t| not) (?:see|have))\b|\bI['’]m unable to\b|\b(?:is|are|was)(?:n['’]t| not) (?:\w+ )?(?:shown|showing|visible|listed|displayed|given|readable)\b|\b(?:doesn['’]t|does not|don['’]t|do not) (?:show|say|list|include)\b|\b(?:does|do)(?:n['’]t| not) (?:have|support|offer|allow)\b|\bno (?:way|option|button|command|setting|such)\b|\b(?:I['’]ll|I will|let me|I need to) (?:check|look|open|find|need|try)\b/#
 
     /// What a tool says when macOS, and not the app, is waiting for the user.
     public static let onlyTheUser = "only they may answer it"

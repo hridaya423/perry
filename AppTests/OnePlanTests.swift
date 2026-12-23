@@ -95,6 +95,12 @@ final class OnePlanTests: XCTestCase {
         XCTAssertNil(OnePlan.batch([.press("Password"), .type("serendipity")], goal: "look up serendipity", in: dictionary))
     }
 
+    func testWordsKeepTheCapitalsAndCommasTheyWereSaidWith() {
+        let request = "In Script Editor, type \"Final score: Lakers 102, Celtics 99\", then run it."
+        XCTAssertEqual(OnePlan.asSaid("\"final score lakers 102 celtics 99\"", in: request), "\"Final score: Lakers 102, Celtics 99\"")
+        XCTAssertEqual(OnePlan.asSaid("final - score", in: request), "final - score")
+    }
+
     func testOnlyTheUsersOwnWordsGoIntoADocument() {
         XCTAssertTrue(OnePlan.mayWrite("Call the plumber, after lunch.", for: "make a new note that says call the plumber after lunch"))
         XCTAssertTrue(OnePlan.mayWrite("Order more ink", for: "write order more ink"), "words in a document do nothing")

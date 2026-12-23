@@ -23,11 +23,28 @@ struct MenuChoice {
 
     private init(_ element: AXUIElement, title: String) { (self.element, self.title) = (element, title) }
 
-    static func choices(near point: CGPoint, pid: pid_t) -> [MenuChoice] {
-        for (x, y) in [(12.0, 12.0), (12.0, -12.0), (-12.0, 12.0)] {
+    /// The menu that a right click at this place opened.
+    static func opened(at place: CGPoint, pid: pid_t?) async -> [MenuChoice]? {
+        let deadline = ContinuousClock.now + .milliseconds(300)
+        while ContinuousClock.now < deadline, !Task.isCancelled {
+            let choices = choices(near: place, pid: pid)
+            if !choices.isEmpty { return choices }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+    }
+
+    var processID: pid_t? {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success ? pid : nil
+    }
+
+    /// Of whichever app is there when no app is given. The Dock and the desktop are never the app in front.
+    static func choices(near point: CGPoint, pid: pid_t?) -> [MenuChoice] {
+        for (x, y) in [(12.0, 12.0), (12.0, -12.0), (-12.0, 12.0), (0, 0)] {
+            // An icon in the Dock holds the menu that floats above it.
             guard let hit = hit(CGPoint(x: point.x + x, y: point.y + y), pid),
-                  let menu = AXQuery.string(hit, kAXRoleAttribute) == kAXMenuRole ? hit : AXQuery.element(hit, kAXParentAttribute),
-                  AXQuery.string(menu, kAXRoleAttribute) == kAXMenuRole else { continue }
+                  let menu = ([hit, AXQuery.element(hit, kAXParentAttribute)].compactMap(\.self) + AXQuery.elements(hit, kAXChildrenAttribute)).first(where: { AXQuery.string($0, kAXRoleAttribute) == kAXMenuRole }) else { continue }
             let choices = AXQuery.elements(menu, kAXChildrenAttribute).compactMap { item in
                 AXQuery.string(item, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : MenuChoice(item, title: $0) }
             }
@@ -53,8 +70,8 @@ struct MenuChoice {
         return false
     }
 
-    private static func hit(_ point: CGPoint, _ pid: pid_t) -> AXUIElement? {
-        let app = AXUIElementCreateApplication(pid)
+    private static func hit(_ point: CGPoint, _ pid: pid_t?) -> AXUIElement? {
+        let app = pid.map(AXUIElementCreateApplication) ?? AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(app, 0.1)
         var hit: AXUIElement?
         return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success ? hit : nil

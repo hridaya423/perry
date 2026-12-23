@@ -215,7 +215,7 @@ enum WindowLook {
             if let index = groups.firstIndex(where: { $0.kind == kind }) { groups[index].names.append(name) } else { groups.append((kind, [name])) }
         }
         var texts: [String] = [], bytes = 0, isCut = false
-        for text in OnePlan.texts(everything) where !text.isEmpty && !texts.contains(text) && !inTable.contains(text) {
+        for text in captioned(everything) where !text.isEmpty && !texts.contains(text) && !inTable.contains(text) {
             bytes += text.utf8.count
             guard bytes <= maxShownBytes, texts.count < maxTexts else { isCut = true; break }
             texts.append(text)
@@ -225,7 +225,23 @@ enum WindowLook {
             + (usable.count > maxControls ? "\n(\(usable.count - maxControls) more controls\(isThorough ? "" : ": screen.observe lists them"))" : "")
             + (table.isEmpty ? "" : "\nlist rows\(cells.columns.contains { !$0.isEmpty } ? " (\(cells.columns.joined(separator: " | ")))" : "")\(extent(of: table.count, cells)):\n" + table.joined(separator: "\n"))
             + (texts.isEmpty ? "" : "\ntext: \(texts.joined(separator: " | "))\(isCut ? isThorough ? " (and more further down)" : " (and more: screen.observe lists it)" : "")")
-            + (cells.isEmptyList ? "\nPerry waited, and the list in this window still has no rows. Clicking, searching or looking again won't fill it. Tell the user it hasn't loaded yet, or is empty." : "")
+            + (cells.isEmptyList ? "\nPerry waited, and the list in this window still has no rows. Clicking or searching won't fill it. Some take most of a minute: wait 45 goes on as soon as it has any. If it has none by then, tell the user it is empty." : "")
+    }
+
+    /// "R:" and the 38 beside it are one thing. Apart, a second 38 further down would count as said already.
+    private static func captioned(_ everything: [VerifiedControl]) -> [String] {
+        var told: [String] = [], caption: CGRect?
+        for control in everything where control.role == "AXStaticText" {
+            let text = PreparedText.shown(control.value ?? control.label)
+            if let beside = caption, !text.isEmpty, !text.hasSuffix(":"), abs(control.frame.midY - beside.midY) < max(beside.height, 8), control.frame.minX >= beside.midX {
+                told[told.count - 1] += " " + text
+                caption = nil
+            } else {
+                told.append(text)
+                caption = text.hasSuffix(":") ? control.frame : nil
+            }
+        }
+        return told
     }
 
     /// The same mark beside every file in a list is told once.
@@ -246,7 +262,10 @@ enum WindowLook {
             ?? ". The rest are not listed here")
     }
 
-    private static func cut(_ text: String, _ most: Int) -> String { text.count > most ? text.prefix(most) + "…" : text }
+    private static func cut(_ given: String, _ most: Int) -> String {
+        let text = PreparedText.shown(given)
+        return text.count > most ? text.prefix(most) + "…" : text
+    }
 
     private static func state(_ control: VerifiedControl, _ most: Int) -> String {
         guard let value = control.value, !value.isEmpty else { return "" }

@@ -48,6 +48,9 @@ struct Errand: Sendable {
     /// The last step may have put a cursor somewhere, even in an app that never says where its cursor is.
     var hasPlacedCursor: Bool { done.last.map { $0.contains("licked ") || $0.hasPrefix("Chose ") || $0.hasPrefix("Pressed ") } == true }
 
+    /// Set while the last picture the model was given is of the whole screen.
+    var wholeScreen: WholeScreen?
+
     /// Where a menu that Perry opened with a right click is. It floats above the window and is no part of it.
     var menuAt: CGPoint?
 

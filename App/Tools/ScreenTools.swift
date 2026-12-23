@@ -34,6 +34,7 @@ private struct ScreenObserveExecutor: ToolExecutor {
                 "properties": .object([
                     "bundleID": .object(["type": .string("string"), "description": .string("Target app bundle id; defaults to the window captured for this run")]),
                     "windowTitle": .object(["type": .string("string")]),
+                    "wholeScreen": .object(["type": .string("boolean"), "description": .string("true to see all of the screen instead: every window, the desktop, the Dock and the menu bar. ui.do then takes places from that picture")]),
                 ]),
             ]),
             surfaces: [.talk, .guide, .agent],
@@ -45,6 +46,7 @@ private struct ScreenObserveExecutor: ToolExecutor {
         let bundleID = call.arguments["bundleID"]?.stringValue
         let windowTitle = call.arguments["windowTitle"]?.stringValue
         let observations = worker.observations
+        if call.arguments["wholeScreen"]?.boolValue == true || bundleID == "com.apple.dock", let seen = try await lookAtScreen(call, worker: worker, context: context) { return seen }
         if let seen = await lookNatively(call, bundleID: bundleID, windowTitle: windowTitle, worker: worker, skills: skills, context: context) { return seen }
         if windowTitle == nil { await followFront(bundleID, observations: observations, context: context) }
         let hint = try observations.prepareCapture(runID: context.runID, bundleID: bundleID, windowTitle: windowTitle)
@@ -76,8 +78,8 @@ private struct ScreenDesktopExecutor: ToolExecutor {
     var spec: ToolSpec {
         ToolSpec(
             name: "screen.desktop",
-            description: "Screenshot the selected window. Returns the image plus its window identity.",
-            inputSchema: .object(["type": .string("object"), "properties": .object([:])]),
+            description: "Screenshot the whole screen: every window, the desktop, the Dock and the menu bar. ui.do then takes places from that picture.",
+            inputSchema: .object(["type": .string("object"), "properties": .object(["display": .object(["type": .string("integer"), "description": .string("1 for the first display; defaults to the one in use")])])]),
             surfaces: [.talk, .guide, .agent],
             requiredCapabilities: [.tools, .vision]
         )
@@ -85,6 +87,7 @@ private struct ScreenDesktopExecutor: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         let observations = worker.observations
+        if let seen = try await lookAtScreen(call, worker: worker, context: context) { return seen }
         if let seen = await lookNatively(call, worker: worker, context: context) { return seen }
         let hint = try observations.prepareCapture(runID: context.runID)
         return try await worker.withWorker(runID: context.runID) { handle in
@@ -138,6 +141,12 @@ private struct ScreenZoomExecutor: ToolExecutor {
         let bundleID = args["bundleID"]?.stringValue
         let observations = worker.observations
 
+        if bundleID == nil, let screen = observations.errand(runID: context.runID).wholeScreen, let look = try? await WholeScreen.look(at: screen),
+           let data = ScreenCrop.modelJPEG(look.image, rect: rect, fittedSize: screen.size) {
+            return ToolResult(callID: call.id, content: [
+                .text("The whole screen @ (\(x),\(y),\(w),\(h)). Actions still take pixels from the whole picture, not from this one."), .image(data: data, mimeType: "image/jpeg"),
+            ])
+        }
         if let picture = await photograph(rect, bundleID: bundleID, context: context) { return ToolResult(callID: call.id, content: picture) }
 
         if let cached = observations.snapshot(runID: context.runID), !cached.isStale,
@@ -251,6 +260,16 @@ private extension ToolResult {
 }
 
 /// The window in front, by name and in a picture. Nil for any other window.
+/// Nil where Perry is only pointing things out in one window, or works behind the user's back.
+private func lookAtScreen(_ call: ToolCall, worker: ToolWorkerContext, context: ToolContext) async throws -> ToolResult? {
+    guard context.surface == .agent, !context.unattended, worker.observations.errand(runID: context.runID).seesPictures else { return nil }
+    let look = try await WholeScreen.look(display: call.arguments["display"]?.doubleValue.map { Int($0) })
+    guard let data = await ModelImage.encoded(ModelImage.limitingLongEdge(look.image), quality: 0.6) else { return nil }
+    worker.observations.saw(look.screen, runID: context.runID)
+    PerfMark.write("observe.whole_screen", runID: context.runID)
+    return ToolResult(callID: call.id, content: [.text(look.told + (worker.observations.age(runID: context.runID).map { "\nTaken \($0)." } ?? "")), .image(data: data, mimeType: "image/jpeg")])
+}
+
 private func lookNatively(
     _ call: ToolCall, bundleID: String? = nil, windowTitle: String? = nil, isAnyWindow: Bool = false, worker: ToolWorkerContext, skills: AppSkillLibrary? = nil, context: ToolContext
 ) async -> ToolResult? {

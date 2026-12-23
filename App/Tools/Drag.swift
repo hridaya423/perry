@@ -25,12 +25,15 @@ enum Drag {
         return true
     }
 
-    /// Apps take a short move for a shaky click, so it begins with a small one. It ends with the pointer at rest, where a flick would throw things.
+    /// Apps take a short move for a shaky click, and look for what is held where the pointer is once it has moved far enough, so it starts slowly.
+    /// It ends with the pointer at rest, where a flick would throw things.
     static func path(from start: CGPoint, to end: CGPoint) -> [(CGEventType, CGPoint)] {
-        let distance = hypot(end.x - start.x, end.y - start.y), moves = min(24, max(6, Int(distance / 25)))
-        func at(_ part: Double) -> CGPoint { CGPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part) }
-        let along = (1...moves).map { (CGEventType.leftMouseDragged, at(Double($0) / Double(moves))) }
-        return [(.mouseMoved, start), (.leftMouseDown, start), (.leftMouseDragged, at(min(0.5, 5 / max(distance, 1))))] + along + [(.leftMouseDragged, end), (.leftMouseUp, end)]
+        let distance = hypot(end.x - start.x, end.y - start.y), first = [2.0, 5, 9, 14, 20, 30, 45].filter { $0 < distance }, slow = first.last ?? 0
+        let moves = min(24, max(6, Int(distance / 25)))
+        let along = (first + (1...moves).map { slow + (distance - slow) * Double($0) / Double(moves) }).map { gone in
+            (CGEventType.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * gone / max(distance, 1), y: start.y + (end.y - start.y) * gone / max(distance, 1)))
+        }
+        return [(.mouseMoved, start), (.leftMouseDown, start)] + along + [(.leftMouseDragged, end), (.leftMouseUp, end)]
     }
 
     static func sendWithPointer(from start: CGPoint, to end: CGPoint, held: CGEventFlags) async {
@@ -51,15 +54,32 @@ enum RealPointer {
 
     static func move(to point: CGPoint) { post(.mouseMoved, at: point) }
 
-    @concurrent static func click(at point: CGPoint, times: Int) async {
+    /// Left where it is put, for what goes by where the pointer is.
+    static func rest(at point: CGPoint) async {
+        move(to: point)
+        try? await Task.sleep(for: .milliseconds(120))
+    }
+
+    @concurrent static func click(at point: CGPoint, times: Int, held: CGEventFlags = [], button: CGMouseButton = .left) async {
+        await borrowed { post in
+            post(.mouseMoved, point, 0, held)
+            try? await Task.sleep(for: .milliseconds(30))
+            for count in 1...Int64(times) {
+                post(button == .right ? .rightMouseDown : .leftMouseDown, point, count, held)
+                try? await Task.sleep(for: .milliseconds(20))
+                post(button == .right ? .rightMouseUp : .leftMouseUp, point, count, held)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
+    static func scroll(at point: CGPoint, _ wheel: WindowEyes.Wheel) async {
         await borrowed { post in
             post(.mouseMoved, point, 0, [])
             try? await Task.sleep(for: .milliseconds(30))
-            for count in 1...Int64(times) {
-                post(.leftMouseDown, point, count, [])
-                try? await Task.sleep(for: .milliseconds(20))
-                post(.leftMouseUp, point, count, [])
-                try? await Task.sleep(for: .milliseconds(20))
+            for _ in 0..<wheel.lines {
+                CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: wheel.step.y, wheel2: wheel.step.x, wheel3: 0)?.post(tap: .cghidEventTap)
+                try? await Task.sleep(for: .milliseconds(5))
             }
         }
     }
@@ -75,7 +95,7 @@ enum RealPointer {
     }
 
     private static func post(_ kind: CGEventType, at point: CGPoint, count: Int64 = 0, held: CGEventFlags = []) {
-        guard let event = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: kind, mouseCursorPosition: point, mouseButton: .left) else { return }
+        guard let event = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: kind, mouseCursorPosition: point, mouseButton: [.rightMouseDown, .rightMouseUp].contains(kind) ? .right : .left) else { return }
         event.setIntegerValueField(.mouseEventClickState, value: count)
         event.flags = held
         event.post(tap: .cghidEventTap)

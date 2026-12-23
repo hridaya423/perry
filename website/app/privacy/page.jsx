@@ -6,7 +6,7 @@ export default function Page() {
   return (
     <GuidePage
       path={path}
-      lede="Perry looks at the window you’re using, only during a session you start. What it needs goes from your Mac to the AI you chose. There’s no Perry server, account or telemetry."
+      lede="Perry looks at the window you’re using, or the whole screen when a task needs it, only during a session you start. What it needs goes from your Mac to the AI you chose. There’s no Perry server, account or telemetry."
     >
       <h2>What leaves your Mac</h2>
       <p>
@@ -15,7 +15,8 @@ export default function Page() {
       </p>
       <p>
         Perry can replace names, emails, phone numbers, addresses, card numbers and keys with placeholders before a
-        message is sent. This covers text. Screenshots are sent as they are.
+        message is sent. This covers text. Screenshots are sent as they are. A picture of the whole screen leaves out
+        password managers and any window whose title makes Perry ask first.
       </p>
       <h2>What stays</h2>
       <ul>

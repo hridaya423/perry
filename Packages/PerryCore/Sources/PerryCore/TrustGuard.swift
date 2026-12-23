@@ -37,6 +37,8 @@ public struct TrustGuard: Sendable {
         "com.apple.usernotificationcenter",
         "com.apple.securityagent",
         "com.apple.coreservices.uiagent",
+        "com.apple.corelocationagent",
+        "com.apple.tcc.authorizationpromptservice",
         "com.apple.localauthentication.uiagent",
     ]
 

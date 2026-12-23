@@ -85,6 +85,8 @@ final class AgentObservationStore: @unchecked Sendable {
     /// What the user added while the task was running.
     func alsoAsked(_ text: String, runID: UUID) { lock.withLock { errands[runID]?.request += ". " + text } }
 
+    func saw(_ screen: WholeScreen, runID: UUID) { lock.withLock { errands[runID]?.wholeScreen = screen } }
+
     func menuOpened(at place: CGPoint, runID: UUID) { lock.withLock { errands[runID]?.menuAt = place } }
 
     func progress(_ told: String, isError: Bool, isUnchanged: Bool, runID: UUID) -> Errand.Progress {
@@ -155,6 +157,7 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.lock()
         let target = snapshot.window?.hint ?? contexts[runID]?.target
         contexts[runID] = Context(target: target, snapshot: snapshot)
+        if snapshot.screenshotData != nil { errands[runID]?.wholeScreen = nil }
         lock.unlock()
     }
 

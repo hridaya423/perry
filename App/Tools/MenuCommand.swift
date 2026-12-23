@@ -308,7 +308,11 @@ enum MenuCommand {
         func paths(_ items: [Item]) -> [String] { items.prefix(maxListed).map { (above + [$0.title]).joined(separator: separator) } }
         for (depth, name) in path.enumerated() {
             guard !Task.isCancelled else { return .refused }
-            guard let item = match(name, in: level) else { return .missing(paths(level)) }
+            guard let item = match(name, in: level) else {
+                // Format > Underline, for what is in Format > Font.
+                let inner = depth == path.count - 1 ? match(name, in: level.flatMap { $0.children.isEmpty ? [] : items(under: $0) }) : nil
+                return depth > 0 ? inner.map(press) ?? .missing(paths(level)) : .missing(paths(level))
+            }
             above.append(item.title)
             let next = item.children.isEmpty ? [] : items(under: item)
             if depth == path.count - 1 { return next.isEmpty ? press(item) : .missing(paths(next)) }
@@ -354,7 +358,8 @@ enum MenuCommand {
     }
 
     private static func match(_ name: String, in items: [Item]) -> Item? {
-        let found = items.filter { key($0.title) == key(name) }
+        var found = items.filter { key($0.title) == key(name) }
+        if found.isEmpty, case let gist = PreparedText.gist(name), !gist.isEmpty { found = items.filter { PreparedText.gist($0.title) == gist } }
         // Numbers lists "New…" twice, once for each version of the command that a held key swaps in.
         return found.count == 1 ? found[0] : Set(found.map(\.title)).count == 1 ? found.first(where: \.isEnabled) ?? found.first : nil
     }

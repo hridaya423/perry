@@ -138,7 +138,7 @@ The fetch script checks its download against the SHA-256 in `scripts/*.lock`.
 
 ## How it works
 
-Perry reads and works Mac apps itself, through macOS accessibility and window capture. It works only in the window a task is about, and checks that window before each step. When it can’t tell whether a step worked, it looks again before the next one.
+Perry reads and works Mac apps itself, through macOS accessibility and window capture. It works in the window a task is about, takes in the whole screen when a task needs more than one, and checks before each step. When it can’t tell whether a step worked, it looks again before the next one.
 
 [PRD.md](PRD.md) has the architecture and the trust tiers. [DESIGN.md](DESIGN.md) has the visual language.
 

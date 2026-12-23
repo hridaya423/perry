@@ -92,13 +92,13 @@ enum Keys {
         return Array(repeating: String(match.1), count: count)
     }
 
-    static func send(_ press: Press, to pid: pid_t) -> Bool {
+    static func send(_ press: Press, to pid: pid_t, isAnywhere: Bool = false) -> Bool {
         guard mayType(to: pid, press), let (code, extra) = key(for: press.name),
               let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] { event.flags = CGEventFlags(rawValue: press.flags).union(extra) }
-        post([down, up], to: pid)
+        if isAnywhere { for event in [down, up] { event.post(tap: .cgSessionEventTap) } } else { post([down, up], to: pid) }
         return true
     }
 

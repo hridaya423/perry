@@ -405,10 +405,10 @@ struct OnePlan: Equatable, Sendable {
         text.wholeMatch(of: #/=[\d\s.+\-*\/()%]+/#) != nil && isBorneOut(text, goal: goal, by: [])
     }
 
-    /// Speech is matched in lower case, and what gets typed should look the way the user said it.
+    /// Speech is matched in lower case and without its commas, and what gets typed should look the way the user said it.
     static func asSaid(_ text: String, in request: String) -> String {
         let marks = CharacterSet.alphanumerics.inverted
-        let words = text.split(separator: " "), said = request.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: marks) }
+        let words = text.split(separator: " "), whole = request.split(whereSeparator: \.isWhitespace), said = whole.map { $0.trimmingCharacters(in: marks) }
         let wanted = words.map { $0.trimmingCharacters(in: marks) }
         guard !wanted.isEmpty, said.count >= wanted.count else { return text }
         let lowered = said.map { $0.lowercased() }, sought = wanted.map { $0.lowercased() }
@@ -416,7 +416,10 @@ struct OnePlan: Equatable, Sendable {
         var result: [String] = []
         for (index, word) in words.enumerated() {
             let isPlain = !wanted[index].isEmpty && wanted[index] == sought[index]
-            result.append(isPlain ? String(word).replacing(wanted[index], with: said[start + index], maxReplacements: 1) : String(word))
+            let told = isPlain ? String(word).replacing(wanted[index], with: said[start + index], maxReplacements: 1) : String(word)
+            // What follows the last word is as likely to belong to the request as to the words.
+            let ending = index < words.count - 1 && told.last.map { $0.isLetter || $0.isNumber } == true ? whole[start + index].reversed().prefix { ",;:.!?".contains($0) }.reversed() : []
+            result.append(told + String(ending))
         }
         return result.joined(separator: " ")
     }

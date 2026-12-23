@@ -317,7 +317,7 @@ struct StepsBehind {
         }
         let action: ComputerAction
         if spot.action == .scroll {
-            action = .scroll(.init(rawValue: spot.direction ?? "down") ?? .down, lines: spot.amount ?? 3, aim)
+            action = .scroll(.init(rawValue: spot.direction ?? "down") ?? .down, lines: spot.lines, aim)
         } else {
             guard let aim else { throw Stopped(reason: "\(spot.told) names no place.") }
             if let label = control?.label { try await worker.leave(toPress: label, in: window.bundleID, context: context) }

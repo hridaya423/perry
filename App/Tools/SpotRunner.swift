@@ -17,6 +17,11 @@ struct SpotRunner {
     /// `beforeKeys` when keys come next. They wait their turn behind the clicks in the app, so what the last click did needn't be seen first.
     func run(_ given: [Spot], isFresh: Bool, beforeKeys: Bool = false, context: ToolContext) async throws -> [String] {
         let observations = worker.observations, runID = context.runID
+        if let screen = observations.errand(runID: runID).wholeScreen, given.allSatisfy({ $0.point != nil }) {
+            var receipts: [String] = []
+            for spot in given { receipts.append(try await screen.run(spot, worker: worker, onActuation: onActuation, context: context)) }
+            return receipts
+        }
         let (spots, placedIn) = try await placed(given, context: context)
         let seen = placedIn == nil ? observations.snapshot(runID: runID) : nil, front = EnvironmentProbe.frontmostTarget()
         let usesPlaces = spots.contains { $0.point != nil }
@@ -55,7 +60,7 @@ struct SpotRunner {
             }
             guard let held = Keys.flags(spot.held) else { throw stop("a click can't hold \(spot.held.joined(separator: "+")).") }
             if clicks == 1, held.isEmpty, !isRight, let choice = MenuChoice(at: onScreen, pid: window.processID) {
-                do { receipts.append(try await press(choice, in: window, context: context)) } catch let stopped as Stopped { throw stop(stopped.reason) }
+                do { receipts.append(try await press(choice, of: window.processID, context: context)) } catch let stopped as Stopped { throw stop(stopped.reason) }
                 continue
             }
             let place = spot.seen?.point ?? spot.point ?? point
@@ -89,7 +94,7 @@ struct SpotRunner {
                 throw stop(Self.why(failure, at: place, isFirst: receipts.isEmpty))
             }
             // The menu floats above the window, so the window itself can look the same.
-            if isRight, let choices = await openedMenu(at: onScreen, pid: window.processID) {
+            if isRight, let choices = await MenuChoice.opened(at: onScreen, pid: window.processID) {
                 observations.menuOpened(at: onScreen, runID: runID)
                 receipts[receipts.count - 1] = "\(receipt). Its menu opened: \(MenuChoice.told(choices)). Press one by name."
             }
@@ -135,8 +140,7 @@ struct SpotRunner {
 
     private func scroll(_ spot: Spot, at point: CGPoint, in window: ScreenWindowTarget, stop: (String, Bool) -> NamedStepsTool.Stopped, context: ToolContext) async throws -> String {
         let direction = spot.direction ?? "down"
-        // Models often give a scroll in pixels.
-        let amount = spot.amount ?? 3, lines = min(max(amount > 100 ? amount / 40 : amount, 1), 100), onScreen = CGPoint(x: window.x + point.x, y: window.y + point.y)
+        let lines = spot.lines, onScreen = CGPoint(x: window.x + point.x, y: window.y + point.y)
         if !window.frame.contains(onScreen) {
             let isSeen = try await pressBeside(onScreen, in: window, clicks: 0, wheel: .init(direction: .init(rawValue: direction) ?? .down, lines: lines), stop: stop, context: context)
             return isSeen ? "Scrolled \(direction)." : "Scrolled \(direction), and nothing moved, so this may be the end of it."
@@ -302,7 +306,11 @@ struct SpotRunner {
             return labelled.isEmpty ? controls.filter { $0.value.map { PreparedText.key($0) == wanted } == true } : labelled
         }
         let whole = named(name)
-        guard whole.isEmpty, let (name, number) = numbered(name) else { return whole }
+        guard whole.isEmpty, let (name, number) = numbered(name) else {
+            guard whole.isEmpty, case let gist = PreparedText.gist(name), !gist.isEmpty else { return whole }
+            let alike = controls.filter { PreparedText.gist($0.label) == gist }
+            return Set(alike.map(\.label)).count == 1 ? alike : []
+        }
         let all = named(name), reachable = all.filter { $0.enabled && $0.role != "AXStaticText" }
         let sorted = (reachable.count >= number ? reachable : all).sorted { abs($0.frame.midY - $1.frame.midY) > 4 ? $0.frame.midY < $1.frame.midY : $0.frame.minX < $1.frame.minX }
         return sorted.indices.contains(number - 1) ? [sorted[number - 1]] : []
@@ -328,56 +336,48 @@ struct SpotRunner {
 
     // MARK: Menus that are open
 
-    private func openedMenu(at place: CGPoint, pid: pid_t) async -> [MenuChoice]? {
-        let deadline = ContinuousClock.now + .milliseconds(300)
-        while ContinuousClock.now < deadline, !Task.isCancelled {
+    /// In the menu a right click has opened. Nil when no menu is open.
+    func choose(_ name: String, context: ToolContext) async throws -> String? {
+        guard let place = worker.observations.errand(runID: context.runID).menuAt else { return nil }
+        guard let (choices, pid) = openMenu(at: place) else { return nil }
+        guard let choice = MenuChoice(named: name, among: choices) else {
+            throw Stopped(reason: "the open menu has no “\(name)”. It has: \(MenuChoice.told(choices)). key Escape closes it.")
+        }
+        return try await press(choice, of: pid, context: context)
+    }
+
+    private func openMenu(at place: CGPoint) -> (choices: [MenuChoice], pid: pid_t)? {
+        for pid in [EnvironmentProbe.frontmostTarget().processID, nil] {
             let choices = MenuChoice.choices(near: place, pid: pid)
-            if !choices.isEmpty { return choices }
-            try? await Task.sleep(for: .milliseconds(10))
+            if let pid = pid ?? choices.first?.processID, !choices.isEmpty { return (choices, pid) }
         }
         return nil
     }
 
-    /// In the menu a right click has opened. Nil when no menu is open.
-    func choose(_ name: String, context: ToolContext) async throws -> String? {
-        guard let place = worker.observations.errand(runID: context.runID).menuAt else { return nil }
-        var found = VerifiedAXSession.frontTarget(EnvironmentProbe.frontmostTarget())
-        // For a moment after a menu opens, macOS counts no window as being in front.
-        for _ in 0..<12 where found == nil && !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(20))
-            found = VerifiedAXSession.frontTarget(EnvironmentProbe.frontmostTarget())
-        }
-        guard let front = found, case let choices = MenuChoice.choices(near: place, pid: front.processID), !choices.isEmpty else { return nil }
-        guard let choice = MenuChoice(named: name, among: choices) else {
-            throw Stopped(reason: "the open menu has no “\(name)”. It has: \(MenuChoice.told(choices)). key Escape closes it.")
-        }
-        return try await press(choice, in: front, context: context)
-    }
-
     /// Typing and shortcuts would otherwise go to a menu that is open.
     func closeMenu(runID: UUID) async {
-        guard let place = worker.observations.errand(runID: runID).menuAt, let pid = EnvironmentProbe.frontmostTarget().processID,
-              !MenuChoice.choices(near: place, pid: pid).isEmpty, let escape = Keys.parse("escape") else { return }
-        _ = Keys.send(escape, to: pid)
+        guard let place = worker.observations.errand(runID: runID).menuAt, let (_, pid) = openMenu(at: place), let escape = Keys.parse("escape") else { return }
+        // The Dock takes no keys that are sent to it.
+        _ = Keys.send(escape, to: pid, isAnywhere: pid != EnvironmentProbe.frontmostTarget().processID)
         worker.observations.acted(runID: runID)
         let deadline = ContinuousClock.now + .milliseconds(400)
         while !MenuChoice.choices(near: place, pid: pid).isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
-    private func press(_ choice: MenuChoice, in window: ScreenWindowTarget, context: ToolContext) async throws -> String {
-        let runID = context.runID, frame = AXQuery.frame(of: choice.element)
-        try await worker.leave(toPress: choice.title, in: window.bundleID, context: context)
-        try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+    private func press(_ choice: MenuChoice, of pid: pid_t, context: ToolContext) async throws -> String {
+        let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, runID = context.runID, frame = AXQuery.frame(of: choice.element)
+        try await worker.leave(toPress: choice.title, in: bundleID, context: context)
+        try await worker.withWorker(runID: runID, resources: targetResources(bundleID)) { _ in
             onActuation?(frame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero, nil)
             try await context.checkContinuation()
             // An app that goes on to do the work before it answers looks like one that never heard.
             let sent = AXUIElementPerformAction(choice.element, kAXPressAction as CFString)
             guard sent == .success || sent == .cannotComplete else { throw ScreenError.targetMismatch }
-            AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(window.bundleID), summary: "chose “\(choice.title.prefix(60))”", change: .irreversible), run: runID)
+            AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(bundleID ?? ""), summary: "chose “\(choice.title.prefix(60))”", change: .irreversible), run: runID)
             worker.observations.acted(runID: runID)
             PerfMark.write("steps.menu_choice", runID: runID)
             // Until the menu has gone the app hasn't done what was chosen, and the window still shows every choice.
-            if let frame, await choice.closes(at: CGPoint(x: frame.midX, y: frame.midY), pid: window.processID, within: .milliseconds(600)) { worker.observations.acted(runID: runID) }
+            if let frame, await choice.closes(at: CGPoint(x: frame.midX, y: frame.midY), pid: pid, within: .milliseconds(600)) { worker.observations.acted(runID: runID) }
         }
         SharedLook.forget()
         return "Chose \(choice.title)."

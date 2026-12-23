@@ -2,9 +2,27 @@ import Foundation
 
 enum PreparedText {
     static func key(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        shown(text).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
+    }
+
+    /// The name as it is meant: "Add Alarm" for "Add an alarm", "Make Upper Case" for "Make Uppercase", "Show Colors" for "Show Colours".
+    /// Only for a name that nothing here has as it stands.
+    static func gist(_ text: String) -> String {
+        var words = key(text).replacing("&", with: " and ").split { !$0.isLetter && !$0.isNumber && !"+-%#*/=".contains($0) }.map(String.init)
+        if words.count > 1 { words.removeAll { ["a", "an", "the", "and"].contains($0) } }
+        return [("colour", "color"), ("centre", "center"), ("grey", "gray"), ("favourite", "favorite")].reduce(words.joined()) { $0.replacing($1.0, with: $1.1) }
+    }
+
+    /// Marks for the direction of writing and places for icons are in many names, and nobody sees them.
+    static func shown(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: isUnseen) else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { !isUnseen($0) })).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func isUnseen(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value { case 0x200E, 0x200F, 0xFFFC, 0x202A...0x202E, 0x2066...0x2069: true; default: false }
     }
 
     private static let sensitiveStems = [

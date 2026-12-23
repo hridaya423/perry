@@ -112,6 +112,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                 }
                 try await context.checkContinuation()
                 let count = receipts.count
+                if worker.observations.errand(runID: runID).done.last?.hasPrefix("Pressed cmd+a.") == true { try await CursorText.keepAllSelected(EnvironmentProbe.frontmostTarget().processID) }
                 if case .press(let name) = step, let receipt = try await spots.choose(name, context: context) {
                     receipts.append(receipt)
                     worker.observations.did(receipt, runID: runID)
@@ -280,7 +281,10 @@ struct NamedStepsTool: DraftedToolExecutor {
         var told = told, view = view, seen: [ModelContentPart]?, isUnchanged = false, isError = isError
         let head = told
         var goesRound = view.isReadable && view.hasWindow && told.hasPrefix("Done: ") && worker.observations.isGoingRound(view.text, runID: context.runID)
-        if needsPicture || !view.isReadable, view.hasWindow, worker.observations.errand(runID: context.runID).seesPictures {
+        let used = worker.observations.errand(runID: context.runID).wholeScreen.flatMap { $0.isUsed || isError ? $0 : nil }
+        if let used {
+            seen = await WholeScreen.outcome(of: used, observations: worker.observations, runID: context.runID)
+        } else if needsPicture || !view.isReadable, view.hasWindow, worker.observations.errand(runID: context.runID).seesPictures {
             var shot = await early?.shot.value
             // Taken while the window was still changing, or of the one before it.
             let front = EnvironmentProbe.frontmostTarget().windowID
@@ -319,7 +323,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
         if seen != nil { PerfMark.write("do.pictured", runID: context.runID) }
         let result = Self.result(told, view, commands: commands, seen: seen, isError: isError, call: call)
-        guard let late = await lateView(after: result, view, context: context) else { return result }
+        guard used == nil, let late = await lateView(after: result, view, context: context) else { return result }
         PerfMark.write("do.late_change", runID: context.runID)
         if seen != nil, let shot = await photograph(context.runID) { seen = await show(shot, runID: context.runID) }
         return Self.result(told.replacing(" \(Self.unseen)", with: ""), late, commands: commands, seen: seen, isError: isError, call: call)
@@ -371,7 +375,11 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     private func drag(_ given: Spot, context: ToolContext) async throws -> (receipt: String, changed: Bool) {
-        let observations = worker.observations, runID = context.runID, (spot, placedIn) = try await spots.placed([given], context: context)
+        let observations = worker.observations, runID = context.runID
+        if let screen = observations.errand(runID: runID).wholeScreen, given.point != nil, given.end != nil {
+            return (try await screen.run(given, worker: worker, onActuation: onActuation, context: context), true)
+        }
+        let (spot, placedIn) = try await spots.placed([given], context: context)
         let seen = placedIn == nil ? observations.snapshot(runID: runID) : nil
         guard let start = spot.first?.point, let end = spot.first?.end, let front = await front(runID), let target = placedIn ?? VerifiedAXSession.frontTarget(front),
               seen?.window.map({ $0.windowID == front.windowID }) ?? true, let width = placedIn?.width ?? seen?.imageSize.map({ Double($0.width) }), width > 0,
@@ -410,6 +418,7 @@ struct NamedStepsTool: DraftedToolExecutor {
 
     private func chase(_ spot: Spot, context: ToolContext) async throws -> String {
         let observations = worker.observations, runID = context.runID
+        if let screen = observations.errand(runID: runID).wholeScreen { return try await screen.run(spot, worker: worker, onActuation: onActuation, context: context) }
         guard let point = spot.point, let seen = observations.snapshot(runID: runID), !seen.isWide, let size = seen.imageSize, size.width > 0,
               let front = await front(runID), seen.window.map({ $0.windowID == front.windowID }) ?? true, let (camera, image) = await Self.camera(front, runID: runID) else {
             throw Stopped(reason: "chase needs a place in a picture of the window in front.", needsPicture: true)
@@ -441,12 +450,17 @@ struct NamedStepsTool: DraftedToolExecutor {
     /// Goes on as soon as the words are there.
     private func wait(_ seconds: Double, for text: String?, isLast: Bool, context: ToolContext) async throws -> String {
         let start = ContinuousClock.now, deadline = start + .seconds(min(seconds, 900)), told = Int(seconds.rounded(.up))
-        var turn = 0
+        var turn = 0, awaited = text == nil ? await emptyList(context.runID) : nil
         while true {
             try await context.checkContinuation()
+            if let list = awaited, turn % 5 == 4, await !list.hasEmptyList() {
+                SharedLook.forget()
+                if await emptyList(context.runID) == nil { return "The list has rows now." }
+                awaited = await emptyList(context.runID)
+            }
             if let text, await isShown(text, looksHard: turn % 5 == 0, runID: context.runID) { return "“\(text)” came up." }
             guard ContinuousClock.now < deadline else { break }
-            if isLast, text == nil, seconds >= 5, start.duration(to: .now) >= .seconds(3), hasCome(toRest: .seconds(2), since: start, runID: context.runID) {
+            if isLast, text == nil, awaited == nil, seconds >= 5, start.duration(to: .now) >= .seconds(3), hasCome(toRest: .seconds(2), since: start, runID: context.runID) {
                 PerfMark.write("do.waited_enough", runID: context.runID)
                 return "Waited \(Int(start.duration(to: .now) / .seconds(1))) seconds, until the window had come to rest."
             }
@@ -455,6 +469,13 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
         guard let text else { return "Waited \(told) \(told == 1 ? "second" : "seconds")." }
         throw Stopped(reason: "“\(text)” hasn't come up after \(told) seconds.", needsPicture: true)
+    }
+
+    /// What reads the window in front, when all it has is a list with nothing in it yet.
+    private func emptyList(_ runID: UUID) async -> VerifiedAXSession? {
+        guard let front = await front(runID), case .controls(let controls, let session, _, _) = await SharedLook.open(front, runID: runID),
+              !controls.contains(where: { $0.role == "AXRow" }), await session.hasEmptyList() else { return nil }
+        return session
     }
 
     /// A page that has loaded has nothing more to wait for, unless the user asked for the time itself.
@@ -632,7 +653,11 @@ struct NamedStepsTool: DraftedToolExecutor {
         let isCanvas = isInCanvas || WindowEyes.isBlind(front.bundleID) || Keys.isInCanvas(pid)
         let before = isMidRun || isCanvas ? [] : await names(front, runID: runID)
         let watch = isMidRun ? nil : await Self.watch(front)
-        guard let parsed, Keys.send(parsed, to: pid) else { throw Stopped(reason: Self.unpressable(keys, pid)) }
+        // The Dock, its menus and the overview of all windows have the keys without being the app in front.
+        var screen = worker.observations.errand(runID: runID).wholeScreen
+        guard let parsed, Keys.send(parsed, to: pid, isAnywhere: screen != nil) else { throw Stopped(reason: Self.unpressable(keys, pid)) }
+        screen?.isUsed = true
+        if let screen { worker.observations.saw(screen, runID: runID) }
         SharedLook.forget()
         PerfMark.write("do.key", runID: runID)
         worker.observations.acted(runID: runID)
@@ -798,6 +823,15 @@ struct NamedStepsTool: DraftedToolExecutor {
                     namesakes = reachable.count
                     isText = called.count == 1 && called[0].role == "AXStaticText"
                     isDimmed = reachable.isEmpty && called.contains { !$0.enabled }
+                    // Pressing its button again would close it. A pop-up goes by what is chosen in it, so one of its choices has the same name.
+                    let choices = controls.filter { $0.role == "AXMenuItem" }, buttons = reachable.filter { ["AXPopUpButton", "AXMenuButton"].contains($0.role) }
+                    if !choices.isEmpty, buttons.count == 1, worker.observations.errand(runID: runID).done.last == "Clicked \(buttons[0].label).", reachable.allSatisfy({ $0.role == "AXMenuItem" || $0.id == buttons[0].id }) {
+                        let next: String? = if case .press(let name)? = steps.dropFirst().first { name } else { nil }
+                        if reachable.count == 1 || next.map({ !SpotRunner.called($0, in: choices).isEmpty }) == true {
+                            PerfMark.write("do.menu_is_open", runID: runID)
+                            return ("The \(name) menu is open.", 1, true, nil)
+                        }
+                    }
                     if batch == nil, reachable.count == 1 { return try await pressInPlace(name) }
                 }
                 // What was pressed can be opening a window of its own for the words, while the old one still offers its search box.

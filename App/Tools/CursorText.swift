@@ -60,6 +60,25 @@ enum CursorText {
         return AXQuery.string(field, kAXValueAttribute) ?? ""
     }
 
+    /// An editor that corrects a quote or a spelling a moment after it was typed drops the selection doing it.
+    static func keepAllSelected(_ pid: pid_t?) async throws {
+        guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return }
+        var isHeld = 0
+        for _ in 0..<12 where isHeld < 2 {
+            guard let values = AXQuery.batch(field, [kAXNumberOfCharactersAttribute, kAXSelectedTextRangeAttribute]), let count = values[0] as? Int, count > 0 else { return }
+            var range = CFRange()
+            let given = values[1] as CFTypeRef
+            guard CFGetTypeID(given) == AXValueGetTypeID(), AXValueGetValue(given as! AXValue, .cfRange, &range) else { return }
+            if range.length >= count - 1 { isHeld += 1 } else {
+                isHeld = 0
+                PerfMark.mark("cursor.selected_again")
+                var all = CFRange(location: 0, length: count)
+                guard let value = AXValueCreate(.cfRange, &all), AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success else { return }
+            }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+    }
+
     /// The words selected in that document, which typing would replace.
     static func selection(_ pid: pid_t?) -> String? {
         guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return nil }

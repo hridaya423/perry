@@ -224,12 +224,12 @@ final class PlanMemory: Sendable {
         Data(HMAC<SHA256>.authenticationCode(for: Data((app + "\n" + words.joined(separator: " ")).utf8), using: salt).prefix(16))
     }
 
-    /// The same words with the capitals the user's request had.
+    /// The same words with the capitals and the commas that the user's request had.
     private static func asSaid(_ words: String, in goal: String) -> String {
-        let tokens = goal.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: .punctuationCharacters) }
+        let whole = goal.split(whereSeparator: \.isWhitespace), tokens = whole.map { $0.trimmingCharacters(in: .punctuationCharacters) }
         let wanted = words.split(separator: " ").map(String.init), lowered = tokens.map { $0.lowercased() }
         guard let start = lowered.indices.last(where: { lowered[$0...].starts(with: wanted) }) else { return words }
-        return tokens[start..<(start + wanted.count)].joined(separator: " ")
+        return OnePlan.asSaid(words, in: whole[start..<(start + wanted.count)].joined(separator: " "))
     }
 
     // MARK: Saving

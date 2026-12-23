@@ -12,7 +12,8 @@ final class ChaseTests: XCTestCase {
             XCTAssertEqual(path.filter { $0.0 == .leftMouseUp }.map(\.1), [end])
             XCTAssertEqual(path.last?.0, .leftMouseUp)
             XCTAssertEqual(path.dropLast().last?.1, end, "at rest before it lets go")
-            XCTAssertLessThanOrEqual(path.count, 30)
+            let gone = path.dropFirst().map { hypot($0.1.x - 100, $0.1.y - 100) }
+            XCTAssertTrue(zip(gone, gone.dropFirst()).allSatisfy { $0 >= 20 || $1 - $0 < 12 }, "a file is only picked up while the pointer is still on it")
         }
     }
 }

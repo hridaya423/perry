@@ -31,11 +31,12 @@ struct Spot: Equatable, Sendable {
             } else if action != .click {
                 control = NamedStepsTool.plain(place)
             } else { return nil }
-        } else if let match = text.wholeMatch(of: #/(?i)scroll\s+(up|down|left|right)(?:\s+(?:by\s+)?(\d{1,3}))?(?:\s+(?:lines?|times|clicks?))?(?:\s+(?:at|in|over)\s+(.+))?/#) {
+        } else if let match = text.wholeMatch(of: #/(?i)scroll\s+(up|down|left|right)(?:\s+(?:by\s+)?(\d{1,5}(?:\.\d+)?)|(\s+(?:all the way|(?:all the way )?to the (?:top|bottom|end|very \w+)))|\s+a (?:bit|little))?(?:\s*(lines?|times|clicks?|ticks?|notches|px|pixels|pages?|screens?))?(?:\s+(?:at|in|over)\s+(.+))?/#) {
             action = .scroll
             direction = match.1.lowercased()
-            amount = match.2.flatMap { Int($0) }
-            if let place = match.3 {
+            let perUnit = switch match.4?.lowercased().prefix(4) { case "page", "scre": 20.0; case "px", "pixe": 1 / 40.0; default: 1.0 }
+            amount = match.3 == nil ? match.2.flatMap { Double($0) }.map { max(1, Int(($0 * perUnit).rounded(.up))) } : 100
+            if let place = match.5 {
                 if let point = Self.point(String(place)) { self.point = point } else { control = NamedStepsTool.plain(String(place)) }
             }
         } else if let match = text.wholeMatch(of: #/(?i)chase\s+(?:at\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)(?:\s+(\d{1,4})(?:\s+times)?)?/#) {
@@ -72,6 +73,12 @@ struct Spot: Equatable, Sendable {
         if action == .drag { return held.map { $0 + " " }.joined() + "drag \(place ?? "") to \(end.map { "\(Int($0.x)),\(Int($0.y))" } ?? endControl ?? "")" }
         return action == .scroll ? "scroll \(direction ?? "down") \(amount ?? 3)" + (place.map { " at \($0)" } ?? "")
             : (held.map { $0 + " " }.joined() + action.rawValue + " " + (place ?? ""))
+    }
+
+    /// Models often give a scroll in pixels.
+    var lines: Int {
+        let amount = amount ?? 3
+        return min(max(amount > 100 ? amount / 40 : amount, 1), 100)
     }
 
     var receipt: String {
