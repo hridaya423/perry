@@ -1,100 +1,29 @@
-# Perry website: the inkwell
+# Control your computer in real time.
 
-The site is the product, shown honestly. Every character, color, eye and surface here is taken from
-the app in `../perry`. When this file and the app disagree, the app wins: fix this file.
+The site is a Next.js static export. Run `npm ci` in `website/`, then `npm run dev` on port 8790. `npm run build` exports to `dist/`. `npm run preview` serves the export on port 8791.
 
-Sources of truth
-- Character geometry and faces: `perry/Packages/PerryOverlay/Sources/PerryOverlay/PerryCharacter.swift`
-- Notch, eyes and moods: `perry/App/Notch/NotchEyes.swift`, mockups in `perry/docs/design/2026-10-25-notch-mockups/`
-- Palette and type: `perry/App/PerryTheme.swift`
-- Voice: `perry/docs/tone-sheet.md`. Claims: `perry/PRD.md`. Gestures: `perry/App/Shortcuts/Gesture.swift`
+The star count is a build-time snapshot of the GitHub repository. If that lookup fails the link reads GitHub. The server components and the text route read the latest public GitHub release at build time. Set `GITHUB_TOKEN` in the build environment if the public API rate limit is a problem. Rebuild after a release to update both download links and the software metadata.
 
-## Concept card
+## Following the pointer
 
-Idea:        The Mac notch is Perry's home. Perry is the only thing on the page that is alive.
-Metaphor:    Wet ink over precise native UI. Help is drawn on top of the real thing, never instead of it.
-Signature:   The wordmark paints itself, its two r's open Perry's capsule eyes, then the word drains up
-             into the notch and the eyes move to the notch wing. Later, the site demos Perry on itself.
-Emotion:     A small "oh" in the first three seconds, then calm. One jaw-drop per beat, never two.
-Motion verb: Flow and settle. Pour, pinch off, land with a little squash, dry still.
+The [Afterburn study](../docs/design/2026-12-23-flyby/03-afterburn.png) sets the composition. In `src/flight/swift.js`, one SVG outline opens its wings and folds into the cursor. The WebGL2 shader in `src/afterburn-shader.js` traces the two wingtips and tail. Each slice of the wake keeps its earlier heading and scale as the cursor banks.
 
-## Perry, the character
+`src/afterburn.js` ties the dive to native scrolling. After a layout change, `src/flight/course.js` measures the gaps between lines of text and plots a route to Play or the selected example. The route accounts for the tilted flight on phones. The launch runs once. Clicking the artwork leaves it in flight. With reduced motion, the hero stays still and the visitor starts playback. The Canvas fallback in `src/flight/exposure.js` also draws the PDF poster.
 
-- A sage drop whose tip is a real pointer tip: tip (-0.30, -0.40), circle centre (0.101, 0.124),
-  radius 0.285 in a unit square. Fill sage #9CCBB6, carbon outline #0C0D0E at 0.055, white rim at
-  0.15 with a soft shadow. Never recolor it, never boil or wobble its outline.
-- Eyes are vertical carbon capsules 0.15 long, 0.09 wide, 0.19 apart. Faces: open, wide (0.2),
-  focused (0.06), happy (arc eyes plus arc mouth), asleep (down arcs). Gaze moves the eyes as a pair.
-- Website code: `src/mascot.js` mirrors the Swift geometry. Moods: open, wide, focus, happy, closed.
-- He points with his tip. Poses change with meaning (lean, squash on landing, hop when happy).
+Headings use the bundled Inter variable font except in the comparison, which uses Archivo with a wider heading and tabular times. The Express wordmark, flock and PDF share the paths in `src/identity.js`. After editing the logo, run `node scripts/wordmark.mjs` from `website/` to refresh the website SVG and both desktop assets. The website uses orange on black. The desktop sidebars tint the SVG to match the current text color. The headline is platform neutral. The download and examples describe the current Mac release.
 
-## The notch
+The demo in `app/examples.jsx` plays the synthesized [Air Mail command](../docs/design/2026-12-23-airmail/README.md) when the cursor first reaches Play. A trusted page click lets the demo request sound on landing. Scrolling alone keeps it muted. If the browser blocks sound, the demo retries muted. The Compare link skips the demo. Playback time drives the waveform, Clock and Stopwatch. The order follows [EarlyTalkTests](../AppTests/EarlyTalkTests.swift). The timing illustrates the interaction and does not measure agent latency. The PDF and editable note stay in the browser.
 
-- Black crown with real notch shoulders. With eyes present, one 38px wing grows to the right, and two
-  capsule eyes sit in it: 7x12 warm white #F4F1E8, mint glow at 0.3. That is the resting state.
-- Moods, set in `main.js` from what the notch is doing: listening (sage, 8x14, glow 0.55),
-  needs review (#FF9F0A, 7x14, no glow), asleep (2.5px slits at 60%, used while reading privacy).
-- Hover swells the plate (+6 x +4) and the eyes (x1.12). Panels expand from the crown, 26px corners.
-- The wordmark's eyes are the same capsules, cut into the ink: paper by day, the night sky by night.
+The comparison in `app/compare.jsx` follows native scrolling from OSWorld-50 to Aim Trainer. In `src/race-motion.js`, the times roll between results and the trails follow the change in rank. OSWorld-50 opens one extra lane above Perry. Scrolling back reverses the movement. Selecting a benchmark moves to the same point in the scroll. With reduced motion the controls switch views in place. OSWorld-50 retains the median or mean selection when you switch back. Aim Trainer shows the published mean per target. Each view puts the shortest time first. Perry stays unmeasured until a benchmark is published.
 
-## Palette (PerryTheme)
+The [FlashCUA study](https://cmu-l3.github.io/blog/2026/flashcua/) supplies OSWorld-50 task times and scores for Qwen4 and both Skydive modes, plus average Aim Trainer reaction times. Keep the two experiments separate. Changes to the results in `app/benchmarks.js` should include updates to the takeaways in `app/compare.jsx` and checks in `scripts/verify.cjs`.
 
-| Role | Day (page) | Night (finale, product surfaces) |
-| --- | --- | --- |
-| canvas | #F5F3EE | #0C0D0E (page), #1B1B1A (panels) |
-| surface | #FFFEFA | #252524 |
-| text | #202420 | #F5F2EA |
-| secondary | #666D66 | #A6A59F |
-| separator | #DCDDD5 | #343432 |
-| accent, guide ink | #3C7765 | #9CCBB6 |
-| caution (needs review only) | #A05A00 | #FF9F0A |
-| eye | #F4F1E8 | #F4F1E8 |
+The [model picker](../docs/design/2026-12-23-wake/index.html) uses WebGL2 in `src/wake.js` and `src/wake-shader.js`. Update names and setup text in `src/providers.js` against the app’s [provider presets](../Packages/PerryBrain/Sources/PerryBrain/Providers/ProviderPreset.swift). Each button and its 3D mark share an SVG outline. The renderer turns the outline into a distance field, traces the side walls and lights the bevel. Light travels from the selected provider to Perry’s beak and out along both wings. The names stay visible on a scrollable strip. A horizontal swipe on the artwork changes the provider. With reduced motion, the connection stays still. If WebGL is unavailable, Canvas draws the same connection to the selected SVG.
 
-Ink #1C1E1B is the wordmark by day; ivory #F3F0E8 by night. Guide ink is the accent: circles,
-arrows, numbers and focus rings only. Caution is never decoration.
+The [flock](../docs/design/2026-12-23-pursuit/flock.html) gathers from a line of swifts. Birds near a moving pointer bank and catch the light, then settle as it stops. The flock holds its shape through clicks and while visitors use the footer links. The keyboard motion control near the skip link and the system preference share `src/motion.js`.
 
-## Type
+## Verification
 
-- Display: Young Serif, the web stand-in for the app's semibold system serif (`PerryTheme.display`).
-- Copy and site UI: Bricolage Grotesque 400 to 600.
-- Anything that is product UI (notch panels, the app window, chips inside the notch) uses the system
-  font stack, sized like the app: 13 to 15 body, 11 to 12 metadata.
-- The wordmark is drawn ink, never a font. No handwriting fonts.
+Run checks on the Mac mini. Sync `dist/` and `scripts/verify.cjs` together. Set `PW` to an existing Playwright installation and run `node scripts/verify.cjs dist` there. The checks serve the export through Playwright routing. Repeat with `WK=1` where WebKit is installed.
 
-## Story
-
-1. Hero: wordmark paints in, capsule eyes open and follow the pointer. H1 and one action.
-2. Drain: the word flows into the notch; the eyes reappear in the notch wing.
-3. Statement: one sentence revealed word by word, underlined in guide ink.
-4. Stage, pinned: one Logic Pro window. Ask, Learn, Do. Perry leaves the notch, points with his
-   tip, and returns. The notch carries the conversation and shows the matching eye mood. The
-   session is playable: the audio is real, so the sidechain pump is heard, not described.
-5. Privacy: plain facts from the PRD; the notch eyes close while you read.
-6. Night: after the FAQ the page fades to night.
-   Its eyes open in the dark and follow you; "Say hello to Perry." rises word by word, then one action
-   and a one-line footer. No FAQ in the finale. Reduced motion shows the finished night frame.
-
-Anywhere: Ask this page. Click the notch, press /, or double-tap ⌃. Perry flies to the answer on the page and
-circles it in guide ink. Answers come only from the page copy. ⌥⌘P wakes Perry beside your cursor; hold ⌃⌥
-shows the listening notch (no web voice: it would leave the Mac). Selecting text gets a guide-ink circle.
-The wall's "this one." ends with every other control falling away. "Seen, then gone." crumples a screenshot.
-Interface sounds are opt-in from the menubar.
-
-## The app window
-
-- One window, one task, real controls. 12px corners, macOS traffic lights, layered shadow.
-- It must survive a screenshot comparison with the real app: true metrics, native type, no lorem.
-- No fake menu bar, no Dock, no Apple app icons drawn by hand.
-
-## Motion
-
-One easing family (expo/power3 out, expo inOut for pinned beats). One scroll-linked pattern per
-beat. Idle: eyes blink (3.2 to 7.5 s, 15% doubles) and glance; nothing else moves at rest.
-Product timing: feedback 100 to 150 ms, panels 180 to 240 ms.
-
-## Rules
-
-- Every claim is from perry/PRD.md. Default gestures: hold ⌃⌥ to talk, double-tap ⌃ to type, ⌥⌘P.
-- Reduced motion: no paint, no drain, no flight; the stage steps between finished frames, sound
-  never starts by itself.
-- Sound is opt-in, starts only from a click, and is off again when the stage leaves the screen.
+Reload to see the launch. Click the trail to check that the flight continues. Scroll during launch, then reverse through the turn. Check that the wake stays attached and the cursor clears the text on desktop and phone. Verify playback, the PDF, provider changes and the flock. Refresh the social image from a 1200 × 630 browser capture with reduced motion enabled. Only the sharing metadata uses this image.
