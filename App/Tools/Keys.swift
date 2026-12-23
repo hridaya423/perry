@@ -109,7 +109,8 @@ enum Keys {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: isDown) else { return }
             event.flags = CGEventFlags(rawValue: press.flags).union(extra)
             if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
-            post([event], to: pid)
+            // macOS drops the repeats of a key posted to one app.
+            event.post(tap: .cgSessionEventTap)
         }
         let deadline = ContinuousClock.now + .seconds(min(max(seconds, 0.05), 60))
         send(isDown: true)
