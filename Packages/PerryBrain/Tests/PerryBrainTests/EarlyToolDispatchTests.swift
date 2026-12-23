@@ -150,6 +150,36 @@ final class EarlyToolDispatchTests: XCTestCase {
         XCTAssertTrue(events.contains(.textDelta("Done")))
     }
 
+    /// A tool that goes on watching for as long as the model only thinks.
+    private struct Watcher: ToolExecutor {
+        let spec = ToolSpec(name: "ui.act", description: "", inputSchema: toolSchema([:]), tier: .yellow)
+        let journal: Journal
+
+        func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+            let result = ToolResult.text(call.id, "as it looks")
+            if await context.isPondering?(result) != false { journal.add("too soon") }
+            context.preview?(result)
+            func becomes(_ wanted: Bool) async -> Bool {
+                for _ in 0..<400 where await context.isPondering?(result) != wanted { try? await Task.sleep(for: .milliseconds(5)) }
+                return await context.isPondering?(result) == wanted
+            }
+            if await becomes(true) { journal.add("thinking") }
+            if await context.isPondering?(.text(call.id, "another")) == true { journal.add("wrong result") }
+            if await becomes(false) { journal.add("answering") }
+            return result
+        }
+    }
+
+    func testAToolCanWatchUntilTheModelBeginsToAnswer() async {
+        let journal = Journal()
+        let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))],
+                                       [.hold { _ = await eventually { journal.all == ["thinking"] } }] + answer])
+        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [Watcher(journal: journal)])))
+        XCTAssertEqual(journal.all, ["thinking", "answering"])
+        XCTAssertEqual(finish(events), .completed)
+        XCTAssertEqual(provider.requests.count, 2)
+    }
+
     func testAnAnswerToAResultThatChangedIsNeverUsed() async {
         let wrong: [StagedProvider.Step] = [.emit(.textDelta("Too early")), .emit(.toolCall(call("b", "ui.act"))), .emit(.done(.toolUse))]
         let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))], wrong, answer])

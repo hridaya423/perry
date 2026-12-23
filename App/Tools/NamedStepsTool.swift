@@ -27,6 +27,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         menu <menu> > <command>
         key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands; key down 3 times repeats it>
         click <x>,<y> (a place in the latest picture, only for what has no name; also doubleclick, rightclick, and shift click or cmd click to select more)
+        drag <x>,<y> to <x>,<y> (in the latest picture: moves, resizes, draws or selects what is between; also shift drag)
         scroll down 5
         chase <x>,<y> 30 times (clicks that thing, then again at once wherever it turns up next, as in a reaction game)
         press and click take 10 times at the end as well.
@@ -95,7 +96,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     static func told(_ step: OnePlan.Step) -> String { goal([step]) }
 
     static func unreadable(_ text: String) -> String {
-        "can't read the step \"\(text.prefix(80))\". Start each step with open, press, write, type, menu, key, click, scroll or chase."
+        "can't read the step \"\(text.prefix(80))\". Start each step with open, press, write, type, menu, key, click, drag, scroll or chase."
     }
 
     /// Perry's own plan, all in one call. It was made before any of its windows opened, so what it says at the end is told to the
@@ -229,8 +230,13 @@ struct NamedStepsTool: DraftedToolExecutor {
                         receipts.append(try await chase(spot, context: context))
                         (isProven, isDrawn) = (false, self.isDrawn(runID))
                         feed.removeFirst()
+                    case .spot(let spot) where spot.action == .drag:
+                        let (receipt, changed) = try await drag(spot, context: context)
+                        receipts.append(receipt)
+                        (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), changed)
+                        feed.removeFirst()
                     case .spot:
-                        let spots = feed.steps.prefix(UIStepsExecutor.maxSpots).prefix { if case .spot(let spot) = $0 { spot.action != .chase } else { false } }.compactMap { if case .spot(let spot) = $0 { spot } else { nil } }
+                        let spots = feed.steps.prefix(UIStepsExecutor.maxSpots).prefix { if case .spot(let spot) = $0 { ![.chase, .drag].contains(spot.action) } else { false } }.compactMap { if case .spot(let spot) = $0 { spot } else { nil } }
                         let before = receipts.isEmpty ? [] : [ModelContentPart.text("Done: \(receipts.joined(separator: " "))")]
                         var inner = context
                         inner.preview = context.preview.map { preview in { preview(ToolResult(callID: $0.callID, content: before + $0.content, isError: $0.isError)) } }
@@ -394,7 +400,27 @@ struct NamedStepsTool: DraftedToolExecutor {
             told = head + "Perry has ended the steps for this task, because they keep coming back to the same place. Nothing more will be done. Read the window below, then tell the user in one sentence what is done, what isn't, and what stands in the way, without a tool.\n\n"
         }
         if seen != nil { PerfMark.write("do.pictured", runID: context.runID) }
-        return Self.result(told, view, commands: commands, seen: seen, isError: isError, call: call)
+        let result = Self.result(told, view, commands: commands, seen: seen, isError: isError, call: call)
+        guard let late = await lateView(after: result, view, context: context) else { return result }
+        PerfMark.write("do.late_change", runID: context.runID)
+        if seen != nil, let shot = await photograph(context.runID) { seen = await show(shot, runID: context.runID) }
+        return Self.result(told.replacing(" \(Self.unseen)", with: ""), late, commands: commands, seen: seen, isError: isError, call: call)
+    }
+
+    /// The model takes longer to begin its answer than most windows take to finish changing. What comes up late is seen while it thinks.
+    private func lateView(after result: ToolResult, _ view: View, context: ToolContext) async -> View? {
+        guard let isPondering = context.isPondering, view.hasWindow, !view.isFrozen, await isPondering(result),
+              let front = await front(context.runID), let watch = await Self.watch(front) else { return nil }
+        while await isPondering(result), !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(15))
+            guard await watch.hasChanged(least: view.isReadable ? 600 : 20_000) else { continue }
+            guard view.isReadable else { return view }
+            let now = await Self.look(observations: worker.observations, runID: context.runID, screenIsChanging: true)
+            // A clock, a meter or a progress count is always changing, and says nothing new.
+            guard now.isReadable, now.text.filter({ !$0.isNumber }) != view.text.filter({ !$0.isNumber }) else { return nil }
+            return now
+        }
+        return nil
     }
 
     private static func result(_ told: String, _ view: View, commands: String, seen: [ModelContentPart]?, isError: Bool, call: ToolCall) -> ToolResult {
@@ -508,6 +534,34 @@ struct NamedStepsTool: DraftedToolExecutor {
 
     private func parts(_ shot: Shot, runID: UUID) -> [ModelContentPart] {
         [.text("this is its picture, taken \(worker.observations.age(at: shot.taken, runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes pixels from it."), .image(data: shot.sent, mimeType: "image/jpeg")]
+    }
+
+    private func drag(_ spot: Spot, context: ToolContext) async throws -> (receipt: String, changed: Bool) {
+        let observations = worker.observations, runID = context.runID
+        guard let start = spot.point, let end = spot.end, let seen = observations.snapshot(runID: runID), let size = seen.imageSize, size.width > 0,
+              let front = await front(runID), seen.window.map({ $0.windowID == front.windowID }) ?? true, let target = VerifiedAXSession.frontTarget(front),
+              let watch = await WindowEyes.Watch.begin(target) else {
+            throw Stopped(reason: "drag needs two places in a picture of the window in front.", needsPicture: true)
+        }
+        let window = watch.camera.target
+        func onScreen(_ point: CGPoint) -> CGPoint { CGPoint(x: window.x + point.x / size.width * window.width, y: window.y + point.y / size.width * window.width) }
+        guard let held = Keys.flags(spot.held) else { throw Stopped(reason: "a drag can't hold \(spot.held.joined(separator: "+")).") }
+        await EnvironmentProbe.raiseFocusedWindow(front)
+        guard await WindowEyes.Target.isUncovered(onScreen(start), in: window), !VerifiedAXSession.userIsPressing else {
+            throw Stopped(reason: "something covers \(Int(start.x)),\(Int(start.y)), or it is not a place to drag from.", needsPicture: true)
+        }
+        let wasSent = try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+            try await context.checkContinuation()
+            onActuation?(onScreen(start), nil)
+            return await Drag.send(from: onScreen(start), to: onScreen(end), in: window, held: held) { onActuation?(onScreen(end), nil) }
+        }
+        guard wasSent else { throw Stopped(reason: "this window can't be dragged in.", needsPicture: true) }
+        observations.acted(runID: runID)
+        SharedLook.forget()
+        PerfMark.write("do.dragged", runID: runID)
+        AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(window.bundleID), summary: "dragged something", change: .irreversible), run: runID)
+        let changed = await watch.sawChange()
+        return (changed ? spot.receipt : "\(spot.receipt.dropLast()), and nothing visible changed.", changed)
     }
 
     private func chase(_ spot: Spot, context: ToolContext) async throws -> String {
@@ -790,7 +844,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                 await Self.camera(front, runID: runID).map { WindowEyes.Writing(camera: $0, before: $1) }
             }
         }
-        var readableSince: ContinuousClock.Instant?, canvas: (window: Int64?, since: ContinuousClock.Instant)?, isRefused = false, isMisplaced = false, isText = false
+        var readableSince: ContinuousClock.Instant?, canvas: (window: Int64?, since: ContinuousClock.Instant)?, isRefused = false, isMisplaced = false, isText = false, namesakes = 0
         while true {
             try Task.checkCancellation()
             guard let front = await front(runID, within: Self.settleLimit) else { throw Stopped(reason: "no window Perry may use is in front.", isWithoutWindow: true) }
@@ -808,6 +862,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                 isMisplaced = OnePlan.isMisplaced(steps, in: controls)
                 if case .press(let name) = steps[0] {
                     let called = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, isOnlyText = called.count == 1 && called[0].role == "AXStaticText"
+                    namesakes = OnePlan.usable(called).count
                     isText = isOnlyText && !PreparedText.isSensitive(name)
                     isRefused = called.count == 1 && !isText && SpokenSteps.isConsequential(name)
                 }
@@ -866,6 +921,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                     PerfMark.write("do.pressed_text", runID: runID)
                     if !result.isError { return ("Clicked \(name).\(told.contains("nothing visible changed") ? " \(Self.unseen)" : "")", 1, false, nil) }
                 }
+                if namesakes > 1 { throw Stopped(reason: "\(namesakes) things here are called \(Self.goal([steps[0]]).dropFirst(6)). Click the right one in the picture.", needsPicture: true) }
                 if isMisplaced { throw Stopped(reason: "\(Self.goal([steps[0]])) is a box for words, and that is only a number. Click the place for the number in the picture, then type it. If the number does belong in this box, click the box in the picture instead.", needsPicture: true) }
                 if isRefused { throw Stopped(reason: "\(Self.goal([steps[0]])) is there, but Perry won't do it by name, because it may send, delete, pay or lose something. If the user asked for it, click its place in the picture.", needsPicture: true) }
                 throw Stopped(reason: readableSince == nil && !isAtCursor ? "Perry can't read this window by name." : Self.missing(steps[0]), needsPicture: true)

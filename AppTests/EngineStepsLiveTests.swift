@@ -34,6 +34,8 @@ final class EngineStepsLiveTests: XCTestCase {
             if kind == "ax" { print("EYES AX \(Self.focus())") }
             if kind == "tree" { print("EYES TREE \(rest)\n\(Self.tree(around: String(rest)))") }
             if kind == "hit" { Self.hit(String(rest)) }
+            if kind == "pasteboard" { print("EYES DRAGS \(NSPasteboard(name: .drag).changeCount) pointer \(CGEvent(source: nil)?.location ?? .zero)") }
+            if kind == "try" { try await Self.attempt(String(rest)) }
             if kind == "select" { await Self.select(String(rest)) }
             if kind == "raw" { await Self.raw() }
             if kind == "look" {
@@ -123,6 +125,49 @@ final class EngineStepsLiveTests: XCTestCase {
             print("EYES HIT \(name) \(error.rawValue) \(hit.flatMap { AXQuery.string($0, kAXRoleAttribute) } ?? "nothing") “\(hit.flatMap { AXQuery.string($0, kAXTitleAttribute) } ?? "")” pid \(owner) of \(pid) \(actions as? [String] ?? [])")
             if at.count == 3, name == "app", let hit { print("EYES HIT press \(AXUIElementPerformAction(hit, kAXPressAction as CFString).rawValue)") }
         }
+    }
+
+    /// "way x,y": one way of pressing a place on screen.
+    private static func attempt(_ rest: String) async throws {
+        let parts = rest.split(separator: " "), at = parts[1].split(separator: ",").compactMap { Double($0) }, point = CGPoint(x: at[0], y: at[1])
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        var hit: AXUIElement?
+        AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+        var chain: [String] = [], next = hit, row: AXUIElement?
+        while let element = next, chain.count < 9 {
+            var actions: CFArray?, settable: DarwinBoolean = false
+            AXUIElementCopyActionNames(element, &actions)
+            AXUIElementIsAttributeSettable(element, kAXSelectedAttribute as CFString, &settable)
+            let role = AXQuery.string(element, kAXRoleAttribute) ?? "?"
+            if role == kAXRowRole { row = element }
+            chain.append("\(role)\(actions as? [String] ?? [])\(settable.boolValue ? "+selected" : "")")
+            next = AXQuery.element(element, kAXParentAttribute)
+        }
+        print("EYES CHAIN \(chain.joined(separator: " < "))")
+        func click(_ post: (CGEvent) -> Void) {
+            for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
+                guard let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: kind, mouseCursorPosition: point, mouseButton: .left) else { return }
+                event.setIntegerValueField(.mouseEventClickState, value: 1)
+                post(event)
+            }
+        }
+        switch parts[0] {
+        case "axopen": print("EYES TRY \(hit.map { AXUIElementPerformAction($0, "AXOpen" as CFString).rawValue } ?? -1)")
+        case "selected": print("EYES TRY \(row.map { AXUIElementSetAttributeValue($0, kAXSelectedAttribute as CFString, kCFBooleanTrue).rawValue } ?? -1)")
+        case "rows":
+            if let row, let outline = AXQuery.element(row, kAXParentAttribute) { print("EYES TRY \(AXUIElementSetAttributeValue(outline, kAXSelectedRowsAttribute as CFString, [row] as CFArray).rawValue)") }
+        case "focusrows":
+            if let row, let outline = AXQuery.element(row, kAXParentAttribute) {
+                print("EYES TRY focus \(AXUIElementSetAttributeValue(outline, kAXFocusedAttribute as CFString, kCFBooleanTrue).rawValue) rows \(AXUIElementSetAttributeValue(outline, kAXSelectedRowsAttribute as CFString, [row] as CFArray).rawValue)")
+            }
+        case "pid": click { $0.postToPid(pid) }
+        case "session":
+            let was = CGEvent(source: nil)?.location ?? .zero
+            click { $0.post(tap: .cgSessionEventTap) }
+            CGWarpMouseCursorPosition(was)
+        default: break
+        }
+        try await Task.sleep(for: .milliseconds(700))
     }
 
     /// Every way there is to select something in a panel, and whether its Open button noticed.

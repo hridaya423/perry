@@ -102,6 +102,14 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(text, "In front: Activity Monitor\nlist row: Inbox (selected)\nlist rows (Process Name | % CPU):\nBlender | 31.2\nPerry | 4.0 (selected)\ntext: CPU Load")
     }
 
+    func testAButtonIsMeantBeforeAFileOfTheSameName() {
+        func control(_ role: String, _ id: String) -> VerifiedControl { VerifiedControl(id: id, role: role, label: "New Document", value: nil, enabled: true, frame: CGRect(x: 0, y: 0, width: 80, height: 20)) }
+        let button = control("AXButton", "b"), file = control("AXImage", "f"), row = control("AXRow", "r")
+        XCTAssertEqual(OnePlan.control("New Document", for: "press New Document", in: [file, button, row])?.id, "b")
+        XCTAssertNil(OnePlan.control("New Document", for: "press New Document", in: [file, row]))
+        XCTAssertNil(OnePlan.control("New Document", for: "press New Document", in: [button, control("AXButton", "c")]))
+    }
+
     func testAListWithoutRowsSaysSo() {
         let columns = [control("Process Name column"), control("% CPU column")]
         XCTAssertTrue(NamedStepsTool.describe(columns, app: "Activity Monitor", title: "", cells: .init(isEmptyList: true)).contains("still has no rows"))

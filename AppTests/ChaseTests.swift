@@ -40,6 +40,30 @@ final class ChaseTests: XCTestCase {
         XCTAssertEqual(NamedStepsTool.parse("write it 4 times"), [.type("it 4 times")])
     }
 
+    func testADragHasTwoPlaces() throws {
+        let drag = try XCTUnwrap(Spot("drag 412,310 to 600,480"))
+        XCTAssertEqual([drag.action], [.drag])
+        XCTAssertEqual([drag.point, drag.end], [CGPoint(x: 412, y: 310), CGPoint(x: 600, y: 480)])
+        XCTAssertEqual(Spot("Drag from (412, 310) to (600, 480)"), drag)
+        XCTAssertEqual(Spot(drag.told), drag)
+        XCTAssertEqual(drag.receipt, "Dragged from 412, 310 to 600, 480.")
+        let held = try XCTUnwrap(Spot("shift drag 1,2 to 3,4"))
+        XCTAssertEqual(held.held, ["shift"])
+        XCTAssertEqual(Spot(held.told), held)
+        for text in ["drag 412,310", "drag 412,310 to 412,310", "drag the file to Box"] { XCTAssertNil(Spot(text), text) }
+    }
+
+    func testADragLetsGoWhereItEnds() {
+        for end in [CGPoint(x: 103, y: 100), CGPoint(x: 900, y: 700)] {
+            let path = Drag.path(from: CGPoint(x: 100, y: 100), to: end)
+            XCTAssertEqual(path.prefix(2).map(\.0), [.mouseMoved, .leftMouseDown])
+            XCTAssertEqual(path.filter { $0.0 == .leftMouseUp }.map(\.1), [end])
+            XCTAssertEqual(path.last?.0, .leftMouseUp)
+            XCTAssertEqual(path.dropLast().last?.1, end, "at rest before it lets go")
+            XCTAssertLessThanOrEqual(path.count, 30)
+        }
+    }
+
     /// PERRY_CHASE=1 opens a reaction game in Safari on the test Mac: 30 targets, each somewhere new, and the page keeps the time.
     func testLiveReactionGame() async throws {
         guard ProcessInfo.processInfo.environment["PERRY_CHASE"] == "1" else { throw XCTSkip("Set PERRY_CHASE=1 to run.") }

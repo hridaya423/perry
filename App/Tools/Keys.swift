@@ -113,7 +113,9 @@ enum Keys {
     private static func isInPanel(_ pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
-        guard let focused = AXQuery.element(app, kAXFocusedUIElementAttribute).flatMap(AXQuery.windowID), let window = AXQuery.frontWindow(app).flatMap(AXQuery.windowID) else { return false }
+        guard let front = AXQuery.frontWindow(app) else { return false }
+        if PanelItem.isPanel(front) { return true }
+        guard let focused = AXQuery.element(app, kAXFocusedUIElementAttribute).flatMap(AXQuery.windowID), let window = AXQuery.windowID(front) else { return false }
         return focused != window
     }
 

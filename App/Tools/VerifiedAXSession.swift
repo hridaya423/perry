@@ -414,9 +414,11 @@ actor VerifiedAXSession {
         case .click:
             // Embedded panes and sheets can swallow a posted click, so they get the accessibility press.
             // One that takes no accessibility press can only be clicked.
-            if !takesPress || (!isDialog && !embedded && control.role != kAXMenuItemRole),
+            let isPanel = PanelItem.isPanel(window)
+            if !takesPress && !isPanel || (!isDialog && !isPanel && !embedded && control.role != kAXMenuItemRole),
                try postClick(element, frame: control.frame, window: last.frame, palette: entry.palette, deadline: deadline) { return }
             if !takesPress, control.role == kAXImageRole, PanelItem(element).press() { return }
+            if control.role == "AXRow", PanelItem(element).select() { return }
             guard takesPress else { throw Failure.unsupported }
             result = control.role == "AXRow"
                 ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)

@@ -39,6 +39,9 @@ public struct ToolContext: Sendable {
     /// Takes the result as it looks so far, while the tool makes sure of it. The model is asked at once, and what it answers is used
     /// only when this turns out to be the result.
     public var preview: (@Sendable (ToolResult) -> Void)?
+    /// True while the model thinks about this result, given to `preview`, and hasn't begun to answer. Until then the tool can go on
+    /// watching at no cost, and return another result if this one stops being true.
+    public var isPondering: (@Sendable (ToolResult) async -> Bool)?
     public internal(set) var checkContinuation: @Sendable () async throws -> Void = { try Task.checkCancellation() }
 
     public init(

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum AgentFinish: Sendable, Equatable {
     case completed, interrupted, paused, budgetToolCalls, budgetTime, providerError(String), failed(String)
@@ -44,18 +45,26 @@ public actor AgentLoop {
     private var toolCallsAtLastText = 0
     private var menu: ToolMenu?
     private var ahead: Reply?
+    private var previewed: ToolResult?
 
     /// A model call that has been sent. What it answers waits in here until somebody reads it.
     private struct Reply {
         let request: ModelRequest
         let events: AsyncThrowingStream<ModelEvent, Error>
         let cancel: @Sendable () -> Void
+        private let begun = OSAllocatedUnfairLock(initialState: false)
+
+        var hasBegun: Bool { begun.withLock { $0 } }
 
         init(to request: ModelRequest, from stream: AsyncThrowingStream<ModelEvent, Error>) {
             let (events, relay) = AsyncThrowingStream<ModelEvent, Error>.makeStream()
-            let pump = Task {
+            let pump = Task { [begun] in
+                defer { begun.withLock { $0 = true } }
                 do {
-                    for try await event in stream { relay.yield(event) }
+                    for try await event in stream {
+                        relay.yield(event)
+                        begun.withLock { $0 = true }
+                    }
                     relay.finish()
                 } catch {
                     relay.finish(throwing: error)
@@ -117,19 +126,25 @@ public actor AgentLoop {
     private func dropAhead() {
         ahead?.cancel()
         ahead = nil
+        previewed = nil
     }
 
     /// The last tool is still making sure of its result, and this is what comes next if nothing changes.
     private func askAhead(_ request: ModelRequest) {
         guard !Task.isCancelled, !interrupted, !pauseRequested, steerQueue.isEmpty, ahead?.request != request else { return }
-        dropAhead()
+        ahead?.cancel()
         ahead = Reply(to: request, from: provider.stream(request, executeTool: { call in .text(call.id, Self.supersededResult, isError: true) }, overlaps: { _ in false }))
     }
 
     private func takeAhead(for request: ModelRequest) -> Reply? {
         guard let reply = ahead, reply.request == request else { dropAhead(); return nil }
-        ahead = nil
+        (ahead, previewed) = (nil, nil)
         return reply
+    }
+
+    /// Whether the model has been told this already and hasn't begun to answer.
+    private func isPondering(_ result: ToolResult) -> Bool {
+        previewed == result && !interrupted && !pauseRequested && ahead?.hasBegun != true
     }
 
     private func cancelRunningEarly() {
@@ -367,6 +382,7 @@ public actor AgentLoop {
                 messages.append(.assistant(text: text, toolCalls: calls))
                 let asking = calls.count == 1 && !context.unattended && !provider.executesTools ? Task { [messages] in
                     for await result in previews {
+                        self.previewed = result
                         var messages = messages
                         messages.append(.toolResult(callID: result.callID, content: result.content, isError: result.isError))
                         Self.noteRepeats(&messages)
@@ -401,6 +417,7 @@ public actor AgentLoop {
                             var context = context
                             context.sawLatestResult = call.id == calls.first?.id
                             context.preview = { preview.yield($0) }
+                            context.isPondering = { [weak self] in await self?.isPondering($0) == true }
                             let result: ToolResult
                             if let begun {
                                 drafted = nil
@@ -507,6 +524,7 @@ public actor AgentLoop {
                         release()
                         var context = context
                         (context.sawLatestResult, context.draft, context.preview) = (true, draft, { preview.yield($0) })
+                        context.isPondering = { [weak self] in await self?.isPondering($0) == true }
                         drafted?.run = startEarly(draft.call(id: id, name: name), context: context, allowedTools: allowedTools, deadline: deadline, epoch: epoch, sink: sink)
                     case .toolCall(let call):
                         guard !provider.executesTools else { break }

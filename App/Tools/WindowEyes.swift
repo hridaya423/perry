@@ -688,7 +688,7 @@ enum WindowEyes {
             return !camera.hasPieces && FloatingPiece.hangs(over: camera.target)
         }
 
-        @concurrent func hasChanged() async -> Bool { await camera.pixels().map(isChange) ?? false }
+        @concurrent func hasChanged(least area: Double = 600) async -> Bool { await camera.pixels().map { isChange(to: $0, least: area) } ?? false }
 
         /// Set once the window looks different and has stopped changing. A page that is still loading keeps moving.
         final class Settling: @unchecked Sendable {
@@ -705,10 +705,10 @@ enum WindowEyes {
             }
         }
 
-        func isChange(to after: Pixels) -> Bool { Self.isChange(from: before, to: after, width: camera.target.width, height: camera.target.height) }
+        func isChange(to after: Pixels, least area: Double = 600) -> Bool { Self.isChange(from: before, to: after, width: camera.target.width, height: camera.target.height, least: area) }
 
-        static func isChange(from before: Pixels, to after: Pixels, width: Double, height: Double) -> Bool {
-            Double(after.countOfChanges(from: before)) / Double(after.bytes.count) * width * height >= 600
+        static func isChange(from before: Pixels, to after: Pixels, width: Double, height: Double, least area: Double = 600) -> Bool {
+            Double(after.countOfChanges(from: before)) / Double(after.bytes.count) * width * height >= area
         }
     }
 

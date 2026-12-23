@@ -569,6 +569,10 @@ private struct UIToolExecutor: ToolExecutor {
     }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+        let places = ["fromX", "fromY", "toX", "toY"].compactMap { call.arguments[$0]?.doubleValue }.map { Int(max(0, min($0, 99_999))) }
+        if definition.name == "ui.drag", !context.unattended, places.count == 4, let drag = Spot("drag \(places[0]),\(places[1]) to \(places[2]),\(places[3])") {
+            return try await NamedStepsTool(worker: worker, onActuation: onActuation).run(StepFeed([.spot(drag)], call: call), context: context)
+        }
         let request = UIPlanRequest(arguments: call.arguments, runID: context.runID, observations: worker.observations, locate: locate, sawLatest: context.sawLatestResult)
         let plan: UIPlan
         switch await definition.plan(request) {

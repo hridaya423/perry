@@ -286,10 +286,15 @@ struct OnePlan: Equatable, Sendable {
     static func control(_ name: String, for goal: String, in controls: [VerifiedControl]) -> VerifiedControl? {
         if let key = calculatorKey(name, in: controls) { return key }
         let found: VerifiedControl
+        let named = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, buttons = named.filter { buttonRoles.contains($0.role) }
+        // A file can be called New Document too. Pressing is what buttons are for.
+        let isClear = named.count == 1 || buttons.count == 1 && named.allSatisfy { $0 == buttons[0] || ["AXRow", "AXImage"].contains($0.role) }
         // The picture shows a column as "% CPU", which is no other control's name.
         func titled(_ name: String) -> [VerifiedControl] { controls.filter { $0.label.caseInsensitiveCompare(name) == .orderedSame } }
         if case let columns = titled("\(name) column"), columns.count == 1, titled(name).isEmpty {
             found = columns[0]
+        } else if isClear, let button = buttons.first {
+            found = button
         } else if case .control(let index) = QuickPick.answer(name, in: controls) {
             found = controls[index]
         } else {
@@ -298,10 +303,12 @@ struct OnePlan: Equatable, Sendable {
             guard alike.count == 1 else { return nil }
             found = alike[0]
         }
-        guard controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isField(found.role) ? PreparedText.isSecret(found.label) : PreparedText.isSensitive(found.label)),
+        guard isClear || controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isField(found.role) ? PreparedText.isSecret(found.label) : PreparedText.isSensitive(found.label)),
               !words(found.label).split(separator: " ").contains("back") || words(goal).split(separator: " ").contains("back") else { return nil }
         return !SpokenSteps.isConsequential(found.label) || wasSaid(found.label, in: goal) ? found : nil
     }
+
+    private static let buttonRoles: Set<String> = ["AXButton", "AXPopUpButton", "AXMenuButton", "AXCheckBox", "AXRadioButton"]
 
     static func isCalculator(_ controls: [VerifiedControl]) -> Bool {
         let names = controls.filter { $0.role == "AXButton" }.map { symbol($0.label) }
