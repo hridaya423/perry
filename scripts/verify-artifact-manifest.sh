@@ -7,7 +7,7 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
 MANIFEST_PATH="${PERRY_ARTIFACT_MANIFEST:-${REPO_ROOT}/release/artifact-manifest.sha256}"
 ARTIFACT_ROOT="${PERRY_ARTIFACT_ROOT:-${REPO_ROOT}}"
-ARTIFACTS="${PERRY_RELEASE_ARTIFACTS:-scripts/cua-driver.lock:scripts/sparkle.lock:scripts/xcodegen.lock:release/sbom.cdx.json:release/third-party-licenses.json:App/Resources/CuaDriver/.version:App/Resources/CuaDriver/bin/cua-driver:App/Resources/CuaDriver/capabilities.yaml}"
+ARTIFACTS="${PERRY_RELEASE_ARTIFACTS:-scripts/sparkle.lock:scripts/xcodegen.lock:release/sbom.cdx.json:release/third-party-licenses.json}"
 
 die() {
   echo "artifact manifest: $*" >&2

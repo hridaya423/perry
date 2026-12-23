@@ -28,7 +28,6 @@ command -v lipo >/dev/null 2>&1 || die "lipo is required"
 
 RESOURCES="${APP_PATH}/Contents/Resources"
 MAIN_EXECUTABLE="${APP_PATH}/Contents/MacOS/Perry"
-CUA_EXECUTABLE="${RESOURCES}/CuaDriver/bin/cua-driver"
 MCP_EXECUTABLE="${APP_PATH}/Contents/MacOS/perry-mcp"
 
 for cue in wake send receive done fail
@@ -47,10 +46,8 @@ app_kib="$(du -sk "${APP_PATH}" | awk '{print $1}')"
 [ "${app_kib}" -le 131072 ] || die "app bundle exceeds 128 MiB: ${app_kib} KiB"
 
 require_size_at_most 16777216 "${MAIN_EXECUTABLE}"
-require_size_at_most 83886080 "${CUA_EXECUTABLE}"
 require_size_at_most 1048576 "${MCP_EXECUTABLE}"
 require_arm64_only "${MAIN_EXECUTABLE}"
-require_arm64_only "${CUA_EXECUTABLE}"
 require_arm64_only "${MCP_EXECUTABLE}"
 
 echo "verified Perry bundle contents and size budgets"

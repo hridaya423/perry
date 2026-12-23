@@ -10,22 +10,6 @@ import PerryGuide
 import PerryRuntimes
 @testable import Perry
 
-private actor WorkerGate {
-    private var released = false
-    private var waiter: CheckedContinuation<Void, Never>?
-
-    func waitUntilReleased() async {
-        if released { return }
-        await withCheckedContinuation { waiter = $0 }
-    }
-
-    func release() {
-        released = true
-        waiter?.resume()
-        waiter = nil
-    }
-}
-
 private actor ProviderCallRecorder {
     private var calls = 0
 
@@ -39,183 +23,98 @@ private actor ProviderCallRecorder {
 }
 
 final class ScreenWorkerTypedExecutionTests: XCTestCase {
-    private func makeDriver() throws -> CuaFakeDriver {
-        let driver = try CuaFakeDriver()
-        try driver.mark("stable-app")
-        try driver.mark("window-id", contents: "1001")
-        return driver
+    private func identity(_ target: ScreenWindowTarget, windowID: UInt32? = nil) -> ExecutableAction.WindowIdentity {
+        ExecutableAction.WindowIdentity(bundleID: target.bundleID, processID: target.processID, windowID: windowID ?? UInt32(target.windowID))
     }
 
-    func testTypedComputerExecutionReachesTheDriver() async throws {
-        let driver = try makeDriver()
-        let service = driver.install(in: self)
-        let supervisor = DoSupervisor(confirmer: AutoApproveConfirmer(), typedVerifier: AlwaysVerifiedTypedVerifier())
-        let (outcome, actionCount) = try await service.withWorker(scope: .foreground, resources: []) { worker in
-            let capture = try await worker.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001))
-            let window = ExecutableAction.WindowIdentity(
-                bundleID: capture.target.bundleID,
-                processID: capture.target.processID,
-                windowID: UInt32(capture.target.windowID),
-                connectionGeneration: capture.target.connectionGeneration
-            )
-            let plan = try ExecutionPlan(
-                taskID: TaskID("typed-computer"),
-                goal: "exercise keyboard, scroll, and drag",
-                actions: [
-                    try ExecutableAction(
-                        id: "press-key",
-                        summary: "press shift-command-return",
-                        approvalRequirement: .action,
-                        operation: .computer(window: window, command: .pressKey("return", modifiers: [.shift, .command], target: nil)),
-                        postcondition: .elementValue("")
-                    ),
-                    try ExecutableAction(
-                        id: "scroll-down",
-                        summary: "scroll down",
-                        approvalRequirement: .action,
-                        operation: .computer(window: window, command: .scroll(direction: .down, amount: 1, unit: .line, target: nil)),
-                        postcondition: .elementValue("")
-                    ),
-                    try ExecutableAction(
-                        id: "drag-window",
-                        summary: "drag across the window",
-                        approvalRequirement: .action,
-                        operation: .computer(window: window, command: .drag(
-                            from: .windowPixels(x: 2, y: 4),
-                            to: .windowPixels(x: 30, y: 40),
-                            durationMilliseconds: 250,
-                            steps: 12
-                        )),
-                        postcondition: .elementValue("")
-                    ),
-                ],
-                requestedScopes: [.computerControl]
-            )
-            return (await supervisor.run(
-                plan: plan,
-                typedExecutor: TypedActionRouter(worker: worker, workspace: nil, remoteIntegrations: nil, askUser: nil, runCodingTask: nil)
-            ), plan.actions.count)
-        }
-        guard case .completed(let stepsRun) = outcome else {
-            return XCTFail("typed computer plan did not complete: \(outcome)")
-        }
-        XCTAssertEqual(stepsRun, actionCount)
-        let actions = driver.calls().filter { ["press_key", "scroll", "drag"].contains($0.tool) }
-        XCTAssertEqual(actions.map(\.tool), ["press_key", "scroll", "drag"])
-        let sessionID = try XCTUnwrap(actions.first?.arguments["session"] as? String)
-        XCTAssertNotNil(UUID(uuidString: sessionID))
-        XCTAssertTrue(actions.allSatisfy { $0.arguments["session"] as? String == sessionID })
-        XCTAssertTrue(actions.allSatisfy { $0.arguments["pid"] as? Int == 4242 && $0.arguments["window_id"] as? Int == 1001 })
-        XCTAssertEqual(actions[0].key, "return")
-        XCTAssertEqual(actions[0].arguments["modifiers"] as? [String], ["shift", "cmd"])
-        XCTAssertEqual(actions[1].arguments["direction"] as? String, "down")
-        XCTAssertEqual(actions[1].arguments["amount"] as? Int, 1)
-        XCTAssertEqual(actions[1].arguments["by"] as? String, "line")
-        XCTAssertEqual(actions[2].arguments["from_x"] as? Double, 2)
-        XCTAssertEqual(actions[2].arguments["from_y"] as? Double, 4)
-        XCTAssertEqual(actions[2].arguments["to_x"] as? Double, 30)
-        XCTAssertEqual(actions[2].arguments["to_y"] as? Double, 40)
-        XCTAssertEqual(actions[2].arguments["duration_ms"] as? Int, 250)
-        XCTAssertEqual(actions[2].arguments["steps"] as? Int, 12)
+    private func click(in window: ExecutableAction.WindowIdentity, _ postcondition: ExecutableAction.Postcondition) throws -> ExecutableAction {
+        try ExecutableAction(
+            id: "step", summary: "click the control", approvalRequirement: .action,
+            operation: .computer(window: window, command: .click(.windowPixels(x: 1, y: 2))), postcondition: postcondition
+        )
     }
 
-    func testTypedRouterDispatchesTheCommandBoundJustBeforeTheStep() async throws {
-        let driver = try makeDriver()
-        let service = driver.install(in: self)
+    func testAStepClicksWhereTheControlIsNowAndOnlyInItsOwnWindow() async throws {
+        let windows = FakeWindows()
         let evidence = EvidenceRecordingTypedVerifier()
         let supervisor = DoSupervisor(confirmer: AutoApproveConfirmer(), typedVerifier: evidence)
-        let outcome = try await service.withWorker(scope: .foreground, resources: []) { worker in
-            let capture = try await worker.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001))
-            let window = ExecutableAction.WindowIdentity(
-                bundleID: capture.target.bundleID,
-                processID: capture.target.processID,
-                windowID: UInt32(capture.target.windowID),
-                connectionGeneration: capture.target.connectionGeneration
-            )
-            let plan = try ExecutionPlan(
-                taskID: TaskID("bound-click"),
-                goal: "click where the control is now",
-                actions: [
-                    try ExecutableAction(
-                        id: "routine-step-0",
-                        summary: "click the control",
-                        approvalRequirement: .action,
-                        operation: .computer(window: window, command: .click(.windowPixels(x: 1, y: 2))),
-                        postcondition: .elementValue("")
-                    )
-                ],
-                requestedScopes: [.computerControl]
-            )
+        let outcomes = try await windows.makeService().withWorker(scope: .foreground, resources: []) { worker in
+            let target = try await worker.capture().target
             var router = TypedActionRouter(worker: worker, workspace: nil, remoteIntegrations: nil, askUser: nil, runCodingTask: nil)
             router.bindComputerCommand = { _ in
-                RoutineStepBinding(command: .click(.windowPixels(x: 40, y: 60)), baselineSHA256: "baseline-before-step")
+                RoutineStepBinding(command: .click(.windowPixels(x: 40, y: 60)), baselineSHA256: "before")
             }
-            return await supervisor.run(plan: plan, typedExecutor: router)
+            var outcomes: [DoOutcome] = []
+            for window in [self.identity(target), self.identity(target, windowID: 7)] {
+                let plan = try ExecutionPlan(
+                    taskID: TaskID("click"), goal: "click where the control is now",
+                    actions: [self.click(in: window, .elementValue(""))], requestedScopes: [.computerControl]
+                )
+                outcomes.append(await supervisor.run(plan: plan, typedExecutor: router))
+            }
+            return outcomes
         }
-        guard case .completed = outcome else {
-            return XCTFail("bound click did not complete: \(outcome)")
-        }
-        let clicks = driver.calls(named: "click")
-        XCTAssertEqual(clicks.count, 1, "\(driver.calls())")
-        XCTAssertEqual(clicks.first?.x, 40)
-        XCTAssertEqual(clicks.first?.y, 60)
-        XCTAssertNil(clicks.first?.elementToken)
-        XCTAssertEqual(evidence.recorded, [.windowBaseline("baseline-before-step")])
+        guard case .completed = outcomes[0] else { return XCTFail("\(outcomes[0])") }
+        guard case .failed = outcomes[1] else { return XCTFail("Another window was clicked: \(outcomes[1])") }
+        XCTAssertEqual(windows.actions, [.click(.point(CGPoint(x: 40, y: 60)))])
+        XCTAssertEqual(evidence.recorded, [.windowBaseline("before")])
     }
 
     func testVisualChangeIsMeasuredAgainstTheScreenBeforeThatStep() async throws {
-        let driver = try makeDriver()
-        let service = driver.install(in: self)
-        let (unchanged, changed) = try await service.withWorker(scope: .foreground, resources: []) { worker in
-            let capture = try await worker.capture(target: ScreenTargetHint(processID: 4242, windowID: 1001))
-            let window = ExecutableAction.WindowIdentity(
-                bundleID: capture.target.bundleID,
-                processID: capture.target.processID,
-                windowID: UInt32(capture.target.windowID),
-                connectionGeneration: capture.target.connectionGeneration
-            )
-            let screenNow = SHA256.hash(data: capture.screenshotData).map { String(format: "%02x", $0) }.joined()
-            let staleBaseline = String(repeating: "0", count: 64)
-            let action = try ExecutableAction(
-                id: "routine-step-1",
-                summary: "click the control",
-                approvalRequirement: .action,
-                operation: .computer(window: window, command: .click(.windowPixels(x: 1, y: 2))),
-                postcondition: .visualChange(baselineSHA256: staleBaseline)
-            )
+        let (unchanged, changed) = try await FakeWindows().makeService().withWorker(scope: .foreground, resources: []) { worker in
+            let capture = try await worker.capture()
+            let now = SHA256.hash(data: capture.screenshotData).map { String(format: "%02x", $0) }.joined()
+            let old = String(repeating: "0", count: 64)
+            let action = try self.click(in: self.identity(capture.target), .visualChange(baselineSHA256: old))
             let plan = try ExecutionPlan(
-                taskID: TaskID("per-step-baseline"),
-                goal: "judge each click against its own before-screen",
-                actions: [action],
-                requestedScopes: [.computerControl]
+                taskID: TaskID("per-step-baseline"), goal: "judge each click against its own before-screen",
+                actions: [action], requestedScopes: [.computerControl]
             )
             let grant = try await ExecutionApprovalRegistry().issue(plan: plan, scope: .action(action.id))
             let approved = try ApprovedExecutableAction(plan: plan, actionID: action.id, grant: grant)
-            let verifier = CompositeActionVerifier(workspace: driver.directory, worker: worker)
-            let unchanged = await verifier.verify(
-                approvedAction: approved,
-                result: ActionExecutionResult(action: action, evidence: .windowBaseline(screenNow)),
-                context: .empty
-            )
-            let changed = await verifier.verify(
-                approvedAction: approved,
-                result: ActionExecutionResult(action: action, evidence: .windowBaseline(staleBaseline)),
-                context: .empty
-            )
-            return (unchanged, changed)
+            let verifier = CompositeActionVerifier(workspace: FileManager.default.temporaryDirectory, worker: worker)
+            func verdict(_ baseline: String) async -> VerificationStatus {
+                await verifier.verify(approvedAction: approved, result: ActionExecutionResult(action: action, evidence: .windowBaseline(baseline)), context: .empty)
+            }
+            return (await verdict(now), await verdict(old))
         }
-        guard case .unverified = unchanged else {
-            return XCTFail("a step that left the screen as it found it was verified: \(unchanged)")
+        guard case .unverified = unchanged else { return XCTFail("A step that changed nothing was verified: \(unchanged)") }
+        guard case .verified = changed else { return XCTFail("A step that changed the screen was not verified: \(changed)") }
+    }
+
+    func testAnotherRunCanNeitherReadNorTypeInAnAppInUse() async throws {
+        let windows = FakeWindows()
+        let service = windows.makeService()
+        let lease = ForegroundWorkerLease()
+        try await service.withWorker(scope: .foreground, resources: []) { foreground in
+            let runID = UUID()
+            lease.set(foreground, for: runID)
+            _ = try await foreground.capture()
+            for insert in [false, true] {
+                do {
+                    try await withScreenWorker(service, lease: lease, runID: UUID(), resources: []) { worker in
+                        if insert { try await worker.insertText("must not be sent", target: windows.target.hint) } else { _ = try await worker.capture() }
+                    }
+                    XCTFail("An unrelated run used an app that was in use")
+                } catch let error as ScreenWorkerError {
+                    XCTAssertEqual(error, .resourceBusy)
+                }
+            }
         }
-        guard case .verified = changed else {
-            return XCTFail("a step that changed the screen was not verified: \(changed)")
-        }
+        XCTAssertEqual(windows.reads, 1)
+        XCTAssertEqual(windows.actions, [])
+    }
+
+    func testLookingWithoutAWindowDoesNotChooseOne() async throws {
+        let windows = FakeWindows()
+        let host = PerryToolHost(executors: ScreenTools(workers: windows.makeService(), lease: nil, observations: AgentObservationStore()).executors)
+        let result = await host.handle(ToolCall(id: "unscoped", name: "screen.observe", arguments: .object([:])), context: ToolContext(surface: .agent))
+        XCTAssertTrue(result.isError)
+        XCTAssertEqual(windows.reads, 0)
     }
 
     func testTransformActionWithoutBoundWorkspaceFailsClosed() async throws {
-        let driver = try makeDriver()
-        _ = driver.install(in: self)
-        let workspace = driver.directory.appendingPathComponent("unbound-workspace", isDirectory: true)
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent("perry-unbound-\(UUID())", isDirectory: true)
         let action = try ExecutableAction(
             id: ActionID("unbound-create"),
             summary: "create an unbound file",
@@ -247,14 +146,12 @@ final class ScreenWorkerTypedExecutionTests: XCTestCase {
                 runCodingTask: nil
             )
         )
-        guard case .failed(_, let reason) = outcome else {
+        guard case .failed = outcome else {
             return XCTFail("a transform without a bound workspace completed: \(outcome)")
         }
-        XCTAssertEqual(reason, "execution error: typed transform is not bound to this executor's workspace")
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: workspace.appendingPathComponent("must-not-be-created.txt").path
         ))
-        XCTAssertTrue(driver.requestLogs.isEmpty)
     }
 
     func testUnknownIntegrationIDFailsBeforeProviderCall() async throws {
@@ -309,63 +206,6 @@ final class ScreenWorkerTypedExecutionTests: XCTestCase {
 
         let callCount = await provider.callCount()
         XCTAssertEqual(callCount, 0)
-    }
-
-    func testSupportedIntegrationConflictFailsBeforeProviderCall() async throws {
-        let service = ScreenWorkerService()
-        addTeardownBlock { try await service.shutdown() }
-        let gate = WorkerGate()
-        let holderStarted = expectation(description: "integration holder started")
-        let holderFinished = expectation(description: "integration holder finished")
-        let holderTeardownFinished = XCTestExpectation(description: "integration holder teardown finished")
-        let holder = Task {
-            defer {
-                holderFinished.fulfill()
-                holderTeardownFinished.fulfill()
-            }
-            return try await service.withWorker(
-                scope: .background,
-                resources: [.integration("slack")]
-            ) { _ in
-                holderStarted.fulfill()
-                await gate.waitUntilReleased()
-                return true
-            }
-        }
-        addTeardownBlock {
-            holder.cancel()
-            await gate.release()
-            let result = await XCTWaiter.fulfillment(of: [holderTeardownFinished], timeout: 1)
-            if result != .completed {
-                XCTFail("integration holder did not finish during teardown")
-            }
-        }
-        let startedResult = await XCTWaiter.fulfillment(of: [holderStarted], timeout: 1)
-        XCTAssertEqual(startedResult, .completed)
-
-        do {
-            _ = try await service.withWorker(
-                scope: .background,
-                resources: [.integration("slack")]
-            ) { _ in
-                true
-            }
-            XCTFail("a conflicting integration claim succeeded")
-        } catch let error as ScreenWorkerError {
-            XCTAssertEqual(error, .resourceBusy)
-        } catch {
-            XCTFail("unexpected error: \(error)")
-        }
-        await gate.release()
-        let finishedResult = await XCTWaiter.fulfillment(of: [holderFinished], timeout: 1)
-        guard finishedResult == .completed else {
-            XCTFail("integration holder did not finish after release")
-            return
-        }
-        let holderResult = await holder.result
-        if case .failure(let error) = holderResult {
-            XCTFail("integration holder failed: \(error)")
-        }
     }
 }
 

@@ -40,11 +40,6 @@ final class AppSubsystems {
         supportDirectory: self.storageDirectory,
         integrationBackend: self.integrationBackend,
         perryStore: self.perryStore,
-        locate: { [weak self] description, screenshot, size, candidates, accepts in
-            guard let self else { throw LocalBrainError.notInstalled }
-            let locate = await self.localBrain.clicker
-            return try await locate(description, screenshot, size, candidates, accepts)
-        },
         openSettings: { [weak app = app] in app?.openSettings($0) }
     )
 
@@ -106,38 +101,14 @@ final class AppSubsystems {
         scopes: self.toolScopes
     )
 
-    lazy var overlaySampleLog: PerformanceSampleLog? = {
-        try? PerformanceSampleLog.shared.get()
-    }()
-
-    lazy var overlayManager: OverlayWindowManager = {
-        let manager = OverlayWindowManager()
-        manager.onSample = { [unowned self] metricID, unit, value in
-            guard let log = self.overlaySampleLog else { return }
-            Task {
-                try? await log.append(
-                    PerformanceSample(
-                        metricID: metricID,
-                        collector: "overlay",
-                        unit: unit,
-                        value: value,
-                        scenario: "overlay"
-                    )
-                )
-            }
-        }
-        OverlayPerfProbe.shared.onCursorTrackingDegraded = {
-            PerfMark.markDynamic("cursor.follow.fallback")
-        }
-        return manager
-    }()
+    lazy var overlayManager = OverlayWindowManager()
 
     let workers = ScreenWorkerService()
 
     lazy var spatial: SpatialSelectionController = SpatialSelectionController(
         overlayState: self.overlayState,
         workers: self.workers,
-        targetHint: { [unowned self] in await self.probe.currentTargetHint() },
+        targetHint: { [unowned self] in self.probe.currentTargetHint() },
         speak: { [unowned self] in self.voice.deliverVoiceReply($0) },
         setStatus: { [unowned app = app] in app.sessionStatus = $0 }
     )
@@ -274,7 +245,7 @@ final class AppSubsystems {
                     guard PerryPreferences.actsWhileTalking else { return .notFound }
                     return await self.agentCoordinator.performEarly(step, screenIsChanging: screenIsChanging)
                 },
-                readAhead: { await NamedStepsTool.look(screenIsChanging: $0) },
+                readAhead: { await WindowLook.look(screenIsChanging: $0) },
                 repin: { [unowned self] in self.probe.pinInvocationTarget() },
                 makeClickInput: { [unowned self] onTranscript, onPartial, onLevel, onFailure in
                     let input = DictationController(onTranscript: onTranscript, onPartial: onPartial, onLevel: onLevel, onFailure: onFailure)
@@ -401,7 +372,6 @@ final class AppSubsystems {
         spatialSelection: { [unowned self] in self.spatial.selection },
         storageDirectory: { [unowned self] in self.storageDirectory },
         permissionSnapshotLoader: app.overrides.permissionSnapshotLoader,
-        screenHealthLoader: app.overrides.screenHealthLoader,
         screenContextLoader: app.overrides.screenContextLoader
     )
 

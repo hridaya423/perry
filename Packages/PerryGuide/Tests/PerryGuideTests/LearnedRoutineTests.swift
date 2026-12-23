@@ -102,7 +102,6 @@ final class LearnedRoutineTests: XCTestCase {
             snapshot: AXSnapshot(appBundleID: bundleID, windowTitle: "Main", elements: elements),
             processID: 42,
             windowID: 7,
-            connectionGeneration: 3,
             screenshotData: Data("baseline-pixels".utf8)
         )
     }
@@ -325,7 +324,7 @@ final class LearnedRoutineTests: XCTestCase {
         let plan = try RoutineReplay.plan(routine: routine, observation: makeObservation(elements: elements), taskID: TaskID("t"))
         let later = GuideObservation(
             snapshot: AXSnapshot(appBundleID: "com.example.app", windowTitle: "Main", elements: elements),
-            processID: 42, windowID: 7, connectionGeneration: 3,
+            processID: 42, windowID: 7,
             screenshotData: Data("pixels-after-step-one".utf8)
         )
         let binding = try XCTUnwrap(RoutineReplay.binding(for: plan.actions[1], of: routine, in: later))
@@ -351,7 +350,7 @@ final class LearnedRoutineTests: XCTestCase {
         XCTAssertEqual(plan.actions.map(RoutineReplay.bindingNeedsScreenshot), [true, false, true])
         let withoutPixels = GuideObservation(
             snapshot: AXSnapshot(appBundleID: "com.example.app", windowTitle: "Main", elements: elements),
-            processID: 42, windowID: 7, connectionGeneration: 3
+            processID: 42, windowID: 7
         )
         let typed = try XCTUnwrap(RoutineReplay.binding(for: plan.actions[1], of: routine, in: withoutPixels))
         XCTAssertEqual(typed.command, .typeText("x", target: .accessibilityID("ax-search")))

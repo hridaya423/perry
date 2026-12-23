@@ -123,7 +123,6 @@ Building also needs Xcode.
 
 ```sh
 git clone https://github.com/hridaya423/perry.git && cd perry
-./scripts/fetch-cua-driver.sh --fetch
 ./scripts/fetch-xcodegen.sh --fetch
 build/tools/xcodegen/bin/xcodegen generate --spec project.yml
 xcodebuild build -project Perry.xcodeproj -scheme Perry -configuration Debug \
@@ -131,14 +130,14 @@ xcodebuild build -project Perry.xcodeproj -scheme Perry -configuration Debug \
 open build/debug-p1/Build/Products/Debug/Perry.app
 ```
 
-Each fetch script checks its download against the SHA-256 in `scripts/*.lock`.
+The fetch script checks its download against the SHA-256 in `scripts/*.lock`.
 
 > [!TIP]
 > If macOS forgets the permissions after each rebuild, sign Debug builds with your team identity in `Config/DebugSigning.local.xcconfig`. Git ignores this file.
 
 ## How it works
 
-Perry uses [cua-driver](https://github.com/trycua/cua) for desktop control. Live sessions bind to one process and check the window and view before acting. A click can return the next screenshot in the same call. When an action’s outcome is uncertain, Perry asks for a fresh view before another step. See [the latency measurements and reproduction steps](docs/perry-latency.md).
+Perry reads and works Mac apps itself, through macOS accessibility and window capture. It works only in the window a task is about, and checks that window before each step. When it can’t tell whether a step worked, it looks again before the next one.
 
 [PRD.md](PRD.md) has the architecture and the trust tiers. [DESIGN.md](DESIGN.md) has the visual language.
 
@@ -151,7 +150,6 @@ Perry uses [cua-driver](https://github.com/trycua/cua) for desktop control. Live
 ```sh
 swift test --package-path Packages/PerryCore
 ./scripts/test-release-automation.sh
-./scripts/performance/self-test.sh
 ```
 
 | Path | Contents |

@@ -241,7 +241,7 @@ enum QuickPick {
 
     private static func ask(_ provider: any ModelProvider, prompt: String, controls: [VerifiedControl]) async -> Answer {
         let request = ModelRequest(
-            system: system, messages: [.user([.text(prompt)])], tier: .fast, maxOutputTokens: 256, thinking: .least
+            system: system, messages: [.user([.text(prompt)])], tier: .fast, maxOutputTokens: 256, minimalReasoning: true
         )
         guard let text = await reply(provider, request, limit: modelLimit, maxBytes: 200) else { return .invalid }
         return answer(text, in: controls)

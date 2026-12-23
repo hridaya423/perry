@@ -45,13 +45,13 @@ struct DocumentReadExecutor: ToolExecutor {
         let resources: Set<BackgroundTaskResource> = bundleID.map { [.application($0.lowercased())] } ?? []
 
         return try await worker.withWorker(runID: context.runID, resources: resources) { handle in
-            let captured = try await handle.capture(target: hint, purpose: .elements)
+            let captured = try await handle.capture(target: hint, .controls)
             observations.setTarget(captured.target.hint, runID: context.runID)
             let elements = captured.accessibilitySnapshotModel?.elements ?? []
-            let best = elements
-                .filter { Self.textRoles.contains($0.rawRole ?? "") }
-                .compactMap { captured.elementDetails[$0.stableID]?.value }
-                .max(by: { $0.count < $1.count })
+            let field = elements.filter { Self.textRoles.contains($0.rawRole ?? "") }.compactMap { captured.values[$0.stableID] }.max { $0.count < $1.count }
+            // A web page or a message has no one field that holds it all.
+            let page = elements.filter { $0.rawRole == kAXStaticTextRole }.compactMap { captured.values[$0.stableID] }.joined(separator: "\n")
+            let best = page.count > field?.count ?? 0 ? page : field
             guard var text = Self.openFileText(of: captured.target) ?? best else {
                 return .text(
                     call.id,

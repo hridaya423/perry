@@ -77,7 +77,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         Task.detached(priority: .userInitiated) {
             // An app opening a window is busy, and so is macOS, which has to stop for a moment to start a capture.
             try? await Task.sleep(for: .milliseconds(120))
-            if let window = VerifiedAXSession.frontTarget(front) { _ = try? await WindowCamera.open(window, titleMustMatch: false) }
+            if let window = VerifiedAXSession.frontTarget(front) { _ = try? await WindowCamera.open(window) }
             current.withLock { if followed == id { followed = nil } }
         }
     }

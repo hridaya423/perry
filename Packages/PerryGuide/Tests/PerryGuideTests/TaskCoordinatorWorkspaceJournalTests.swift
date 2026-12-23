@@ -383,8 +383,7 @@ final class TaskCoordinatorWorkspaceJournalTests: XCTestCase {
         let window = ExecutableAction.WindowIdentity(
             bundleID: "com.example.App",
             processID: 1,
-            windowID: 1,
-            connectionGeneration: 1
+            windowID: 1
         )
         let executable = ExecutableAction.ExecutableIdentity(
             path: URL(fileURLWithPath: "/usr/bin/true"),
@@ -494,8 +493,7 @@ final class TaskCoordinatorWorkspaceJournalTests: XCTestCase {
                 window: .init(
                     bundleID: "com.apple.TextEdit",
                     processID: 1,
-                    windowID: 1,
-                    connectionGeneration: 1
+                    windowID: 1
                 ),
                 command: .click(.accessibilityID("save"))
             ),
@@ -675,8 +673,7 @@ final class TaskCoordinatorWorkspaceJournalTests: XCTestCase {
                     window: .init(
                         bundleID: "com.apple.TextEdit",
                         processID: 1,
-                        windowID: 1,
-                        connectionGeneration: 1
+                        windowID: 1
                     ),
                     command: .click(.accessibilityID("save"))
                 ),

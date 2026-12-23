@@ -573,7 +573,7 @@ final class GuideSessionCoordinator {
                         if let loader = self.fullGuideCaptureLoader {
                             capture = try await loader(worker, targetHint)
                         } else {
-                            capture = try await worker.capture(target: targetHint, purpose: .guide)
+                            capture = try await worker.capture(target: targetHint)
                         }
                         try await self.runFullGuide(guide: guide, capture: capture, prefetch: prefetch)
                     } else {

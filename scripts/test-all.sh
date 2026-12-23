@@ -28,7 +28,6 @@ run() {
 
 if [ "$LANE" = all ] || [ "$LANE" = checks ]; then
 run agent-run-controls verification/agent-run-controls/check.sh
-run perf-self-test scripts/performance/self-test.sh
 fi
 if [ "$LANE" = all ] || [ "$LANE" = packages ]; then
 # Keychain access fails over SSH (-25308), so off CI the PerryGuide bundle runs in the login session.

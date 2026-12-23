@@ -37,8 +37,6 @@ struct OpenAIResponsesWire: WireFormat {
         ["none", "minimal", "low"].map { ["reasoning": .object(["effort": .string($0)])] }
     }
 
-    func briefThinking(model: String) -> [String: JSONValue]? { ["reasoning": .object(["effort": .string("low")])] }
-
     private static func inputContent(_ parts: [ModelContentPart]) -> [JSONValue] {
         parts.map { part in
             switch part {

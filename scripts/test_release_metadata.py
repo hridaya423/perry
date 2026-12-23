@@ -12,12 +12,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseMetadataTests(unittest.TestCase):
     def test_xcodegen_lock_is_emitted_as_sbom_and_license_component(self):
-        cua_driver = release_metadata.load_cua_driver_lock(REPO_ROOT / "scripts/cua-driver.lock")
         sparkle = release_metadata.load_sparkle_lock(REPO_ROOT / "scripts/sparkle.lock")
         xcodegen = release_metadata.load_xcodegen_lock(REPO_ROOT / "scripts/xcodegen.lock")
 
         licenses, unresolved = release_metadata.third_party_components(
-            {}, cua_driver, sparkle, xcodegen
+            {}, sparkle, xcodegen
         )
         self.assertEqual(unresolved, [])
         xcodegen_license = next(item for item in licenses if item["id"] == "tool.xcodegen")
@@ -34,7 +33,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         )
 
         sbom = release_metadata.build_sbom(
-            {}, {}, set(), cua_driver, sparkle, xcodegen
+            {}, {}, set(), sparkle, xcodegen
         )
         xcodegen_component = next(
             item for item in sbom["components"] if item["bom-ref"] == "tool:xcodegen"

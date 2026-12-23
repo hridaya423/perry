@@ -12,7 +12,6 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         var observer: AXObserver?
         var address: Address?
         var observedPID: pid_t?
-        var lastChange: ContinuousClock.Instant?
         var notificationNames: [String] = []
         var pending = 0
         var delivered = 0
@@ -49,7 +48,7 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         return state.pending
     }
 
-    /// Starts watching `pid` and returns the change count to settle against, or nil when the app can't be observed.
+    /// Starts watching `pid` and returns the change count to wait past, or nil when the app can't be observed.
     /// Give each caller its own monitor and `release()` it when done: a monitor has one waiter and one watched app,
     /// so sharing one between runs would let one run's wait end another's.
     /// `notifications` narrows what is subscribed, which is one cross-process call per name.
@@ -66,24 +65,6 @@ final class AXAppChangeMonitor: @unchecked Sendable {
 
     func release() {
         tearDownObserver()
-    }
-
-    /// Waits for a change after `since`, then for `quiet` with no further change, never longer than `limit`.
-    /// Returns false when nothing changed within `firstChange`, or when the wait was cancelled.
-    func settle(since: Int, firstChange: Duration, quiet: Duration, limit: Duration) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: limit)
-        let first = min(since, changeCount)
-        guard await park(within: min(firstChange, limit), ready: { $0.pending > first }) else { return false }
-        while !Task.isCancelled {
-            let (seen, last) = lock.withLock { (state.pending, state.lastChange) }
-            let until = min(deadline, (last ?? clock.now).advanced(by: quiet))
-            let remaining = clock.now.duration(to: until)
-            guard remaining > .zero else { break }
-            let signaled = await park(within: remaining, ready: { $0.pending > seen })
-            if !signaled && changeCount == seen { break }
-        }
-        return !Task.isCancelled
     }
 
     private func park(within: Duration, ready: @escaping (inout State) -> Bool) async -> Bool {
@@ -126,7 +107,6 @@ final class AXAppChangeMonitor: @unchecked Sendable {
 
     func noteSignal() {
         lock.lock()
-        state.lastChange = .now
         state.pending += 1
         let waiter = state.waiter
         if waiter != nil {
@@ -180,7 +160,6 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         state.address = address
         state.observedPID = pid
         state.notificationNames = names
-        state.lastChange = nil
         state.pending = 0
         state.delivered = 0
         return true

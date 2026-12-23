@@ -7,8 +7,6 @@ final class RealtimeVoiceSession {
     private let apiKey: String
     private let transport: any RealtimeVoiceTransport
     private let onEvent: (RealtimeVoiceEvent) -> Void
-    private let onPerformanceSample: (PerformanceSample) -> Void
-    private let onPerformanceMarker: (PerformanceMarker) -> Void
     private let onTaskSnapshot: (RealtimeTaskSnapshot) -> Void
     private let operationPipeline: RealtimeVoicePipeline
     private let outputReservations = RealtimeVoiceOutputReservationLedger()
@@ -48,7 +46,6 @@ final class RealtimeVoiceSession {
     private var inputHasAudio = false
     private var inputGeneration = 0
     private var responseTracker = RealtimeVoiceResponseTracker()
-    private var firstAudioTimer = RealtimeFirstAudioTimer()
     private var taskLedger = RealtimeTaskLedger()
     private var pipelineWorkerTokens: [RealtimeWorkerRole: [RealtimeWorkerToken]] = [:]
     private var sessionGeneration = 0
@@ -74,8 +71,6 @@ final class RealtimeVoiceSession {
         configuration: RealtimeVoiceConfiguration,
         apiKey: String,
         transport: (any RealtimeVoiceTransport)? = nil,
-        onPerformanceSample: @escaping (PerformanceSample) -> Void = { _ in },
-        onPerformanceMarker: @escaping (PerformanceMarker) -> Void = { _ in },
         onTaskSnapshot: @escaping (RealtimeTaskSnapshot) -> Void = { _ in },
         onEvent: @escaping (RealtimeVoiceEvent) -> Void
     ) {
@@ -84,8 +79,6 @@ final class RealtimeVoiceSession {
         let resolvedTransport = transport ?? OpenAICompatibleRealtimeVoiceTransport(configuration: configuration, apiKey: apiKey)
         self.transport = resolvedTransport
         self.onEvent = onEvent
-        self.onPerformanceSample = onPerformanceSample
-        self.onPerformanceMarker = onPerformanceMarker
         self.onTaskSnapshot = onTaskSnapshot
         self.operationPipeline = RealtimeVoicePipeline { operation in
             switch operation.kind {
@@ -218,10 +211,9 @@ final class RealtimeVoiceSession {
         inputFinished = false
         inputHasAudio = false
         audioSendFailed = false
-        firstAudioTimer.reset()
         if state == .listening || wasResponding {
             if wasResponding {
-                onPerformanceMarker(PerformanceMarker(name: "voice.barge_in_requested", capturedAt: Date()))
+                PerfMark.mark("voice.barge_in_requested")
             }
             flushPlayer()
         }
@@ -271,7 +263,6 @@ final class RealtimeVoiceSession {
         inputFinished = false
         inputHasAudio = false
         audioSendFailed = false
-        firstAudioTimer.reset()
         stopInputAudio()
         operationPipeline.advance(
             sessionID: sessionGeneration,
@@ -342,7 +333,6 @@ final class RealtimeVoiceSession {
         inputFinished = false
         inputHasAudio = false
         responseTracker.reset()
-        firstAudioTimer.reset()
     }
 
     func finishInput() {
@@ -358,7 +348,6 @@ final class RealtimeVoiceSession {
         guard state == .listening else { return }
         guard !inputFinished else { return }
         inputFinished = true
-        firstAudioTimer.markSpeechEnd(at: DispatchTime.now().uptimeNanoseconds)
         let generation = inputGeneration
         let sessionID = sessionGeneration
         let tag = RealtimeVoicePacketTag(
@@ -873,9 +862,6 @@ final class RealtimeVoiceSession {
             }
         }
 #endif
-        if let sample = firstAudioTimer.markFirstAudio(at: DispatchTime.now().uptimeNanoseconds) {
-            onPerformanceSample(sample)
-        }
     }
 
     private func completeOutputReservation(_ reservation: RealtimeVoiceOutputReservation) {

@@ -254,13 +254,14 @@ struct BrowserTools {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             var page: ScreenCapturedWindow?
             while page == nil, ContinuousClock.now < deadline {
-                let captured = try? await handle.capture(target: hint, purpose: .elements)
-                if captured?.accessibilitySnapshot?.contains("Allow remote debugging for this browser instance") == true { page = captured }
+                let captured = try? await handle.capture(target: hint, .controls)
+                if captured?.mentions("Allow remote debugging for this browser instance") == true { page = captured }
                 else { try await Task.sleep(for: .milliseconds(300)) }
             }
             guard page != nil else { throw BrowserError.chrome("The browser didn’t show its remote debugging page.") }
-            _ = try? await handle.execute(ComputerAction(stepID: "inspect-section", operation: .click(.label("Remote debugging", point: nil))))
-            _ = try await handle.execute(ComputerAction(stepID: "inspect-allow", operation: .click(.label("Allow remote debugging for this browser instance", point: nil))))
+            try? await handle.perform(.click(.label("Remote debugging")))
+            _ = try await handle.capture(target: hint, .controls)
+            try await handle.perform(.click(.label("Allow remote debugging for this browser instance")))
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while !portIsFresh(), ContinuousClock.now < deadline {

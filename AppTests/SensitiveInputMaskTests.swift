@@ -79,8 +79,7 @@ final class SensitiveInputMaskTests: XCTestCase {
                 window: ExecutableAction.WindowIdentity(
                     bundleID: "com.example.Editor",
                     processID: 4242,
-                    windowID: 1001,
-                    connectionGeneration: 7
+                    windowID: 1001
                 ),
                 command: command
             ),

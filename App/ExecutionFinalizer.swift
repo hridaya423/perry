@@ -81,8 +81,8 @@ struct ExecutionFinalizer: Sendable {
                 : "Done, but I couldn’t confirm it worked: \(execution.warnings.joined(separator: "; "))."
         case .blocked(let reason):
             summary = recoverySummary(headline: "I stopped: \(reason).", execution: execution, pendingMayHaveApplied: false)
-        case .failed(let step, let reason):
-            summary = recoverySummary(headline: headline ?? "I stopped at \(step): \(reason).", execution: execution, pendingMayHaveApplied: true)
+        case .failed(_, let reason):
+            summary = recoverySummary(headline: headline ?? "I stopped: \(reason).", execution: execution, pendingMayHaveApplied: true)
         }
 
         let verified: Bool?

@@ -88,7 +88,7 @@ final class AgentCoordinator: ObservableObject {
         /// What Perry did while the user was still talking, in this window or on the way to it.
         var early: [EarlySteps.Done] = []
         /// What the window holds, already being read when all that is left is a question about it.
-        var reading: Task<NamedStepsTool.View, Never>?
+        var reading: Task<WindowLook.View, Never>?
 
         var circledAreaInWindow: CGRect? {
             guard let circledArea, let bounds = observation.windowBounds else { return nil }
@@ -106,10 +106,7 @@ final class AgentCoordinator: ObservableObject {
     @Published private(set) var runningThreads: Set<UUID> = []
 
     private let provider: (RouteRequirement) async throws -> any ModelProvider
-    private let quickProvider: () -> (any ModelProvider)?
-    private let planner: () async -> (any ModelProvider)?
-    private let quickEyes: () -> (any ModelProvider)?
-    private let planMemory: () -> PlanMemory?
+    private let spokenRun: SpokenRun
     private let workers: ScreenWorkerService
     private let earlyTurns = EarlyAnswers<EarlyTurn.Question, EarlyTurn?>()
     private let workerLease: ForegroundWorkerLease
@@ -149,10 +146,8 @@ final class AgentCoordinator: ObservableObject {
         self.workers = workers
         self.workerLease = workerLease
         self.provider = provider
-        self.quickProvider = quickProvider
-        self.planner = planner ?? { quickProvider() }
-        self.quickEyes = quickEyes
-        self.planMemory = planMemory
+        spokenRun = SpokenRun(
+            observations: observations, quickProvider: quickProvider, planner: planner ?? { quickProvider() }, quickEyes: quickEyes, planMemory: planMemory)
         self.host = host
         self.threads = threads
         self.consent = consent
@@ -526,7 +521,7 @@ final class AgentCoordinator: ObservableObject {
         }
         try Task.checkCancellation()
         PerfMark.write("agent.provided", runID: runID)
-        if !kind.unattended { observations.begin(goal, seesPictures: selected.capabilities.contains(.vision), runID: runID) }
+        observations.begin(goal, seesPictures: selected.capabilities.contains(.vision), runID: runID)
         let foregroundDoTask = kind.isDoTask && thread.perryID == nil
         let tier: ModelTier = foregroundDoTask && selected.id == .codex && FirstEvidence.simpleClick(goal)
             && FirstEvidence.wanted(goal: goal, target: target) ? .fast : routeTier
@@ -538,7 +533,7 @@ final class AgentCoordinator: ObservableObject {
         let speechPreparation = selected.capabilities.isSuperset(of: [.tools, .vision]) ? await preparingSpeech?.value : nil
         if kind.isDoTask, command == nil { Task { await selected.warm() } }
         var quick: QuickPick.Choice?
-        var steps: StepQueue?
+        var steps: SpokenRun.StepQueue?
         let earlyReceipts = spatial?.early.map(\.receipt) ?? []
         var rest = goal, mayPlan = spatial != nil
         /// What to say when a plan finds its words already in the box.
@@ -556,20 +551,20 @@ final class AgentCoordinator: ObservableObject {
                 return
             }
             if !earlyReceipts.isEmpty { rest = SpokenSteps.joined(left) }
-            nothingLeft = sum(rest, runID: runID)
-            if nothingLeft == nil, let front = frontWindow(runID: runID), let bundleID = front.bundleID {
+            nothingLeft = await spokenRun.sum(rest, runID: runID)
+            if nothingLeft == nil, let front = await spokenRun.frontWindow(runID: runID), let bundleID = front.bundleID {
                 nothingLeft = await MenuCommand.whereabouts(rest, app: QuickPick.appName(bundleID), pid: front.processID)
             }
             if nothingLeft == nil, !SpokenSteps.takesBack(goal) || spoken.endsInAQuestion, !spoken.pointsAtSomething || spatial.bindings.allSatisfy(\.isWindowLevel) {
-                let queue = StepQueue(left, usesModel: spoken.isLiteral, screenIsChanging: !earlyReceipts.isEmpty, said: earlyReceipts)
+                let queue = SpokenRun.StepQueue(left, usesModel: spoken.isLiteral, screenIsChanging: !earlyReceipts.isEmpty, said: earlyReceipts)
                 if spoken.steps.count > 1 {
-                    switch await next(in: queue, runID: runID) {
+                    switch await spokenRun.next(in: queue, runID: runID) {
                     case .press(let first): quick = first
                     case .finished(let say): nothingLeft = say
                     case .stuck: break
                     }
                 } else if let only = left.first {
-                    quick = await openPage(for: only, in: queue, runID: runID)
+                    quick = await spokenRun.openPage(for: only, in: queue, runID: runID)
                 }
                 try Task.checkCancellation()
                 if quick != nil, !queue.steps.isEmpty || queue.plan != nil || queue.said.count > 1 { steps = queue }
@@ -584,16 +579,16 @@ final class AgentCoordinator: ObservableObject {
             // Finding a control in a window that draws its own takes most of a second, and often there is none.
             let isSlow = spatial != nil && !selected.executesTools && WindowEyes.isBlind(target.bundleID)
             if isSlow {
-                let queue = StepQueue([], usesModel: false, screenIsChanging: false, said: earlyReceipts)
-                queue.search = Task { await self.choose(words, mayPlan: plans, target: target, runID: runID) }
+                let queue = SpokenRun.StepQueue([], usesModel: false, screenIsChanging: false, said: earlyReceipts)
+                queue.search = Task { await self.spokenRun.choose(words, mayPlan: plans, target: target, runID: runID) }
                 steps = queue
             }
-            let (chosen, plan) = isSlow ? (nil, nil) : await choose(words, mayPlan: plans, target: target, runID: runID)
+            let (chosen, plan) = isSlow ? (nil, nil) : await spokenRun.choose(words, mayPlan: plans, target: target, runID: runID)
             quick = chosen
             if let plan {
-                let queue = StepQueue([], usesModel: false, screenIsChanging: false, said: earlyReceipts), isSeveral = plan.steps.count > 1
+                let queue = SpokenRun.StepQueue([], usesModel: false, screenIsChanging: false, said: earlyReceipts), isSeveral = plan.steps.count > 1
                 queue.plan = plan
-                switch await next(in: queue, runID: runID) {
+                switch await spokenRun.next(in: queue, runID: runID) {
                 case .press(let first): (quick, steps) = (first, queue)
                 case .finished(let say): (quick, nothingLeft) = (nil, say)
                 case .stuck: if isSeveral { quick = nil }
@@ -627,9 +622,9 @@ final class AgentCoordinator: ObservableObject {
             ), runID: runID)
         }
         let asksWhatIsBusy = BusyApps.isAskedAbout(goal)
-        let looking: Task<NamedStepsTool.View, Never>? = ahead != nil || spatial == nil || quick != nil || searching != nil || speechPreparation != nil || !selected.capabilities.contains(.tools) ? nil
+        let looking: Task<WindowLook.View, Never>? = ahead != nil || spatial == nil || quick != nil || searching != nil || speechPreparation != nil || !selected.capabilities.contains(.tools) ? nil
             : (asksWhatIsBusy ? nil : spatial?.reading) ?? Task { [observations] in
-                await NamedStepsTool.look(observations: observations, runID: runID, screenIsChanging: !earlyReceipts.isEmpty, waitsForList: !asksWhatIsBusy)
+                await WindowLook.look(observations: observations, runID: runID, screenIsChanging: !earlyReceipts.isEmpty, waitsForList: !asksWhatIsBusy)
             }
         defer { looking?.cancel() }
         let menus = looking == nil ? nil : target?.processID.map { pid in Task { await MenuCommand.entries(pid) } }
@@ -667,8 +662,8 @@ final class AgentCoordinator: ObservableObject {
             let inspection: Set<String> = [FirstEvidence.toolName, "screen.zoom", "screen.desktop"]
             if FirstEvidence.inspectionOnly(goal) {
                 initialTools = inspection
-            } else if FirstEvidence.simpleClick(goal), host.spec(named: "ui.click")?.isOffered(on: .agent) == true {
-                initialTools = inspection.union(["ui.click"])
+            } else if FirstEvidence.simpleClick(goal), host.spec(named: NamedStepsTool.name)?.isOffered(on: .agent) == true {
+                initialTools = inspection.union([NamedStepsTool.name])
             }
         }
         let selectedBrain = selected
@@ -678,15 +673,15 @@ final class AgentCoordinator: ObservableObject {
             steps.first = quick
             brain = SpokenStepsProvider(base: brain, receipts: earlyReceipts, recovers: { [weak self] in
                 guard let plan = await steps.plan else { return false }
-                if let key = plan.remembered { await self?.planMemory()?.forget(key) }
+                if let key = plan.remembered { await self?.spokenRun.planMemory()?.forget(key) }
                 return true
             }, look: { [observations] in
-                let view = await NamedStepsTool.look(observations: observations, runID: runID, screenIsChanging: true)
+                let view = await WindowLook.look(observations: observations, runID: runID, screenIsChanging: true)
                 PerfMark.write(view.isReadable ? "steps.looked" : "steps.unreadable", runID: runID)
                 return view.isReadable ? view.text : nil
             }, asksAhead: searching != nil) { [weak self] in
                 guard let self, await !self.isSteered(threadID) else { return .stuck }
-                return await self.next(in: steps, runID: runID)
+                return await self.spokenRun.next(in: steps, runID: runID)
             }
         }
         let loop = AgentLoop(provider: brain, host: host, paused: pausedThreads.contains(threadID),
@@ -734,16 +729,6 @@ final class AgentCoordinator: ObservableObject {
                     observed = next.observed
                     grounded = observed && self.pausedThreads.contains(threadID) ? initial : next.messages
                 }
-                let warmup: Task<Void, Never>?
-                if !observed, target != nil, !unattended, !self.pausedThreads.contains(threadID), !Task.isCancelled,
-                   selected.capabilities.contains(.vision),
-                   self.host.spec(named: FirstEvidence.toolName)?.isOffered(on: context.surface) == true,
-                   let worker = self.workerLease.worker(for: runID) {
-                    warmup = Task { await worker.prewarmDriver(target: target) }
-                } else {
-                    warmup = nil
-                }
-                defer { warmup?.cancel() }
                 await self.consume(loop, system: opening.system, messages: grounded, context: context, tier: tier,
                                    markupValidIDs: markupValidIDs, receiptGoal: receiptGoal, prepared: preparedCall, turn: turn, sink: sink)
             }
@@ -778,7 +763,7 @@ final class AgentCoordinator: ObservableObject {
         async let inputs = promptInputs(for: thread, about: goal)
         async let image = Self.fitWindow(observation)
         async let menus = MenuCommand.entries(target.processID)
-        let view = await NamedStepsTool.look(screenIsChanging: false, waitsForList: !BusyApps.isAskedAbout(goal))
+        let view = await WindowLook.look(screenIsChanging: false, waitsForList: !BusyApps.isAskedAbout(goal))
         guard !Task.isCancelled, var opening = try? await opening(
             goal, thread: thread, inputs: await inputs, selected: selected, mode: .talk, target: target, spatial: spatial,
             index: ElementIndex(elements: observation.observedElements), image: await image, view: view, menus: await menus, runID: nil
@@ -805,7 +790,7 @@ final class AgentCoordinator: ObservableObject {
     /// `index` is nil when a step was already found, so the model only hears about the window if that step fails.
     private func opening(
         _ goal: String, thread: PerryThread, inputs: PromptInputs, selected: any ModelProvider, mode: PromptMode, target: ScreenTargetHint?,
-        spatial: SpatialContext?, index: ElementIndex?, image: FittedImage?, view: NamedStepsTool.View?, menus: [MenuCommand.Entry], runID: UUID?
+        spatial: SpatialContext?, index: ElementIndex?, image: FittedImage?, view: WindowLook.View?, menus: [MenuCommand.Entry], runID: UUID?
     ) async throws -> EarlyTurn.Opening {
         async let now = Self.rightNow()
         var system = assembleSystem(inputs, thread: thread, provider: selected, mode: mode)
@@ -948,417 +933,6 @@ final class AgentCoordinator: ObservableObject {
 
     private func isSteered(_ threadID: UUID) -> Bool { steeredThreads.contains(threadID) }
 
-    /// The spoken steps still to do. Going to a step's page first leaves its press in the queue.
-    @MainActor private final class StepQueue {
-        var steps: [String]
-        /// Takes over from `steps` when what is left is more than presses by name.
-        var plan: Plan?
-        var askedForPlan = false
-        var wentToPage = false
-        /// A plan that says it is finished with part of the request untouched is asked for the rest once.
-        var wasHeld = false
-        /// Found before the loop began, and pressed inside it.
-        var first: QuickPick.Choice?
-        /// Still looking for the first press when the loop began.
-        var search: Task<(QuickPick.Choice?, Plan?), Never>?
-        var screenIsChanging: Bool
-        let usesModel: Bool
-        /// What to tell the user, a sentence for each part that is done.
-        var said: [String] = []
-        /// The page the next step was meant for, once it is open.
-        var page: String?
-        let namesCalculator: Bool
-
-        /// Opening an app says something only when it was the last thing asked for.
-        var told: String? {
-            let told = said.enumerated().filter { $0.offset == said.count - 1 || !$0.element.hasPrefix("Opened ") }.map(\.element)
-            return told.isEmpty ? nil : told.joined(separator: " ")
-        }
-
-        init(_ steps: [String], usesModel: Bool, screenIsChanging: Bool, said: [String] = []) {
-            self.steps = steps
-            self.usesModel = usesModel
-            self.said = said
-            self.screenIsChanging = screenIsChanging
-            namesCalculator = steps.contains { $0.contains("calculator") }
-        }
-    }
-
-    /// A sum needs no calculator, unless the user asked for one or is using it.
-    private func sum(_ goal: String, runID: UUID) -> String? {
-        guard let told = SpokenSum.answer(to: goal), !goal.localizedCaseInsensitiveContains("calculator"),
-              let front = frontWindow(runID: runID)?.bundleID, front != "com.apple.calculator" else { return nil }
-        PerfMark.write("one.sum", runID: runID)
-        return told
-    }
-
-    /// Does the front of a mixed request without a model: "9 times 9, then open Clock" is a sum and an app.
-    private func takeKnownPart(of queue: StepQueue, runID: UUID) async -> Bool {
-        for count in (1...min(queue.steps.count, 6)).reversed() {
-            let goal = SpokenSteps.joined(Array(queue.steps.prefix(count)))
-            guard count == 1 || OnePlan.mayBeKnown(goal) else { continue }
-            if !queue.namesCalculator, let told = sum(goal, runID: runID) {
-                queue.said.append(told)
-            } else if let plan = await plan(goal, screenIsChanging: queue.screenIsChanging, onlyKnown: true, runID: runID) {
-                queue.plan = plan
-            } else { continue }
-            queue.steps.removeFirst(count)
-            return true
-        }
-        return false
-    }
-
-    private func next(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next {
-        if let first = queue.first {
-            queue.first = nil
-            return .press(first)
-        }
-        if let search = queue.search {
-            queue.search = nil
-            let (chosen, plan) = await search.value
-            guard !Task.isCancelled, plan != nil || chosen != nil else { return .stuck }
-            queue.plan = plan
-            if plan == nil, let chosen {
-                queue.said.append(chosen.receipt)
-                return .press(ready(chosen, runID: runID))
-            }
-        }
-        defer { queue.screenIsChanging = true }
-        while !Task.isCancelled {
-            if queue.plan != nil {
-                let found = await nextPlanned(in: queue, runID: runID)
-                guard case .finished(let say) = found else { return found }
-                if let say { queue.said.append(say) }
-                queue.plan = nil
-                continue
-            }
-            guard let step = queue.steps.first else { return .finished(queue.told) }
-            if let page = await openPage(for: step, in: queue, runID: runID) { return .press(page) }
-            if await takeKnownPart(of: queue, runID: runID) { continue }
-            if let choice = await place(step, runID: runID, withModel: queue.usesModel && queue.page == nil, screenIsChanging: queue.screenIsChanging) {
-                queue.steps.removeFirst()
-                queue.page = nil
-                queue.said.append(choice.receipt)
-                return .press(choice)
-            }
-            if let page = queue.page, let told = SpokenSteps.isAlready(step, page: page, showing: QuickPick.pressable(await shown(runID: runID)).map(\.label)) {
-                queue.steps.removeFirst()
-                queue.said.append(told)
-                queue.page = nil
-                continue
-            }
-            queue.askedForPlan = true
-            let question = queue.steps.last.flatMap { SpokenSteps.isQuestion($0) ? $0 : nil }, doable = question == nil ? queue.steps : queue.steps.dropLast()
-            if doable.isEmpty, let question, !queue.wentToPage {
-                queue.wentToPage = true
-                if let page = await pageNamed(in: question, runID: runID) { return .press(page) }
-            }
-            guard !doable.isEmpty, let plan = await plan(SpokenSteps.joined(doable), screenIsChanging: queue.screenIsChanging, runID: runID) else { return .stuck }
-            queue.plan = plan
-            queue.steps = question.map { [$0] } ?? []
-        }
-        return .stuck
-    }
-
-    struct Plan: Sendable {
-        let goal: String
-        let say: String?
-        var ending: Task<OnePlan.Ending, Never>?
-        let result: OnePlan.Result?
-        var steps: [OnePlan.Step]
-        var done: [String] = []
-        var doneWhenMade = 0
-        var remembered: PlanMemory.Key?
-        /// The app in front when it was made.
-        var app = ""
-        /// What it did, by the names the controls really had. Nil once that includes something Perry shouldn't keep.
-        var trail: [OnePlan.Step]? = []
-        /// Text from the apps it has already left, such as a sum's answer.
-        var seen: [String] = []
-        var isGuess = false
-        var remakes = 0
-    }
-
-    private enum Found: Sendable {
-        case chosen(QuickPick.Choice?)
-        case planned(Plan?)
-    }
-
-    /// Asks for one press and for a whole plan at once. A name the user said wins, then a plan. A picker that only knows single
-    /// presses can answer "360 divided by 8" with Equals, so its choice counts only when there is no plan.
-    private func choose(_ goal: String, mayPlan: Bool, target: ScreenTargetHint, runID: UUID) async -> (QuickPick.Choice?, Plan?) {
-        let provider = quickProvider(), eyes = quickEyes()
-        return await withTaskGroup(of: Found.self, returning: (QuickPick.Choice?, Plan?).self) { group in
-            group.addTask {
-                let choice = await Self.within(Self.chooseLimit) { await QuickPick.choose(goal, hint: target, runID: runID, provider: provider, eyes: eyes) }
-                return .chosen(choice)
-            }
-            if mayPlan { group.addTask { .planned(await self.plan(goal, runID: runID)) } }
-            defer { group.cancelAll() }
-            var picked: QuickPick.Choice?
-            for await found in group {
-                switch found {
-                case .chosen(let choice):
-                    if let choice, !choice.isPicked { return (choice, nil) }
-                    picked = choice
-                case .planned(let plan):
-                    if let plan { return (picked, plan) }
-                }
-            }
-            return (picked, nil)
-        }
-    }
-
-    private func plan(_ goal: String, already: String = "", screenIsChanging: Bool = false, onlyKnown: Bool = false, runID: UUID) async -> Plan? {
-        guard OnePlan.eligible(goal) else { return nil }
-        let provider = onlyKnown ? nil : await planner(), memory = planMemory()
-        let clock = ContinuousClock(), started = clock.now
-        while !Task.isCancelled, let front = frontWindow(runID: runID) {
-            switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider, memory: memory) {
-            case .made(let plan):
-                let (steps, say) = plan.asSaid(in: observations.errand(runID: runID).request)
-                return Plan(goal: goal, say: say, ending: plan.ending, result: plan.result, steps: steps, remembered: plan.remembered, app: front.bundleID ?? "")
-            case .declined: return nil
-            case .unreadable: break
-            }
-            guard screenIsChanging, clock.now - started < Self.settleLimit else { break }
-            try? await Task.sleep(for: .milliseconds(30))
-        }
-        return nil
-    }
-
-    /// As many of the planned steps as can run on the page in front, or word that they are all done. A name that isn't on a
-    /// new page means planning the rest again with the names that are.
-    private func nextPlanned(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next {
-        while !Task.isCancelled {
-            guard let plan = queue.plan else { return .stuck }
-            if plan.steps.isEmpty, !plan.isGuess {
-                let end = await ending(plan, runID: runID)
-                if case .finished(let said) = end, plan.result == nil, !queue.wasHeld,
-                   Errand.claimsUntyped(said, done: plan.done) || Errand.missing(from: plan.goal, done: plan.done, say: said) != nil {
-                    queue.wasHeld = true
-                    PerfMark.write("one.held_open", runID: runID)
-                    guard var rest = await self.plan(plan.goal, already: plan.done.joined(separator: " "), screenIsChanging: true, runID: runID) else { return .stuck }
-                    (rest.done, rest.doneWhenMade, rest.remakes, rest.seen) = (plan.done, plan.done.count, plan.remakes + 1, plan.seen)
-                    (rest.app, rest.trail) = (plan.app, plan.trail)
-                    queue.plan = rest
-                    continue
-                }
-                if case .finished(let said) = end, plan.result == nil, Errand.claimsUntyped(said, done: plan.done) { return .stuck }
-                remember(plan, end, runID: runID)
-                return end
-            }
-            guard let found = plan.steps.isEmpty ? .stuck : await placePlanned(in: queue, runID: runID) else { continue }
-            guard case .stuck = found else {
-                if case .press(let choice) = found, choice.call.name != NamedStepsTool.name {
-                    queue.plan?.done.append(choice.receipt)
-                    observations.did(choice.receipt, runID: runID)
-                }
-                return found
-            }
-            if let key = plan.remembered {
-                planMemory()?.forget(key)
-                PerfMark.write("one.forgotten", runID: runID)
-            }
-            guard plan.done.count > plan.doneWhenMade || plan.remembered != nil, plan.remakes < Self.maxRemakes, !Task.isCancelled else { return .stuck }
-            PerfMark.write("one.again", runID: runID)
-            guard var again = await self.plan(plan.goal, already: plan.done.joined(separator: " "), screenIsChanging: plan.isGuess, runID: runID) else { return .stuck }
-            (again.done, again.doneWhenMade, again.remakes, again.seen) = (plan.done, plan.done.count, plan.remakes + 1, plan.seen)
-            (again.app, again.trail) = (plan.app, plan.trail)
-            queue.plan = again
-        }
-        return .stuck
-    }
-
-    /// Every step was checked as it ran, so the same request can skip the model next time.
-    private func remember(_ plan: Plan, _ end: SpokenStepsProvider.Next, runID: UUID) {
-        guard let memory = planMemory(), plan.result == nil else { return }
-        guard case .finished(let said) = end else {
-            if let key = plan.remembered { memory.forget(key) }
-            return
-        }
-        // The answer never waits for this.
-        Task {
-            guard case .controls(let controls, _, _, _) = await VerifiedAXSession.open(EnvironmentProbe.frontmostTarget(), runID: UUID(), budget: QuickPick.readLimit) else { return }
-            let screen = OnePlan.rows(OnePlan.usable(controls)).hashValue
-            if let key = plan.remembered {
-                memory.worked(key, screen: screen)
-            } else if let trail = plan.trail, !trail.isEmpty, !OnePlan.mayBeKnown(plan.goal) {
-                memory.learn(plan.goal, app: plan.app, steps: trail, say: said, screen: screen)
-                PerfMark.write("one.learned", runID: runID)
-            }
-        }
-    }
-
-    private static let maxRemakes = 3
-
-    /// A sentence with a number in it is said only once that number is on screen. If it never is, a sum went wrong, and anything
-    /// else is told by its steps, each of which was checked as it ran.
-    private func ending(_ plan: Plan, runID: UUID) async -> SpokenStepsProvider.Next {
-        var say = plan.say
-        if let ending = plan.ending {
-            guard case .said(let sentence) = await ending.value else { return .stuck }
-            say = sentence
-        }
-        let steps = plan.done.isEmpty ? nil : plan.done.joined(separator: " ")
-        guard let say else { return .finished(steps) }
-        let clock = ContinuousClock(), started = clock.now
-        var isSum = plan.result != nil
-        while !Task.isCancelled {
-            let controls = await shown(runID: runID), shown = OnePlan.texts(controls)
-            isSum = isSum || OnePlan.isCalculator(controls)
-            if let result = plan.result {
-                if let number = result.read(from: shown) { return .finished("\(say) \(number).") }
-            } else if OnePlan.isBorneOut(say, goal: plan.goal, by: plan.seen + shown) { return .finished(say) }
-            guard clock.now - started < Self.nameLimit else { break }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return isSum || steps == nil ? .stuck : .finished(steps)
-    }
-
-    private func shown(runID: UUID) async -> [VerifiedControl] {
-        guard let front = frontWindow(runID: runID),
-              case .controls(let shown, _, _, _) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit) else { return [] }
-        return shown
-    }
-
-    /// Nil when a step turned out to be done already.
-    private func placePlanned(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next? {
-        guard let plan = queue.plan, let step = plan.steps.first else { return .stuck }
-        if case .open(let app) = step {
-            guard let launch = QuickPick.launch("open \(app)") else { return .stuck }
-            if !plan.done.isEmpty { queue.plan?.seen += OnePlan.texts(await shown(runID: runID)) }
-            queue.plan?.steps.removeFirst()
-            queue.plan?.trail?.append(step)
-            return .press(launch)
-        }
-        if let run = OnePlan.oneRun(plan.steps, for: plan.goal, editsDocuments: MenuCommand.editsDocuments(frontWindow(runID: runID)?.bundleID)) {
-            var say = plan.say
-            if let ending = plan.ending {
-                guard case .said(let sentence) = await ending.value else { return .stuck }
-                say = sentence
-            }
-            queue.plan?.steps = []
-            PerfMark.write("one.run", runID: runID)
-            return .press(NamedStepsTool.planned(run, say: say))
-        }
-        if case .menu(let path) = step {
-            guard OnePlan.mayChoose(path, for: plan.goal) else { return .stuck }
-            queue.plan?.steps.removeFirst()
-            if MenuCommand.namesContent(path) { queue.plan?.trail = nil } else { queue.plan?.trail?.append(step) }
-            return .press(MenuTool.choice(path))
-        }
-        let clock = ContinuousClock(), started = clock.now
-        var readableSince: ContinuousClock.Instant?
-        while !Task.isCancelled, let front = frontWindow(runID: runID) {
-            if case .type(let text) = step, OnePlan.mayWrite(text, for: plan.goal), CursorText.document(front.processID) != nil {
-                queue.plan?.steps.removeFirst()
-                queue.plan?.trail = nil
-                return .press(WriteTool.choice(text))
-            }
-            if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
-                readableSince = readableSince ?? clock.now
-                if let batch = OnePlan.batch(plan.steps, goal: plan.goal, in: controls) {
-                    var values: [String: String] = [:]
-                    if !batch.fields.isEmpty {
-                        guard let read = try? await session.read(valueLabels: batch.fields, budget: QuickPick.readLimit) else { return .stuck }
-                        for control in read where VerifiedPlan.isField(control.role) && batch.fields.contains(control.label) { values[control.label] = control.value ?? "" }
-                    }
-                    if batch.wire.count == 1, case .array(let fill) = batch.wire[0], fill.count == 3, fill[0].stringValue == "fill",
-                       let label = fill[1].stringValue, let shown = values[label], shown == fill[2].stringValue {
-                        // The box already says that, so the search has been run.
-                        queue.plan?.steps.removeFirst(batch.count)
-                        queue.plan?.done.append(batch.receipt)
-                        queue.plan?.trail?.append(contentsOf: batch.found)
-                        return nil
-                    }
-                    let call = ToolCall(id: UUID().uuidString, name: VerifiedPlanTool.name, arguments: .object(["steps": .array(batch.wire)]))
-                    queue.plan?.steps.removeFirst(batch.count)
-                    queue.plan?.isGuess = batch.isGuess
-                    if batch.namesContent { queue.plan?.trail = nil } else { queue.plan?.trail?.append(contentsOf: batch.found) }
-                    PerfMark.write("one.batch", runID: runID)
-                    return .press(ready(.init(call: call, receipt: batch.receipt, preparation: .init(window: window, session: session, callID: call.id, values: values)), runID: runID))
-                }
-            }
-            guard queue.screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else { return .stuck }
-            SharedLook.forget()
-            try? await Task.sleep(for: .milliseconds(30))
-        }
-        return .stuck
-    }
-
-    private func openPage(for step: String, in queue: StepQueue, runID: UUID) async -> QuickPick.Choice? {
-        guard let (page, press) = SpokenSteps.onItsPage(step),
-              let choice = await place(page, runID: runID, withModel: false, screenIsChanging: queue.screenIsChanging),
-              choice.isHarmless(for: page) else { return nil }
-        queue.steps[0] = press
-        queue.page = page.replacing(#/^go to /#, with: "")
-        return choice
-    }
-
-    private func pageNamed(in question: String, runID: UUID) async -> QuickPick.Choice? {
-        guard let front = frontWindow(runID: runID), case .controls(let controls, let session, _, _) = await SharedLook.open(front, runID: runID) else { return nil }
-        let tabs = controls.filter { $0.role == "AXRadioButton" && $0.enabled }.map(\.label)
-        guard let page = SpokenSteps.pageNamed(in: question, among: tabs),
-              let read = try? await session.read(valueLabels: [page], budget: QuickPick.readLimit),
-              read.contains(where: { $0.role == "AXRadioButton" && $0.label == page && $0.value == "0" }) else { return nil }
-        return await place("switch to \(page.lowercased())", runID: runID, withModel: false, screenIsChanging: false)
-    }
-
-    /// Finds the control or app for one spoken step in whatever window is in front now, and readies it to be pressed.
-    /// The screen may still be drawing after the step before, so a name gets a moment to appear.
-    private func place(_ step: String, runID: UUID, withModel: Bool, screenIsChanging: Bool) async -> QuickPick.Choice? {
-        let request = SpokenSteps.request(step), clock = ContinuousClock(), started = clock.now
-        guard SpokenSteps.isPress(request) else { return nil }
-        if let launch = QuickPick.launch(request) { return launch }
-        var readableSince: ContinuousClock.Instant?
-        while !Task.isCancelled {
-            guard let front = frontWindow(runID: runID) else { return nil }
-            switch await QuickPick.find(request, hint: front, runID: runID) {
-            case .found(let choice): return ready(choice, runID: runID)
-            case .missing: readableSince = readableSince ?? clock.now
-            case .unreadable: break
-            }
-            guard screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? !WindowEyes.isBlind(front.bundleID) else { break }
-            try? await Task.sleep(for: .milliseconds(30))
-        }
-        if let launch = QuickPick.launch(request, bySound: true) { return launch }
-        guard withModel, !Task.isCancelled, let front = frontWindow(runID: runID) else { return nil }
-        let quick = quickProvider(), eyes = quickEyes()
-        return await Self.within(Self.chooseLimit) { await QuickPick.choose(request, hint: front, runID: runID, provider: quick, eyes: eyes) }
-            .map { ready($0, runID: runID) }
-    }
-
-    private static let nameLimit: Duration = .milliseconds(300)
-    private static let settleLimit: Duration = .milliseconds(1500)
-    private static let chooseLimit: Duration = .seconds(5)
-
-    private func frontWindow(runID: UUID) -> ScreenTargetHint? {
-        let front = EnvironmentProbe.frontmostTarget()
-        guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: front.bundleID ?? "", title: front.windowTitle ?? "")) else { return nil }
-        observations.setTarget(front, runID: runID)
-        return front
-    }
-
-    private func ready(_ choice: QuickPick.Choice, runID: UUID) -> QuickPick.Choice {
-        SharedLook.forget()
-        if let preparation = choice.preparation {
-            observations.prepare(preparation, runID: runID)
-        }
-        return choice
-    }
-
-    /// Nil if the work, which must have no side effects, isn't done in time. It is not waited for, because reading text
-    /// from a picture can't be interrupted and takes over a minute the first time.
-    nonisolated static func within<Value: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> Value?) async -> Value? {
-        let (results, first) = AsyncStream<Value?>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let working = Task { first.yield(await work()); first.finish() }
-        let timer = Task { try await Task.sleep(for: limit); first.yield(nil); first.finish() }
-        defer { working.cancel(); timer.cancel() }
-        for await result in results { return result }
-        return nil
-    }
-
     /// Does one step while the user is still talking. Only opening an app or moving to another part of one is allowed,
     /// and only by a name the user said.
     func performEarly(_ step: String, screenIsChanging: Bool) async -> EarlySteps.Outcome {
@@ -1367,15 +941,15 @@ final class AgentCoordinator: ObservableObject {
         let runID = UUID()
         defer { observations.remove(runID: runID) }
         let choice: QuickPick.Choice
-        if let front = frontWindow(runID: runID), let bundleID = front.bundleID, QuickPick.launch(step) == nil,
+        if let front = await spokenRun.frontWindow(runID: runID), let bundleID = front.bundleID, QuickPick.launch(step) == nil,
            let meant = MenuCommand.meant(step, app: QuickPick.appName(bundleID), in: await MenuCommand.entries(front.processID)) {
             switch meant {
             case .already(let told): return .done(told)
             case .command(let entry):
                 guard MenuCommand.isHarmless(entry) else { return .notFound }
-                choice = MenuTool.choice(entry.path)
+                choice = NamedStepsTool.one(.menu(entry.path), told: MenuCommand.told(entry.path))
             }
-        } else if let named = await place(step, runID: runID, withModel: false, screenIsChanging: screenIsChanging), named.isHarmless(for: step) {
+        } else if let named = await spokenRun.place(step, runID: runID, withModel: false, screenIsChanging: screenIsChanging), named.isHarmless(for: step) {
             choice = named
         } else { return .notFound }
         guard !Task.isCancelled else { return .notFound }
@@ -1412,7 +986,7 @@ final class AgentCoordinator: ObservableObject {
               let spec = host.specs(for: context.surface).first(where: { $0.name == FirstEvidence.toolName }),
               selected.capabilities.isSuperset(of: spec.requiredCapabilities) else { return (messages, false) }
 
-        let observe = FirstEvidence.call(runID: runID, inspection: FirstEvidence.inspectionOnly(goal))
+        let observe = FirstEvidence.call(runID: runID)
         PerfMark.write("agent.first_evidence.begin", runID: runID)
         sink(.toolCallStarted(observe))
         let observed = await host.handle(observe, context: context)

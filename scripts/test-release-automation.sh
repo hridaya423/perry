@@ -68,7 +68,6 @@ printf '%s\n' untracked > "${CLEAN_SOURCE}/untracked.txt"
 expect_failure env PERRY_RELEASE_SOURCE_ROOT="${CLEAN_SOURCE}" \
   "${SCRIPT_DIR}/verify-release-source.sh"
 
-"${SCRIPT_DIR}/fetch-cua-driver.sh" --check-lock >/dev/null
 "${SCRIPT_DIR}/fetch-xcodegen.sh" --check-lock >/dev/null
 
 METADATA_DIR="${TMP}/metadata"
@@ -85,25 +84,8 @@ with open(sys.argv[2], encoding="utf-8") as stream:
     licenses = json.load(stream)
 
 components = {component["bom-ref"]: component for component in sbom["components"]}
-cua_driver = components["runtime:cua-driver"]
 sparkle = components["framework:sparkle"]
-if cua_driver["licenses"] != [{"license": {"id": "MIT"}}]:
-    raise AssertionError("Cua Driver license is not MIT")
-cua_properties = {item["name"]: item["value"] for item in cua_driver["properties"]}
-cua_expected_properties = {
-    "perry:runtime-target": "aarch64-apple-darwin",
-    "perry:source-revision": "9daf84643781286443a1fcb949c0e76abfa9bd75",
-    "perry:archive-sha256": "cee062a47806f6b38ede6dba5847e2f6060712675478a26e67ef3a2c9abc0a8e",
-    "perry:archive-binary-sha256": "c0565d754cd82dd94b931af09a2d2adcb8b0de50d01cd93bccc4a3c871caaaea",
-    "perry:binary-sha256": "f3d416dab17750b43988ba49762bf195ba1a1d3026195d1bae00452f24347b07",
-    "perry:signing-identifier": "cua-driver",
-    "perry:signing-team": "YCK386LBJ7",
-}
-if cua_properties != cua_expected_properties:
-    raise AssertionError("Cua Driver SBOM properties do not match the lock")
 application = next(item for item in sbom["dependencies"] if item["ref"] == "application:perry")
-if "runtime:cua-driver" not in application["dependsOn"]:
-    raise AssertionError("Perry does not depend on Cua Driver")
 if "framework:sparkle" not in application["dependsOn"]:
     raise AssertionError("Perry does not depend on Sparkle")
 if "runtime:agent-desktop" in application["dependsOn"]:
@@ -119,11 +101,6 @@ if sparkle_properties != {
 if "framework:sentry" in components or "framework:posthog" in components:
     raise AssertionError("Telemetry SDKs must not appear as SBOM components")
 license_components = {component["id"]: component for component in licenses["components"]}
-cua_license = license_components["runtime.cua-driver"]
-if cua_license["license"] != "MIT" or cua_license["source"] != "https://github.com/trycua/cua":
-    raise AssertionError("Cua Driver license inventory is missing its MIT source")
-if licenses["source"]["cua_driver_lock"] != "scripts/cua-driver.lock":
-    raise AssertionError("Cua Driver lock is missing from license metadata")
 if "runtime.agent-desktop" in license_components or "agent_desktop_lock" in licenses["source"]:
     raise AssertionError("agent-desktop must not appear in license inventory")
 if licenses["source"]["sparkle_lock"] != "scripts/sparkle.lock":
@@ -140,13 +117,6 @@ cp "${METADATA_DIR}/third-party-licenses.json" "${TMP}/licenses.first.json"
 PERRY_RELEASE_METADATA_DIR="${METADATA_DIR}" "${SCRIPT_DIR}/generate-release-metadata.sh" --write >/dev/null
 cmp -s "${TMP}/sbom.first.json" "${METADATA_DIR}/sbom.cdx.json"
 cmp -s "${TMP}/licenses.first.json" "${METADATA_DIR}/third-party-licenses.json"
-
-BAD_CUA_LOCK="${TMP}/bad-cua-driver.lock"
-sed 's/^CUA_DRIVER_SOURCE_REVISION=.*/CUA_DRIVER_SOURCE_REVISION=not-a-revision/' \
-  "${SCRIPT_DIR}/cua-driver.lock" > "${BAD_CUA_LOCK}"
-expect_failure env PERRY_CUA_DRIVER_LOCK="${BAD_CUA_LOCK}" \
-  PERRY_RELEASE_METADATA_DIR="${METADATA_DIR}" \
-  "${SCRIPT_DIR}/generate-release-metadata.sh" --check
 
 BAD_XCODEGEN_LOCK="${TMP}/bad-xcodegen.lock"
 sed 's/^XCODEGEN_ARCHIVE_SHA256=.*/XCODEGEN_ARCHIVE_SHA256=latest/' \
@@ -222,14 +192,12 @@ expect_failure "${SCRIPT_DIR}/manage-update-rollout.py" promote \
 BUNDLE_FIXTURE="${TMP}/Perry.app"
 mkdir -p \
   "${BUNDLE_FIXTURE}/Contents/MacOS" \
-  "${BUNDLE_FIXTURE}/Contents/Resources/Sounds" \
-  "${BUNDLE_FIXTURE}/Contents/Resources/CuaDriver/bin"
+  "${BUNDLE_FIXTURE}/Contents/Resources/Sounds"
 for cue in wake send receive done fail; do
   printf '%s\n' "${cue}" > "${BUNDLE_FIXTURE}/Contents/Resources/Sounds/${cue}.caf"
 done
 printf '%s\n' 'int main(void) { return 0; }' > "${TMP}/bundle-fixture.c"
 xcrun --sdk macosx clang -arch arm64 "${TMP}/bundle-fixture.c" -o "${BUNDLE_FIXTURE}/Contents/MacOS/Perry"
-cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/Resources/CuaDriver/bin/cua-driver"
 cp "${BUNDLE_FIXTURE}/Contents/MacOS/Perry" "${BUNDLE_FIXTURE}/Contents/MacOS/perry-mcp"
 "${SCRIPT_DIR}/verify-bundle-contents.sh" "${BUNDLE_FIXTURE}" >/dev/null
 printf '%s\n' duplicate > "${BUNDLE_FIXTURE}/Contents/Resources/wake.caf"

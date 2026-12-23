@@ -27,7 +27,7 @@ private actor StubObserver: GuideObserving {
     init(snapshots: [AXSnapshot], failureAtRead: Int? = nil, failureAtProbe: Int? = nil, signals: [Bool] = [], holdSignals: Bool = false) {
         self.init(
             observations: snapshots.map {
-                GuideObservation(snapshot: $0, processID: 42, windowID: 7, connectionGeneration: 1)
+                GuideObservation(snapshot: $0, processID: 42, windowID: 7)
             },
             failureAtRead: failureAtRead,
             failureAtProbe: failureAtProbe,
@@ -172,8 +172,7 @@ final class GuideEngineTests: XCTestCase {
         GuideObservation(
             snapshot: snapshot(elements, bundleID: bundleID, title: title),
             processID: processID,
-            windowID: windowID,
-            connectionGeneration: generation
+            windowID: windowID
         )
     }
 
@@ -878,7 +877,7 @@ final class GuideEngineTests: XCTestCase {
 
     func testAReplanAfterADeviationSeesAScreenshot() async throws {
         func read(_ elements: [AXElement], shot: Data?) -> GuideObservation {
-            GuideObservation(snapshot: snapshot(elements), processID: 42, windowID: 7, connectionGeneration: 1, screenshotData: shot)
+            GuideObservation(snapshot: snapshot(elements), processID: 42, windowID: 7, screenshotData: shot)
         }
         let open = button("target", label: "Open")
         let done = button("done", label: "Done")

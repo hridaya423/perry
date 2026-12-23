@@ -16,10 +16,8 @@ final class EnvironmentProbe {
     private var invocationTarget: ScreenTargetHint?
 
     typealias PermissionSnapshotLoader = @MainActor () async -> PerryPermissionSnapshot
-    typealias ScreenHealthLoader = @MainActor () async -> ScreenDriverHealth
     typealias ScreenContextLoader = @MainActor (ScreenWorkerHandle, ScreenTargetHint?) async -> (context: ScreenContext, target: ScreenWindowTarget?)
     private let permissionSnapshotLoader: PermissionSnapshotLoader?
-    private let screenHealthLoader: ScreenHealthLoader?
     private let screenContextLoader: ScreenContextLoader?
 
     init(
@@ -30,7 +28,6 @@ final class EnvironmentProbe {
         spatialSelection: @escaping () -> SpatialSelection?,
         storageDirectory: @escaping () -> URL?,
         permissionSnapshotLoader: PermissionSnapshotLoader? = nil,
-        screenHealthLoader: ScreenHealthLoader? = nil,
         screenContextLoader: ScreenContextLoader? = nil
     ) {
         self.workers = workers
@@ -40,7 +37,6 @@ final class EnvironmentProbe {
         self.spatialSelection = spatialSelection
         self.storageDirectory = storageDirectory
         self.permissionSnapshotLoader = permissionSnapshotLoader
-        self.screenHealthLoader = screenHealthLoader
         self.screenContextLoader = screenContextLoader
     }
 
@@ -49,13 +45,6 @@ final class EnvironmentProbe {
             return await permissionSnapshotLoader()
         }
         return await PerryPermissionSnapshot.probe()
-    }
-
-    func screenHealth() async -> ScreenDriverHealth {
-        if let screenHealthLoader {
-            return await screenHealthLoader()
-        }
-        return await workers.health()
     }
 
     static func captureIsUsable(_ context: ScreenContext) -> Bool {
@@ -71,14 +60,14 @@ final class EnvironmentProbe {
         if let screenContextLoader {
             return await screenContextLoader(worker, resolvedHint)
         }
-        guard let target = try? await worker.probeTarget(resolvedHint) else {
+        guard let target = try? await worker.find(resolvedHint) else {
             return (ScreenContext(frontAppBundleID: resolvedHint.bundleID, frontWindowTitle: resolvedHint.windowTitle), nil)
         }
         return (
             ScreenContext(
                 frontAppBundleID: target.bundleID,
                 frontWindowTitle: target.title,
-                screenshotReferenceID: "screen:\(target.connectionGeneration):\(UUID().uuidString):window"
+                screenshotReferenceID: "screen:\(UUID().uuidString):window"
             ),
             target
         )
@@ -90,8 +79,14 @@ final class EnvironmentProbe {
         return (applications.first(where: { $0.isActive }) ?? applications.first)?.processIdentifier
     }
 
+    /// Runs as a key goes down, so it can't wait for an app that is slow to say which of its windows has the focus.
     func pinInvocationTarget(_ target: ScreenTargetHint? = nil) {
-        invocationTarget = target ?? Self.frontmostTarget()
+        let top = target ?? Self.topTarget()
+        invocationTarget = top
+        Task {
+            let focused = await Self.inFront()
+            if invocationTarget == top, focused.processID == top.processID { invocationTarget = focused }
+        }
     }
 
     func clearInvocationTarget() {
@@ -110,20 +105,20 @@ final class EnvironmentProbe {
                 windowTitle: window.title
             )
         }
-        return invocationTarget ?? Self.frontmostTarget()
+        return invocationTarget ?? Self.topTarget()
     }
 
     func presentationTarget() -> ScreenTargetHint? {
-        let foreground = Self.frontmostTarget()
+        let foreground = Self.topTarget()
         let target = foreground.processID == ProcessInfo.processInfo.processIdentifier ? currentTargetHint() : foreground
         guard target.processID != ProcessInfo.processInfo.processIdentifier else { return nil }
         return target
     }
 
-    static func availableTargets() -> [ScreenTargetHint] {
+    nonisolated static func availableTargets() -> [ScreenTargetHint] {
         let windows = WindowList.copy([.optionOnScreenOnly]) ?? []
         let targets: [ScreenTargetHint] = windows.compactMap { window in
-            guard (window[kCGWindowLayer as String] as? Int) == 0, !isAdornment(window),
+            guard (window[kCGWindowLayer as String] as? Int) == 0,
                   let pid = window[kCGWindowOwnerPID as String] as? Int32,
                   pid != ProcessInfo.processInfo.processIdentifier,
                   let app = NSRunningApplication(processIdentifier: pid),
@@ -131,7 +126,7 @@ final class EnvironmentProbe {
                   let bundleID = app.bundleIdentifier,
                   let id = window[kCGWindowNumber as String] as? NSNumber,
                   let title = window[kCGWindowName as String] as? String,
-                  !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                  !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isAdornment(window) else { return nil }
             return ScreenTargetHint(bundleID: bundleID, processID: pid, windowID: id.int64Value,
                 windowTitle: title)
         }
@@ -160,15 +155,25 @@ final class EnvironmentProbe {
     /// Where windows that can be worked in are drawn: ordinary ones, and above them palettes, welcome windows and questions that block the app.
     nonisolated static let layers = 0...Int(CGWindowLevelForKey(.modalPanelWindow))
 
-    static func frontmostTarget() -> ScreenTargetHint {
+    /// `frontmostTarget` away from the main thread, for callers on it: a busy app takes a while to answer.
+    nonisolated static func inFront() async -> ScreenTargetHint { frontmostTarget() }
+
+    /// The app in front and its top window, from the window list alone, without asking the app anything.
+    nonisolated static func topTarget() -> ScreenTargetHint { target(asksApp: false) }
+
+    /// Blocks for as long as the app takes to answer.
+    nonisolated static func frontmostTarget() -> ScreenTargetHint { target(asksApp: true) }
+
+    private nonisolated static func target(asksApp: Bool) -> ScreenTargetHint {
         let application = NSWorkspace.shared.frontmostApplication
         let windows = WindowList.copy([.optionOnScreenOnly])
         let own = windows?.filter {
-            ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier && layers.contains($0[kCGWindowLayer as String] as? Int ?? -1) && !isAdornment($0)
+            ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier && layers.contains($0[kCGWindowLayer as String] as? Int ?? -1)
+                && !isAdornment($0, isPiece: asksApp ? FloatingPiece.isWindow : { _, _ in false })
         } ?? []
         // Menu commands and keys go to the focused window, which is not always the one on top.
         var window = own.first { ($0[kCGWindowLayer as String] as? Int) == 0 } ?? own.first
-        if own.count > 1, let pid = application?.processIdentifier, let focused = focusedWindow(pid).flatMap(AXQuery.windowID) {
+        if asksApp, own.count > 1, let pid = application?.processIdentifier, let focused = focusedWindow(pid).flatMap(AXQuery.windowID) {
             window = own.first { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value == focused } ?? window
         }
         return ScreenTargetHint(
@@ -180,7 +185,7 @@ final class EnvironmentProbe {
     }
 
     /// Puts the window that takes keys and commands on top, so that what Perry reads and what it changes are the same window.
-    static func raiseFocusedWindow(_ target: ScreenTargetHint) {
+    nonisolated static func raiseFocusedWindow(_ target: ScreenTargetHint) {
         guard let pid = target.processID, let id = target.windowID, let windows = WindowList.copy([.optionOnScreenOnly]) else { return }
         let top = windows.first { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && layers.contains($0[kCGWindowLayer as String] as? Int ?? -1) && !isAdornment($0) }
         guard (top?[kCGWindowNumber as String] as? NSNumber)?.int64Value != id, let window = focusedWindow(pid), AXQuery.windowID(window) == id else { return }

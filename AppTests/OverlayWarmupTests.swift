@@ -43,27 +43,6 @@ final class OverlayWarmupTests: XCTestCase {
         XCTAssertTrue(manager.isShowingOverlay())
     }
 
-    func testRepeatedPresentationOfTheSameScreensEmitsOneFirstFrameSample() {
-        guard let screen = NSScreen.screens.first else { return }
-        let manager = OverlayWindowManager()
-        let state = PerryCursorState()
-        var samples: [String] = []
-        manager.onSample = { metricID, _, _ in samples.append(metricID) }
-        defer {
-            manager.fadeOutAndHideOverlay(duration: 0)
-            manager.onSample = nil
-        }
-
-        manager.showOverlay(onScreens: [screen], state: state)
-        manager.showOverlay(onScreens: [screen], state: state)
-
-        let drained = expectation(description: "first frame samples")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { drained.fulfill() }
-        wait(for: [drained], timeout: 5)
-
-        XCTAssertEqual(samples.filter { $0 == "overlay.first_frame_ms" }.count, 1)
-    }
-
     func testHidingClearsThePresentedDisplays() {
         guard let screen = NSScreen.screens.first else { return }
         let manager = OverlayWindowManager()

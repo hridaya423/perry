@@ -220,7 +220,7 @@ final class ForegroundTaskController: ObservableObject {
 
     private func preflight(attemptID: UUID) async -> Bool {
         PerfMark.mark("task.preflight.begin")
-        CuaDriverConfiguration.warmAccessibility()
+        AXQuery.warm()
         defer { PerfMark.mark("task.preflight.end") }
         guard taskStartIsCurrent(attemptID) else { return false }
         let permissions = await probe.permissionSnapshot()
@@ -230,14 +230,6 @@ final class ForegroundTaskController: ObservableObject {
             hooks.setStatus("Accessibility and Screen Recording are required for a grounded task.")
             voice.speak("I need Accessibility and Screen Recording permission before I can safely take that on.")
             hooks.requestOnboarding()
-            return false
-        }
-        let screenHealth = await probe.screenHealth()
-        guard taskStartIsCurrent(attemptID) else { return false }
-        guard screenHealth.ready else {
-            guard taskStartIsCurrent(attemptID) else { return false }
-            hooks.setStatus(screenHealth.summary)
-            voice.speak(screenHealth.summary)
             return false
         }
         return true
@@ -351,7 +343,7 @@ final class ForegroundTaskController: ObservableObject {
                 preview.submit(answer)
             case .toolCallStarted(let call):
                 usedGUI = usedGUI || Self.isGUITool(call.name)
-                let summary = Self.toolStepSummary(call)
+                let summary = ToolWords.doing(call)
                 overlayState.agentTaskBubbleText = summary
                 hooks.setStatus(summary)
                 guard !coordinator.toolIsReadOnly(named: call.name) else { break }
@@ -423,15 +415,6 @@ final class ForegroundTaskController: ObservableObject {
 
     static func isGUITool(_ name: String) -> Bool {
         name.hasPrefix("ui.")
-    }
-
-    private static func toolStepSummary(_ call: ToolCall) -> String {
-        if call.name == AppUndoTool.name { return "Undoing my changes" }
-        let label = call.arguments["label"]?.stringValue
-            ?? call.arguments["path"]?.stringValue
-            ?? call.arguments["bundleID"]?.stringValue
-            ?? call.arguments["elementID"]?.stringValue
-        return label.map { "\(call.name) \($0)" } ?? call.name
     }
 
     static func doHeadline(actionsDone: Int, lastActionFailure: String?, answer: String) -> String? {

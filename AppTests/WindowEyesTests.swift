@@ -161,8 +161,7 @@ final class WindowEyesTests: XCTestCase {
     }
 
     func testOnlyAWindowWithNothingToReadIsLookedAt() {
-        let window = ScreenWindowTarget(bundleID: "a", processID: 1, windowID: 1, connectionGeneration: 0, sessionID: "", title: "",
-                                        x: 0, y: 0, width: 800, height: 600, zIndex: nil, isOnScreen: true, isOnCurrentSpace: true)
+        let window = ScreenWindowTarget(bundleID: "a", processID: 1, windowID: 1, title: "", x: 0, y: 0, width: 800, height: 600)
         func control(_ label: String, y: CGFloat) -> VerifiedControl {
             .init(id: label, role: "AXButton", label: label, value: nil, enabled: true, frame: CGRect(x: 10, y: y, width: 40, height: 20))
         }

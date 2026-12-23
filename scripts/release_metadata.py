@@ -5,21 +5,6 @@ import re
 from pathlib import Path
 
 
-CUA_DRIVER_LOCK_FIELDS = {
-    "CUA_DRIVER_VERSION",
-    "CUA_DRIVER_TARGET",
-    "CUA_DRIVER_RELEASE_TAG",
-    "CUA_DRIVER_ASSET",
-    "CUA_DRIVER_ASSET_URL",
-    "CUA_DRIVER_ARCHIVE_SHA256",
-    "CUA_DRIVER_BINARY_SHA256",
-    "CUA_DRIVER_DISTRIBUTION_BINARY_SHA256",
-    "CUA_DRIVER_ARCHIVE_BINARY",
-    "CUA_DRIVER_SIGNING_IDENTIFIER",
-    "CUA_DRIVER_SIGNING_TEAM",
-    "CUA_DRIVER_SOURCE",
-    "CUA_DRIVER_SOURCE_REVISION",
-}
 SPARKLE_LOCK_FIELDS = {
     "SPARKLE_VERSION",
     "SPARKLE_REVISION",
@@ -34,7 +19,6 @@ XCODEGEN_LOCK_FIELDS = {
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_REVISION_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-CUA_DRIVER_LICENSE = "MIT"
 SPARKLE_LICENSE = "MIT"
 XCODEGEN_SOURCE = "https://github.com/yonaskolb/XcodeGen"
 XCODEGEN_LICENSE = "MIT"
@@ -53,68 +37,6 @@ def load_json(path):
         fail(f"could not read {path}: {error}")
     except json.JSONDecodeError as error:
         fail(f"invalid JSON in {path} at line {error.lineno}, column {error.colno}")
-
-
-def load_cua_driver_lock(path):
-    values = {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        fail(f"Cua driver lock not found: {path}")
-    except OSError as error:
-        fail(f"could not read Cua driver lock {path}: {error}")
-
-    for line_number, line in enumerate(lines, start=1):
-        if not line:
-            continue
-        if line.count("=") != 1:
-            fail(f"Cua driver lock line {line_number} is not a key/value pair")
-        key, value = line.split("=", 1)
-        if key not in CUA_DRIVER_LOCK_FIELDS:
-            fail(f"Cua driver lock has an unknown field: {key}")
-        if key in values:
-            fail(f"Cua driver lock repeats field: {key}")
-        if not value:
-            fail(f"Cua driver lock field is empty: {key}")
-        values[key] = value
-
-    missing = sorted(CUA_DRIVER_LOCK_FIELDS - values.keys())
-    if missing:
-        fail(f"Cua driver lock is missing fields: {', '.join(missing)}")
-
-    version = values["CUA_DRIVER_VERSION"]
-    if not VERSION_PATTERN.fullmatch(version):
-        fail(f"Cua driver version is not pinned semver: {version}")
-    if values["CUA_DRIVER_TARGET"] != "aarch64-apple-darwin":
-        fail("Cua driver target must be aarch64-apple-darwin")
-    release_tag = values["CUA_DRIVER_RELEASE_TAG"]
-    if release_tag != f"cua-driver-rs-v{version}":
-        fail(f"Cua driver release tag must match version: {release_tag}")
-    asset = values["CUA_DRIVER_ASSET"]
-    if asset != f"cua-driver-rs-{version}-darwin-arm64.tar.gz":
-        fail(f"Cua driver asset must be the Apple Silicon release archive: {asset}")
-    expected_asset_url = f"https://github.com/trycua/cua/releases/download/{release_tag}/{asset}"
-    if values["CUA_DRIVER_ASSET_URL"] != expected_asset_url:
-        fail("Cua driver asset URL must be the exact pinned GitHub release asset")
-    expected_archive_binary = f"cua-driver-rs-{version}-darwin-arm64/cua-driver"
-    if values["CUA_DRIVER_ARCHIVE_BINARY"] != expected_archive_binary:
-        fail("Cua driver archive binary path must name the pinned cua-driver member")
-    if values["CUA_DRIVER_SOURCE"] != "https://github.com/trycua/cua":
-        fail("Cua driver source must be the pinned Cua repository")
-    for field in (
-        "CUA_DRIVER_ARCHIVE_SHA256",
-        "CUA_DRIVER_BINARY_SHA256",
-        "CUA_DRIVER_DISTRIBUTION_BINARY_SHA256",
-    ):
-        if not SHA256_PATTERN.fullmatch(values[field]):
-            fail(f"Cua driver lock field is not a lowercase SHA-256 digest: {field}")
-    if values["CUA_DRIVER_SIGNING_IDENTIFIER"] != "cua-driver":
-        fail("Cua driver signing identifier must be cua-driver")
-    if not re.fullmatch(r"[A-Z0-9]{10}", values["CUA_DRIVER_SIGNING_TEAM"]):
-        fail("Cua driver signing team must be a ten-character Apple team identifier")
-    if not SOURCE_REVISION_PATTERN.fullmatch(values["CUA_DRIVER_SOURCE_REVISION"]):
-        fail("Cua driver source revision is not a lowercase 40-character commit")
-    return values
 
 
 def load_sparkle_lock(path):
@@ -303,23 +225,8 @@ def license_from_file(package_path):
     return None
 
 
-def third_party_components(nodes, cua_driver, sparkle, xcodegen):
+def third_party_components(nodes, sparkle, xcodegen):
     components = [
-        {
-            "id": "runtime.cua-driver",
-            "name": "Cua Driver",
-            "version": cua_driver["CUA_DRIVER_VERSION"],
-            "source": cua_driver["CUA_DRIVER_SOURCE"],
-            "source_revision": cua_driver["CUA_DRIVER_SOURCE_REVISION"],
-            "license": CUA_DRIVER_LICENSE,
-            "license_url": f"{cua_driver['CUA_DRIVER_SOURCE']}/blob/{cua_driver['CUA_DRIVER_SOURCE_REVISION']}/LICENSE",
-            "target": cua_driver["CUA_DRIVER_TARGET"],
-            "archive_sha256": cua_driver["CUA_DRIVER_ARCHIVE_SHA256"],
-            "archive_binary_sha256": cua_driver["CUA_DRIVER_BINARY_SHA256"],
-            "binary_sha256": cua_driver["CUA_DRIVER_DISTRIBUTION_BINARY_SHA256"],
-            "signing_identifier": cua_driver["CUA_DRIVER_SIGNING_IDENTIFIER"],
-            "signing_team": cua_driver["CUA_DRIVER_SIGNING_TEAM"],
-        },
         {
             "id": "framework.sparkle",
             "name": "Sparkle",
@@ -391,38 +298,10 @@ def sbom_component(record):
     return component
 
 
-def build_sbom(nodes, edges, roots, cua_driver, sparkle, xcodegen):
-    cua_driver_ref = "runtime:cua-driver"
+def build_sbom(nodes, edges, roots, sparkle, xcodegen):
     sparkle_ref = "framework:sparkle"
     xcodegen_ref = "tool:xcodegen"
     components = [sbom_component(record) for record in nodes.values()]
-    components.append(
-        {
-            "bom-ref": cua_driver_ref,
-            "externalReferences": [
-                {"type": "distribution", "url": cua_driver["CUA_DRIVER_ASSET_URL"]},
-                {
-                    "type": "license",
-                    "url": f"{cua_driver['CUA_DRIVER_SOURCE']}/blob/{cua_driver['CUA_DRIVER_SOURCE_REVISION']}/LICENSE",
-                },
-                {"type": "vcs", "url": cua_driver["CUA_DRIVER_SOURCE"]},
-            ],
-            "licenses": [{"license": {"id": CUA_DRIVER_LICENSE}}],
-            "name": "Cua Driver",
-            "properties": [
-                {"name": "perry:runtime-target", "value": cua_driver["CUA_DRIVER_TARGET"]},
-                {"name": "perry:source-revision", "value": cua_driver["CUA_DRIVER_SOURCE_REVISION"]},
-                {"name": "perry:archive-sha256", "value": cua_driver["CUA_DRIVER_ARCHIVE_SHA256"]},
-                {"name": "perry:archive-binary-sha256", "value": cua_driver["CUA_DRIVER_BINARY_SHA256"]},
-                {"name": "perry:binary-sha256", "value": cua_driver["CUA_DRIVER_DISTRIBUTION_BINARY_SHA256"]},
-                {"name": "perry:signing-identifier", "value": cua_driver["CUA_DRIVER_SIGNING_IDENTIFIER"]},
-                {"name": "perry:signing-team", "value": cua_driver["CUA_DRIVER_SIGNING_TEAM"]},
-            ],
-            "scope": "required",
-            "type": "application",
-            "version": cua_driver["CUA_DRIVER_VERSION"],
-        }
-    )
     components.append(
         {
             "bom-ref": sparkle_ref,
@@ -470,7 +349,7 @@ def build_sbom(nodes, edges, roots, cua_driver, sparkle, xcodegen):
     dependencies = [
         {
             "ref": "application:perry",
-            "dependsOn": sorted((*roots, cua_driver_ref, sparkle_ref, xcodegen_ref)),
+            "dependsOn": sorted((*roots, sparkle_ref, xcodegen_ref)),
         }
     ]
     dependencies.extend(
@@ -489,7 +368,6 @@ def build_sbom(nodes, edges, roots, cua_driver, sparkle, xcodegen):
                 "version": "working-tree",
             },
             "properties": [
-                {"name": "perry:cua-driver-lock", "value": "scripts/cua-driver.lock"},
                 {"name": "perry:sparkle-lock", "value": "scripts/sparkle.lock"},
                 {"name": "perry:xcodegen-lock", "value": "scripts/xcodegen.lock"},
                 {"name": "perry:swift-graph", "value": "swift package show-dependencies --format json"},
@@ -511,7 +389,6 @@ def write_json(path, value):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", type=Path, required=True)
-    parser.add_argument("--cua-driver-lock", type=Path, required=True)
     parser.add_argument("--sparkle-lock", type=Path, required=True)
     parser.add_argument("--xcodegen-lock", type=Path, required=True)
     parser.add_argument("--sbom-path", type=Path, required=True)
@@ -520,21 +397,19 @@ def main():
     args = parser.parse_args()
 
     repo_root = args.repo_root.resolve()
-    cua_driver = load_cua_driver_lock(args.cua_driver_lock)
     sparkle = load_sparkle_lock(args.sparkle_lock)
     xcodegen = load_xcodegen_lock(args.xcodegen_lock)
     nodes, edges, roots = collect_graph(args.graph, repo_root)
-    licenses, unresolved = third_party_components(nodes, cua_driver, sparkle, xcodegen)
+    licenses, unresolved = third_party_components(nodes, sparkle, xcodegen)
     if unresolved:
         fail(f"third-party packages need license metadata: {', '.join(unresolved)}")
-    write_json(args.sbom_path, build_sbom(nodes, edges, roots, cua_driver, sparkle, xcodegen))
+    write_json(args.sbom_path, build_sbom(nodes, edges, roots, sparkle, xcodegen))
     write_json(
         args.licenses_path,
         {
             "components": licenses,
             "schema_version": 1,
             "source": {
-                "cua_driver_lock": "scripts/cua-driver.lock",
                 "sparkle_lock": "scripts/sparkle.lock",
                 "xcodegen_lock": "scripts/xcodegen.lock",
                 "swift_package_graph": sorted(nodes[ref]["location"] for ref in roots),

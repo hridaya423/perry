@@ -49,14 +49,12 @@ extension VoiceController {
             requiresPrefix: !insertsWithoutPrefix
         ) {
             guard let frontmostApplication else {
-                dictationSpeechEndedAt = nil
                 keepUnsentDictation(insertion, language: lastDictationLanguageIdentifier)
                 return
             }
             insertTextIntoFrontmostApp(insertion, target: frontmostApplication)
             return
         }
-        dictationSpeechEndedAt = nil
         if !request.isEmpty { warmSpeechForExpectedReply() }
         hooks.dispatch(request.isEmpty ? nil : request, voiceTaskScope)
     }
@@ -69,8 +67,6 @@ extension VoiceController {
             keepUnsentDictation(text, language: lastDictationLanguageIdentifier)
             return
         }
-        let speechEndedAt = dictationSpeechEndedAt
-        dictationSpeechEndedAt = nil
         let language = lastDictationLanguageIdentifier
         let targetHint = ScreenTargetHint(bundleID: bundleID, processID: target.processIdentifier)
         let insertionID = UUID()
@@ -92,14 +88,12 @@ extension VoiceController {
                 return
             }
             do {
-                let insertedAt = try await self.workers.withWorker(
+                try await self.workers.withWorker(
                     scope: .dictation,
                     resources: [.application(bundleID)]
                 ) { @MainActor worker in
-                    _ = try await worker.insertText(text, target: targetHint)
-                    return DispatchTime.now().uptimeNanoseconds
+                    try await worker.insertText(text, target: targetHint)
                 }
-                self.recordInsertionLatency(speechEndedAt: speechEndedAt, insertedAt: insertedAt)
                 self.recordDictationBackup(text, language: language, deferred: true)
                 guard self.dictationInsertionID == insertionID else { return }
                 self.dictationInsertionID = nil
@@ -121,24 +115,6 @@ extension VoiceController {
             }
         }
         dictationWorkerTask = task
-    }
-
-    private func recordInsertionLatency(speechEndedAt: UInt64?, insertedAt: UInt64) {
-        guard let speechEndedAt, let performanceSampleLog else { return }
-        let elapsed = insertedAt &- speechEndedAt
-        Task { @MainActor [weak self] in
-            do {
-                try await performanceSampleLog.append(PerformanceSample(
-                    metricID: "dictation.speech_end_to_insert",
-                    collector: "perry.app.cua-dictation-insert.v1",
-                    unit: "ms",
-                    value: Double(elapsed) / 1_000_000,
-                    scenario: "cua-verified-text-insertion"
-                ))
-            } catch {
-                self?.hooks.setStatus("Performance recording failed: \(error.localizedDescription)")
-            }
-        }
     }
 
     func keepUnsentDictation(_ text: String, language: String?, mayHaveTyped: Bool = false) {
@@ -184,32 +160,16 @@ extension VoiceController {
         }
     }
 
-    private static let dictationTextRoles: Set<String> = [
+    private nonisolated static let dictationTextRoles: Set<String> = [
         "AXTextArea", "AXTextField", "AXWebArea", "AXScrollArea", "AXStaticText", "AXComboBox",
     ]
 
-    private func focusedTextValue(target: ScreenTargetHint, bundleID: String) -> String? {
-        guard AXIsProcessTrusted() else { return nil }
-        let pid = target.processID
-            ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .first?.processIdentifier
-        guard let pid else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            app, kAXFocusedUIElementAttribute as CFString, &focusedRef
-        ) == .success, let focused = focusedRef else { return nil }
-        let element = focused as! AXUIElement
-        var roleRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, kAXRoleAttribute as CFString, &roleRef
-        ) == .success,
-              Self.dictationTextRoles.contains(roleRef as? String ?? "") else { return nil }
-        var valueRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, kAXValueAttribute as CFString, &valueRef
-        ) == .success else { return nil }
-        return valueRef as? String
+    private nonisolated static func focusedText(target: ScreenTargetHint, bundleID: String) async -> String? {
+        guard AXIsProcessTrusted(),
+              let pid = target.processID ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,
+              let focused = AXQuery.element(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+              dictationTextRoles.contains(AXQuery.string(focused, kAXRoleAttribute) ?? "") else { return nil }
+        return AXQuery.string(focused, kAXValueAttribute)
     }
 
     private func learnDictationEdits(
@@ -217,7 +177,7 @@ extension VoiceController {
     ) async {
         let insertedTokens = DictationWords.tokens(inserted)
         guard !insertedTokens.isEmpty else { return }
-        guard let observed = focusedTextValue(target: target, bundleID: bundleID) else { return }
+        guard let observed = await Self.focusedText(target: target, bundleID: bundleID) else { return }
         let learned = PersonalDictionaryLearner.learn(
             inserted: inserted, observed: observed, insertedAt: insertedAt, observedAt: Date()
         )

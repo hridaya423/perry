@@ -14,7 +14,7 @@ scripts/test-on-mini.sh verification/agent-run-controls/check.sh   # one command
 
 Tests run on the Mac mini, never on this MacBook. `scripts/test-on-mini.sh` syncs the
 working tree to `mac-mini:Honey/perry-test` (not `~/Honey/perry`, which holds files this
-Mac lacks), runs `scripts/test-all.sh` there (model check, perf self-test, every package's
+Mac lacks), runs `scripts/test-all.sh` there (model check, every package's
 `swift test`, PerryTests), and copies logs to `build/evidence/mini-tests/`. Builds stay local.
 
 As of 2026-10-11 the machine has Xcode 27.0 and `build/` (including
@@ -33,7 +33,7 @@ file, builds stay ad-hoc and every rebuild loses the grants.
 - Reuse `build/debug-p1` DerivedData; no clean builds.
 - The XCUITest runner hangs in `_dyld_start` on macOS 27 / Xcode 26.6
   (testmanagerd never ready). Do not gate on the PerryUI scheme; drive the real
-  app with `scripts/lab/` + the bundled `cua-driver` instead.
+  app with `scripts/lab/` instead.
 - Never commit `.devin/`, `.audit/`, or `build/`. No `git push`.
 - No new third-party dependencies without approval.
 
@@ -48,14 +48,11 @@ file, builds stay ad-hoc and every rebuild loses the grants.
 
 ## Lab (scripts/lab/)
 
-- `perry-drive.sh {launch|hotkey <combo>|windows|quit}`: launch sets
+- `perry-drive.sh {launch|quit}`: launch sets
   `PERRY_PERFORMANCE_EVENT_LOG` to `build/evidence/lab/perf-<ts>.jsonl`, which
   makes `PerfMark.mark(...)` append `{name, captured_at}` rows to
   `<log>.markers.jsonl`.
 - `latency-report.py <markers.jsonl> [--pair a:b] [--json]` prints n/p50/p95/max ms.
 - `idle-probe.sh [--seconds 60]` enforces budgets: avg CPU <= 0.5%, max RSS <= 180 MB.
 - `record.sh <name> [seconds]` screen-records to `build/evidence/recordings/`.
-- Run `scripts/test-on-mini.sh scripts/lab/moving-target-bench.sh --label live`
-  to measure visible target to accepted click. The fixture owns both timestamps.
-- `driver-bench.py --label <name> --out <json>` times cold, warm, click and type.
-  It types only into a TextEdit document it creates, and closes it unsaved.
+- `control-drill.py {pause-early,stop-mid}` presses Pause or Stop on a real task and checks what Perry did.

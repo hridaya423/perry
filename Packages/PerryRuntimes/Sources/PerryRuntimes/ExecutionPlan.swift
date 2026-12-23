@@ -224,13 +224,11 @@ public struct ExecutableAction: Codable, Sendable, Identifiable {
         public let bundleID: String
         public let processID: Int32
         public let windowID: UInt32
-        public let connectionGeneration: UInt64
 
-        public init(bundleID: String, processID: Int32, windowID: UInt32, connectionGeneration: UInt64) {
+        public init(bundleID: String, processID: Int32, windowID: UInt32) {
             self.bundleID = bundleID
             self.processID = processID
             self.windowID = windowID
-            self.connectionGeneration = connectionGeneration
         }
 
         fileprivate func validate() throws {

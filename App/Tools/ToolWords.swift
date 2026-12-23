@@ -1,0 +1,65 @@
+import AppKit
+import PerryBrain
+
+/// What Perry is doing, in the words a person would use.
+enum ToolWords {
+    /// "Pressing Save", for a call that is running, failed or can't be undone.
+    static func doing(_ call: ToolCall) -> String {
+        func named(_ keys: String...) -> String? { keys.lazy.compactMap { call.arguments[$0]?.stringValue }.first { !$0.isEmpty } }
+        let file = named("path").map { URL(filePath: $0).lastPathComponent }
+        switch call.name {
+        case NamedStepsTool.name: return call.arguments["steps"]?.arrayValue?.first?.stringValue.flatMap(NamedStepsTool.parse)?.first.map(doing) ?? "Working in the window"
+        case VerifiedPlanTool.name: return "Working in the window"
+        case AppUndoTool.name: return "Undoing my changes"
+        case AppTools.launchName: return "Opening \(named("name") ?? named("bundleID").map(app) ?? "an app")"
+        case "screen.observe", "screen.zoom", "screen.desktop": return "Looking at the screen"
+        case "clipboard.read": return "Reading the clipboard"
+        case "document.read": return "Reading the document"
+        case "files.list": return "Looking through your files"
+        case "files.read": return "Reading \(file ?? "a file")"
+        case "files.write": return "Creating \(file ?? "a file")"
+        case "files.overwrite": return "Replacing \(file ?? "a file")"
+        case "files.move": return "Moving \(file ?? "a file")"
+        case "files.trash": return "Moving \(file ?? "a file") to the Trash"
+        case "files.mkdir": return "Creating \(file.map { "the folder \($0)" } ?? "a folder")"
+        case "memory.read": return "Checking what I remember"
+        case "memory.write": return "Remembering that"
+        case "perry.createPerry": return "Making a new helper"
+        case "perry.schedule": return "Scheduling that"
+        case "integrations.write": return "Making a change in a connected app"
+        case let name where name.hasPrefix("integrations."): return "Reading a connected app"
+        case "browser.page", "browser.text", "browser.screenshot", "browser.tabs", "browser.wait": return "Reading the page"
+        case "browser.js": return "Running a script on the page"
+        case let name where name.hasPrefix("browser."): return "Working in the browser"
+        case let name where name.hasPrefix("mcp."): return "Using \(name.split(separator: ".").dropFirst().first ?? "a connected tool")"
+        default: return "Taking the next step"
+        }
+    }
+
+    /// The same inside a sentence.
+    static func within(_ call: ToolCall) -> String {
+        let words = doing(call)
+        return words.prefix(1).lowercased() + words.dropFirst()
+    }
+
+    private static func doing(_ step: OnePlan.Step) -> String {
+        switch step {
+        case .open(let name): "Opening \(name)"
+        case .press(let name): "Pressing \(name)"
+        case .type: "Typing"
+        case .menu(let path): "Choosing \(path)"
+        case .key(let keys): "Pressing \(keys)"
+        case .spot(let spot):
+            switch spot.action {
+            case .scroll: "Scrolling"
+            case .drag: "Dragging"
+            case .chase: "Clicking each one as it shows"
+            case .click, .doubleclick, .rightclick: spot.control.map { "Clicking \($0)" } ?? "Clicking"
+            }
+        }
+    }
+
+    private static func app(_ bundleID: String) -> String {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map { FileManager.default.displayName(atPath: $0.path) } ?? "an app"
+    }
+}

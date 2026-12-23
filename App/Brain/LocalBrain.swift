@@ -111,19 +111,6 @@ final class LocalBrain: ObservableObject {
         }
     }
 
-    var clicker: LocateTarget {
-        let grounder = ClickGrounder(endpoint: { [weak self] in
-            guard let self else { throw LocalBrainError.notInstalled }
-            let endpoint = try await self.endpoint()
-            return ClickGrounder.Endpoint(baseURL: endpoint.baseURL, apiKey: endpoint.apiKey)
-        })
-        return { [weak self] description, screenshot, windowSize, candidates, accepts in
-            let locate = { @Sendable in try await grounder.locate(description, screenshot: screenshot, windowSize: windowSize, accepts: accepts, candidates: candidates) }
-            guard let engine = await self?.engine else { return try await locate() }
-            return try await engine.withUse(locate)
-        }
-    }
-
     /// Starts the chosen model for a session the user has begun, so the first grounding or reply finds it running.
     /// It shares any start already in flight and never reloads a server that is up.
     func prewarm() {

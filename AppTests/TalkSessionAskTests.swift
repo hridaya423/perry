@@ -56,7 +56,6 @@ final class TalkSessionAskTests: XCTestCase {
             ),
             processID: 42,
             windowID: windowID,
-            connectionGeneration: 1,
             windowBounds: AXElementFrame(x: 0, y: 0, width: 800, height: 600),
             observationID: id
         )
@@ -459,7 +458,7 @@ final class TalkSessionAskTests: XCTestCase {
         var ran = false
         let protected = GuideObservation(
             snapshot: AXSnapshot(appBundleID: "com.agilebits.onepassword-osx", windowTitle: "Vault", elements: []),
-            processID: 9, windowID: 9, connectionGeneration: 1,
+            processID: 9, windowID: 9,
             windowBounds: AXElementFrame(x: 0, y: 0, width: 100, height: 100),
             observationID: "p1"
         )

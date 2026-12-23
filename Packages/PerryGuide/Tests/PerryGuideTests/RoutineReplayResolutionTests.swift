@@ -18,7 +18,7 @@ final class RoutineReplayResolutionTests: XCTestCase {
     private func observation(_ elements: [AXElement], pixels: Bool) -> GuideObservation {
         GuideObservation(
             snapshot: AXSnapshot(appBundleID: "com.example.app", windowTitle: "Main", elements: elements),
-            processID: 42, windowID: 7, connectionGeneration: 3,
+            processID: 42, windowID: 7,
             screenshotData: pixels ? Data("pixels".utf8) : nil
         )
     }

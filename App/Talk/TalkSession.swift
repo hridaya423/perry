@@ -73,7 +73,7 @@ final class TalkSession: ObservableObject {
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         /// Reads the window for the model while the request is still being saved.
-        var readAhead: ((_ screenIsChanging: Bool) async -> NamedStepsTool.View)?
+        var readAhead: ((_ screenIsChanging: Bool) async -> WindowLook.View)?
         var repin: () -> Void = {}
         var requestPermission: () async -> Bool = { await DictationController.ensurePermission() }
         var makeClickInput: (
@@ -461,7 +461,7 @@ final class TalkSession: ObservableObject {
         return true
     }
 
-    private func readAhead(_ heard: String) -> Task<NamedStepsTool.View, Never>? {
+    private func readAhead(_ heard: String) -> Task<WindowLook.View, Never>? {
         guard let read = services.readAhead, services.circledArea() == nil, SpokenSteps(heard).onlyAsks(after: early.done.map(\.step)) else { return nil }
         let isChanging = !early.done.isEmpty
         return Task { await read(isChanging) }

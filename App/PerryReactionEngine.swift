@@ -7,7 +7,7 @@ import OSLog
 import ScreenCaptureKit
 import Security
 
-/// Experimental, isolated reaction path. Nothing in the signed Cua route constructs this.
+/// Clicks each target the moment it shows, on this Mac, with no model in between. `Chase` runs it for games.
 struct PerryReactionEngine: Sendable {
     /// Direct use arms and enables dispatch. A worker passes `inert: true` and calls `session.enable()` once it owns the session.
     func arm(_ plan: PerryReactionPlan, inert: Bool = false) async throws -> PerryReactionSession {
@@ -674,7 +674,7 @@ final class PerryReactionSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// Window-addressed targeting needs both private symbols. Without them nothing is posted.
     static var windowTargetingAvailable: Bool { setIntegerField != nil && setWindowLocation != nil }
 
-    /// Window-addressed event stamped like Cua's `post_mouse_event_with_mode`: window-local point, click state (1),
+    /// Window-addressed event: window-local point, click state (1),
     /// button number (3), touch subtype (7), window number (51), click group (58), window under pointer (91, 92), target pid (40).
     private func mouseEvent(_ type: CGEventType, at point: CGPoint, local: CGPoint, clickState: Int64, group: Int64) -> CGEvent? {
         Self.mouseEvent(type, at: point, local: local, clickState: clickState, group: group, target: plan.window, source: source)

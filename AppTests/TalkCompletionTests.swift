@@ -557,9 +557,8 @@ final class TalkCompletionTests: XCTestCase {
 
     private func preparedLocalPlan() -> VerifiedAXSession.LocalPreparation {
         let window = ScreenWindowTarget(
-            bundleID: "fixture.app", processID: 42, windowID: 73, connectionGeneration: 0, sessionID: "fixture",
-            title: "Fixture", x: 0, y: 0, width: 600, height: 400, zIndex: nil, isOnScreen: true,
-            isOnCurrentSpace: true
+            bundleID: "fixture.app", processID: 42, windowID: 73,
+            title: "Fixture", x: 0, y: 0, width: 600, height: 400
         )
         return VerifiedAXSession.LocalPreparation(
             window: window, session: VerifiedAXSession(target: window, spokenLabels: true),

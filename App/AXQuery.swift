@@ -1,4 +1,4 @@
-import ApplicationServices
+import AppKit
 
 enum AXQuery {
     /// macOS waits 6 seconds for each answer unless told otherwise, and every element but the one a limit was set on counts as
@@ -57,20 +57,33 @@ enum AXQuery {
         raw(element, attribute) as? Bool == true
     }
 
-    static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
-        guard let value = raw(element, attribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    static func point(_ value: Any) -> CGPoint? {
+        guard CFGetTypeID(value as CFTypeRef) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero
         return AXValueGetValue(value as! AXValue, .cgPoint, &point) ? point : nil
     }
 
-    static func size(_ element: AXUIElement, _ attribute: String) -> CGSize? {
-        guard let value = raw(element, attribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    static func size(_ value: Any) -> CGSize? {
+        guard CFGetTypeID(value as CFTypeRef) == AXValueGetTypeID() else { return nil }
         var size = CGSize.zero
         return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
     }
 
+    static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? { raw(element, attribute).flatMap { point($0) } }
+    static func size(_ element: AXUIElement, _ attribute: String) -> CGSize? { raw(element, attribute).flatMap { size($0) } }
+
     static func frame(of element: AXUIElement) -> CGRect? {
         guard let origin = point(element, kAXPositionAttribute), let size = size(element, kAXSizeAttribute) else { return nil }
         return CGRect(origin: origin, size: size)
+    }
+
+    static func isSecure(role: String?, subrole: String?) -> Bool { [role, subrole].contains(kAXSecureTextFieldSubrole) }
+
+    /// Apps built on Chromium describe their windows only once something has asked them to.
+    static func warm(_ pid: pid_t? = nil) {
+        guard let pid = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != ProcessInfo.processInfo.processIdentifier else { return }
+        Task.detached(priority: .utility) {
+            AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
     }
 }

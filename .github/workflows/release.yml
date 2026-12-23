@@ -39,7 +39,6 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/fetch-xcodegen.sh --fetch
-          ./scripts/fetch-cua-driver.sh --fetch
 
       - name: Download previous signed release
         env:

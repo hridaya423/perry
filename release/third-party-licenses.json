@@ -11,21 +11,6 @@
       "version": "2.9.4"
     },
     {
-      "archive_binary_sha256": "c0565d754cd82dd94b931af09a2d2adcb8b0de50d01cd93bccc4a3c871caaaea",
-      "archive_sha256": "cee062a47806f6b38ede6dba5847e2f6060712675478a26e67ef3a2c9abc0a8e",
-      "binary_sha256": "f3d416dab17750b43988ba49762bf195ba1a1d3026195d1bae00452f24347b07",
-      "id": "runtime.cua-driver",
-      "license": "MIT",
-      "license_url": "https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/LICENSE",
-      "name": "Cua Driver",
-      "signing_identifier": "cua-driver",
-      "signing_team": "YCK386LBJ7",
-      "source": "https://github.com/trycua/cua",
-      "source_revision": "9daf84643781286443a1fcb949c0e76abfa9bd75",
-      "target": "aarch64-apple-darwin",
-      "version": "0.82.1"
-    },
-    {
       "archive_sha256": "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806",
       "archive_url": "https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip",
       "binary_sha256": "8774da746668bc18fe74e54cbaf10f2631a1fb05947cd374179aa912f14f99db",
@@ -40,7 +25,6 @@
   ],
   "schema_version": 1,
   "source": {
-    "cua_driver_lock": "scripts/cua-driver.lock",
     "sparkle_lock": "scripts/sparkle.lock",
     "swift_package_graph": [
       "Packages/PerryCore",

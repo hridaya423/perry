@@ -7,8 +7,6 @@ final class ToolMenuTests: XCTestCase {
     private func tools() -> [RecordingExecutor] {
         let extras = (1...10).map { ToolSpec(name: "extra.tool\($0)", description: "Does thing \($0). More detail nobody needs yet.", inputSchema: toolSchema(["a\($0)": .object(["type": .string("string")])])) }
         return ([ToolSpec(name: "ui.do", description: "steps", inputSchema: toolSchema([:])),
-                 ToolSpec(name: "ui.click", description: "Click a control", inputSchema: toolSchema([:])),
-                 ToolSpec(name: "ui.steps", description: "batch", inputSchema: toolSchema([:])),
                  ToolSpec(name: "browser.click", description: "Click in a page. Long story.", inputSchema: point),
                  ToolSpec(name: "browser.page", description: "Read a page", inputSchema: toolSchema([:]))] + extras).map(RecordingExecutor.init)
     }
@@ -19,7 +17,6 @@ final class ToolMenuTests: XCTestCase {
         let list = try XCTUnwrap(menu.offered.last?.description)
         XCTAssertTrue(list.contains("browser.click(x, button?: left|right) Click in a page"), list)
         XCTAssertTrue(list.contains("starting with browser.page"))
-        XCTAssertFalse(list.contains("ui.click"))
         XCTAssertFalse(list.contains("nobody needs"))
         XCTAssertNil(ToolMenu(Array(tools().map(\.spec).prefix(5))), "a short list is sent as it is")
         XCTAssertNil(ToolMenu(tools().map(\.spec).filter { $0.name != "ui.do" }))
@@ -69,7 +66,7 @@ final class ToolMenuTests: XCTestCase {
             if case .finished(let reason) = event { finish = reason }
         }
         XCTAssertEqual(finish, .completed, "running out of room once is not the end")
-        XCTAssertEqual(provider.requests.map(\.thinking), [.least, .brief, .usual, .least])
+        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, false, true])
     }
 
     func testItNoticesThatItIsGoingInCircles() async throws {
@@ -77,7 +74,7 @@ final class ToolMenuTests: XCTestCase {
         func call(_ id: String, _ text: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: "note.write", arguments: .object(["text": .string(text)]))), .done(.toolUse)] }
         let provider = ScriptedProvider(responses: [call("1", "milk"), call("2", "eggs"), call("3", "milk"), call("4", "tea"), [.textDelta("Done."), .done(.endTurn)]])
         for await _ in AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])).run(system: "s", messages: [.user([.text("write it")])], context: ToolContext(surface: .talk)) {}
-        XCTAssertEqual(provider.requests.map(\.thinking), [.least, .brief, .brief, .usual, .brief])
+        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, true, false, true])
         XCTAssertEqual(provider.requests.map { "\($0.messages.last!)".contains("already ran exactly these steps") }, [false, false, false, true, false])
     }
 

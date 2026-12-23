@@ -100,14 +100,10 @@ struct PerryOverlaySurface: View {
         if monitorEventCount > 0 {
             cursorWatchdog?.invalidate()
             cursorWatchdog = nil
-            if OverlayPerfProbe.shared.cursorTrackingDegraded {
-                OverlayPerfProbe.shared.markCursorTrackingDegraded(false)
-                cursorPollTimer?.invalidate()
-                cursorPollTimer = nil
-            }
+            cursorPollTimer?.invalidate()
+            cursorPollTimer = nil
             return
         }
-        OverlayPerfProbe.shared.markCursorTrackingDegraded(true)
         guard cursorPollTimer == nil else { return }
         stationaryPolls = 0
         cursorPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { _ in
@@ -127,7 +123,6 @@ struct PerryOverlaySurface: View {
     }
 
     private func updateCursorTracking() {
-        OverlayPerfProbe.shared.tick()
         pointer.follow(NSEvent.mouseLocation)
     }
 }

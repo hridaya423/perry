@@ -117,9 +117,9 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
 /// Reads the controls an action is about to touch, then records what really changed once it has run.
 struct AppUndoCapture: Sendable {
     struct Step: Sendable {
-        let operation: ComputerAction.Operation
-        let point: CGPoint?
-        let label: String?
+        let action: ComputerAction
+        var point: CGPoint?
+        var label: String?
     }
 
     private enum Item: Sendable {
@@ -144,30 +144,26 @@ struct AppUndoCapture: Sendable {
             hit ?? last.flatMap { $0.isField ? $0 : nil } ?? pid.flatMap { AXUndoControl.focused(pid: $0) }
         }
         let name = hit?.quotedLabel ?? step.label.map { "“\($0.prefix(60))”" }
-        switch step.operation {
+        switch step.action {
         case .click, .doubleClick:
             last = hit
             let summary = "clicked \(name ?? "a point")"
             if let hit, hit.isField { watch(hit, otherwise: nil, unchanged: nil) }
             else if let hit, hit.isToggle { watch(hit, otherwise: summary, unchanged: summary) }
             else { items.append(.irreversible(summary)) }
-        case .typeText:
+        case .type:
             let control = target()
             let summary = "typed into \(control?.quotedLabel ?? name ?? "a field")"
             watch(control, otherwise: summary, unchanged: summary)
         case .setValue:
             let summary = "changed \(name ?? "a control")"
             watch(hit, otherwise: summary, unchanged: summary)
-        case .pressKey(let key, let modifiers, _):
-            addKeys((modifiers ?? []) + [key], control: target())
-        case .hotkey(let keys, _):
-            addKeys(keys, control: target())
+        case .press(let keys, _):
+            addKeys(keys.split(separator: "+").map(String.init), control: target())
         case .drag:
             items.append(.irreversible("dragged something"))
         case .rightClick, .scroll:
             break
-        case .steps:
-            items.append(.irreversible("ran several steps"))
         }
     }
 
@@ -249,8 +245,7 @@ struct AppUndoCapture: Sendable {
 @MainActor
 final class AppUndoObserver {
     private static let recordedElsewhere: Set<String> = [
-        "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.scroll",
-        "ui.key", "ui.hotkey", "ui.drag", "ui.steps", VerifiedPlanTool.name, "app.launch", AppUndoTool.name,
+        NamedStepsTool.name, VerifiedPlanTool.name, AppTools.launchName, AppUndoTool.name,
     ]
 
     private let runID: UUID
@@ -269,11 +264,11 @@ final class AppUndoObserver {
             guard !Self.recordedElsewhere.contains(call.name), !ToolGate.observeTools.contains(call.name),
                   !ToolGate.drawTools.contains(call.name),
                   host.spec(named: call.name)?.readOnly == false else { return }
-            pending[call.id] = call.name
+            pending[call.id] = ToolWords.within(call)
         case .toolCallFinished(let result):
-            guard let name = pending.removeValue(forKey: result.callID), !result.isError else { return }
+            guard let step = pending.removeValue(forKey: result.callID), !result.isError else { return }
             AppActionJournal.shared.record(
-                AppActionEntry(appName: "", summary: "what “\(name)” did", change: .irreversible), run: runID
+                AppActionEntry(appName: "", summary: step, change: .irreversible), run: runID
             )
         default:
             break

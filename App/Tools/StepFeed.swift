@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import PerryBrain
 
-/// A step at a place in the latest picture, or on a control by the number it has in the latest list.
+/// A step at a place in the latest picture, or on something by its name.
 struct Spot: Equatable, Sendable {
     enum Action: String, Sendable { case click, doubleclick, rightclick, scroll, chase, drag }
 
@@ -15,7 +15,7 @@ struct Spot: Equatable, Sendable {
     var direction: String?
     var amount: Int?
 
-    /// "click 412,310", "shift click 412,310", "click 3:12", "doubleclick Report.pdf" and "scroll down 5 at 412,310" and "drag 412,310 to 600,480".
+    /// "click 412,310", "shift click 412,310", "doubleclick Report.pdf" and "scroll down 5 at 412,310" and "drag 412,310 to 600,480".
     init?(_ text: String) {
         if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)(click|tap|press|double[- ]?click|right[- ]?click)\s+(?:at\s+|on\s+)?(.+)/#) {
             let verb = match.2.lowercased().filter(\.isLetter), place = String(match.3).trimmingCharacters(in: .whitespaces)
@@ -23,8 +23,6 @@ struct Spot: Equatable, Sendable {
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
             if let point = Self.point(place) {
                 self.point = point
-            } else if let number = place.wholeMatch(of: #/\[?(\d{1,9}:\d{1,5})\]?/#), verb != "press" {
-                control = String(number.1)
             } else if action != .click {
                 control = NamedStepsTool.plain(place)
             } else { return nil }
@@ -56,17 +54,6 @@ struct Spot: Equatable, Sendable {
     private static func point(_ text: String) -> CGPoint? {
         guard let match = text.wholeMatch(of: #/\(?\s*(\d{1,5})(?:\.\d+)?\s*,\s*(\d{1,5})(?:\.\d+)?\s*\)?/#), let x = Double(match.1), let y = Double(match.2) else { return nil }
         return CGPoint(x: x, y: y)
-    }
-
-    /// The same step for `ui.steps`.
-    var wire: JSONValue {
-        var fields: [String: JSONValue] = ["action": .string(action.rawValue)]
-        if let point { (fields["x"], fields["y"]) = (.number(point.x), .number(point.y)) }
-        if let control { fields["elementID"] = .string(control) }
-        if !held.isEmpty { fields["modifiers"] = .array(held.map(JSONValue.string)) }
-        if let direction { fields["direction"] = .string(direction) }
-        if let amount { fields["amount"] = .number(Double(amount)) }
-        return .object(fields)
     }
 
     var told: String {
@@ -105,7 +92,6 @@ struct StepFeed {
     }
 
     mutating func removeFirst(_ count: Int = 1) { steps.removeFirst(count) }
-    mutating func replaceFirst(with step: OnePlan.Step) { steps[0] = step }
 
     /// Takes in what has arrived, without waiting.
     mutating func refresh() throws { if isOpen, let draft { try take(draft.state) } }

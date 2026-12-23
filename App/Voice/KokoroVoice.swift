@@ -256,25 +256,6 @@ final class KokoroHelper: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + delay, execute: timer)
     }
 
-    func synthesize(
-        _ request: Request,
-        isCancelled: @escaping @Sendable () -> Bool = { false },
-        completion: @escaping (Result<Data, Error>) -> Void
-    ) {
-        var pcm = Data()
-        synthesizeStream(
-            request,
-            isCancelled: isCancelled,
-            onChunk: { pcm.append($0) },
-            completion: { result in
-                switch result {
-                case .success: completion(.success(pcm))
-                case .failure(let error): completion(.failure(error))
-                }
-            }
-        )
-    }
-
     func synthesizeStream(
         _ request: Request,
         isCancelled: @escaping @Sendable () -> Bool = { false },

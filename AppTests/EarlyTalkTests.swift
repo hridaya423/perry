@@ -50,7 +50,7 @@ final class EarlyTalkTests: XCTestCase {
             capture: {
                 GuideObservation(
                     snapshot: AXSnapshot(appBundleID: "com.example.Editor", windowTitle: "Document", elements: []), processID: 42,
-                    windowID: 7, connectionGeneration: 1, windowBounds: AXElementFrame(x: 0, y: 0, width: 800, height: 600), observationID: "1"
+                    windowID: 7, windowBounds: AXElementFrame(x: 0, y: 0, width: 800, height: 600), observationID: "1"
                 )
             },
             acceptInput: { text, id, _ in .init(threadID: id ?? UUID(), request: .init(text: text), saved: Task {}) },

@@ -46,7 +46,6 @@ enum ToolApprovalPresenter {
     }
 
     static func headline(_ call: ToolCall, target: String?) -> String {
-        if let headline = UITools.headline(forTool: call.name, target: target) { return headline }
         let file = target.map { URL(fileURLWithPath: $0).lastPathComponent }
         switch call.name {
         case "app.launch": return "Open \(target ?? "this app")?"

@@ -28,13 +28,12 @@ struct ScreenGuideTreeReader: GuideObserving {
 
     func probeTarget() async throws -> GuideObservation {
         let hint = await targetStore.current()
-        let target = try await rebindingStaleWindow(hint) { try await worker.probeTarget($0) }
+        let target = try await rebindingStaleWindow(hint) { try await worker.find($0) }
         await targetStore.set(target.hint)
         return GuideObservation(
             snapshot: AXSnapshot(appBundleID: target.bundleID, windowTitle: target.title, elements: []),
             processID: target.processID,
             windowID: target.windowID,
-            connectionGeneration: target.connectionGeneration,
             windowBounds: AXElementFrame(x: target.x, y: target.y, width: target.width, height: target.height)
         )
     }
@@ -52,7 +51,7 @@ struct ScreenGuideTreeReader: GuideObserving {
     ) async throws -> Value {
         do {
             return try await read(hint)
-        } catch let error as ScreenDriverError where error == .noTargetWindow {
+        } catch let error as ScreenError where error == .noTargetWindow {
             guard let hint,
                   hint.windowID != nil,
                   hint.processID != nil,
@@ -72,13 +71,15 @@ struct ScreenGuideTreeReader: GuideObserving {
         PerfMark.mark("guide.observe.begin")
         defer { PerfMark.mark("guide.observe.end") }
         let capture = try await rebindingStaleWindow(hint) {
-            try await worker.capture(target: $0, purpose: includeScreenshot ? .guide : .elements)
+            try await worker.capture(target: $0, includeScreenshot ? .both : .controls)
         }
         guard let snapshot = capture.accessibilitySnapshotModel else {
-            throw ScreenDriverError.noTargetWindow
+            throw ScreenError.noTargetWindow
         }
         let target = capture.target
         await targetStore.set(target.hint)
+        // A picture would show what is being typed into it.
+        let isSecret = snapshot.elements.contains { $0.sensitivity == .secure }
         let menuBar = MenuBarReader.elements(pid: pid_t(target.processID))
         let menuOpen = menuBar.contains { $0.role == .menuItem }
         let windowElements = menuOpen ? snapshot.elements.filter { $0.role != .menu && $0.role != .menuItem } : snapshot.elements
@@ -89,9 +90,8 @@ struct ScreenGuideTreeReader: GuideObserving {
             ),
             processID: target.processID,
             windowID: target.windowID,
-            connectionGeneration: target.connectionGeneration,
             windowBounds: AXElementFrame(x: target.x, y: target.y, width: target.width, height: target.height),
-            screenshotData: capture.screenshotData.isEmpty ? nil : capture.screenshotData,
+            screenshotData: capture.screenshotData.isEmpty || isSecret ? nil : capture.screenshotData,
             screenshotMIMEType: capture.screenshotMIMEType,
             observationID: capture.snapshotID
         )

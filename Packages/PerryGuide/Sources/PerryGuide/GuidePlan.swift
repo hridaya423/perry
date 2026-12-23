@@ -116,7 +116,6 @@ public struct GuideObservation: Sendable {
     public let snapshot: AXSnapshot
     public let processID: Int32?
     public let windowID: Int64?
-    public let connectionGeneration: UInt64?
     public let windowBounds: AXElementFrame?
     public let screenshotData: Data?
     public let screenshotMIMEType: String
@@ -125,7 +124,6 @@ public struct GuideObservation: Sendable {
         snapshot: AXSnapshot,
         processID: Int32? = nil,
         windowID: Int64? = nil,
-        connectionGeneration: UInt64? = nil,
         windowBounds: AXElementFrame? = nil,
         screenshotData: Data? = nil,
         screenshotMIMEType: String = "image/jpeg",
@@ -135,7 +133,6 @@ public struct GuideObservation: Sendable {
         self.snapshot = snapshot
         self.processID = processID
         self.windowID = windowID
-        self.connectionGeneration = connectionGeneration
         self.windowBounds = windowBounds
         self.screenshotData = screenshotData
         self.screenshotMIMEType = screenshotMIMEType

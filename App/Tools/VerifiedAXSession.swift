@@ -362,7 +362,7 @@ actor VerifiedAXSession {
 
     func perform(_ action: VerifiedAction, _ control: VerifiedControl) throws {
         let deadline = ContinuousClock.now.advanced(by: Self.performBudget)
-        guard let entry = held[control.id], entry.control == control, let (window, frame) = readWindow else {
+        guard let entry = held[control.id], entry.control == control, let (window, _) = readWindow else {
             throw Failure.staleControl
         }
         held = [:]
@@ -515,8 +515,8 @@ actor VerifiedAXSession {
         let names = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, "AXModal", kAXChildrenAttribute]
         guard let values = AXQuery.batch(window, names),
               (values[0] as? String ?? "") == target.title,
-              let origin = LocalTalkObserver.axCGPoint(values[1]),
-              let size = LocalTalkObserver.axCGSize(values[2]) else { throw Failure.windowChanged }
+              let origin = AXQuery.point(values[1]),
+              let size = AXQuery.size(values[2]) else { throw Failure.windowChanged }
         let frame = CGRect(origin: origin, size: size)
         guard Self.near(frame, CGRect(x: target.x, y: target.y, width: target.width, height: target.height))
         else { throw Failure.windowChanged }
@@ -545,7 +545,7 @@ actor VerifiedAXSession {
             }
             if values[0] as? Bool == true { throw Failure.modalPresent }
             if (values[1] as? String ?? "") == target.title, !quick || AXQuery.windowID(other).map({ $0 == target.windowID }) ?? true,
-               let origin = LocalTalkObserver.axCGPoint(values[2]), let size = LocalTalkObserver.axCGSize(values[3]),
+               let origin = AXQuery.point(values[2]), let size = AXQuery.size(values[3]),
                Self.near(CGRect(origin: origin, size: size), frame) {
                 matches += 1
             }
@@ -616,9 +616,8 @@ actor VerifiedAXSession {
         else { return nil }
         let bounds = front.bounds
         let target = ScreenWindowTarget(
-            bundleID: bundle, processID: pid, windowID: number, connectionGeneration: 0, sessionID: sessionID.uuidString,
-            title: title, x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height,
-            zIndex: nil, isOnScreen: true, isOnCurrentSpace: true
+            bundleID: bundle, processID: pid, windowID: number, 
+            title: title, x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height, isOnScreen: true
         )
         return VerifiedAXSession(target: target, spokenLabels: spokenLabels, quick: quick)
     }
@@ -808,8 +807,8 @@ actor VerifiedAXSession {
         var title: String? { values[6] as? String }
         var hidden: Bool { values[2] as? Bool == true }
         var frame: CGRect? {
-            guard let point = LocalTalkObserver.axCGPoint(values[4]),
-                  let size = LocalTalkObserver.axCGSize(values[5]) else { return nil }
+            guard let point = AXQuery.point(values[4]),
+                  let size = AXQuery.size(values[5]) else { return nil }
             return CGRect(origin: point, size: size)
         }
 

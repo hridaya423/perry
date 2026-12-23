@@ -7,9 +7,7 @@ struct ToolMenu: Sendable {
     static let name = "more"
     static let core: Set<String> = ["ui.do", "screen.observe", "screen.zoom"]
     /// `ui.do` does each of these.
-    private static let covered: Set<String> = [
-        "ui.steps", "ui.click", "ui.doubleclick", "ui.rightclick", "ui.type", "ui.setValue", "ui.key", "ui.hotkey", "ui.scroll", "ui.verifiedPlan", "ui.menu", "ui.write", "app.launch",
-    ]
+    private static let covered: Set<String> = ["ui.verifiedPlan", "app.launch"]
     /// Below this a menu costs more than it saves.
     private static let smallest = 12
 

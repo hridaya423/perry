@@ -35,9 +35,7 @@ command -v codesign >/dev/null 2>&1 || die "codesign is required"
 APP_BUNDLE_PATH="$(CDPATH= cd -- "${APP_PATH}" && pwd -P)" || die "Perry.app path is required"
 
 MAIN_EXECUTABLE="${APP_PATH}/Contents/MacOS/Perry"
-CUA_EXECUTABLE="${APP_PATH}/Contents/Resources/CuaDriver/bin/cua-driver"
 MCP_EXECUTABLE="${APP_PATH}/Contents/MacOS/perry-mcp"
-CUA_CAPABILITIES="${APP_BUNDLE_PATH}/Contents/Resources/CuaDriver/capabilities.yaml"
 SPARKLE_FRAMEWORK="${APP_PATH}/Contents/Frameworks/Sparkle.framework"
 SPARKLE_EXECUTABLE="${SPARKLE_FRAMEWORK}/Versions/Current/Sparkle"
 AUTOUPDATE="${SPARKLE_FRAMEWORK}/Versions/Current/Autoupdate"
@@ -48,20 +46,9 @@ DOWNLOADER_EXECUTABLE="${DOWNLOADER_XPC}/Contents/MacOS/Downloader"
 INSTALLER_XPC="${SPARKLE_FRAMEWORK}/Versions/Current/XPCServices/Installer.xpc"
 INSTALLER_EXECUTABLE="${INSTALLER_XPC}/Contents/MacOS/Installer"
 
-[ -e "${CUA_CAPABILITIES}" ] || die "missing Cua capabilities.yaml: ${CUA_CAPABILITIES}"
-CUA_CAPABILITIES_RESOLVED="$(resolve_existing_path "${CUA_CAPABILITIES}")" \
-  || die "could not resolve Cua capabilities.yaml: ${CUA_CAPABILITIES}"
-[ -f "${CUA_CAPABILITIES_RESOLVED}" ] \
-  || die "Cua capabilities.yaml is not a regular file: ${CUA_CAPABILITIES}"
-case "${CUA_CAPABILITIES_RESOLVED}" in
-  "${APP_BUNDLE_PATH}"/*) ;;
-  *) die "Cua capabilities.yaml resolves outside the app bundle: ${CUA_CAPABILITIES_RESOLVED}" ;;
-esac
-
 for target in \
   "${APP_PATH}" \
   "${MAIN_EXECUTABLE}" \
-  "${CUA_EXECUTABLE}" \
   "${MCP_EXECUTABLE}" \
   "${SPARKLE_FRAMEWORK}" \
   "${SPARKLE_EXECUTABLE}" \
@@ -82,7 +69,6 @@ sign_code() {
   codesign --force --timestamp --options runtime "$@" --sign "${SIGNING_IDENTITY}" "${target}"
 }
 
-sign_code "${CUA_EXECUTABLE}"
 sign_code "${MCP_EXECUTABLE}"
 sign_code "${INSTALLER_XPC}"
 sign_code "${DOWNLOADER_XPC}" --preserve-metadata=entitlements

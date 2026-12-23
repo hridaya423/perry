@@ -74,7 +74,7 @@ enum MenuCommand {
     static func take(_ pid: pid_t?) { _ = reading(pid) }
 
     static func entries(_ pid: pid_t?) async -> [Entry] {
-        guard let found = await AgentCoordinator.within(readLimit, { await reading(pid)?.value.entries }) else { return [] }
+        guard let found = await within(readLimit, { await reading(pid)?.value.entries }) else { return [] }
         if found.isEmpty { forget() }
         return found
     }
@@ -214,7 +214,7 @@ enum MenuCommand {
     }
 
     static func whereabouts(_ goal: String, app: String, pid: pid_t?) async -> String? {
-        guard QuickPick.languageSupported, let menus = await AgentCoordinator.within(readLimit, { await reading(pid)?.value }), let entry = asked(goal, app: app, in: menus.entries) else { return nil }
+        guard QuickPick.languageSupported, let menus = await within(readLimit, { await reading(pid)?.value }), let entry = asked(goal, app: app, in: menus.entries) else { return nil }
         let keys = menus.elements[entry.path].flatMap { element -> String? in
             guard let values = AXQuery.batch(element, [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute]) else { return nil }
             return shortcut(values[0] as? String, modifiers: values[1] as? Int ?? 0)
@@ -361,32 +361,5 @@ enum MenuCommand {
 
     static func key(_ title: String) -> String {
         PreparedText.key(title).replacing("…", with: "").replacing("...", with: "").trimmingCharacters(in: .whitespaces)
-    }
-}
-
-/// One menu command from Perry's own plans. `ui.do` offers the same to models.
-struct MenuTool: ToolExecutor {
-    static let name = "ui.menu"
-    let worker: ToolWorkerContext
-
-    let spec = ToolSpec(
-        name: Self.name, description: "Choose a command from the front app's menu bar without opening it.",
-        inputSchema: .object(["type": .string("object"), "properties": .object(["path": .object(["type": .string("string"), "description": .string("Like View > Show Path Bar")])]),
-                              "required": .array([.string("path")])]),
-        tier: .yellow, surfaces: [.agent], requiredCapabilities: [.tools]
-    )
-
-    func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
-        guard !context.unattended else { return .text(call.id, "ui.menu needs the user's own window in front.", isError: true) }
-        do {
-            return .text(call.id, try await NamedStepsTool(worker: worker).choose(call.arguments["path"]?.stringValue ?? "", runID: context.runID).receipt)
-        } catch let stopped as NamedStepsTool.Stopped {
-            return .text(call.id, stopped.reason, isError: true)
-        }
-    }
-
-    static func choice(_ path: String) -> QuickPick.Choice {
-        .init(call: ToolCall(id: UUID().uuidString, name: name, arguments: .object(["path": .string(path)])),
-              receipt: MenuCommand.told(path), preparation: nil)
     }
 }

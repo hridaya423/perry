@@ -160,7 +160,6 @@ final class HistorySaveRetryTests: XCTestCase {
             $0.permissionSnapshotLoader = {
                 PerryPermissionSnapshot(accessibility: true, screenRecording: .granted, microphone: .granted)
             }
-            $0.screenHealthLoader = { ScreenDriverHealth(ready: true, summary: "Fixture screen control is ready.") }
             $0.screenContextLoader = { _, _ in
                 (ScreenContext(frontAppBundleID: "fixture.app", frontWindowTitle: "Fixture window", screenshotReferenceID: "screen:fixture", screenshotCoordinateSpace: .windowPixels), nil)
             }
@@ -221,7 +220,6 @@ final class GuideRoughEdgeTests: XCTestCase {
             $0.permissionSnapshotLoader = {
                 PerryPermissionSnapshot(accessibility: true, screenRecording: .granted, microphone: .granted)
             }
-            $0.screenHealthLoader = { ScreenDriverHealth(ready: true, summary: "Fixture screen control is ready.") }
             $0.fullGuideCaptureLoader = { _, _ in capture }
             $0.guidePlanner = OverviewPlanner()
             $0.notifier = QuietNotifier()

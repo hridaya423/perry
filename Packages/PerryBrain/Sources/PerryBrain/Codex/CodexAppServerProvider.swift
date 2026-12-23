@@ -221,7 +221,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
             }) else { return nil }
             return spares.remove(at: index).threadID
         }
-        if threadID != nil, request.thinking != .usual { Task { await prepare(for: request) } }
+        if threadID != nil, request.minimalReasoning { Task { await prepare(for: request) } }
         return threadID
     }
 

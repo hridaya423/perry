@@ -128,7 +128,7 @@ private final class ReactionFixture {
     }
 
     /// Stage Manager on the mini collapses a window whose app loses focus to an edge thumbnail, which moves its
-    /// CGWindowList bounds (see scripts/lab/drill-target.swift). The tick keeps Perry frontmost, and its changing pixels
+    /// CGWindowList bounds. The tick keeps Perry frontmost, and its changing pixels
     /// keep ScreenCaptureKit delivering frames so a decision refused as stale is retried on the next one.
     func show() async -> Bool {
         bringForward()

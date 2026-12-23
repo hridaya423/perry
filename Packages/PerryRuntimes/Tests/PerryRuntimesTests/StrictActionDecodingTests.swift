@@ -8,7 +8,7 @@ final class StrictActionDecodingTests: XCTestCase {
     func testStrictOperationMatchesSynthesizedShapeAcrossNestedFamilies() throws {
         let operations: [ExecutableAction.Operation] = [
             .computer(
-                window: .init(bundleID: "com.apple.TextEdit", processID: 11, windowID: 22, connectionGeneration: 3),
+                window: .init(bundleID: "com.apple.TextEdit", processID: 11, windowID: 22),
                 command: .hotkey(key: "s", modifiers: [.command, .shift], target: nil)
             ),
             .integration(
@@ -44,7 +44,7 @@ final class StrictActionDecodingTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(StrictOperationEnvelope.self, from: unknownVariant))
 
         let operation = ExecutableAction.Operation.computer(
-            window: .init(bundleID: "com.apple.TextEdit", processID: 11, windowID: 22, connectionGeneration: 3),
+            window: .init(bundleID: "com.apple.TextEdit", processID: 11, windowID: 22),
             command: .click(.accessibilityID("save"))
         )
         var root = try XCTUnwrap(

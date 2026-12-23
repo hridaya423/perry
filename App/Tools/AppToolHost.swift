@@ -12,7 +12,6 @@ enum AppToolHost {
         supportDirectory: URL?,
         integrationBackend: AppIntegrationBackend,
         perryStore: PerryStore?,
-        locate: LocateTarget? = nil,
         openSettings: @escaping @MainActor (SettingsPage) -> Void
     ) -> PerryToolHost {
         let observations = AgentObservationStore.shared
@@ -23,16 +22,7 @@ enum AppToolHost {
         return PerryToolHost(executors:
             DrawTools(overlayState: overlayState, observations: observations).executors
             + ScreenTools(workers: workers, lease: lease, observations: observations, skills: AppSkillLibrary(storageDirectory: supportDirectory)).executors
-            + UITools(
-                workers: workers,
-                lease: lease,
-                observations: observations,
-                onActuation: onActuation,
-                locate: locate
-            ).executors
             + [NamedStepsTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations), onActuation: onActuation)]
-            + [MenuTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
-            + [WriteTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
             + (VerifiedPlanTool.enabled ? [VerifiedPlanTool(worker: ToolWorkerContext(
                 workers: workers, lease: lease, observations: observations
             ))] : [])

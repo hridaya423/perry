@@ -155,7 +155,7 @@ struct Errand: Sendable {
 
     /// A long text the user gave a length for, and what is still to be written of it.
     var shortfall: String? {
-        guard let asked = Self.length(asked: request), case let count = typed.reduce(0, { $0 + WriteTool.words($1) }), count > 0, count < asked * 17 / 20 else { return nil }
+        guard let asked = Self.length(asked: request), case let count = typed.reduce(0, { $0 + CursorText.words($1) }), count > 0, count < asked * 17 / 20 else { return nil }
         return "the user asked for \(asked) words, and only \(count) are written. Go on from where they end, with one more write step of about \(asked - count) words."
     }
 

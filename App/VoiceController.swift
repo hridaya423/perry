@@ -47,22 +47,12 @@ final class VoiceController: NSObject, ObservableObject {
     var dictationInsertionID: UUID?
     var dictationLearnCheckTask: Task<Void, Never>?
     private var voiceInvocation = VoiceInvocationGate()
-    var dictationSpeechEndedAt: UInt64?
     var dictationTargetApplication: NSRunningApplication?
     var lastDictationLanguageIdentifier: String?
     var pasteboard = NSPasteboard.general
     var outputRoute: () -> (available: Bool, muted: Bool) = {
         (AudioRouteMonitor.defaultOutputAvailable(), AudioRouteMonitor.defaultOutputMuted())
     }
-
-    lazy var performanceSampleLog: PerformanceSampleLog? = {
-        do {
-            return try PerformanceSampleLog.shared.get()
-        } catch {
-            hooks.setStatus("Performance recording is unavailable: \(error.localizedDescription)")
-            return nil
-        }
-    }()
 
     var requestDictationPermission: () async -> Bool = DictationController.ensurePermission
     var readRealtimeVoiceAPIKey: @MainActor () throws -> String? = {
@@ -81,9 +71,6 @@ final class VoiceController: NSObject, ObservableObject {
         RealtimeVoiceSession(
             configuration: configuration,
             apiKey: apiKey,
-            onPerformanceSample: { sample in self?.recordPerformance { try await $0.append(sample) } },
-            onPerformanceMarker: { marker in self?.recordPerformance { try await $0.append(marker) } },
-            onTaskSnapshot: { snapshot in self?.recordPerformance { try await $0.append(snapshot) } },
             onEvent: onEvent
         )
     }
@@ -356,7 +343,6 @@ final class VoiceController: NSObject, ObservableObject {
         }
         voiceInvocation.finishInput()
         dictationAttemptID = nil
-        dictationSpeechEndedAt = DispatchTime.now().uptimeNanoseconds
         if let realtimeVoiceSession {
             realtimeVoiceSession.finishInputTranscribing()
             overlayState.voiceState = .processing
@@ -375,7 +361,6 @@ final class VoiceController: NSObject, ObservableObject {
         dictationAttemptID = nil
         dictationScopedTaskID = nil
         dictationInsertsWithoutPrefix = false
-        dictationSpeechEndedAt = nil
         dictationTargetApplication = nil
         dictationInsertionID = nil
         dictationWorkerTask?.cancel()
@@ -465,17 +450,6 @@ final class VoiceController: NSObject, ObservableObject {
             }
         case .speechStopped, .audio, .ignored:
             break
-        }
-    }
-
-    private func recordPerformance(_ write: @escaping (PerformanceSampleLog) async throws -> Void) {
-        guard let performanceSampleLog else { return }
-        Task { @MainActor [weak self] in
-            do {
-                try await write(performanceSampleLog)
-            } catch {
-                self?.hooks.setStatus("Performance recording failed: \(error.localizedDescription)")
-            }
         }
     }
 

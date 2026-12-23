@@ -681,10 +681,10 @@ final class BackgroundTaskController: ObservableObject {
                     tally.record(event) { controller.agentCoordinator.toolIsReadOnly(named: $0) }
                     switch event {
                     case .toolCallStarted(let call):
-                        controller.messages[record.id] = "Running \(call.name)"
+                        controller.messages[record.id] = ToolWords.doing(call)
                     case .toolCallFinished(let finished):
                         controller.places[record.id, default: SteerPlaces()].add(controller.agentCoordinator.observedTarget(runID: runID))
-                        if finished.isError { controller.messages[record.id] = "A tool call failed" }
+                        if finished.isError { controller.messages[record.id] = "That didn’t work. Trying another way" }
                     case .note(let note):
                         let applied = controller.corrections[record.id]?.applied(note: note) == true
                         controller.messages[record.id] = applied ? "Applied your correction" : note
@@ -728,7 +728,7 @@ final class BackgroundTaskController: ObservableObject {
     static func approvalReason(for call: ToolCall) -> String {
         let headline = ToolApprovalPresenter.headline(call, target: nil)
         let question = headline.dropLast()
-        let title = headline == "Approve this step?" ? call.name : question.prefix(1).lowercased() + question.dropFirst()
+        let title = headline == "Approve this step?" ? "finish “\(ToolWords.within(call))”" : question.prefix(1).lowercased() + question.dropFirst()
         return "Needs your OK to \(title). Run it again in front of you to approve it."
     }
 
@@ -782,8 +782,8 @@ final class BackgroundTaskController: ObservableObject {
         case .blocked(let reason):
             messages[record.id] = persisted ? "Paused: \(reason)" : "Stopped: \(reason)"
             cleanupFailure = "Stopped, but cleanup failed"
-        case .failed(let step, let reason):
-            messages[record.id] = persisted ? "Paused after \(step): \(reason)" : "Failed at \(step): \(reason)"
+        case .failed(_, let reason):
+            messages[record.id] = persisted ? "Paused: \(reason)" : "Stopped: \(reason)"
             cleanupFailure = "Failed, and cleanup also failed"
         }
         if outcome.isCompleted || !persisted {
@@ -814,8 +814,8 @@ final class BackgroundTaskController: ObservableObject {
         case .blocked(let reason):
             summary = "Stopped safely in the background: \(sentence(reason))"
             stepCount = record.checkpoint.nextStepIndex
-        case .failed(let step, let reason):
-            summary = "Stopped in the background at \(step): \(sentence(reason))"
+        case .failed(_, let reason):
+            summary = "Stopped in the background: \(sentence(reason))"
             stepCount = record.checkpoint.nextStepIndex
         }
         await transcriptStore.append(
@@ -981,7 +981,7 @@ struct AgentRunTally {
                     lastFailure = (call, first ?? "the action failed")
                 }
             } else if !isReadOnly(call.name) {
-                actions.append(call.name)
+                actions.append(ToolWords.doing(call))
                 lastFailure = nil
             }
         case .textDelta, .draw, .note, .finished:
@@ -995,7 +995,7 @@ struct AgentRunTally {
             if let deniedCall {
                 resolved = .blocked(reason: BackgroundTaskController.approvalReason(for: deniedCall))
             } else if let lastFailure {
-                resolved = .failed(stepSummary: lastFailure.call.name, reason: lastFailure.reason)
+                resolved = .failed(stepSummary: ToolWords.within(lastFailure.call), reason: lastFailure.reason)
             }
         }
         return resolved

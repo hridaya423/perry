@@ -19,9 +19,6 @@ jobs:
           set -euo pipefail
           ./scripts/test-release-automation.sh
 
-      - name: Validate performance evidence gate
-        run: ./scripts/performance/self-test.sh
-
       - name: Check the agent run controls model
         run: ./verification/agent-run-controls/check.sh
 
@@ -39,11 +36,6 @@ jobs:
         run: |
           ./scripts/fetch-xcodegen.sh --fetch
           echo "$PWD/build/tools/xcodegen/bin" >> "$GITHUB_PATH"
-
-      - name: Fetch pinned runtime
-        run: |
-          set -euo pipefail
-          ./scripts/fetch-cua-driver.sh --fetch
 
       - name: Verify reproducibility inputs
         run: |
@@ -93,11 +85,6 @@ jobs:
         run: |
           ./scripts/fetch-xcodegen.sh --fetch
           echo "$PWD/build/tools/xcodegen/bin" >> "$GITHUB_PATH"
-
-      - name: Fetch pinned runtimes
-        run: |
-          set -euo pipefail
-          ./scripts/fetch-cua-driver.sh --fetch
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml

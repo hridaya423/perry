@@ -74,11 +74,11 @@ struct BrainSettingsPage: View {
         }
         .task(id: refreshCount) {
             async let latestSetup = controller.subsystems.runtimes.currentSetup()
-            async let latestScreenStatus = controller.subsystems.probe.screenHealth().summary
-            let (newSetup, newScreenStatus) = await (latestSetup, latestScreenStatus)
+            async let permissions = controller.subsystems.probe.permissionSnapshot()
+            let (newSetup, canUseScreen) = await (latestSetup, permissions.requiredPermissionsGranted)
             guard !Task.isCancelled else { return }
             setup = newSetup
-            screenStatus = newScreenStatus
+            screenStatus = canUseScreen ? "Ready" : "Allow Accessibility and Screen Recording for Perry in System Settings."
         }
         .settingsErrorDialog($error)
     }

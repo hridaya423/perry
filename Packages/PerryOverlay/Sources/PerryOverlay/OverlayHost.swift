@@ -90,10 +90,6 @@ public class OverlayWindowManager {
     private var supervisorState: PerryCursorState?
     private var displayConfigurationObserver: NSObjectProtocol?
 
-    public var onSample: ((_ metricID: String, _ unit: String, _ value: Double) -> Void)? {
-        didSet { OverlayPerfProbe.shared.isEnabled = onSample != nil }
-    }
-
     public init() {
         displayConfigurationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -176,7 +172,6 @@ public class OverlayWindowManager {
 
     public func showOverlay(onScreens screens: [NSScreen], state: PerryCursorState) {
         let start = CFAbsoluteTimeGetCurrent()
-        let wasShowing = state.overlayVisible
         supervisorState = state
         state.overlayVisible = true
 
@@ -189,17 +184,7 @@ public class OverlayWindowManager {
             present(host(for: screen, state: state))
         }
 
-        // A delta for displays that are already up is not a new first frame: one visible
-        // update per presentation, not one probe reset and sample per repeated call.
-        let alreadyPresented = wasShowing && wanted == presented
         presented = wanted
-        guard !alreadyPresented else { return }
-
-        OverlayPerfProbe.shared.reset()
-        DispatchQueue.main.async { [weak self] in
-            self?.onSample?("overlay.first_frame_ms", "ms", (CFAbsoluteTimeGetCurrent() - start) * 1000)
-        }
-        emitStallSample()
     }
 
     public func fadeOutAndHideOverlay(duration: TimeInterval = 0.24) {
@@ -214,38 +199,12 @@ public class OverlayWindowManager {
             for window in windowsToFade {
                 window.animator().alphaValue = 0
             }
-        }, completionHandler: { [weak self] in
+        }, completionHandler: {
             for window in windowsToFade {
                 window.orderOut(nil)
                 window.alphaValue = 1
             }
-            self?.emitFrameIntervalSamples()
-            self?.emit("overlay.fade_cleanup_ms", value: (CFAbsoluteTimeGetCurrent() - start) * 1000)
-            self?.emitStallSample()
         })
-    }
-
-    private func emit(_ metricID: String, value: Double) {
-        onSample?(metricID, "ms", value)
-    }
-
-    private func emitFrameIntervalSamples() {
-        let intervals = OverlayPerfProbe.shared.drain()
-        guard !intervals.isEmpty else { return }
-        emit("overlay.frame_interval_ms", value: intervals.reduce(0, +) / Double(intervals.count))
-        if let worst = intervals.max() {
-            emit("overlay.frame_interval_max_ms", value: worst)
-        }
-    }
-
-    private func emitStallSample() {
-        guard onSample != nil else { return }
-        let queued = CFAbsoluteTimeGetCurrent()
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            DispatchQueue.main.async {
-                self?.emit("overlay.main_thread_stall_ms", value: (CFAbsoluteTimeGetCurrent() - queued) * 1000)
-            }
-        }
     }
 
     public func isShowingOverlay() -> Bool {

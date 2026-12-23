@@ -42,14 +42,10 @@ targets:
       - path: App
         excludes:
           - Resources/Sounds
-          - Resources/CuaDriver
       - path: App/Resources/Sounds
         type: folder
         buildPhase: resources
       - path: App/Resources/CHANGELOG.md
-        buildPhase: resources
-      - path: App/Resources/CuaDriver
-        type: folder
         buildPhase: resources
     dependencies:
       - package: Sparkle
@@ -69,10 +65,6 @@ targets:
         embed: true
         copy:
           destination: executables
-    preBuildScripts:
-      - path: scripts/fetch-cua-driver.sh
-        name: FetchCuaDriver
-        basedOnDependencyAnalysis: false
     info:
       path: App/Info.plist
       properties:

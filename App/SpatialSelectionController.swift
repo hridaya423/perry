@@ -45,7 +45,7 @@ final class SpatialSelectionController {
         let snapshot: AXSnapshot?
         do {
             snapshot = try await workers.withWorker(scope: .dictation, resources: []) { worker in
-                let capture = try await worker.capture(target: await self.targetHint(), purpose: .elements)
+                let capture = try await worker.capture(target: await self.targetHint(), .controls)
                 return capture.accessibilitySnapshotModel
             }
         } catch {

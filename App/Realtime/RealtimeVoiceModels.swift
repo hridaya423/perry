@@ -43,30 +43,6 @@ enum RealtimeVoiceEvent: Equatable, Sendable {
     case error(String)
 }
 
-struct RealtimeFirstAudioTimer {
-    private var speechEndedAt: UInt64?
-
-    mutating func markSpeechEnd(at timestamp: UInt64) {
-        speechEndedAt = timestamp
-    }
-
-    mutating func markFirstAudio(at timestamp: UInt64) -> PerformanceSample? {
-        guard let speechEndedAt, timestamp >= speechEndedAt else { return nil }
-        self.speechEndedAt = nil
-        return PerformanceSample(
-            metricID: "voice.realtime_first_audio",
-            collector: "perry.app.realtime-first-audio.v1",
-            unit: "ms",
-            value: Double(timestamp - speechEndedAt) / 1_000_000,
-            scenario: "speech end to first scheduled realtime audio"
-        )
-    }
-
-    mutating func reset() {
-        speechEndedAt = nil
-    }
-}
-
 struct RealtimeVoiceConfiguration: Equatable, Sendable {
     static let openAIModel = "gpt-realtime-2.1"
     static let retiredOpenAIModels: Set<String> = ["gpt-realtime", "gpt-4o-realtime"]

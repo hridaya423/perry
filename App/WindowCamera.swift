@@ -15,14 +15,15 @@ struct WindowCamera: @unchecked Sendable {
     /// Whether what hangs from the window is in the picture. That picture comes a little later, so it is taken only when something does.
     let hasPieces: Bool
 
-    /// The window's metadata is checked again here because the target came from an earlier listing.
-    static func open(_ target: ScreenWindowTarget, titleMustMatch: Bool = true) async throws -> WindowCamera? {
+    /// The window's metadata is checked again here because the target came from an earlier listing. There is one live feed, for the window
+    /// being worked in, so a window behind it is photographed without it.
+    static func open(_ target: ScreenWindowTarget, joinsFeed: Bool = true) async throws -> WindowCamera? {
         guard !Task.isCancelled, CGWindowID(exactly: target.windowID) != nil,
-              CGPreflightScreenCaptureAccess(), target.isOnScreen, target.isOnCurrentSpace,
+              CGPreflightScreenCaptureAccess(), target.isOnScreen,
               isShareable(target) else { return nil }
-        let hasPieces = !titleMustMatch && FloatingPiece.hangs(over: target)
-        if !titleMustMatch, let feed = WindowFeed.live(for: target), feed.hasPieces || !hasPieces {
-            guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)) else { throw ScreenDriverError.protectedTarget }
+        let hasPieces = joinsFeed && FloatingPiece.hangs(over: target)
+        if joinsFeed, let feed = WindowFeed.live(for: target), feed.hasPieces || !hasPieces {
+            guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)) else { throw ScreenError.protectedTarget }
             return WindowCamera(target: target, filter: nil, configuration: SCStreamConfiguration(), feed: feed, hasPieces: feed.hasPieces)
         }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
@@ -36,10 +37,9 @@ struct WindowCamera: @unchecked Sendable {
               abs(window.frame.height - target.height) <= sizeTolerance else { return nil }
         if let title = window.title,
            TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: title)) {
-            throw ScreenDriverError.protectedTarget
+            throw ScreenError.protectedTarget
         }
         try Task.checkCancellation()
-        guard !titleMustMatch || window.title == target.title else { return nil }
         let display = !hasPieces ? nil : content.displays.first { $0.frame.contains(window.frame) }
         let filter = display.map { SCContentFilter(display: $0, including: [window]) } ?? SCContentFilter(desktopIndependentWindow: window)
         let scale = Double(filter.pointPixelScale)
@@ -47,7 +47,7 @@ struct WindowCamera: @unchecked Sendable {
             size: window.frame.size, width: Int((window.frame.width * scale).rounded()), height: Int((window.frame.height * scale).rounded()),
             source: display.map { window.frame.offsetBy(dx: -$0.frame.minX, dy: -$0.frame.minY) }, origin: window.frame.origin)
         guard shape.width > 0, shape.height > 0 else { return nil }
-        if !titleMustMatch { WindowFeed.begin(target, filter: filter, shape: shape) }
+        if joinsFeed { WindowFeed.begin(target, filter: filter, shape: shape) }
         return WindowCamera(target: target, filter: filter, configuration: shape.configuration, feed: nil, hasPieces: display != nil)
     }
 
@@ -56,7 +56,7 @@ struct WindowCamera: @unchecked Sendable {
 
     private static func fed(_ target: ScreenWindowTarget) async throws -> WindowCamera? {
         for _ in 0..<20 where WindowFeed.live(for: target) == nil { try await Task.sleep(for: .milliseconds(8)) }
-        guard let camera = try await open(target, titleMustMatch: false), camera.feed != nil else { return nil }
+        guard let camera = try await open(target), camera.feed != nil else { return nil }
         return camera
     }
 

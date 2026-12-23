@@ -46,8 +46,8 @@ struct VerifiedPlanTool: ToolExecutor {
         }
         let store = worker.observations
         let runID = context.runID
-        guard let snapshot = store.snapshot(runID: runID), !snapshot.liveDropped,
-              let target = snapshot.window, target.isOnScreen, target.isOnCurrentSpace else {
+        guard let snapshot = store.snapshot(runID: runID), !snapshot.isStale,
+              let target = snapshot.window, target.isOnScreen else {
             return .text(call.id, "Run screen.observe on the foreground window first.", isError: true)
         }
         let local = snapshot.localPlan

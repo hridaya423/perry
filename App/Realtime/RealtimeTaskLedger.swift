@@ -79,3 +79,15 @@ private extension Dictionary where Key == RealtimeWorkerRole, Value == Int {
         }
     }
 }
+
+struct RealtimeTaskSnapshot: Equatable, Sendable {
+    let sequence: Int
+    let sessionGeneration: Int
+    let utteranceGeneration: Int
+    let active: Int
+    let started: Int
+    let finished: Int
+    let activeByRole: [String: Int]
+    let startedByRole: [String: Int]
+    let finishedByRole: [String: Int]
+}

@@ -98,15 +98,8 @@ public struct ModelRequest: Sendable, Equatable {
     public var tier: ModelTier
     public var maxOutputTokens: Int
     public var conversationKey: String?
-    public var thinking: Thinking
-
-    /// How long the model may think before it answers, where the model family lets it be chosen.
-    public enum Thinking: Sendable {
-        case least
-        /// A few sentences, on a model so quick that they cost next to nothing. The same as `least` on any other.
-        case brief
-        case usual
-    }
+    /// Asks the service not to think first, where the model family supports it.
+    public var minimalReasoning: Bool
 
     public init(
         system: String = "",
@@ -115,7 +108,7 @@ public struct ModelRequest: Sendable, Equatable {
         tier: ModelTier = .fast,
         maxOutputTokens: Int = 4096,
         conversationKey: String? = nil,
-        thinking: Thinking = .usual
+        minimalReasoning: Bool = false
     ) {
         self.system = system
         self.messages = messages
@@ -123,7 +116,7 @@ public struct ModelRequest: Sendable, Equatable {
         self.tier = tier
         self.maxOutputTokens = maxOutputTokens
         self.conversationKey = conversationKey
-        self.thinking = thinking
+        self.minimalReasoning = minimalReasoning
     }
 }
 

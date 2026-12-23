@@ -14,9 +14,9 @@ enum FirstEvidence {
         return goal.wholeMatch(of: #/(?i:(?:observe|describe|read|summarize|summarise|inspect) (?:this|the|my) (?:screen|window|dialog|popup)|what(?:'s| is) (?:on|in) (?:this|the|my) (?:screen|window|dialog|popup))[.?]?/#) != nil
     }
 
-    static func call(runID: UUID, inspection: Bool = false) -> ToolCall {
+    static func call(runID: UUID) -> ToolCall {
         ToolCall(
-            id: (inspection ? "perry_inspect_" : "perry_observe_") + runID.uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            id: "perry_observe_" + runID.uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
             name: toolName, arguments: .object([:])
         )
     }

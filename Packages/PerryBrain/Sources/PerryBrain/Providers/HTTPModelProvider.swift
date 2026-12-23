@@ -17,8 +17,6 @@ protocol WireFormat: Sendable {
     func body(for request: ModelRequest, model: String) -> [String: JSONValue]
     /// Ways to ask a model to answer without thinking first, least thinking first. Each model takes some and refuses others.
     func leastThinking(model: String) -> [[String: JSONValue]]
-    /// How to ask for a few sentences of thought. Nil where that can't be told from a long one.
-    func briefThinking(model: String) -> [String: JSONValue]?
     func makeDecoder(provider: ProviderID) -> any WireDecoder
 }
 
@@ -27,7 +25,6 @@ extension WireFormat {
     var fixedCapabilities: ModelCapabilities? { [.vision, .tools, .streaming] }
     var requiresKey: Bool { true }
     func leastThinking(model: String) -> [[String: JSONValue]] { [] }
-    func briefThinking(model: String) -> [String: JSONValue]? { nil }
     var modelsPath: String { "v1/models" }
 
     func authorize(_ request: inout URLRequest, key: String) {
@@ -94,9 +91,7 @@ public struct HTTPModelProvider: ModelProvider {
 
     /// Now and then a server sits on a request for many times what it usually takes. A second copy then goes out, and the first to answer wins.
     private func race(_ request: ModelRequest, into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) async throws {
-        var request = request
-        let model = models.model(for: request.tier), key = "\(baseURL.absoluteString) \(model)", started = ContinuousClock.now
-        if request.thinking == .brief, wire.briefThinking(model: model) == nil || !Self.pace.withLock({ $0[key]?.canThink ?? true }) { request.thinking = .least }
+        let key = "\(baseURL.absoluteString) \(models.model(for: request.tier))", started = ContinuousClock.now
         let leader = OSAllocatedUnfairLock<Int?>(initialState: nil)
         @Sendable func attempt(_ number: Int) async -> Lap {
             do {
@@ -107,7 +102,7 @@ public struct HTTPModelProvider: ModelProvider {
                         return (leader == number, isFirst)
                     }
                     guard leads else { return }
-                    if isFirst, number == 0 { Self.pace.withLock { $0[key, default: Pace()].add(.now - started, isBrief: request.thinking == .brief) } }
+                    if isFirst, number == 0 { Self.pace.withLock { $0[key, default: Pace()].add(.now - started) } }
                     continuation.yield(event)
                 }
                 return .finished(number)
@@ -137,22 +132,11 @@ public struct HTTPModelProvider: ModelProvider {
 
     /// How long a model takes to start answering, and so how long is too long.
     struct Pace {
-        private var recent: [Duration] = [], brief: [Duration] = []
+        private var recent: [Duration] = []
 
-        mutating func add(_ time: Duration, isBrief: Bool = false) {
-            recent = recent.suffix(19) + [time]
-            if isBrief { brief = brief.suffix(9) + [time] } else { plain = plain.suffix(9) + [time] }
-        }
+        mutating func add(_ time: Duration) { recent = recent.suffix(19) + [time] }
 
-        private var plain: [Duration] = []
-        private static let worthThinking: Duration = .milliseconds(400)
-
-        var patience: Duration? { recent.count < 5 ? nil : max(.seconds(2), Self.median(recent) * 3) }
-
-        /// Whether a few sentences of thought come so quickly that nobody notices. Three tries tell.
-        var canThink: Bool { brief.count < 3 || plain.isEmpty || Self.median(brief) - Self.median(plain) <= Self.worthThinking }
-
-        private static func median(_ times: [Duration]) -> Duration { times.sorted()[times.count / 2] }
+        var patience: Duration? { recent.count < 5 ? nil : max(.seconds(2), recent.sorted()[recent.count / 2] * 3) }
     }
 
     private static let pace = OSAllocatedUnfairLock(initialState: [String: Pace]())
@@ -197,14 +181,11 @@ public struct HTTPModelProvider: ModelProvider {
     }
 
     private func open(_ request: ModelRequest) async throws -> AsyncThrowingStream<String, Error> {
-        let model = models.model(for: request.tier), settings = request.thinking == .usual ? [] : wire.leastThinking(model: model)
+        let model = models.model(for: request.tier), settings = request.minimalReasoning ? wire.leastThinking(model: model) : []
         let key = "\(baseURL.absoluteString) \(model)"
         var attempt = Self.accepted.withLock { $0[key] ?? 0 }
         while true {
-            var extra = attempt < settings.count ? settings[attempt] : [:]
-            // A model that refused to think less can't be asked for a little more either.
-            if attempt == 0, request.thinking == .brief { extra.merge(wire.briefThinking(model: model) ?? [:]) { $1 } }
-            let urlRequest = try makeRequest(request, adding: extra)
+            let urlRequest = try makeRequest(request, adding: attempt < settings.count ? settings[attempt] : [:])
             mark("http.request.send")
             let (response, rawLines) = try await transport.lines(for: urlRequest)
             mark("http.request.accepted")
@@ -239,7 +220,7 @@ public struct HTTPModelProvider: ModelProvider {
             }
         }
         // OpenRouter otherwise picks the cheapest host for a model, not the quickest.
-        if request.thinking != .usual, baseURL.host == "openrouter.ai" { body["provider"] = .object(["sort": .string("latency")]) }
+        if request.minimalReasoning, baseURL.host == "openrouter.ai" { body["provider"] = .object(["sort": .string("latency")]) }
         urlRequest.httpBody = try JSONValue.object(body).data()
         return urlRequest
     }

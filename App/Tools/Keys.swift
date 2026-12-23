@@ -134,14 +134,15 @@ enum Keys {
     static func isInList(_ pid: pid_t) -> Bool { [kAXOutlineRole, kAXTableRole, kAXListRole, kAXBrowserRole].contains(cursorRole(pid) ?? "") }
 
     /// False when nothing was sent. `isAimed` when something was clicked to take the text: a dial takes digits without ever showing a cursor,
-    /// and some apps say that they have the cursor themselves while a name in them is being edited.
-    static func type(_ text: String, to pid: pid_t, bundleID: String, isAimed: Bool = false) async throws -> Bool {
+    /// and some apps say that they have the cursor themselves while a name in them is being edited. `isInField` when the caller has found the
+    /// box and knows that it holds no secret.
+    static func type(_ text: String, to pid: pid_t, bundleID: String, isAimed: Bool = false, isInField: Bool = false) async throws -> Bool {
         guard mayType(to: pid), !NativeDocumentInput.terminals.contains(bundleID), (1...maxLength).contains(text.count),
               !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }), let source = CGEventSource(stateID: .privateState) else { return false }
-        guard canvases.contains(cursorRole(pid) ?? "") || (isOnlyDrawing(pid, in: bundleID) && !isAnswering(pid)) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
+        guard isInField || canvases.contains(cursorRole(pid) ?? "") || (isOnlyDrawing(pid, in: bundleID) && !isAnswering(pid)) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
         for character in text {
             try Task.checkCancellation()
-            guard mayType(to: pid) else { throw ScreenDriverError.targetMismatch }
+            guard mayType(to: pid) else { throw ScreenError.targetMismatch }
             // In a spreadsheet these move to the next cell, which only the real keys do.
             if let key = ["\n": "return", "\t": "tab"][character] {
                 _ = send(Press(name: key, flags: 0), to: pid)

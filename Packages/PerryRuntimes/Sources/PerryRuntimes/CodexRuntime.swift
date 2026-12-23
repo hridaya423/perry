@@ -113,7 +113,6 @@ struct CodexJSONLEvent: Decodable {
     private enum TopKeys: String, CodingKey { case msg }
     private enum MsgKeys: String, CodingKey { case type, payload }
     private enum PayloadKeys: String, CodingKey { case itemType = "type", text, content }
-    private enum ContentKeys: String, CodingKey { case text }
 
     init(from decoder: Decoder) throws {
         agentMessage = nil

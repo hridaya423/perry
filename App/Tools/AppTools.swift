@@ -30,7 +30,7 @@ struct AppTools {
             }
             let resolved = await MainActor.run {
                 bundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
-                    ?? name.flatMap(Self.findApp(named:))
+                    ?? name.flatMap(AppTools.app(called:))
             }
             guard let resolved else {
                 return .text(call.id, "app.launch: no app matches", isError: true)
@@ -38,26 +38,26 @@ struct AppTools {
             do {
                 let app = try await NSWorkspace.shared.openApplication(at: resolved, configuration: .init())
                 let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-                while await !Self.isInFront(app.processIdentifier), ContinuousClock.now < deadline {
+                while !Self.isInFront(app.processIdentifier), ContinuousClock.now < deadline {
                     guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }
                     try await Task.sleep(for: .milliseconds(30))
                 }
                 return .text(call.id, #"{"launched":"\#(resolved.deletingPathExtension().lastPathComponent)","bundleID":"\#(app.bundleIdentifier ?? "")"}"#
-                    + (await Self.isInFront(app.processIdentifier) ? "" : " It \(AppTools.isLate)."))
+                    + (Self.isInFront(app.processIdentifier) ? "" : " It \(AppTools.isLate)."))
             } catch {
                 return .text(call.id, "app.launch failed: \(error.localizedDescription)", isError: true)
             }
         }
 
-        @MainActor private static func isInFront(_ pid: pid_t) -> Bool {
+        private static func isInFront(_ pid: pid_t) -> Bool {
             let front = EnvironmentProbe.frontmostTarget()
             return front.processID == pid && front.windowID != nil
         }
+    }
 
-        private static func findApp(named name: String) -> URL? {
-            let query = name.lowercased(), apps = QuickPick.installedApps()
-            func stem(_ app: URL) -> String { app.deletingPathExtension().lastPathComponent.lowercased() }
-            return apps.first { stem($0) == query } ?? apps.first { stem($0).contains(query) }
-        }
+    static func app(called name: String) -> URL? {
+        let query = name.lowercased(), apps = QuickPick.installedApps()
+        func stem(_ app: URL) -> String { app.deletingPathExtension().lastPathComponent.lowercased() }
+        return apps.first { stem($0) == query } ?? apps.first { stem($0).contains(query) }
     }
 }

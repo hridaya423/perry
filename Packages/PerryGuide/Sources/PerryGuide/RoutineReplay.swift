@@ -51,15 +51,13 @@ public enum RoutineReplay {
         }
         guard let processID = observation.processID,
               let windowID = observation.windowID,
-              let generation = observation.connectionGeneration,
               windowID > 0, windowID <= Int64(UInt32.max) else {
             throw RoutineReplayError.windowIdentityUnavailable
         }
         let window = ExecutableAction.WindowIdentity(
             bundleID: routine.bundleID,
             processID: processID,
-            windowID: UInt32(windowID),
-            connectionGeneration: generation
+            windowID: UInt32(windowID)
         )
         var actions: [ExecutableAction] = []
         let roleIndex = RoleIndex(observation.snapshot.elements)

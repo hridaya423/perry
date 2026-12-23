@@ -344,7 +344,7 @@ enum WindowEyes {
     private static func ask(_ provider: any ModelProvider, tier: ModelTier, picture: Data, prompt: String) async -> String? {
         await QuickPick.reply(provider, ModelRequest(
             messages: [.user([.image(data: picture, mimeType: "image/jpeg"), .text(prompt)])],
-            tier: tier, maxOutputTokens: 64, thinking: .least
+            tier: tier, maxOutputTokens: 64, minimalReasoning: true
         ))
     }
 
@@ -450,7 +450,7 @@ enum WindowEyes {
     @concurrent static func glimpse(_ window: ScreenWindowTarget) async -> Glimpse? {
         let last = memory.withLockUnchecked { $0.glimpse }
         if let last, last.shows(window), await last.isUnchanged { return last }
-        guard let camera = try? await WindowCamera.open(window, titleMustMatch: false) else { return nil }
+        guard let camera = try? await WindowCamera.open(window) else { return nil }
         async let copy = camera.pixels()
         guard let image = await camera.shot(), let small = await copy else { return nil }
         let size = CGSize(width: window.width, height: window.height)
@@ -513,7 +513,7 @@ enum WindowEyes {
     static func search(_ goal: String, in image: CGImage, text: Task<[SeenText], Never>, size: CGSize, provider: (any ModelProvider)?) async -> Found? {
         async let looked = provider == nil ? nil : see(goal, in: image, size: size, provider: provider!)
         // Where macOS can't read the picture it takes many seconds to say so, and nothing found by eye is safe to press unread.
-        guard let text = await AgentCoordinator.within(readLimit, { await text.value }) else { return nil }
+        guard let text = await within(readLimit, { await text.value }) else { return nil }
         if let match = named(goal, in: text) {
             return Found(point: CGPoint(x: match.box.midX, y: match.box.midY), name: match.text, how: "named")
         }
@@ -549,7 +549,7 @@ enum WindowEyes {
         /// A spot the model picked from a picture. Nil when the window is no longer the one in the picture, or looks different there.
         @concurrent static func spot(_ point: CGPoint, in window: ScreenWindowTarget, asSeenIn picture: Data?, _ known: Pixels? = nil) async -> Target? {
             guard (0..<window.width).contains(point.x), (0..<window.height).contains(point.y),
-                  let camera = try? await WindowCamera.open(window, titleMustMatch: false), let now = await camera.pixels() else { return nil }
+                  let camera = try? await WindowCamera.open(window), let now = await camera.pixels() else { return nil }
             if known != nil || picture != nil {
                 guard let old = known ?? picture.flatMap({ CGImageSourceCreateWithData($0 as CFData, nil) }).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }).flatMap(Pixels.init),
                       now.looksSame(as: old, around: point, in: window) else { return nil }
@@ -562,7 +562,7 @@ enum WindowEyes {
 
         /// Presses once, after proving the window still looks the same around the point. Returns once the press visibly does something.
         /// An app that draws itself often needs a moment to notice the pointer first, and what the pointer alone changes proves nothing.
-        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void, whenUnseen: (@Sendable () -> Void)? = nil) async throws {
+        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
             let window = camera.target
             async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
@@ -606,7 +606,6 @@ enum WindowEyes {
                 if !isUnsure, start.duration(to: .now) >= Self.usualReply {
                     isUnsure = true
                     if !camera.hasPieces, FloatingPiece.hangs(over: window) { return }
-                    whenUnseen?()
                 }
                 guard let after = await camera.pixels() else {
                     try Task.checkCancellation()
@@ -637,19 +636,9 @@ enum WindowEyes {
 
         /// An app's own menus and panels can float above its window without being the front window. The press is addressed to the
         /// window, so what belongs to another app, like Perry's notch or a notification, never gets it.
-        /// On the main thread, because Perry itself answers for a point under its own notch.
-        @MainActor static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
-            func element(in root: AXUIElement) -> (element: AXUIElement, owner: pid_t)? {
-                var hit: AXUIElement?
-                var owner: pid_t = 0
-                guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let hit,
-                      AXUIElementGetPid(hit, &owner) == .success else { return nil }
-                return (hit, owner)
-            }
-            var found = element(in: AXUIElementCreateSystemWide())
-            if let owner = found?.owner, owner != window.processID { found = element(in: AXUIElementCreateApplication(window.processID)) }
-            guard let (hit, owner) = found else { return isOnTop(at: point, window: window) }
-            guard owner == window.processID else { return false }
+        @concurrent static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(window.processID), Float(point.x), Float(point.y), &hit) == .success, let hit else { return isOnTop(at: point, window: window) }
             return !["AXSecureTextField", "AXMenu", "AXMenuItem"].contains(AXQuery.string(hit, kAXRoleAttribute) ?? "")
                 && AXQuery.string(hit, kAXSubroleAttribute) != "AXSecureTextField"
                 && ![kAXTitleAttribute, kAXDescriptionAttribute].contains { PreparedText.isSensitive(AXQuery.string(hit, $0) ?? "") }
@@ -672,7 +661,7 @@ enum WindowEyes {
         let before: Pixels
 
         @concurrent static func begin(_ window: ScreenWindowTarget) async -> Watch? {
-            guard let camera = try? await WindowCamera.open(window, titleMustMatch: false), let before = await camera.pixels() else { return nil }
+            guard let camera = try? await WindowCamera.open(window), let before = await camera.pixels() else { return nil }
             return Watch(camera: camera, before: before)
         }
 

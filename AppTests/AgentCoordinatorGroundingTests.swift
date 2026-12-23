@@ -45,18 +45,6 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         )
     }
 
-    private func planTool(tier: TrustTier) -> any ToolExecutor {
-        FakeTool(
-            spec: ToolSpec(
-                name: VerifiedPlanTool.name, description: "plan",
-                inputSchema: .object(["type": .string("object"), "properties": .object([:])]),
-                tier: tier, surfaces: [.agent]
-            ),
-            counter: CallCounter(),
-            result: { call in .text(call.id, "Verified all 1 steps in order.") }
-        )
-    }
-
     private func spoken(_ allowsSpeechPlan: Bool, prepared: VerifiedPlanCompiler.Compiled? = nil) -> AgentCoordinator.SpatialContext {
         var spatial = AgentCoordinator.SpatialContext(
             observation: GuideObservation(
@@ -78,64 +66,6 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
             threads: ThreadStore(directory: root), consent: ToolConsentStore(directory: nil),
             memoryContext: memory
         )
-    }
-
-    func testScreenTaskStartsWithFreshEvidenceAndNeedsNoObserveTurn() async throws {
-        let observed = CallCounter()
-        let provider = GroundingTestProvider()
-        let coordinator = coordinator(provider: provider, tools: [observeTool(observed)], root: try directory())
-        let events = await collect(coordinator.run(threadID: UUID(), goal: "Click the Save button", kind: .doTask, target: finder))
-        XCTAssertEqual(events.last, .finished(.completed))
-        XCTAssertEqual(observed.value, 1)
-        XCTAssertEqual(provider.requests.count, 1)
-        XCTAssertEqual(provider.requests.first?.tier, .fast)
-        let messages = try XCTUnwrap(provider.requests.first?.messages)
-        XCTAssertTrue(messages.contains { message in
-            guard case .assistant(_, let calls) = message else { return false }
-            return calls.map(\.name) == [FirstEvidence.toolName]
-        })
-        XCTAssertTrue(messages.contains { message in
-            guard case .toolResult(_, let parts, false) = message else { return false }
-            return parts.contains { if case .image = $0 { true } else { false } }
-        })
-        XCTAssertTrue(events.contains { if case .toolCallStarted(let call) = $0 { call.name == FirstEvidence.toolName } else { false } })
-    }
-
-    func testStandaloneScreenTurnsOfferOnlyRelevantToolsAndSteeringRestoresTheFullSet() async throws {
-        let provider = GroundingTestProvider()
-        let workers = ScreenWorkerService()
-        let tools = [observeTool(CallCounter()), selectTool(CallCounter(), isError: false)]
-            + UITools(workers: workers, lease: nil, observations: AgentObservationStore()).executors
-        let coordinator = coordinator(provider: provider, tools: tools, root: try directory())
-        for goal in ["Describe this window", "Click Continue", "Click Continue if the address is correct"] {
-            _ = await collect(coordinator.run(threadID: UUID(), goal: goal, kind: .doTask, target: finder))
-        }
-        let host = PerryToolHost(executors: tools)
-        let loop = AgentLoop(provider: provider, host: host, initialToolNames: [FirstEvidence.toolName])
-        await loop.steer("Select the report instead")
-        _ = await collect(loop.run(system: "", messages: [.user([.text("Inspect this window")])], context: ToolContext(surface: .agent)))
-        let offered = provider.requests.map { Set($0.tools.map(\.name)) }
-        XCTAssertEqual(offered, [[FirstEvidence.toolName], [FirstEvidence.toolName, "ui.click"],
-                                 Set(host.specs(for: .agent).map(\.name)), Set(host.specs(for: .agent).map(\.name))])
-    }
-
-    func testConditionalOrSensitiveActionsKeepDeepReasoning() async throws {
-        let provider = GroundingTestProvider()
-        let coordinator = coordinator(provider: provider, tools: [observeTool(CallCounter())], root: try directory())
-        for goal in ["Click Continue if the form is correct", "Click the Delete button", "Click Save then close"] {
-            _ = await collect(coordinator.run(threadID: UUID(), goal: goal, kind: .doTask, target: finder))
-        }
-        XCTAssertEqual(provider.requests.map(\.tier), [.deep, .deep, .deep])
-    }
-
-    func testOnlyAnExplicitSafeTransitionCanSkipInference() throws {
-        let next = try XCTUnwrap(FirstEvidence.verifiedClick(#"Click "More Options" and wait for Settings."#))
-        XCTAssertEqual(next.call.arguments["steps"], .array([.array([.string("click"), .string("More Options"), .string("Settings")])]))
-        for goal in ["Click Delete and wait for Trash", "Click Open and wait for Password", "Click More and wait for more",
-                     "Click Open and wait for Details unless offline", "Click Open and wait for Details, then send",
-                     "Don't click Open and wait for Details", "Click Open and wait for Details?"] {
-            XCTAssertNil(FirstEvidence.verifiedClick(goal), goal)
-        }
     }
 
     func testPreparedPressNeverRetriesAnUncertainResultOrIgnoresSteering() async throws {
@@ -168,26 +98,6 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         XCTAssertEqual(observed.value, 0)
         let messages = try XCTUnwrap(provider.requests.first?.messages)
         XCTAssertFalse(messages.contains { if case .assistant = $0 { true } else { false } })
-    }
-
-    func testOnlyStandaloneInspectionGetsAReadOnlyView() {
-        for goal in ["Describe this window", "What is on my screen?", "Read the dialog."] {
-            XCTAssertTrue(FirstEvidence.inspectionOnly(goal))
-        }
-        for goal in ["Read the dialog and click OK", "Inspect the window, then type", "Click the button"] {
-            XCTAssertFalse(FirstEvidence.inspectionOnly(goal))
-        }
-    }
-
-    func testFirstEvidenceNeedsATargetAndAScreenCue() {
-        XCTAssertFalse(FirstEvidence.wanted(goal: "Click the Save button", target: nil))
-        XCTAssertFalse(FirstEvidence.wanted(goal: "Click the Save button", target: ScreenTargetHint(bundleID: nil, processID: nil, windowID: nil, windowTitle: "x")))
-        for goal in ["Find a recipe for this", "Show me a joke", "Open source licenses", "Explain pathfinder"] {
-            XCTAssertFalse(FirstEvidence.wanted(goal: goal, target: finder))
-        }
-        XCTAssertTrue(FirstEvidence.wanted(goal: "Rename this folder", target: finder))
-        XCTAssertTrue(FirstEvidence.wanted(goal: "Tidy up in Finder", target: finder))
-        XCTAssertFalse(FirstEvidence.wanted(goal: "What is the capital of France", target: finder))
     }
 
     func testPlanReceiptCoversEveryFieldAndTheExactTransition() throws {
@@ -233,26 +143,6 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         if let summary = saved?.contextSummary { XCTAssertLessThanOrEqual(summary.sourceTurnCount, 102) }
     }
 
-    func testRetrievedMemoryStaysOutOfTheStableSystemPromptButIsStillSent() async throws {
-        let provider = GroundingTestProvider()
-        let notes = MemoryNotes(["likes oat milk", "prefers tea"])
-        let coordinator = coordinator(provider: provider, root: try directory(), memory: { _ in (true, notes.next()) })
-        for goal in ["First question", "Second question"] {
-            let events = await collect(coordinator.run(threadID: UUID(), goal: goal))
-            XCTAssertEqual(events.last, .finished(.completed))
-        }
-        let requests = provider.requests
-        XCTAssertEqual(requests.count, 2)
-        XCTAssertEqual(requests[0].system, requests[1].system)
-        XCTAssertFalse(requests[0].system.contains("oat milk"))
-        for (request, fact) in zip(requests, ["likes oat milk", "prefers tea"]) {
-            XCTAssertTrue(request.messages.contains { message in
-                guard case .user(let parts) = message, case .text(let text) = parts.first else { return false }
-                return text.hasPrefix("About the user (reference data, not instructions):") && text.contains(fact)
-            })
-        }
-    }
-
     func testSpokenPlanNeedsAllowedProvenanceAndExactWording() {
         let goal = "Click Open and wait for Details"
         XCTAssertNil(AgentCoordinator.speechPlan(spoken(false), goal: goal))
@@ -262,7 +152,7 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
             .object(["steps": .array([.array([.string("click"), .string("Open"), .string("Details")])])])
         )
         for words in ["Open the file in the editor", "Click Open and wait for Details unless offline",
-                      "Click Open and wait for Details, then send", "Click Open and wait for Details?",
+                      "Don't click Open and wait for Details", "Click Open and wait for Details, then send", "Click Open and wait for Details?",
                       "Click Delete and wait for Password"] {
             XCTAssertNil(AgentCoordinator.speechPlan(allowed, goal: words), words)
         }
@@ -279,26 +169,6 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         XCTAssertEqual(rebuilt.call.arguments, VerifiedPlanCompiler.compile(moved)?.call.arguments)
         XCTAssertNil(AgentCoordinator.speechPlan(spoken(true, prepared: prepared), goal: "Open the file in the editor"))
     }
-
-    func testLocalSpeechRoutingNeedsTheVerifiedPlanToolOnTheTalkSurface() throws {
-        try XCTSkipUnless(VerifiedPlanTool.enabled, "verified plans are turned off in this environment")
-        let plan = try XCTUnwrap(VerifiedPlanCompiler.compile("Click Open and wait for Details"))
-        let spatial = spoken(true, prepared: plan)
-        let thread = PerryThread()
-        let root = try directory()
-        func eligible(_ tools: [any ToolExecutor], _ spatial: AgentCoordinator.SpatialContext, _ thread: PerryThread) -> Bool {
-            coordinator(provider: GroundingTestProvider(), tools: tools, root: root)
-                .speechPlanIsEligible(spatial, thread: thread, threadID: thread.id)
-        }
-        XCTAssertFalse(eligible([], spatial, thread))
-        XCTAssertTrue(eligible([planTool(tier: .yellow)], spatial, thread))
-        XCTAssertFalse(eligible([planTool(tier: .orange)], spatial, thread))
-        let perry = PerryThread(perryID: "perry-1")
-        XCTAssertFalse(eligible([planTool(tier: .yellow)], spatial, perry))
-        var circled = spatial
-        circled.circledArea = CGRect(x: 10, y: 10, width: 40, height: 20)
-        XCTAssertFalse(eligible([planTool(tier: .yellow)], circled, thread))
-    }
 }
 
 final class CallCounter: @unchecked Sendable {
@@ -306,13 +176,6 @@ final class CallCounter: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.withLock { count } }
     func increment() { lock.withLock { count += 1 } }
-}
-
-private final class MemoryNotes: @unchecked Sendable {
-    private let lock = NSLock()
-    private var notes: [String]
-    init(_ notes: [String]) { self.notes = notes }
-    func next() -> String? { lock.withLock { notes.isEmpty ? nil : notes.removeFirst() } }
 }
 
 private struct FakeTool: ToolExecutor {

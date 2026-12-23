@@ -309,14 +309,6 @@ final class NeuralSpeechPlayerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
     }
 
-    func testAnAbandonedKokoroRequestIsSkippedWithoutStartingTheHelper() async {
-        let skipped = expectation(description: "skipped")
-        KokoroHelper().synthesize(.init(text: "Hi.", voice: "af_heart", speed: 1), isCancelled: { true }) { result in
-            if case .failure(let error) = result, error is CancellationError { skipped.fulfill() }
-        }
-        await fulfillment(of: [skipped], timeout: 5)
-    }
-
     func testAFailedSentenceIsHandedBackToBeSpokenAnotherWay() async throws {
         let player = NeuralSpeechPlayer()
         let handed = expectation(description: "handed back")

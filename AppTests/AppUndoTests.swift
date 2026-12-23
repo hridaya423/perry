@@ -73,10 +73,10 @@ final class AppUndoTests: XCTestCase {
     func testActionsWithoutAReadableControlAreNamedAsNotUndoable() {
         let run = UUID()
         let steps = [
-            AppUndoCapture.Step(operation: .click(.label("Send", point: nil)), point: nil, label: "Send"),
-            AppUndoCapture.Step(operation: .hotkey(keys: ["cmd", "a"], target: nil), point: nil, label: nil),
-            AppUndoCapture.Step(operation: .pressKey(key: "return", modifiers: nil, target: nil), point: nil, label: nil),
-            AppUndoCapture.Step(operation: .typeText(text: "private words", target: nil), point: nil, label: nil),
+            AppUndoCapture.Step(action: .click(.label("Send")), label: "Send"),
+            AppUndoCapture.Step(action: .press("cmd+a", nil)),
+            AppUndoCapture.Step(action: .press("return", nil)),
+            AppUndoCapture.Step(action: .type("private words", into: nil)),
         ]
         AppUndoCapture(steps, pid: nil).record(runID: run, succeeded: true, journal: journal)
 

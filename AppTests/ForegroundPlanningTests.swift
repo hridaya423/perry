@@ -1366,9 +1366,6 @@ final class ForegroundPlanningTests: XCTestCase {
                     microphone: .granted
                 )
             }
-            $0.screenHealthLoader = {
-                ScreenDriverHealth(ready: true, summary: "Fixture screen control is ready.")
-            }
             $0.fullGuideCaptureLoader = fullGuideCaptureLoader
             $0.fullGuideContinuationBarrier = fullGuideContinuationBarrier
             $0.guidePlanner = planner
@@ -1429,9 +1426,6 @@ final class ForegroundPlanningTests: XCTestCase {
                     screenRecording: .granted,
                     microphone: .granted
                 )
-            }
-            $0.screenHealthLoader = {
-                ScreenDriverHealth(ready: true, summary: "Fixture screen control is ready.")
             }
             $0.finalizationBarrier = finalizationBarrier
             $0.finalizationPersistenceBarrier = finalizationPersistenceBarrier

@@ -14,7 +14,7 @@ final class TypedExecutionPlanTests: XCTestCase {
             (.transform(workspace: workspace, command: .rename(path: "old.txt", destination: "new.txt")), .renamedItem(device: 1, inode: 42)),
             (.transform(workspace: workspace, command: .moveToTrash(path: "discard.txt")), .trashedItem(device: 1, inode: 43)),
             (.computer(
-                window: .init(bundleID: "com.apple.TextEdit", processID: 123, windowID: 456, connectionGeneration: 7),
+                window: .init(bundleID: "com.apple.TextEdit", processID: 123, windowID: 456),
                 command: .typeText(text, target: .accessibilityID("editor"))
             ), .elementValue(text)),
             (.integration(accountID: "workspace-one:user-two", command: .slackSendMessage(channelID: "C123", text: text)),
@@ -145,7 +145,7 @@ final class TypedExecutionPlanTests: XCTestCase {
             .scroll(direction: .down, amount: 3, unit: .page, target: nil),
         ]
         let window = ExecutableAction.WindowIdentity(
-            bundleID: "com.apple.TextEdit", processID: 12, windowID: 34, connectionGeneration: 56
+            bundleID: "com.apple.TextEdit", processID: 12, windowID: 34
         )
         for command in commands {
             let action = try ExecutableAction(
@@ -164,7 +164,7 @@ final class TypedExecutionPlanTests: XCTestCase {
 
     func testRemainingCommandVariantsRoundTripThroughPlanDecoder() throws {
         let window = ExecutableAction.WindowIdentity(
-            bundleID: "com.apple.TextEdit", processID: 12, windowID: 34, connectionGeneration: 56
+            bundleID: "com.apple.TextEdit", processID: 12, windowID: 34
         )
         let point = ExecutableAction.Selector.windowPixels(x: 12.5, y: 27.25)
         let computerCommands: [ExecutableAction.ComputerCommand] = [
@@ -270,7 +270,7 @@ final class TypedExecutionPlanTests: XCTestCase {
             ))
         }
         let window = ExecutableAction.WindowIdentity(
-            bundleID: "com.apple.TextEdit", processID: 1, windowID: 2, connectionGeneration: 3
+            bundleID: "com.apple.TextEdit", processID: 1, windowID: 2
         )
         let reversibleOperations: [ExecutableAction.Operation] = [
             .transform(workspace: workspace, command: .createUTF8File(path: "a.txt", contents: "x")),
@@ -293,7 +293,7 @@ final class TypedExecutionPlanTests: XCTestCase {
 
     func testPolicyTableDerivesTierReversibilityAndClaimsFromOneTable() throws {
         let window = ExecutableAction.WindowIdentity(
-            bundleID: "Com.Example.Editor", processID: 1, windowID: 2, connectionGeneration: 3
+            bundleID: "Com.Example.Editor", processID: 1, windowID: 2
         )
         let cases: [(ExecutableAction.Operation, TrustTier, ApprovalScope, Bool, Set<ResourceClaim>)] = [
             (.computer(window: window, command: .click(.windowPixels(x: 0, y: 0))), .yellow, .plan, false,
@@ -318,7 +318,7 @@ final class TypedExecutionPlanTests: XCTestCase {
 
     func testPublicationGateRejectsActionsTheSurfaceCannotHonor() throws {
         let window = ExecutableAction.WindowIdentity(
-            bundleID: "com.example.Editor", processID: 1, windowID: 2, connectionGeneration: 3
+            bundleID: "com.example.Editor", processID: 1, windowID: 2
         )
         func makeAction(
             id: String,
