@@ -10,7 +10,7 @@ if [ "$(scutil --get LocalHostName 2>/dev/null)" != "Hridyas-mini" ] && [ -z "${
     exit 2
 fi
 ALL_PACKAGES="PerryCore PerryBrain PerryGuide PerryOverlay PerryRuntimes"
-WORKERS="${PERRY_TEST_WORKERS:-6}"
+WORKERS="${PERRY_TEST_WORKERS:-4}"
 # These hold a latency limit a user feels, so they run after the workers, with the Mac to themselves.
 ALONE="NotchPeekTests/testPeekBecomesVisibleWithin80msOfTheDwell"
 XCODE=(-project Perry.xcodeproj -scheme Perry -configuration Debug -derivedDataPath build/debug-p1

@@ -19,7 +19,7 @@ working tree to `mac-mini:Honey/perry-test` (not `~/Honey/perry`, which holds fi
 Mac lacks), runs `scripts/test-all.sh` there (model check, perf self-test, every package's
 `swift test`, PerryTests), and copies logs to `build/evidence/mini-tests/`. Builds stay local.
 
-Checks, packages and PerryTests run at the same time. PerryTests classes run in 6 parallel
+Checks, packages and PerryTests run at the same time. PerryTests classes run in 4 parallel
 processes (`PERRY_TEST_WORKERS`), each with its own preferences domain
 (`AppTests/TestIsolation.swift`), so keep any other shared state (files, pasteboards, ports)
 unique to the test. A test that holds a latency limit goes in `ALONE` in `scripts/test-all.sh`,
