@@ -1,0 +1,6 @@
+# Tests allowed past the 1.5 s budget in test-budget.py: Class.test, its limit in seconds, why.
+# Keep this short. A test belongs here only when the time is the thing under test.
+SpokenStepsTests.testNoStepIsLostOrRepeatedHoweverTheWordsArrive 8 250 random sentences, a word at a time
+TalkCompletionTests.testOnlyCompletedAnswersAdvanceTalkAndOnboarding 5 six whole spoken turns, one for each way an answer can stop
+OpenAIChatCompatibleProviderTests.testAStalledRequestIsSentAgainAndAnsweredOnce 4 waits out the real stall timer that resends a request
+CodexAppServerProviderTests.testUnresponsiveInitializationExpiresAndReapsItsChild 5 a 2 s handshake deadline, then the 1 s a child gets before it is killed

@@ -145,6 +145,8 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         )
 #if DEBUG
         if debugHandleEarlyLaunchSurface() { return }
+        // A test host must not register hotkeys, open onboarding or recover real tasks beside the tests.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
 #endif
         subsystems.brain.warmSelectedCodex()
         installHotkey()

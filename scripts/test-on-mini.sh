@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
+# Usage: test-on-mini.sh                 every suite
+#        test-on-mini.sh --quick [ref]   only what changed since ref (default HEAD, so uncommitted work)
+#        test-on-mini.sh <command>...    one command on the mini
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 REMOTE_DIR="Honey/perry-test"
@@ -38,11 +41,18 @@ rsync -rlpz --checksum --delete \
     ./ "$host:$REMOTE_DIR/"
 
 status=0
-if [ "$#" -gt 0 ]; then
+run=(scripts/test-all.sh)
+if [ "${1:-}" = --quick ]; then
+    base="${2:-HEAD}"
+    # The mini gets no .git, so the changed files are worked out here.
+    changed="$({ git diff --name-only "$base" && git ls-files --others --exclude-standard; } | sort -u)" || exit 2
+    run+=(quick)
+    while IFS= read -r file; do [ -z "$file" ] || run+=("$file"); done <<< "$changed"
+elif [ "$#" -gt 0 ]; then
     ssh "$host" "cd $REMOTE_DIR && $REMOTE_ENV $(printf '%q ' "$@")" || status=$?
     exit "$status"
 fi
-ssh "$host" "cd $REMOTE_DIR && $REMOTE_ENV scripts/test-all.sh" || status=$?
+ssh "$host" "cd $REMOTE_DIR && $REMOTE_ENV $(printf '%q ' "${run[@]}")" || status=$?
 mkdir -p build/evidence
 rsync -az --delete "$host:$REMOTE_DIR/build/evidence/tests/" build/evidence/mini-tests/ || true
 echo "test-on-mini: logs copied to build/evidence/mini-tests/"
