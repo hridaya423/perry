@@ -148,7 +148,7 @@ Why this title: the Show HN posts that cleared 450+ points in 2026 name the thin
 >
 > Limits: it needs Apple Silicon, macOS 14 or later, and the Accessibility and Screen Recording permissions. Apps that draw their own canvas with no accessibility data are hard for it.
 >
-> It is written in Swift and licensed AGPL-3.0. The DMG is signed and needs no signup. I would like to hear where it points at the wrong thing.
+> It is written in Swift and licensed Apache-2.0. The DMG is signed and needs no signup. I would like to hear where it points at the wrong thing.
 
 Post Sunday at 7pm ET. Answer every top-level comment in the first two hours. Be factual and never defensive. Expect "how is this different from HeyClicky?" and answer with the open-source, no-account and plan facts, not the speed.
 
@@ -184,7 +184,7 @@ Disclose that you are the developer every time. Do not paste the same text twice
 
 The main feed needs a repo older than one year or 100+ stars. Post in the megathread until then.
 
-> **Perry** (free, open source, AGPL-3.0). I am the developer.
+> **Perry** (free, open source, Apache-2.0). I am the developer.
 >
 > A notch app that teaches you any Mac app. Ask how to do something, and Perry points at each control on your screen. You can also let it do the step.
 >

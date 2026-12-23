@@ -185,4 +185,4 @@ Capabilities progress through `absent → wired → unit-tested → live-tested 
 
 ## 12. Open decisions deferred deliberately
 
-Pricing/hosted tier (revisit with users), domain + social handles for Perry, wake-word phrase tuning, Windows port. License is settled: AGPL-3.0.
+Pricing/hosted tier (revisit with users), domain + social handles for Perry, wake-word phrase tuning, Windows port. License is settled: Apache-2.0.
