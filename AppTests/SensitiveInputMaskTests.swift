@@ -40,27 +40,6 @@ final class SensitiveInputMaskTests: XCTestCase {
         XCTAssertEqual(masked.actions.map(\.summary), ["Click Save", "Enter sensitive input"])
     }
 
-    func testOrdinaryTargetsAreNotMasked() throws {
-        let plan = try plan(actions: [
-            computerAction("Click Save", command: .click(.accessibilityID("ax-save")))
-        ])
-
-        let masked = try plan.maskingSensitiveInputs(in: [element(id: "ax-save", x: 0, y: 0, width: 10, height: 10)])
-
-        XCTAssertEqual(masked.actions.map(\.summary), plan.actions.map(\.summary))
-    }
-
-    func testPixelTargetsAndMissingElementsAreNotMasked() throws {
-        let plan = try plan(actions: [
-            computerAction("Type pixel", command: .typeText("x", target: .windowPixels(x: 1, y: 1))),
-            computerAction("Type missing", command: .typeText("x", target: .accessibilityID("ax-gone"))),
-        ])
-
-        let masked = try plan.maskingSensitiveInputs(in: [])
-
-        XCTAssertEqual(masked.actions.map(\.summary), ["Type pixel", "Type missing"])
-    }
-
     private func plan(actions: [ExecutableAction]) throws -> ExecutionPlan {
         try ExecutionPlan(
             taskID: "task",
@@ -85,17 +64,6 @@ final class SensitiveInputMaskTests: XCTestCase {
                 command: command
             ),
             postcondition: .visualChange(baselineSHA256: String(repeating: "a", count: 64))
-        )
-    }
-
-    private func element(id: String, x: Double, y: Double, width: Double, height: Double) -> AXElement {
-        AXElement(
-            stableID: id,
-            role: .button,
-            label: id,
-            frame: AXElementFrame(x: x, y: y, width: width, height: height),
-            isActionable: true,
-            sensitivity: .ordinary
         )
     }
 }

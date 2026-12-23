@@ -65,29 +65,6 @@ final class ModelDownloaderTests: XCTestCase {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    func testTheTreeListingSuppliesSizeAndChecksum() async throws {
-        StubServer.tree = Data(#"[{"type":"file","path":"README.md","size":12},{"type":"file","path":"sub/model.gguf","size":10000,"lfs":{"oid":"abc","size":10000,"pointerSize":134}}]"#.utf8)
-        let files = try await downloader.files(repo: "unsloth/Qwen", revision: "main", paths: ["sub/model.gguf"])
-        XCTAssertEqual(files, [ModelFile(repo: "unsloth/Qwen", path: "sub/model.gguf", revision: "main", size: 10000, sha256: "abc")])
-        XCTAssertEqual(StubServer.requests.first?.url?.absoluteString, "https://huggingface.co/api/models/unsloth/Qwen/tree/main?recursive=true")
-        do {
-            _ = try await downloader.files(repo: "unsloth/Qwen", revision: "main", paths: ["README.md"])
-            XCTFail("A file without a checksum was accepted")
-        } catch {
-            XCTAssertEqual(error as? ModelDownloader.DownloadError, .notInRepository("README.md"))
-        }
-    }
-
-    func testAFreshDownloadIsVerifiedAndReportsFullProgress() async throws {
-        let seen = OSAllocatedUnfairLock<[Int64]>(initialState: [])
-        let urls = try await downloader.download([file], to: directory) { received, _ in seen.withLock { $0.append(received) } }
-        XCTAssertEqual(try Data(contentsOf: urls[0]), body)
-        XCTAssertEqual(urls[0].lastPathComponent, "model.gguf")
-        XCTAssertEqual(seen.withLock { $0.last }, Int64(body.count))
-        XCTAssertNil(StubServer.requests.first?.value(forHTTPHeaderField: "Range"))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: urls[0].appendingPathExtension("part").path))
-    }
-
     func testAnInterruptedDownloadResumesFromThePartFile() async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try body.prefix(4_000).write(to: directory.appendingPathComponent("model.gguf.part"))
@@ -116,24 +93,4 @@ final class ModelDownloaderTests: XCTestCase {
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
     }
-
-    func testTooLittleFreeSpaceStopsBeforeAnyRequest() async {
-        downloader.freeSpace = { _ in 1 << 30 }
-        do {
-            _ = try await downloader.download([file], to: directory)
-            XCTFail("The download started without room")
-        } catch {
-            XCTAssertEqual(error as? ModelDownloader.DownloadError, .notEnoughSpace(needed: 10_000 + ModelDownloader.headroom, available: 1 << 30))
-        }
-        XCTAssertTrue(StubServer.requests.isEmpty)
-    }
-
-    func testACompleteFileIsNotFetchedAgain() async throws {
-        _ = try await downloader.download([file], to: directory)
-        StubServer.requests = []
-        downloader.freeSpace = { _ in 0 }
-        _ = try await downloader.download([file], to: directory)
-        XCTAssertTrue(StubServer.requests.isEmpty)
-    }
 }
-

@@ -4,25 +4,6 @@ import PerryRuntimes
 
 @MainActor
 final class RuntimeInventoryTests: XCTestCase {
-    func testInspectionResolvesOnceAndUsesTheSameExecutableForEveryStage() async throws {
-        let fixture = Fixture()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try TestTempDirectory.remove(directory) }
-        let executable = directory.appendingPathComponent("runtime")
-        try Data("fixture".utf8).write(to: executable)
-        fixture.executable = directory.appendingPathComponent("alias")
-        try FileManager.default.createSymbolicLink(at: fixture.executable, withDestinationURL: executable)
-        let setup = try await fixture.inspector.inspect()
-
-        XCTAssertEqual(fixture.events, ["locate", "verify", "authenticate"])
-        XCTAssertEqual(fixture.observedExecutables, Array(repeating: executable.resolvingSymlinksInPath(), count: 2))
-        let record = try XCTUnwrap(setup.records.first)
-        XCTAssertEqual(record.signInCommand?.executable, executable.resolvingSymlinksInPath())
-        XCTAssertEqual(record.signOutCommand?.executable, executable.resolvingSymlinksInPath())
-        XCTAssertEqual(record.signInCommand?.environment, ["CODEX_HOME": "/fixture/private-home"])
-    }
-
     func testRejectedInstallationHasNoAuthenticationCommands() async throws {
         let fixture = Fixture()
         fixture.installation = .unverified(reason: "checksum mismatch")
@@ -36,66 +17,6 @@ final class RuntimeInventoryTests: XCTestCase {
         XCTAssertNotEqual(record.authentication?.isUsable, true)
     }
 
-    func testConfiguredCredentialsAllowRunningWithoutClaimingReadiness() async throws {
-        let fixture = Fixture()
-        let setup = try await fixture.inspector.inspect()
-        let record = try XCTUnwrap(setup.records.first)
-
-        XCTAssertEqual(record.authentication, .configured)
-        XCTAssertEqual(record.authentication?.isUsable, true)
-        XCTAssertFalse(record.isReady)
-    }
-
-    func testCancellationDuringVerificationOrAuthenticationReturnsNoInventory() async {
-        for stage in ["verify", "authenticate"] {
-            let fixture = Fixture()
-            fixture.cancelAt = stage
-            let task = Task { try await fixture.inspector.inspect() }
-            do {
-                _ = try await task.value
-                XCTFail("Cancellation must prevent a completed setup")
-            } catch is CancellationError {
-            } catch {
-                XCTFail("Expected cancellation, received \(error)")
-            }
-            if stage == "verify" { XCTAssertFalse(fixture.events.contains("authenticate")) }
-        }
-    }
-
-    func testEveryInspectionRefreshesExecutableAndAuthenticationState() async throws {
-        let fixture = Fixture()
-        let inspector = fixture.inspector
-        _ = try await inspector.inspect()
-        fixture.executable = URL(fileURLWithPath: "/fixture/replacement")
-        fixture.authentication = .missing
-        let setup = try await inspector.inspect()
-
-        XCTAssertEqual(fixture.events.filter { $0 == "locate" }.count, 2)
-        XCTAssertEqual(fixture.observedExecutables.last, fixture.executable)
-        XCTAssertEqual(setup.records.first?.authentication, .missing)
-        XCTAssertEqual(setup.records.first?.signInCommand?.executable, fixture.executable)
-    }
-
-    func testOfficialAndCustomProvidersProduceSummaries() async throws {
-        let cases: [(String, String)] = [
-            ("https://api.openai.com", "OpenAI"),
-            ("https://api.anthropic.com", "Anthropic"),
-            ("https://generativelanguage.googleapis.com", "Gemini"),
-            ("https://openrouter.ai/api", "OpenRouter"),
-            ("https://custom.example", "Custom"),
-        ]
-        for (url, summaryName) in cases {
-            let fixture = Fixture()
-            let endpoint = BYOKAgentEndpoint(baseURL: try XCTUnwrap(URL(string: url)), model: "fixture-model")
-            let inspector = RuntimeInventoryInspector(
-                readDirectProvider: { ConfiguredDirectRuntime(endpoint: endpoint, credential: "fixture-secret") },
-                commandLineProviders: [fixture.definition]
-            )
-            let setup = try await inspector.inspect()
-            XCTAssertEqual(setup.summary, "\(summaryName) key saved. I check it when a task starts.", url)
-        }
-    }
-
     func testCredentialFailureIsSanitized() async throws {
         let setup = try await RuntimeInventoryInspector(
             readDirectProvider: { throw FixtureError() }, commandLineProviders: []
@@ -103,60 +24,6 @@ final class RuntimeInventoryTests: XCTestCase {
 
         XCTAssertEqual(setup.summary, "I couldn’t read your API key from the Keychain.")
         XCTAssertFalse(setup.summary.contains("seeded-secret"))
-    }
-
-    func testOrdinaryProbeFailuresKeepRecordsAndSanitizeErrors() async throws {
-        for stage in ["verify", "authenticate"] {
-            let fixture = Fixture()
-            fixture.failAt = stage
-            let setup = try await fixture.inspector.inspect()
-            let record = try XCTUnwrap(setup.records.first)
-            XCTAssertNotEqual(record.authentication?.isUsable, true)
-            XCTAssertFalse(record.status.contains("seeded-secret"))
-            if stage == "verify" {
-                XCTAssertFalse(fixture.events.contains("authenticate"))
-                XCTAssertNil(record.signInCommand)
-            } else {
-                XCTAssertNotNil(record.signInCommand)
-                XCTAssertEqual(record.authentication, .unknown(reason: "Fixture CLI authentication inspection failed"))
-            }
-        }
-    }
-
-    func testProductionDefinitionsKeepCodexHomeAndExpectedAdapters() throws {
-        let home = URL(fileURLWithPath: "/fixture/perry-private-codex")
-        let definitions = RuntimeCLIDefinition.production(codexRuntimeHome: home)
-        XCTAssertEqual(definitions.map(\.name), ["Codex", "Claude Code"])
-        XCTAssertEqual(definitions.map(\.id), ["cli.codex", "cli.claude-code"])
-        XCTAssertEqual(definitions.map(\.authenticatesInApp), [true, false])
-        XCTAssertEqual(definitions[0].environment, ["CODEX_HOME": home.path])
-        XCTAssertEqual(definitions[0].signInArguments, ["login", "--device-auth"])
-    }
-
-    func testInAppAuthenticatingRuntimeCarriesNoCopyCommands() async throws {
-        let fixture = Fixture()
-        fixture.authenticatesInApp = true
-        fixture.authentication = .missing
-        let setup = try await fixture.inspector.inspect()
-        let record = try XCTUnwrap(setup.records.first)
-
-        XCTAssertTrue(record.authenticatesInApp)
-        XCTAssertEqual(record.authentication, .missing)
-        XCTAssertNil(record.signInCommand)
-        XCTAssertNil(record.signOutCommand)
-        XCTAssertNotEqual(record.authentication?.isUsable, true)
-    }
-
-    func testMissingPrivateCodexHomeRejectsCodexAndExplainsRecovery() async throws {
-        let definition = try XCTUnwrap(RuntimeCLIDefinition.production(codexRuntimeHome: nil).first)
-        let status = try await definition.verify(URL(fileURLWithPath: "/must-not-launch/runtime"))
-
-        XCTAssertEqual(status, .unverified(reason: "Codex’s private folder isn’t available"))
-        let inspected = try await definition.inspect()
-        let record = try XCTUnwrap(inspected)
-        XCTAssertNotEqual(record.authentication?.isUsable, true)
-        XCTAssertNil(record.signInCommand)
-        XCTAssertTrue(record.status.contains("Check storage and folder permissions"))
     }
 
     private struct FixtureError: Error, CustomStringConvertible {

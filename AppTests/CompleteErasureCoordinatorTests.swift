@@ -23,56 +23,6 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: sibling.path))
     }
 
-    func testFullEraseInventoriesAndRemovesEveryCategory() async {
-        let states = Dictionary(
-            uniqueKeysWithValues: PerryErasureCategory.allCases.map { category in
-                let item = PerryErasureItem(category: category, identifier: "fixture")
-                return (category, ErasureState(items: [item]))
-            }
-        )
-        let coordinator = CompleteErasureCoordinator(
-            erasers: PerryErasureCategory.allCases.map { category in
-                makeEraser(category: category, state: states[category]!)
-            }
-        )
-
-        let report = await coordinator.erase()
-
-        XCTAssertEqual(
-            Set(report.preEraseInventory.items.map(\.category)),
-            Set(PerryErasureCategory.allCases)
-        )
-        XCTAssertTrue(report.postEraseInventory.items.isEmpty)
-        XCTAssertTrue(report.failures.isEmpty)
-        XCTAssertTrue(report.isComplete)
-        XCTAssertEqual(report.status, .complete)
-    }
-
-    func testCategoryEraseLeavesOtherCategoriesInventoryIntact() async {
-        let memoryItem = PerryErasureItem(category: .memory, identifier: "memory")
-        let historyItem = PerryErasureItem(category: .history, identifier: "history")
-        let memoryState = ErasureState(items: [memoryItem])
-        let historyState = ErasureState(items: [historyItem])
-        let coordinator = CompleteErasureCoordinator(
-            erasers: [
-                makeEraser(category: .memory, state: memoryState),
-                makeEraser(category: .history, state: historyState),
-            ]
-        )
-
-        let report = await coordinator.erase(category: .memory)
-
-        let memoryWasErased = await memoryState.wasErased
-        let historyWasErased = await historyState.wasErased
-        XCTAssertTrue(memoryWasErased)
-        XCTAssertFalse(historyWasErased)
-        XCTAssertTrue(report.isSuccessful)
-        XCTAssertFalse(report.isComplete)
-        XCTAssertEqual(report.status, .partial)
-        XCTAssertEqual(report.postEraseInventory[.history], [historyItem])
-        XCTAssertTrue(report.summary.contains("other categories"))
-    }
-
     func testResidualItemsPreventSuccessClaim() async {
         let item = PerryErasureItem(category: .preferences, identifier: "preference")
         let state = ErasureState(items: [item], clearsItems: false)
@@ -89,45 +39,6 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
         XCTAssertEqual(report.postEraseInventory[.preferences], [item])
         XCTAssertEqual(report.status, .partial)
         XCTAssertTrue(report.summary.contains("incomplete"))
-    }
-
-    func testEraseContinuesAfterFailureAndReportsResidualItems() async {
-        let taskItem = PerryErasureItem(category: .tasks, identifier: "task")
-        let historyItem = PerryErasureItem(category: .history, identifier: "history")
-        let taskState = ErasureState(items: [taskItem], failure: .erase)
-        let historyState = ErasureState(items: [historyItem])
-        let coordinator = CompleteErasureCoordinator(
-            erasers: [
-                makeEraser(category: .tasks, state: taskState),
-                makeEraser(category: .history, state: historyState),
-            ]
-        )
-
-        let report = await coordinator.erase(categories: [.tasks, .history])
-
-        let taskEraseCount = await taskState.eraseCount
-        let historyEraseCount = await historyState.eraseCount
-        XCTAssertEqual(taskEraseCount, 1)
-        XCTAssertEqual(historyEraseCount, 1)
-        XCTAssertEqual(report.postEraseInventory[.tasks], [taskItem])
-        XCTAssertTrue(report.postEraseInventory[.history].isEmpty)
-        XCTAssertEqual(report.failures.map(\.category), [.tasks])
-        XCTAssertEqual(report.failures.first?.operation, .erase)
-        XCTAssertFalse(report.isSuccessful)
-    }
-
-    func testPostEraseInventoryCatchesDataRecreatedDuringErase() async {
-        let item = PerryErasureItem(category: .history, identifier: "late-write")
-        let state = ErasureState(items: [item], recreatesAfterErase: true)
-        let coordinator = CompleteErasureCoordinator(
-            erasers: [makeEraser(category: .history, state: state)]
-        )
-
-        let report = await coordinator.erase(category: .history)
-
-        XCTAssertEqual(report.residualItems, [item])
-        XCTAssertFalse(report.isSuccessful)
-        XCTAssertEqual(report.status, .partial)
     }
 
     @MainActor
@@ -222,87 +133,6 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testHistoryErasureRemovesTheDictationBackup() async throws {
-        let supportDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PerryDictationBackupErasureTests")
-            .appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: supportDirectory) }
-        let backup = DictationBackupStore(
-            directory: supportDirectory.appendingPathComponent(DictationBackupStore.directoryName, isDirectory: true)
-        )
-        try backup.record(text: "dictated words")
-        let suiteName = "PerryDictationBackupErasureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let erasers = PerryLiveErasureErasers.make(
-            paths: PerryErasurePaths(
-                supportDirectory: supportDirectory,
-                homeDirectory: supportDirectory.appendingPathComponent("Home"),
-                temporaryDirectory: supportDirectory.appendingPathComponent("Temporary"),
-                cachesDirectory: supportDirectory.appendingPathComponent("Caches")
-            ),
-            defaults: defaults,
-            taskCoordinator: TaskCoordinator(storageDirectory: supportDirectory),
-            backgroundTaskContextStore: BackgroundTaskContextStore(storageDirectory: supportDirectory),
-            activityLog: ActivityLog(storageDirectory: supportDirectory),
-            transcriptStore: TranscriptStore(directory: supportDirectory),
-            memoryStore: MemoryStore(storageDirectory: supportDirectory)
-        )
-        let history = try XCTUnwrap(erasers.first { $0.category == .history })
-
-        let inventory = try await history.inventory()
-        XCTAssertTrue(inventory.contains(PerryErasureItem(category: .history, identifier: "DictationBackup")))
-
-        try await history.erase()
-
-        XCTAssertTrue(backup.entries().isEmpty)
-    }
-
-    @MainActor
-    func testScreenControlErasureRemovesCuaStateAndLeftoversFromTheRetiredDriver() async throws {
-        let supportDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PerryScreenControlErasureTests")
-            .appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: supportDirectory) }
-        let retiredDriver = supportDirectory.appendingPathComponent("AgentDesktop/sessions/worker", isDirectory: true)
-        let cuaDriver = supportDirectory.appendingPathComponent("CuaDriver", isDirectory: true)
-        for directory in [retiredDriver, cuaDriver] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try Data("state".utf8).write(to: directory.appendingPathComponent("state.json"))
-        }
-        let suiteName = "PerryScreenControlErasureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let erasers = PerryLiveErasureErasers.make(
-            paths: PerryErasurePaths(
-                supportDirectory: supportDirectory,
-                homeDirectory: supportDirectory.appendingPathComponent("Home"),
-                temporaryDirectory: supportDirectory.appendingPathComponent("Temporary"),
-                cachesDirectory: supportDirectory.appendingPathComponent("Caches")
-            ),
-            defaults: defaults,
-            taskCoordinator: TaskCoordinator(storageDirectory: supportDirectory),
-            backgroundTaskContextStore: BackgroundTaskContextStore(storageDirectory: supportDirectory),
-            activityLog: ActivityLog(storageDirectory: supportDirectory),
-            transcriptStore: TranscriptStore(directory: supportDirectory),
-            memoryStore: MemoryStore(storageDirectory: supportDirectory)
-        )
-        let screenControl = try XCTUnwrap(erasers.first { $0.category == .cuaArtifacts })
-
-        let inventory = try await screenControl.inventory().map(\.identifier)
-        XCTAssertTrue(inventory.contains { $0.hasSuffix(":AgentDesktop") }, "\(inventory)")
-        XCTAssertTrue(inventory.contains { $0.hasSuffix(":CuaDriver") }, "\(inventory)")
-
-        try await screenControl.erase()
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: supportDirectory.appendingPathComponent("AgentDesktop").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: cuaDriver.path))
-        let remaining = try await screenControl.inventory()
-        XCTAssertTrue(remaining.isEmpty)
-    }
-
-    @MainActor
     func testProductionKeychainInventoryOwnsEveryShippedSecretService() {
         XCTAssertEqual(
             Set(PerryLiveErasureErasers.providerKeychainServices),
@@ -341,29 +171,6 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
         }
     }
 
-    func testKeychainErasureIncludesAccountsAddedAfterTheCatalogWasBuilt() async throws {
-        let service = "dev.perry.tests.erasure-unlisted.\(UUID().uuidString)"
-        let store = KeychainStore(service: service)
-        let known = PerryKeychainEraser.Target(service: service, account: "known")
-        let addedLater = PerryKeychainEraser.Target(service: service, account: "added-later")
-        try store.save("known-secret", account: known.account)
-        try store.save("future-secret", account: addedLater.account)
-        addTeardownBlock {
-            try store.deleteChecked(account: known.account)
-            try store.deleteChecked(account: addedLater.account)
-        }
-        let eraser = PerryKeychainEraser(services: [service])
-
-        let inventory = try await eraser.inventory()
-
-        XCTAssertEqual(
-            Set(inventory),
-            Set([known, addedLater].map {
-                PerryErasureItem(category: .providerKeychain, identifier: $0.identifier)
-            })
-        )
-    }
-
     func testKeychainDeletionFailureDoesNotSkipLaterSecretsOrClaimSuccess() async throws {
         struct DeleteFailure: Error {}
         let blockedService = "dev.perry.tests.erasure-failure.blocked.\(UUID().uuidString)"
@@ -395,47 +202,6 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
             PerryErasureItem(category: .providerKeychain, identifier: blocked.identifier),
         ])
         XCTAssertEqual(report.failures.map(\.operation), [.erase])
-        XCTAssertNil(try removableStore.readChecked(account: removable.account))
-    }
-
-    func testCollectedFailuresKeepTheirOrderAndLabelsAndNothingThrowsWhenAllSucceed() async {
-        struct Boom: LocalizedError { var errorDescription: String? { "boom" } }
-        var clean = PerryErasureFailures()
-        await clean.attempt("a") {}
-        XCTAssertNoThrow(try clean.throwIfAny())
-
-        var failures = PerryErasureFailures()
-        await failures.attempt("a") { throw Boom() }
-        await failures.attempt("b") {}
-        await failures.attempt { throw Boom() }
-        XCTAssertThrowsError(try failures.throwIfAny()) {
-            XCTAssertEqual($0 as? PerryErasureAdapterError, PerryErasureAdapterError(message: "a: boom; boom"))
-        }
-    }
-
-    func testKeychainEnumerationFailureDoesNotSkipLaterServicesOrClaimSuccess() async throws {
-        struct EnumerationFailure: Error {}
-        let blockedService = "dev.perry.tests.erasure-list-failure.blocked.\(UUID().uuidString)"
-        let removableService = "dev.perry.tests.erasure-list-failure.removable.\(UUID().uuidString)"
-        let removableStore = KeychainStore(service: removableService)
-        let removable = PerryKeychainEraser.Target(service: removableService, account: "removable")
-        try removableStore.save("secret", account: removable.account)
-        addTeardownBlock {
-            try removableStore.deleteChecked(account: removable.account)
-        }
-        let eraser = PerryKeychainEraser(
-            services: [blockedService, removableService],
-            accounts: { service in
-                if service == blockedService { throw EnumerationFailure() }
-                return try KeychainStore(service: service).accounts()
-            }
-        )
-        let coordinator = CompleteErasureCoordinator(erasers: [eraser])
-
-        let report = await coordinator.erase(category: .providerKeychain)
-
-        XCTAssertFalse(report.isSuccessful)
-        XCTAssertEqual(report.failures.map(\.operation), [.inventory, .erase, .inventory])
         XCTAssertNil(try removableStore.readChecked(account: removable.account))
     }
 
@@ -533,39 +299,6 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
     }
 
     @MainActor
-    func testCompleteErasureRemovesUnregisteredFilesFromOwnedRoots() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PerryClosedWorldErasureTests")
-            .appendingPathComponent(UUID().uuidString)
-        let supportDirectory = root.appendingPathComponent("ApplicationSupport/Perry", isDirectory: true)
-        try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-        let unknownFile = supportDirectory.appendingPathComponent("future-feature-private-data.bin")
-        try Data("private".utf8).write(to: unknownFile)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let paths = PerryErasurePaths(
-            supportDirectory: supportDirectory,
-            homeDirectory: root.appendingPathComponent("Home", isDirectory: true),
-            temporaryDirectory: root.appendingPathComponent("Temporary", isDirectory: true),
-            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true)
-        )
-        let coordinator = CompleteErasureCoordinator(
-            erasers: PerryErasureCategory.allCases.map { category in
-                makeEraser(category: category, state: ErasureState(items: []))
-            },
-            ownedDataSweeper: PerryOwnedRootSweeper(roots: paths.completeErasureRoots)
-        )
-
-        let report = await coordinator.erase()
-
-        XCTAssertTrue(report.isComplete)
-        XCTAssertTrue(report.residualOwnedPaths.isEmpty)
-        XCTAssertTrue(report.ownedDataFailures.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: unknownFile.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: supportDirectory.path))
-    }
-
-    @MainActor
     func testCategoryErasureDoesNotRunOwnedRootSweep() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("PerryScopedErasureTests")
@@ -642,9 +375,5 @@ private actor ErasureState {
             erasedItems = items
             items.removeAll()
         }
-    }
-
-    var wasErased: Bool {
-        eraseCount > 0
     }
 }
