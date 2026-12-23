@@ -9,7 +9,24 @@ final class AgentObservationStore: @unchecked Sendable {
         var screenshotData: Data?
         var windowBoundsAX: CGRect?
         var imageSize: CGSize?
-        var driverScale = 1.0
+        /// The picture itself, small and grey, for telling whether the window still looks like it.
+        var pixels: WindowEyes.Pixels?
+        /// Something was done since the controls were listed, so the list may no longer hold.
+        var isStale = false
+        var treeComplete = true
+        /// The capture the model's fitted image came from, kept only when fitting shrank it. Zoom crops it so a
+        /// small region keeps the detail the fitted image lost. `imageSize` is the pixel space crops are asked in.
+        var sourceScreenshotData: Data?
+        var localPlan: VerifiedAXSession.LocalPreparation?
+
+        /// Only the picture, once what it shows may have changed.
+        func withoutControls() -> Snapshot {
+            var snapshot = self
+            snapshot.isStale = true
+            snapshot.index = ElementIndex(elements: [])
+            snapshot.localPlan = nil
+            return snapshot
+        }
 
         func screenPoint(fromImage point: CGPoint) -> CGPoint {
             guard let bounds = windowBoundsAX, let imageSize, imageSize.width > 0 else { return point }
@@ -29,17 +46,63 @@ final class AgentObservationStore: @unchecked Sendable {
     private struct Context {
         var target: ScreenTargetHint?
         var snapshot: Snapshot?
+        var finished: (callID: String, text: String)?
     }
 
     private var contexts: [UUID: Context] = [:]
     private var generations: [UUID: Int] = [:]
+    private var errands: [UUID: Errand] = [:]
     private let lock = NSLock()
 
     func setTarget(_ target: ScreenTargetHint, runID: UUID) {
         lock.lock()
         defer { lock.unlock() }
-        contexts[runID] = Context(target: target)
+        // The last picture of this window still says where things are, though what it shows may have changed.
+        if let context = contexts[runID], let snapshot = context.snapshot, snapshot.isStale || snapshot.screenshotData != nil,
+           let window = snapshot.window?.windowID ?? context.target?.windowID, window == target.windowID {
+            contexts[runID] = Context(target: target, snapshot: snapshot.withoutControls())
+        } else {
+            contexts[runID] = Context(target: target)
+        }
     }
+
+    func begin(_ request: String, seesPictures: Bool, runID: UUID) {
+        lock.withLock { errands[runID] = Errand(request: request, seesPictures: seesPictures) }
+    }
+
+    func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
+
+    func did(_ receipt: String, runID: UUID) {
+        lock.withLock { errands[runID]?.did(receipt) }
+    }
+
+    func menuOpened(at place: CGPoint, runID: UUID) { lock.withLock { errands[runID]?.menuAt = place } }
+
+    func progress(_ told: String, isError: Bool, isUnchanged: Bool, runID: UUID) -> Errand.Progress {
+        lock.withLock { errands[runID]?.progress(told, isError: isError, isUnchanged: isUnchanged) ?? .fine }
+    }
+
+    /// Ends the task however much of it is left.
+    func giveUp(callID: String, text: String, runID: UUID) { lock.withLock { contexts[runID]?.finished = (callID, text) } }
+
+    func isGoingRound(_ look: String, runID: UUID) -> Bool { lock.withLock { errands[runID]?.isGoingRound(look) ?? false } }
+
+    func isGoingRound(_ pixels: WindowEyes.Pixels, in window: ScreenWindowTarget, runID: UUID) -> Bool {
+        lock.withLock { errands[runID]?.isGoingRound(pixels, width: window.width, height: window.height) ?? false }
+    }
+
+    func acted(runID: UUID) { lock.withLock { errands[runID]?.acted() } }
+
+    func missed(_ spot: CGPoint, clicks: Int, runID: UUID) { lock.withLock { errands[runID]?.missed(spot, clicks: clicks) } }
+
+    /// Without it a model takes a picture that caught the app halfway for proof that nothing happened, and does the step again.
+    func age(at taken: ContinuousClock.Instant = .now, runID: UUID) -> String? {
+        guard let actedAt = errand(runID: runID).actedAt else { return nil }
+        let passed = actedAt.duration(to: taken) / .seconds(1)
+        return "\(max(passed, 0).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_US_POSIX")).grouping(.never))) s after your last step"
+    }
+
+    func wrote(_ text: String, runID: UUID) { lock.withLock { _ = errands[runID]?.typed.append(text) } }
 
     func prepareCapture(runID: UUID, bundleID: String? = nil, windowTitle: String? = nil) throws -> ScreenTargetHint {
         lock.lock()
@@ -78,9 +141,25 @@ final class AgentObservationStore: @unchecked Sendable {
 
     func store(_ snapshot: Snapshot, runID: UUID) {
         lock.lock()
-        defer { lock.unlock() }
         let target = snapshot.window?.hint ?? contexts[runID]?.target
         contexts[runID] = Context(target: target, snapshot: snapshot)
+        lock.unlock()
+    }
+
+    /// Pressing by name needs no picture, and the model may still go on from the last one it was given.
+    func prepare(_ plan: VerifiedAXSession.LocalPreparation, runID: UUID) {
+        lock.withLock {
+            let window = plan.window, context = contexts[runID]
+            var snapshot = Snapshot(index: ElementIndex(elements: []), window: window)
+            if let last = context?.snapshot, last.screenshotData != nil, (last.window?.windowID ?? context?.target?.windowID) == window.windowID,
+               let bounds = last.windowBoundsAX, abs(bounds.width - window.width) <= WindowCamera.sizeTolerance, abs(bounds.height - window.height) <= WindowCamera.sizeTolerance {
+                snapshot = last.withoutControls()
+                snapshot.isStale = false
+                snapshot.window = window
+            }
+            snapshot.localPlan = plan
+            contexts[runID] = Context(target: window.hint, snapshot: snapshot)
+        }
     }
 
     func snapshot(runID: UUID) -> Snapshot? {
@@ -89,11 +168,47 @@ final class AgentObservationStore: @unchecked Sendable {
         return contexts[runID]?.snapshot
     }
 
-    func remove(runID: UUID) {
+    func target(runID: UUID) -> ScreenTargetHint? {
         lock.lock()
         defer { lock.unlock() }
+        return contexts[runID]?.target
+    }
+
+    func consumeWindow(_ window: ScreenWindowTarget, runID: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let snapshot = contexts[runID]?.snapshot, !snapshot.isStale, snapshot.window == window else { return false }
+        contexts[runID] = Context(target: window.hint, snapshot: snapshot.screenshotData == nil ? nil : snapshot.withoutControls())
+        return true
+    }
+
+    /// Records that an action did everything the user asked, proven by the window itself. The next observation clears it.
+    /// When part of the request is still open it records nothing, and returns what to tell the model.
+    @discardableResult
+    func markFinished(callID: String, text: String, afterActing: Bool = false, runID: UUID) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let objection = errands[runID]?.objection(to: text, afterActing: afterActing) {
+            PerfMark.write("agent.held_open", runID: runID)
+            return objection
+        }
+        contexts[runID]?.finished = (callID, text)
+        return nil
+    }
+
+    func finishedText(callID: String, runID: UUID) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let finished = contexts[runID]?.finished, finished.callID == callID else { return nil }
+        return finished.text
+    }
+
+    func remove(runID: UUID) {
+        lock.lock()
         contexts[runID] = nil
         generations[runID] = nil
+        errands[runID] = nil
+        lock.unlock()
     }
 
     func restartIDs(runID: UUID) -> String {
@@ -121,14 +236,14 @@ final class AgentObservationStore: @unchecked Sendable {
 }
 
 extension ObservedElement {
-    init(_ element: AXElement, windowID: Int, detail: ScreenElementDetail? = nil) {
+    init(_ element: AXElement, windowID: Int, value: String? = nil) {
         self.init(
             id: element.stableID,
             role: element.rawRole ?? "AX\(element.role.rawValue)",
             label: element.label ?? "",
             frame: CGRect(x: element.frame.x, y: element.frame.y, width: element.frame.width, height: element.frame.height),
             windowID: windowID,
-            value: detail?.value
+            value: value
         )
     }
 }

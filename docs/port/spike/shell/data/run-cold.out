@@ -1,0 +1,13 @@
+bye
+run 1: 0.3 start since_process_ms=13.0 429.8 first_paint_ms=442.1 
+run 2: 124.8 start since_process_ms=18.4 1396.8 first_paint_ms=1414.6 
+run 3: 370.8 start since_process_ms=13.7 873.5 first_paint_ms=887.4 
+run 4: 717.4 start since_process_ms=14.9 1205.7 first_paint_ms=1220.3 
+run 5: 0.3 start since_process_ms=12.5 416.6 first_paint_ms=429.2 
+notch noblink
+    "avg_cpu_pct_core":  0.126,
+    "max_ws_mb":  339.8,
+    "max_private_mb":  159.7,
+    "max_private_ws_mb":  79.1,
+    "last_private_ws_mb":  76.3,
+{"first_paint_ms":772.251953125,"hook":{"key_events":0,"mouse_moves":0,"rects":{"shape":[884,0,152,37],"zone":[877,0,165,44]},"talk":[]},"notch_exstyle":"0x80c0138"}

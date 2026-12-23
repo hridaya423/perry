@@ -91,13 +91,15 @@ public struct ToolCall: Sendable, Equatable {
     }
 }
 
-public struct ModelRequest: Sendable {
+public struct ModelRequest: Sendable, Equatable {
     public var system: String
     public var messages: [ModelMessage]
     public var tools: [ToolSpec]
     public var tier: ModelTier
     public var maxOutputTokens: Int
     public var conversationKey: String?
+    /// Asks the service not to think first, where the model family supports it.
+    public var minimalReasoning: Bool
 
     public init(
         system: String = "",
@@ -105,7 +107,8 @@ public struct ModelRequest: Sendable {
         tools: [ToolSpec] = [],
         tier: ModelTier = .fast,
         maxOutputTokens: Int = 4096,
-        conversationKey: String? = nil
+        conversationKey: String? = nil,
+        minimalReasoning: Bool = false
     ) {
         self.system = system
         self.messages = messages
@@ -113,6 +116,7 @@ public struct ModelRequest: Sendable {
         self.tier = tier
         self.maxOutputTokens = maxOutputTokens
         self.conversationKey = conversationKey
+        self.minimalReasoning = minimalReasoning
     }
 }
 
@@ -122,6 +126,8 @@ public enum ModelStopReason: Sendable, Equatable {
 
 public enum ModelEvent: Sendable, Equatable {
     case textDelta(String)
+    /// The next piece of a call's arguments, as JSON. The whole call follows in `toolCall`.
+    case toolCallPart(id: String, name: String, json: String)
     case toolCall(ToolCall)
     case usage(inputTokens: Int, outputTokens: Int)
     case done(ModelStopReason)
@@ -151,17 +157,55 @@ public protocol ModelProvider: Sendable {
     var executesTools: Bool { get }
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error>
     func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error>
+    /// `overlaps` answers whether a call is an authorized read that may run beside other reads. A provider that
+    /// executes tools itself starts such calls together and keeps every other call behind a barrier.
+    func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error>
     func warm() async
+    /// Gets ready to answer a request like this one, whose words are still being spoken.
+    func prepare(for request: ModelRequest) async
     func contextWindow(for tier: ModelTier) async throws -> Int?
 }
 
 public typealias ToolExecutionHandler = @Sendable (ToolCall) async throws -> ToolResult
+public typealias ToolOverlapPredicate = @Sendable (ToolCall) -> Bool
 
 extension ModelProvider {
     public var executesTools: Bool { false }
+    public func prepare(for request: ModelRequest) async { await warm() }
     public func contextWindow(for tier: ModelTier) async throws -> Int? { nil }
     public func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
         stream(request)
+    }
+    public func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error> {
+        stream(request, executeTool: executeTool)
+    }
+}
+
+extension ModelRequest {
+    /// A system prompt may end with this marker line followed by facts that change between turns (retrieved memory,
+    /// profile). Everything before it is the stable policy. Providers that keep server-side threads send the
+    /// facts as marked reference data instead of re-creating the thread.
+    public static let referenceMarker = "<<perry-reference-data>>"
+
+    public var stableSystem: String { splitSystem().stable }
+    public var referenceData: String { splitSystem().reference }
+
+    /// Splits at the first marker, so text after it can never promote itself into the stable policy.
+    func splitSystem() -> (stable: String, reference: String) {
+        guard let range = system.range(of: Self.referenceMarker) else { return (system, "") }
+        let ws = CharacterSet.whitespacesAndNewlines
+        return (
+            String(system[..<range.lowerBound]).trimmingCharacters(in: ws),
+            String(system[range.upperBound...]).trimmingCharacters(in: ws)
+        )
     }
 }
 

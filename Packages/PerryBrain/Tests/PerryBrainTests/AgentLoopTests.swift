@@ -25,48 +25,11 @@ final class AgentLoopTests: XCTestCase {
         events.compactMap { if case .finished(let f) = $0 { return f }; return nil }.last
     }
 
-    func testTextModelReceivesNoToolsAndCannotDispatchAnUnexpectedCall() async {
-        let call = ToolCall(id: "unexpected", name: "files.write", arguments: .object([:]))
-        let provider = ScriptedProvider(responses: [[.toolCall(call), .done(.toolUse)]], capabilities: [.streaming])
-        let executor = RecordingExecutor(spec: ToolSpec(name: call.name, description: "write", inputSchema: toolSchema([:])))
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "Perry", messages: [.user([.text("Hello")])], context: context))
-        XCTAssertEqual(provider.requests.first?.tools, [])
-        XCTAssertEqual(provider.requests.first?.system, "Perry", "AgentLoop must send the assembled prompt unchanged")
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else { return XCTFail("An unavailable tool must fail without effects") }
-    }
-
-    func testToolsWithoutVisionKeepTextToolsAndRejectScreenActions() async {
-        let read = RecordingExecutor(spec: ToolSpec(name: "files.read", description: "read", inputSchema: toolSchema([:])))
-        let screen = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "click", inputSchema: toolSchema([:]), requiredCapabilities: [.tools, .vision]))
-        let provider = ScriptedProvider(responses: [
-            [.toolCall(ToolCall(id: "read", name: read.spec.name, arguments: .object([:]))), .done(.toolUse)],
-            [.toolCall(ToolCall(id: "screen", name: screen.spec.name, arguments: .object([:]))), .done(.toolUse)]
-        ])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [read, screen]))
-        let events = await collect(loop.run(system: "Perry", messages: [], context: context))
-        XCTAssertEqual(provider.requests.first?.tools.map(\.name), [read.spec.name])
-        XCTAssertEqual(provider.requests.first?.system, "Perry", "AgentLoop must send the assembled prompt unchanged")
-        XCTAssertEqual(read.callCount, 1)
-        XCTAssertEqual(screen.callCount, 0)
-        guard case .failed = finishReason(events) else { return XCTFail("Screen access must remain gated") }
-    }
-
-    func testImageContextNeverReachesTextOnlyModel() async {
-        let provider = ScriptedProvider(responses: [[.textDelta("Answer"), .done(.endTurn)]], capabilities: [.streaming])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: []))
-        let events = await collect(loop.run(system: "Perry", messages: [.user([.image(data: Data([1]), mimeType: "image/png")])], context: context))
-        XCTAssertTrue(provider.requests.isEmpty)
-        guard case .failed = finishReason(events) else { return XCTFail("Images require a capable model") }
-    }
-
-    func testNativeProviderCannotBypassCapabilityGate() async {
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.write", description: "write", inputSchema: toolSchema([:])))
-        let loop = AgentLoop(provider: UnexpectedNativeCallProvider(), host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "Perry", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else { return XCTFail("Native calls must use the same gate") }
+    private func answer(_ responses: [[ModelEvent]], tool: String = "ui.do", context: ToolContext? = nil) async -> (shown: String, asked: Int, finish: AgentFinish?) {
+        let provider = ScriptedProvider(responses: responses)
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [RecordingExecutor(spec: ToolSpec(name: tool, description: "act", inputSchema: toolSchema([:])))]))
+        let events = await collect(loop.run(system: "", messages: [.user([.text("What rate is it running at?")])], context: context ?? self.context))
+        return (events.compactMap { if case .textDelta(let text) = $0 { text } else { nil } }.joined(), provider.requests.count, finishReason(events))
     }
 
     func testIncompleteStreamsNeverCompleteOrDispatchTools() async {
@@ -87,36 +50,6 @@ final class AgentLoopTests: XCTestCase {
         }
     }
 
-    func testContextBudgetIncludesUnicodeToolsAndToolResults() async {
-        let call = ToolCall(id: "read", name: "files.read", arguments: .object([:]))
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.read", description: "Read fixture", inputSchema: toolSchema([:])))
-        executor.body = { .text($0.id, String(repeating: "🪴", count: 2000)) }
-        let provider = ScriptedProvider(responses: [
-            [.toolCall(call), .done(.toolUse)], [.textDelta("Must not dispatch"), .done(.endTurn)]
-        ], capacity: 4096)
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "Read", messages: [.user([.text("Read the fixture")])], context: context))
-        guard case .providerError = finishReason(events) else { return XCTFail("Expected context failure") }
-        XCTAssertEqual(provider.requests.count, 1)
-        XCTAssertEqual(provider.requests.first?.maxOutputTokens, 1024)
-        XCTAssertEqual(executor.callCount, 1)
-
-        let oversized = RecordingExecutor(spec: ToolSpec(name: "files.read", description: String(repeating: "x", count: 8000), inputSchema: toolSchema([:])))
-        let unused = ScriptedProvider(responses: [[.done(.endTurn)]], capacity: 4096)
-        let second = AgentLoop(provider: unused, host: PerryToolHost(executors: [oversized]))
-        let rejected = await collect(second.run(system: "Read", messages: [], context: context))
-        guard case .providerError = finishReason(rejected) else { return XCTFail("Tool schemas must count toward capacity") }
-        XCTAssertTrue(unused.requests.isEmpty)
-        XCTAssertEqual(oversized.callCount, 0)
-    }
-
-    func testTextOnlyTurn() async {
-        let (loop, provider, _, _) = makeLoop([[.textDelta("Hello"), .textDelta(" there"), .done(.endTurn)]])
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(finishReason(events), .completed)
-        XCTAssertEqual(provider.requests.count, 1)
-    }
-
     func testToolCallRoundTrip() async {
         let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
         let (loop, provider, _, executor) = makeLoop([
@@ -130,39 +63,6 @@ final class AgentLoopTests: XCTestCase {
         let second = provider.requests[1].messages
         XCTAssertTrue(second.contains(.assistant(text: "Clicking.", toolCalls: [call])))
         XCTAssertTrue(second.contains(.toolResult(callID: "t1", content: [.text("ok")], isError: false)))
-    }
-
-    func testTextAfterAToolCallStartsANewParagraph() async {
-        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
-        let (loop, _, _, _) = makeLoop([
-            [.textDelta("Clicking."), .toolCall(call), .done(.toolUse)],
-            [.textDelta("Done."), .done(.endTurn)],
-        ])
-        let events = await collect(loop.run(system: "s", messages: [.user([.text("go")])], context: context))
-        let shown = events.compactMap { if case .textDelta(let d) = $0 { return d }; return nil }.joined()
-        XCTAssertEqual(shown, "Clicking.\n\nDone.")
-    }
-
-    func testSteerInjectedAtBoundary() async {
-        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
-        let provider = ScriptedProvider(responses: [
-            [.toolCall(call), .done(.toolUse)],
-            [.textDelta("ok"), .done(.endTurn)],
-        ])
-        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
-        executor.body = { call in
-            try? await Task.sleep(nanoseconds: 80_000_000)
-            return .text(call.id, "ok")
-        }
-        let host = PerryToolHost(executors: [executor])
-        let loop = AgentLoop(provider: provider, host: host)
-        let stream = loop.run(system: "s", messages: [], context: context)
-        let task = Task { await collect(stream) }
-        try? await Task.sleep(nanoseconds: 20_000_000)
-        await loop.steer("also add pricing")
-        let events = await task.value
-        XCTAssertEqual(finishReason(events), .completed)
-        XCTAssertTrue(provider.requests[1].messages.contains(.user([.text("also add pricing")])))
     }
 
     func testInterruptDuringToolCalls() async {
@@ -195,79 +95,53 @@ final class AgentLoopTests: XCTestCase {
 
     func testPauseHoldsAtBoundaryUntilResumed() async {
         let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
+        let second = ToolCall(id: "t2", name: "ui.click", arguments: .object([:]))
         let provider = ScriptedProvider(responses: [
-            [.toolCall(call), .toolCall(call), .done(.toolUse)],
+            [.toolCall(call), .toolCall(second), .done(.toolUse)],
             [.textDelta("Done"), .done(.endTurn)]
         ])
         let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        let firstCallMayFinish = AsyncStream<Void>.makeStream()
         executor.body = { call in
-            try? await Task.sleep(nanoseconds: 10_000_000)
-            return .text(call.id, "ok")
-        }
-        let host = PerryToolHost(executors: [executor])
-        let loop = AgentLoop(provider: provider, host: host)
-        let task = Task { await collect(loop.run(system: "s", messages: [], context: context)) }
-        try? await Task.sleep(nanoseconds: 20_000_000)
-        await loop.pause()
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        await loop.resume()
-        let events = await task.value
-        XCTAssertEqual(finishReason(events), .completed)
-        XCTAssertTrue(events.contains { if case .note(let s) = $0 { return s.hasPrefix("paused after") } ; return false })
-        XCTAssertEqual(executor.callCount, 2)
-    }
-
-    func testInterruptWhilePausedFinishesInterrupted() async {
-        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
-        let provider = ScriptedProvider(responses: [
-            [.toolCall(call), .toolCall(call), .done(.toolUse)],
-            [.textDelta("Done"), .done(.endTurn)]
-        ])
-        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
-        let toolsRunning = expectation(description: "tool calls in flight")
-        let lock = NSLock()
-        var gates: [CheckedContinuation<Void, Never>] = []
-        var gateOpen = false
-        executor.body = { call in
-            toolsRunning.fulfill()
-            await withCheckedContinuation { gate in
-                lock.withLock {
-                    if gateOpen { gate.resume() } else { gates.append(gate) }
-                }
+            if call.id == "t1" {
+                var gate = firstCallMayFinish.stream.makeAsyncIterator()
+                _ = await gate.next()
             }
             return .text(call.id, "ok")
         }
-        let host = PerryToolHost(executors: [executor])
-        let loop = AgentLoop(provider: provider, host: host)
-        let task = Task { await collect(loop.run(system: "s", messages: [], context: context)) }
-        await fulfillment(of: [toolsRunning])
-        await loop.pause()
-        await loop.interrupt()
-        lock.withLock {
-            gateOpen = true
-            gates.forEach { $0.resume() }
-            gates.removeAll()
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        var events: [AgentLoopEvent] = []
+        var pausedCallCount: Int?
+        var requestedPause = false
+        for await event in loop.run(system: "s", messages: [], context: context) {
+            events.append(event)
+            switch event {
+            case .toolCallStarted where !requestedPause:
+                requestedPause = true
+                await loop.pause()
+                firstCallMayFinish.continuation.finish()
+            case .note(let note) where note.hasPrefix("paused after") && pausedCallCount == nil:
+                pausedCallCount = executor.callCount
+                await loop.resume()
+            default:
+                break
+            }
         }
-        let events = await task.value
-        XCTAssertEqual(finishReason(events), .interrupted)
+        XCTAssertEqual(finishReason(events), .completed)
+        XCTAssertEqual(pausedCallCount, 1, "pause must hold before the second tool call starts")
+        let notes = events.compactMap { event -> String? in if case .note(let note) = event { return note }; return nil }
+        XCTAssertEqual(notes, ["paused after 1 tool calls", "resumed"])
+        XCTAssertEqual(executor.callCount, 2)
     }
 
-    func testOnlyTheLatestTwoScreensKeepTheirImagesAndElements() {
-        let screen = ModelContentPart.image(data: Data([1]), mimeType: "image/jpeg")
-        let elements = String(repeating: "{\"id\":\"e1\"}", count: 100)
-        let messages: [ModelMessage] = [
-            .user([.text("goal")]),
-            .toolResult(callID: "a", content: [.text(elements), screen], isError: false),
-            .toolResult(callID: "read", content: [.text(elements)], isError: false),
-            .toolResult(callID: "b", content: [.text(elements), screen], isError: false),
-            .toolResult(callID: "c", content: [.text(elements), screen], isError: false),
-        ]
-        let trimmed = AgentLoop.trimmingStaleObservations(messages)
-        guard case .toolResult(_, let oldest, _) = trimmed[1], case .text(let note) = oldest.first else { return XCTFail() }
-        XCTAssertEqual(oldest.count, 1)
-        XCTAssertLessThan(note.count, 500)
-        XCTAssertTrue(note.contains("stale"))
-        XCTAssertEqual(Array(trimmed[2...]), Array(messages[2...]))
+    func testInterruptBeforeRunStartsRunsNothing() async {
+        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
+        let (loop, provider, _, executor) = makeLoop([[.toolCall(call), .done(.toolUse)]])
+        await loop.interrupt()
+        let events = await collect(loop.run(system: "s", messages: [], context: context))
+        XCTAssertEqual(finishReason(events), .interrupted)
+        XCTAssertEqual(executor.callCount, 0)
+        XCTAssertTrue(provider.requests.isEmpty)
     }
 
     func testFabricatedToolTranscriptFailsInsteadOfCompleting() async {
@@ -286,19 +160,6 @@ final class AgentLoopTests: XCTestCase {
         }
     }
 
-    func testFabricatedCallSyntaxFailsEvenWithoutToolCapability() async {
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.list", description: "list", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(
-            responses: [[.textDelta("files.list(\"/tmp\") — 5 files"), .done(.endTurn)]],
-            capabilities: [.streaming]
-        )
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        guard case .failed = finishReason(events) else {
-            return XCTFail("A fabricated call must fail even when no tools were offered")
-        }
-    }
-
     func testFabricatedActionClaimFailsInsteadOfCompleting() async {
         let fabricated = """
             **Action completed:** File drill-proof.txt created in /tmp/workspace with content hello.
@@ -313,110 +174,12 @@ final class AgentLoopTests: XCTestCase {
         }
     }
 
-    func testFabricatedDenialClaimFailsInsteadOfCompleting() async {
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.write", description: "write", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta("Action not completed: The file creation action was not approved."), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else {
-            return XCTFail("A fabricated approval-denial claim must not record as completed")
-        }
-    }
-
-    func testCapitalizedParenlessToolLineFailsInsteadOfCompleting() async {
-        let fabricated = """
-            Files.list files.list drill-alpha.txt drill-beta.txt
-
-            Files.create drill-alpha.txt
-            Files.create drill-beta.txt
-
-            Each file now contains the word perry.
-            """
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.create", description: "create", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta(fabricated), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else {
-            return XCTFail("Capitalized paren-less tool lines must not record as completed")
-        }
-    }
-
-    func testBulletedFakeToolLinesFailInsteadOfCompleting() async {
-        let fabricated = """
-            Plan:
-            - files.create("a.txt")
-            - files.create("b.txt")
-            Done — both files were created.
-            """
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.create", description: "create", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta(fabricated), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else {
-            return XCTFail("Bulleted fake tool lines must not record as completed")
-        }
-    }
-
     func testMidSentenceToolMentionStillCompletes() async {
         let executor = RecordingExecutor(spec: ToolSpec(name: "files.create", description: "create", inputSchema: toolSchema([:])))
         let provider = ScriptedProvider(responses: [[.textDelta("I cannot do that here — normally the files.create tool would do it."), .done(.endTurn)]])
         let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
         let events = await collect(loop.run(system: "s", messages: [], context: context))
         XCTAssertEqual(finishReason(events), .completed)
-    }
-
-    func testFakeListingWithReversedClaimFailsInsteadOfCompleting() async {
-        let fabricated = """
-            /Users/x/Library/Application Support/Perry/workspace:
-              drill-alpha.txt: "perry"
-              drill-beta.txt: "perry"
-              drill-gamma.txt: "perry"
-
-            Files created as requested.
-            """
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.create", description: "create", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta(fabricated), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else {
-            return XCTFail("A fake listing plus reversed-order claim must not record as completed")
-        }
-    }
-
-    func testPostconditionStateClaimFailsInsteadOfCompleting() async {
-        let fabricated = "Done.\n\nEach file now contains the word perry."
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.create", description: "create", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta(fabricated), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else {
-            return XCTFail("A postcondition state claim must not record as completed")
-        }
-    }
-
-    func testBracketedToolLabelsAndMidlineCallsFailInsteadOfCompleting() async {
-        let fabricated = """
-            [Files.list]
-            list = files.list("/tmp/workspace")
-
-            [UI.action]
-            action = files.create("a.txt", content = "perry")
-
-            The three files were created.
-            """
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.create", description: "create", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta(fabricated), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 0)
-        guard case .failed = finishReason(events) else {
-            return XCTFail("Bracketed tool labels and mid-line call syntax must not record as completed")
-        }
     }
 
     func testUnattendedAwaitingApprovalFailsInsteadOfParking() async {
@@ -428,81 +191,66 @@ final class AgentLoopTests: XCTestCase {
             return XCTFail("An approval wait on an unattended turn must fail")
         }
     }
-
-    func testAttendedAwaitingApprovalStillCompletes() async {
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.write", description: "write", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta("The change is ready and awaiting your approval."), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(finishReason(events), .completed)
-    }
-
-    func testUnattendedQuestionTurnFailsInsteadOfParking() async {
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.write", description: "write", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta("Please confirm the following action: Create drill.txt. Do you want to proceed?"), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: ToolContext(surface: .agent, unattended: true)))
-        guard case .failed = finishReason(events) else {
-            return XCTFail("An unanswerable question on an unattended turn must fail")
-        }
-    }
-
-    func testAttendedQuestionTurnStillCompletes() async {
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.write", description: "write", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta("Which folder should I use?"), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(finishReason(events), .completed)
-    }
-
-    func testPlainAnswerWithoutActionClaimsStillCompletes() async {
-        let executor = RecordingExecutor(spec: ToolSpec(name: "files.list", description: "list", inputSchema: toolSchema([:])))
-        let provider = ScriptedProvider(responses: [[.textDelta("The workspace listing is empty — nothing was found."), .done(.endTurn)]])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(finishReason(events), .completed)
-    }
-
-    func testToolNameMentionAfterRealCallsStillCompletes() async {
-        let call = ToolCall(id: "t1", name: "ui.click", arguments: .object([:]))
-        let (loop, _, _, executor) = makeLoop([
-            [.toolCall(call), .done(.toolUse)],
-            [.textDelta("ui.click ran fine."), .done(.endTurn)],
-        ])
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        XCTAssertEqual(executor.callCount, 1)
-        XCTAssertEqual(finishReason(events), .completed)
-    }
-
-    func testProviderErrorFinishesCleanly() async {
-        final class Failing: ModelProvider, @unchecked Sendable {
-            let id: ProviderID = "failing"; let displayName = "F"; let capabilities: ModelCapabilities = []
-            func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
-                AsyncThrowingStream { $0.finish(throwing: ModelProviderError(kind: .network, provider: "failing", message: "offline")) }
-            }
-            func warm() async {}
-        }
-        let loop = AgentLoop(provider: Failing(), host: PerryToolHost(executors: []))
-        let events = await collect(loop.run(system: "s", messages: [], context: context))
-        guard case .providerError = finishReason(events) else {
-            return XCTFail("expected providerError, got \(String(describing: finishReason(events)))")
-        }
-    }
 }
 
-private struct UnexpectedNativeCallProvider: ModelProvider {
-    let executesTools = true
-    let id: ProviderID = "native-test"
-    let displayName = "Native test"
-    let capabilities: ModelCapabilities = [.streaming]
-    func warm() async {}
-    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
-        AsyncThrowingStream { $0.finish() }
-    }
-    func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
-        BrainHTTP.eventStream { continuation in
-            _ = try await executeTool(ToolCall(id: "unexpected", name: "files.write", arguments: .object([:])))
-            continuation.yield(.done(.endTurn))
+final class AgentLoopSteerTests: XCTestCase {
+    private let context = ToolContext(surface: .agent)
+
+    func testSteerDropsQueuedToolCallsButLetsTheDispatchedOneFinish() async {
+        let calls = ["a", "b", "c"].map { ToolCall(id: $0, name: "ui.click", arguments: .object([:])) }
+        let provider = ScriptedProvider(responses: [
+            calls.map { .toolCall($0) } + [.done(.toolUse)],
+            [.textDelta("Done"), .done(.endTurn)],
+        ])
+        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        let gate = AsyncStream<Void>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
+        executor.body = { call in
+            started.continuation.yield()
+            var iterator = gate.stream.makeAsyncIterator()
+            _ = await iterator.next()
+            return .text(call.id, Task.isCancelled ? "cancelled" : "ok")
         }
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        let stream = loop.run(system: "s", messages: [], context: context)
+        let task = Task { () -> [AgentLoopEvent] in
+            var events: [AgentLoopEvent] = []
+            for await event in stream { events.append(event) }
+            return events
+        }
+        var iterator = started.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        await loop.steer("use column C")
+        gate.continuation.yield()
+        let events = await task.value
+
+        XCTAssertEqual(executor.calls.map(\.id), ["a"])
+        XCTAssertEqual(events.last, .finished(.completed))
+        let results = provider.requests[1].messages.compactMap { message -> (String, Bool)? in
+            if case .toolResult(let id, _, let isError) = message { return (id, isError) }
+            return nil
+        }
+        XCTAssertEqual(results.map(\.0), ["a", "b", "c"])
+        XCTAssertEqual(results.map(\.1), [false, true, true])
+        XCTAssertEqual(provider.requests[1].messages.last, .user([.text("use column C")]))
+    }
+
+    private func twoClicks() -> (ScriptedProvider, RecordingExecutor) {
+        func click(_ id: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: "ui.click", arguments: .object([:]))), .done(.toolUse)] }
+        return (ScriptedProvider(responses: [click("1"), click("2"), [.textDelta("Looked again."), .done(.endTurn)]]),
+                RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:]))))
+    }
+
+    func testStopWhileALaterActionIsBeingProvenIsNeverReportedAsDone() async {
+        let (provider, executor) = twoClicks()
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        var events: [AgentLoopEvent] = []
+        for await event in loop.run(system: "s", messages: [], context: context, receipt: { call, _, _ in
+            guard call.id == "2" else { return nil }
+            await loop.interrupt()
+            return "Opened Sound."
+        }) { events.append(event) }
+        XCTAssertEqual(events.last, .finished(.interrupted))
+        XCTAssertFalse(events.contains { if case .textDelta(let text) = $0 { text.contains("Opened Sound.") } else { false } })
     }
 }

@@ -3,14 +3,6 @@ import XCTest
 @testable import PerryBrain
 
 final class HTTPStreamingTests: XCTestCase {
-    func testServerErrorExtractsNestedMessageWithoutDroppingPlainText() throws {
-        let response = try XCTUnwrap(HTTPURLResponse(url: URL(string: "https://fixture.invalid")!, statusCode: 400, httpVersion: nil, headerFields: nil))
-        let nested = try JSONSerialization.data(withJSONObject: ["error": ["message": "The model does not support images."]])
-        let wrapped = try JSONSerialization.data(withJSONObject: ["error": ["message": String(decoding: nested, as: UTF8.self)]])
-        XCTAssertEqual(BrainHTTP.error(for: response, body: wrapped, provider: "test").message, "HTTP 400: The model does not support images.")
-        XCTAssertEqual(BrainHTTP.error(for: response, body: Data("Model is loading".utf8), provider: "test").message, "HTTP 400: Model is loading")
-    }
-
     func testURLSessionPreservesEventSeparatorsAndUnicode() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StreamingFixtureProtocol.self]

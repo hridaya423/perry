@@ -1,0 +1,233 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "workspace"
+   }
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "sidebar_selection": {
+    "kind": "settings"
+   }
+  },
+  "settings": {
+   "preferences": {
+    "settings_tab": "apps"
+   },
+   "calendar": {
+    "access": "granted",
+    "asking": false,
+    "failure": null
+   },
+   "skills": [
+    {
+     "id": "com.figma.Desktop",
+     "name": "Figma",
+     "enabled": true
+    },
+    {
+     "id": "com.tinyspeck.slackmacgap",
+     "name": "Slack",
+     "enabled": false
+    }
+   ]
+  },
+  "connectors": {
+   "connectors": [
+    {
+     "id": "6f1c2a10-0000-4000-8000-0000000000c1",
+     "name": "Memory server",
+     "endpoint": {
+      "kind": "command",
+      "line": "npx -y @modelcontextprotocol/server-memory"
+     },
+     "secret": null,
+     "summary": "npx -y @modelcontextprotocol/server-memory"
+    },
+    {
+     "id": "6f1c2a10-0000-4000-8000-0000000000c2",
+     "name": "Linear",
+     "endpoint": {
+      "kind": "url",
+      "url": "https://mcp.linear.app/mcp"
+     },
+     "secret": {
+      "kind": "bearer"
+     },
+     "summary": "https://mcp.linear.app/mcp"
+    },
+    {
+     "id": "6f1c2a10-0000-4000-8000-0000000000c3",
+     "name": "Local notes",
+     "endpoint": {
+      "kind": "command",
+      "line": "notes-mcp"
+     },
+     "secret": null,
+     "summary": "notes-mcp --root ~/Notes"
+    }
+   ],
+   "status": {
+    "6f1c2a10-0000-4000-8000-0000000000c1": {
+     "kind": "ready",
+     "tool_count": 9
+    },
+    "6f1c2a10-0000-4000-8000-0000000000c2": {
+     "kind": "ready",
+     "tool_count": 14
+    },
+    "6f1c2a10-0000-4000-8000-0000000000c3": {
+     "kind": "failed",
+     "message": "The server exited."
+    }
+   },
+   "sign_in_not_saved": [
+    "6f1c2a10-0000-4000-8000-0000000000c2"
+   ],
+   "integrations": [
+    {
+     "connected": true,
+     "connecting": false,
+     "can_sign_in": true,
+     "sign_in_expired": false,
+     "writes_enabled": true,
+     "quick_actions": [
+      {
+       "id": "repositories",
+       "title": "My repositories"
+      },
+      {
+       "id": "notifications",
+       "title": "Notifications"
+      }
+     ],
+     "operation": {
+      "kind": "succeeded",
+      "message": "Connected. Perry can see 12 repositories."
+     },
+     "authorizing": false,
+     "hint": "",
+     "redirect_instructions": "",
+     "callback_url": null,
+     "requires_client_secret": false,
+     "writes_enabled_by_default": false,
+     "can_write": true,
+     "id": "github",
+     "name": "GitHub"
+    },
+    {
+     "connected": true,
+     "connecting": false,
+     "can_sign_in": true,
+     "sign_in_expired": true,
+     "writes_enabled": false,
+     "quick_actions": [
+      {
+       "id": "channels",
+       "title": "Channels"
+      }
+     ],
+     "operation": null,
+     "authorizing": false,
+     "hint": "",
+     "redirect_instructions": "",
+     "callback_url": null,
+     "requires_client_secret": false,
+     "writes_enabled_by_default": false,
+     "can_write": true,
+     "id": "slack",
+     "name": "Slack"
+    },
+    {
+     "connected": true,
+     "connecting": false,
+     "can_sign_in": true,
+     "sign_in_expired": false,
+     "writes_enabled": false,
+     "quick_actions": [],
+     "operation": {
+      "kind": "working",
+      "message": "Testing the connection…"
+     },
+     "authorizing": false,
+     "hint": "",
+     "redirect_instructions": "",
+     "callback_url": null,
+     "requires_client_secret": false,
+     "writes_enabled_by_default": false,
+     "can_write": false,
+     "id": "notion",
+     "name": "Notion"
+    },
+    {
+     "connected": false,
+     "connecting": false,
+     "can_sign_in": false,
+     "sign_in_expired": false,
+     "writes_enabled": false,
+     "quick_actions": [],
+     "operation": {
+      "kind": "failed",
+      "message": "Linear didn’t answer. Try again in a minute."
+     },
+     "authorizing": false,
+     "hint": "",
+     "redirect_instructions": "",
+     "callback_url": null,
+     "requires_client_secret": false,
+     "writes_enabled_by_default": false,
+     "can_write": false,
+     "id": "linear",
+     "name": "Linear"
+    },
+    {
+     "connected": false,
+     "connecting": true,
+     "can_sign_in": true,
+     "sign_in_expired": false,
+     "writes_enabled": false,
+     "quick_actions": [],
+     "operation": {
+      "kind": "working",
+      "message": "Opening sign-in…"
+     },
+     "authorizing": true,
+     "hint": "",
+     "redirect_instructions": "",
+     "callback_url": null,
+     "requires_client_secret": false,
+     "writes_enabled_by_default": false,
+     "can_write": false,
+     "id": "google-calendar",
+     "name": "Google Calendar"
+    }
+   ]
+  }
+ }
+}

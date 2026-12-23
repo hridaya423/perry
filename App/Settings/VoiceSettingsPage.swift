@@ -13,7 +13,7 @@ struct VoiceSettingsPage: View {
     @AppStorage(PerryPreferences.$speechEngine.key) private var engineRaw = ""
     @AppStorage(PerryPreferences.$voiceResponseCaptionOpacity.key) private var captionOpacity = PerryBundleConfig.defaultVoiceResponseCaptionOpacity
     @StateObject private var keyCapture = VoiceKeyCapture()
-    @State private var cloudVoices: [VoiceService: [CloudVoiceOption]] = [:]
+    @State private var cloudVoices: [VoiceService: Result<[CloudVoiceOption], Error>] = [:]
     @State private var pastedKey = ""
     @ObservedObject private var installer = KokoroInstaller.shared
     @State private var refresh = 0
@@ -64,9 +64,9 @@ struct VoiceSettingsPage: View {
         }
         .settingsErrorDialog($error)
         .onAppear {
-            keyCapture.onSaved = { service in
+            keyCapture.onSaved = { service, voices in
+                cloudVoices[service] = .success(voices)
                 engineRaw = SpeechEngineChoice.cloud(service).rawValue
-                Task { await loadVoices(service) }
                 controller.subsystems.voice.preview(sample, engine: .cloud(service))
             }
         }
@@ -77,9 +77,6 @@ struct VoiceSettingsPage: View {
             refresh += 1
         }
         .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)) { _ in refresh += 1 }
-        .task(id: engineRaw) {
-            if case .cloud(let service) = engine, service.hasKey, cloudVoices[service] == nil { await loadVoices(service) }
-        }
     }
 
     private var engineDetail: String {
@@ -95,17 +92,9 @@ struct VoiceSettingsPage: View {
         switch engine {
         case .kokoro:
             if KokoroVoice.isInstalled {
-                ForEach(KokoroVoice.voices) { option in
-                    SettingsDivider()
-                    VoiceOptionRow(name: option.name, detail: option.detail,
-                                   isSelected: (UserDefaults.standard.string(forKey: KokoroVoice.voicePreferenceKey) ?? KokoroVoice.defaultVoice) == option.id,
-                                   select: {
-                                       UserDefaults.standard.set(option.id, forKey: KokoroVoice.voicePreferenceKey)
-                                       refresh += 1
-                                   },
-                                   preview: { controller.subsystems.voice.preview(sample, engine: .kokoro, voiceID: option.id) })
+                VoiceChoices(voices: KokoroVoice.voices, preference: PerryPreferences.$kokoroVoice, fallback: KokoroVoice.defaultVoice) { id in
+                    controller.subsystems.voice.preview(sample, engine: .kokoro, voiceID: id)
                 }
-                .id(refresh)
             } else {
                 SettingsDivider()
                 SettingsRow(title: "Download the natural voice", detail: "About 380 MB. It never leaves this Mac.") {
@@ -142,18 +131,22 @@ struct VoiceSettingsPage: View {
                 }
             }
         case .cloud(let service):
-            if service.hasKey {
-                ForEach(cloudVoices[service] ?? [], id: \.id) { option in
+            if let key = service.storedKey() {
+                switch cloudVoices[service] {
+                case .success(let voices) where !voices.isEmpty:
+                    VoiceChoices(voices: voices, preference: PerryPreferences.cloudVoice(for: service), fallback: service.defaultVoice.id) { id in
+                        controller.subsystems.voice.preview(sample, engine: .cloud(service), voiceID: id)
+                    }
+                    .id(service)
+                case nil:
                     SettingsDivider()
-                    VoiceOptionRow(name: option.name, detail: option.detail,
-                                   isSelected: (UserDefaults.standard.string(forKey: service.voicePreferenceKey) ?? service.defaultVoice.id) == option.id,
-                                   select: {
-                                       UserDefaults.standard.set(option.id, forKey: service.voicePreferenceKey)
-                                       refresh += 1
-                                   },
-                                   preview: { controller.subsystems.voice.preview(sample, engine: .cloud(service), voiceID: option.id) })
+                    SettingsRow(title: "Loading voices…") { ProgressView().controlSize(.small) }
+                        .task(id: service) { await loadVoices(service, key: key) }
+                case .failure(let error):
+                    retryVoices(service, message: service.voiceErrorMessage(error))
+                case .success:
+                    retryVoices(service, message: "No voices available for this account.")
                 }
-                .id(refresh)
                 SettingsDivider()
                 SettingsRow(title: "\(service.name) key", detail: "Saved in your Keychain.") {
                     Button("Remove") {
@@ -198,12 +191,21 @@ struct VoiceSettingsPage: View {
         pastedKey = ""
     }
 
-    private func loadVoices(_ service: VoiceService) async {
-        guard let key = service.storedKey() else { return }
+    private func loadVoices(_ service: VoiceService, key: String) async {
         do {
-            cloudVoices[service] = try await service.verify(key: key)
+            let voices = try await service.verify(key: key)
+            if !Task.isCancelled { cloudVoices[service] = .success(voices) }
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled { cloudVoices[service] = .failure(error) }
+        }
+    }
+
+    private func retryVoices(_ service: VoiceService, message: String) -> some View {
+        Group {
+            SettingsDivider()
+            SettingsRow(title: "Couldn’t load voices", detail: message) {
+                Button("Try again") { cloudVoices[service] = nil }
+            }
         }
     }
 
@@ -220,6 +222,70 @@ struct VoiceSettingsPage: View {
                 voiceIdentifier: speechVoiceIdentifier.isEmpty ? nil : speechVoiceIdentifier
             )
         )
+    }
+}
+
+private struct VoiceChoices: View {
+    let voices: [CloudVoiceOption]
+    let preview: (String) -> Void
+    @AppStorage private var selected: String
+    @State private var query = ""
+    @State private var expanded = false
+
+    init(voices: [CloudVoiceOption], preference: Preference<String?>, fallback: String, preview: @escaping (String) -> Void) {
+        self.voices = voices
+        self.preview = preview
+        _selected = AppStorage(wrappedValue: fallback, preference.key)
+    }
+
+    private var visible: [CloudVoiceOption] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty {
+            return voices.filter { $0.name.localizedStandardContains(term) || $0.detail?.localizedStandardContains(term) == true }
+        }
+        guard voices.count > 6, !expanded else { return voices }
+        let rows = voices.prefix(4)
+        if let chosen = voices.dropFirst(rows.count).first(where: { $0.id == selected }) {
+            return Array(rows.dropLast()) + [chosen]
+        }
+        return Array(rows)
+    }
+
+    var body: some View {
+        let matches = visible
+        if voices.count > 6 {
+            SettingsDivider()
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                TextField("Find a voice or accent", text: $query)
+                    .textFieldStyle(.plain)
+                    .onSubmit {
+                        if matches.count == 1 { selected = matches[0].id }
+                    }
+                    .onExitCommand { query = "" }
+                if query.isEmpty {
+                    Button(expanded ? "Show fewer" : "Show all \(voices.count)") { expanded.toggle() }
+                        .foregroundStyle(PerryTheme.Colors.accent)
+                } else {
+                    Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly)
+                }
+            }
+            .buttonStyle(.plain)
+            .font(PerryTheme.Scale.body)
+            .foregroundStyle(PerryTheme.Colors.textSecondary)
+            .settingsRowPadding()
+        }
+        if matches.isEmpty {
+            Text("No matching voices").settingNote().settingsRowPadding()
+        }
+        ForEach(matches) { option in
+            SettingsDivider()
+            VoiceOptionRow(name: option.name, detail: option.detail,
+                           isSelected: selected == option.id,
+                           select: { selected = option.id },
+                           preview: { preview(option.id) })
+        }
     }
 }
 
@@ -257,7 +323,7 @@ private struct VoiceOptionRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
-            .accessibilityLabel(name)
+            .accessibilityLabel(detail.map { "\(name), \($0)" } ?? name)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
         .settingsRowPadding()

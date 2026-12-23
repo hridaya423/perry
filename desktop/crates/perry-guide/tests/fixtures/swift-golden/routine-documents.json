@@ -1,0 +1,262 @@
+[
+  {
+    "input" : "```json\n{\n  \"appBundleIDs\" : [\n    \"com.example.app\",\n    \"com.example.helper\"\n  ],\n  \"createdAt\" : 750000000.25,\n  \"id\" : \"00000000-0000-4000-8000-000000000030\",\n  \"name\" : \"Save a \\\"report\\\"\",\n  \"parameters\" : [\n    {\n      \"kind\" : \"text\",\n      \"maxLength\" : 512,\n      \"name\" : \"q\",\n      \"prompt\" : \"What?\"\n    }\n  ],\n  \"provenance\" : \"tested\",\n  \"revision\" : 3,\n  \"schemaVersion\" : 1,\n  \"steps\" : [\n    {\n      \"action\" : {\n        \"click\" : {\n\n        }\n      },\n      \"requiresHuman\" : false,\n      \"summary\" : \"Click Save\",\n      \"target\" : {\n        \"label\" : \"Save\",\n        \"role\" : \"button\"\n      }\n    },\n    {\n      \"action\" : {\n        \"doubleClick\" : {\n\n        }\n      },\n      \"outcome\" : \"opened\",\n      \"requiresHuman\" : false,\n      \"summary\" : \"Double-click it\",\n      \"target\" : {\n        \"label\" : \"Save\",\n        \"role\" : \"button\"\n      }\n    },\n    {\n      \"action\" : {\n        \"typeText\" : {\n          \"_0\" : {\n            \"literal\" : {\n              \"_0\" : \"quarterly é\\n\"\n            }\n          }\n        }\n      },\n      \"requiresHuman\" : false,\n      \"summary\" : \"Type\",\n      \"target\" : {\n        \"label\" : \"Search\",\n        \"role\" : \"textField\",\n        \"subrole\" : \"AXSearchField\"\n      }\n    },\n    {\n      \"action\" : {\n        \"typeText\" : {\n          \"_0\" : {\n            \"parameter\" : {\n              \"name\" : \"q\",\n              \"prompt\" : \"What?\"\n            }\n          }\n        }\n      },\n      \"requiresHuman\" : false,\n      \"summary\" : \"Ask\",\n      \"target\" : {\n        \"label\" : \"Search\",\n        \"role\" : \"textField\",\n        \"subrole\" : \"AXSearchField\"\n      }\n    },\n    {\n      \"action\" : {\n        \"pressKey\" : {\n          \"_0\" : \"return\"\n        }\n      },\n      \"requiresHuman\" : false,\n      \"summary\" : \"Press return\"\n    },\n    {\n      \"action\" : {\n        \"hotkey\" : {\n          \"key\" : \"s\",\n          \"modifiers\" : [\n            \"command\",\n            \"shift\"\n          ]\n        }\n      },\n      \"requiresHuman\" : false,\n      \"summary\" : \"Press Command-Shift-S\"\n    },\n    {\n      \"action\" : {\n        \"wait\" : {\n          \"milliseconds\" : 400\n        }\n      },\n      \"requiresHuman\" : false,\n      \"summary\" : \"Wait\"\n    },\n    {\n      \"action\" : {\n        \"click\" : {\n\n        }\n      },\n      \"requiresHuman\" : true,\n      \"summary\" : \"Do it yourself\"\n    }\n  ],\n  \"verifiedRuns\" : 2\n}\n```\n\n# Save a \"report\"\n\n## Steps\n1. Click Save\n2. Double-click it\n3. Type\n4. Ask\n5. Press return\n6. Press Command-Shift-S\n7. Wait\n8. Do it yourself *(manual step)*\n",
+    "output" : {
+      "appBundleIDs" : [
+        "com.example.app",
+        "com.example.helper"
+      ],
+      "createdAt" : 750000000.25,
+      "id" : "00000000-0000-4000-8000-000000000030",
+      "name" : "Save a \"report\"",
+      "parameters" : [
+        {
+          "kind" : "text",
+          "maxLength" : 512,
+          "name" : "q",
+          "prompt" : "What?"
+        }
+      ],
+      "provenance" : "tested",
+      "revision" : 3,
+      "schemaVersion" : 1,
+      "steps" : [
+        {
+          "action" : {
+            "click" : {
+
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "Click Save",
+          "target" : {
+            "label" : "Save",
+            "role" : "button"
+          }
+        },
+        {
+          "action" : {
+            "doubleClick" : {
+
+            }
+          },
+          "outcome" : "opened",
+          "requiresHuman" : false,
+          "summary" : "Double-click it",
+          "target" : {
+            "label" : "Save",
+            "role" : "button"
+          }
+        },
+        {
+          "action" : {
+            "typeText" : {
+              "_0" : {
+                "literal" : {
+                  "_0" : "quarterly é\n"
+                }
+              }
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "Type",
+          "target" : {
+            "label" : "Search",
+            "role" : "textField",
+            "subrole" : "AXSearchField"
+          }
+        },
+        {
+          "action" : {
+            "typeText" : {
+              "_0" : {
+                "parameter" : {
+                  "name" : "q",
+                  "prompt" : "What?"
+                }
+              }
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "Ask",
+          "target" : {
+            "label" : "Search",
+            "role" : "textField",
+            "subrole" : "AXSearchField"
+          }
+        },
+        {
+          "action" : {
+            "pressKey" : {
+              "_0" : "return"
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "Press return"
+        },
+        {
+          "action" : {
+            "hotkey" : {
+              "key" : "s",
+              "modifiers" : [
+                "command",
+                "shift"
+              ]
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "Press Command-Shift-S"
+        },
+        {
+          "action" : {
+            "wait" : {
+              "milliseconds" : 400
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "Wait"
+        },
+        {
+          "action" : {
+            "click" : {
+
+            }
+          },
+          "requiresHuman" : true,
+          "summary" : "Do it yourself"
+        }
+      ],
+      "verifiedRuns" : 2
+    }
+  },
+  {
+    "error" : "routine:invalidDocument",
+    "input" : "# no fence"
+  },
+  {
+    "input" : "```json\n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"bundleID\":\"com.example.app\",\"steps\":[{\"summary\":\"Click Save\",\"target\":{\"role\":\"button\",\"label\":\"Save\"},\"action\":{\"click\":{}}}],\"createdAt\":0}\n```\n",
+    "output" : {
+      "appBundleIDs" : [
+        "com.example.app"
+      ],
+      "createdAt" : 0,
+      "id" : "00000000-0000-4000-8000-000000000031",
+      "name" : "Old",
+      "parameters" : [
+
+      ],
+      "provenance" : "reviewed",
+      "revision" : 1,
+      "schemaVersion" : 1,
+      "steps" : [
+        {
+          "action" : {
+            "click" : {
+
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "Click Save",
+          "target" : {
+            "label" : "Save",
+            "role" : "button"
+          }
+        }
+      ],
+      "verifiedRuns" : 0
+    }
+  },
+  {
+    "input" : "  ```json  \n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[\"a.b\"],\"steps\":[{\"summary\":\"S\",\"action\":{\"hotkey\":{\"key\":\"s\",\"modifiers\":[\"command\"]}}}],\"createdAt\":5}\n ``` \n",
+    "output" : {
+      "appBundleIDs" : [
+        "a.b"
+      ],
+      "createdAt" : 5,
+      "id" : "00000000-0000-4000-8000-000000000031",
+      "name" : "Old",
+      "parameters" : [
+
+      ],
+      "provenance" : "reviewed",
+      "revision" : 1,
+      "schemaVersion" : 1,
+      "steps" : [
+        {
+          "action" : {
+            "hotkey" : {
+              "key" : "s",
+              "modifiers" : [
+                "command"
+              ]
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "S"
+        }
+      ],
+      "verifiedRuns" : 0
+    }
+  },
+  {
+    "error" : "routine:unknownKeys",
+    "input" : "```json\n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[\"a.b\"],\"steps\":[{\"summary\":\"S\",\"action\":{\"click\":{}},\"extra\":1}],\"createdAt\":5}\n```"
+  },
+  {
+    "error" : "routine:unsupportedVersion",
+    "input" : "```json\n{\"schemaVersion\":2,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[\"a.b\"],\"steps\":[{\"summary\":\"S\",\"action\":{\"click\":{}}}],\"createdAt\":5}\n```"
+  },
+  {
+    "error" : "routine:invalidBundleID",
+    "input" : "```json\n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[\"a b\"],\"steps\":[{\"summary\":\"S\",\"action\":{\"click\":{}}}],\"createdAt\":5}\n```"
+  },
+  {
+    "error" : "routine:invalidBundleID",
+    "input" : "```json\n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[],\"bundleID\":\"a.b\",\"steps\":[{\"summary\":\"S\",\"action\":{\"click\":{}}}],\"createdAt\":5}\n```"
+  },
+  {
+    "error" : "decoding",
+    "input" : "```json\n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[\"a.b\"],\"steps\":[{\"summary\":\"S\",\"action\":{\"click\":{},\"wait\":{\"milliseconds\":1}}}],\"createdAt\":5}\n```"
+  },
+  {
+    "error" : "routine:invalidRevision",
+    "input" : "```json\n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[\"a.b\"],\"steps\":[{\"summary\":\"S\",\"action\":{\"typeText\":{\"_0\":{\"parameter\":{\"name\":\"n\",\"prompt\":\"p\",\"extra\":1}}}}}],\"createdAt\":5,\"revision\":0}\n```"
+  },
+  {
+    "input" : "```json\n{\"schemaVersion\":1,\"id\":\"00000000-0000-4000-8000-000000000031\",\"name\":\"Old\",\"appBundleIDs\":[\"a.b\"],\"steps\":[{\"summary\":\"S\",\"action\":{\"wait\":{\"milliseconds\":1.0}},\"requiresHuman\":null}],\"createdAt\":5,\"provenance\":\"tested\",\"verifiedRuns\":9,\"parameters\":[\"anything\"]}\n```",
+    "output" : {
+      "appBundleIDs" : [
+        "a.b"
+      ],
+      "createdAt" : 5,
+      "id" : "00000000-0000-4000-8000-000000000031",
+      "name" : "Old",
+      "parameters" : [
+
+      ],
+      "provenance" : "tested",
+      "revision" : 1,
+      "schemaVersion" : 1,
+      "steps" : [
+        {
+          "action" : {
+            "wait" : {
+              "milliseconds" : 1
+            }
+          },
+          "requiresHuman" : false,
+          "summary" : "S"
+        }
+      ],
+      "verifiedRuns" : 9
+    }
+  },
+  {
+    "error" : "routine:invalidDocument",
+    "input" : "```json\n[1]\n```"
+  },
+  {
+    "error" : "routine:invalidDocument",
+    "input" : "```json\n{\"schemaVersion\":1}"
+  }
+]

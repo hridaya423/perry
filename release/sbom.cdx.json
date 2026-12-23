@@ -36,161 +36,6 @@
       "version": "2.9.4"
     },
     {
-      "bom-ref": "runtime:agent-desktop",
-      "externalReferences": [
-        {
-          "type": "distribution",
-          "url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.0.2/agent-desktop-v1.0.2-aarch64-apple-darwin.tar.gz"
-        },
-        {
-          "type": "license",
-          "url": "https://github.com/vercel-labs/agent-desktop/blob/a47ed664e0db00d1d4df364eb3fe8a5599882f3c/LICENSE"
-        },
-        {
-          "type": "vcs",
-          "url": "https://github.com/vercel-labs/agent-desktop"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0"
-          }
-        }
-      ],
-      "name": "agent-desktop",
-      "properties": [
-        {
-          "name": "perry:runtime-target",
-          "value": "aarch64-apple-darwin"
-        },
-        {
-          "name": "perry:release-tag",
-          "value": "v1.0.2"
-        },
-        {
-          "name": "perry:source-revision",
-          "value": "a47ed664e0db00d1d4df364eb3fe8a5599882f3c"
-        },
-        {
-          "name": "perry:archive-sha256",
-          "value": "7bee385196d7b478de80cf05ca4304aaa38f0eba593b3406ad3c247c1773be19"
-        },
-        {
-          "name": "perry:binary-sha256",
-          "value": "bf0a3c9256512f2f57288d37ccd17d7f03665fccc53c2f74011a49b98e61ba59"
-        },
-        {
-          "name": "perry:helper-sha256",
-          "value": "522829116cb006b5770c6a82b361f466a4775f794d6af4083e75231a2d6bb551"
-        }
-      ],
-      "scope": "required",
-      "type": "application",
-      "version": "1.0.2"
-    },
-    {
-      "bom-ref": "runtime:codex",
-      "externalReferences": [
-        {
-          "type": "distribution",
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.158.0/codex-aarch64-apple-darwin.tar.gz"
-        },
-        {
-          "type": "license",
-          "url": "https://github.com/openai/codex/blob/rust-v0.158.0/LICENSE"
-        },
-        {
-          "type": "vcs",
-          "url": "https://github.com/openai/codex"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0"
-          }
-        }
-      ],
-      "name": "Codex",
-      "properties": [
-        {
-          "name": "perry:runtime-target",
-          "value": "aarch64-apple-darwin"
-        },
-        {
-          "name": "perry:archive-sha256",
-          "value": "341c4a08f9ce1935b3007376dc2a3d50a0a89112930e9a474ae61367218f6e8a"
-        },
-        {
-          "name": "perry:binary-sha256",
-          "value": "788a818fbb9596869c7a487554507cb8bdca17584b8671112b23f9e225ba35c8"
-        }
-      ],
-      "publisher": "OpenAI",
-      "scope": "required",
-      "type": "application",
-      "version": "0.158.0"
-    },
-    {
-      "bom-ref": "runtime:cua-driver",
-      "externalReferences": [
-        {
-          "type": "distribution",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-arm64.tar.gz"
-        },
-        {
-          "type": "license",
-          "url": "https://github.com/trycua/cua/blob/85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19/LICENSE"
-        },
-        {
-          "type": "vcs",
-          "url": "https://github.com/trycua/cua"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "name": "Cua Driver",
-      "properties": [
-        {
-          "name": "perry:runtime-target",
-          "value": "aarch64-apple-darwin"
-        },
-        {
-          "name": "perry:source-revision",
-          "value": "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19"
-        },
-        {
-          "name": "perry:archive-sha256",
-          "value": "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72"
-        },
-        {
-          "name": "perry:archive-binary-sha256",
-          "value": "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f"
-        },
-        {
-          "name": "perry:binary-sha256",
-          "value": "6320105f0df8174175f75b68e59523fece754b83e62936ee9fbdead98fe15d9c"
-        },
-        {
-          "name": "perry:signing-identifier",
-          "value": "cua-driver"
-        },
-        {
-          "name": "perry:signing-team",
-          "value": "YCK386LBJ7"
-        }
-      ],
-      "scope": "required",
-      "type": "application",
-      "version": "0.38.0"
-    },
-    {
       "bom-ref": "swift:perrycore@unspecified",
       "name": "PerryCore",
       "properties": [
@@ -302,9 +147,6 @@
     {
       "dependsOn": [
         "framework:sparkle",
-        "runtime:agent-desktop",
-        "runtime:codex",
-        "runtime:cua-driver",
         "swift:perrycore@unspecified",
         "swift:perryguide@unspecified",
         "swift:perryoverlay@unspecified",
@@ -344,18 +186,6 @@
       "version": "working-tree"
     },
     "properties": [
-      {
-        "name": "perry:runtime-lock",
-        "value": "scripts/codex-runtime.lock"
-      },
-      {
-        "name": "perry:cua-driver-lock",
-        "value": "scripts/cua-driver.lock"
-      },
-      {
-        "name": "perry:agent-desktop-lock",
-        "value": "scripts/agent-desktop.lock"
-      },
       {
         "name": "perry:sparkle-lock",
         "value": "scripts/sparkle.lock"

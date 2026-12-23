@@ -2,11 +2,30 @@ import XCTest
 @testable import Perry
 
 final class DictationRoughEdgeTests: XCTestCase {
+    func testOnlyFinalAfterReleaseIsEligibleForLocalExecution() throws {
+        var eligible: [String] = []
+        var other: [String] = []
+        let controller = DictationController(
+            onTranscript: { eligible.append($0) }, onUnconfirmed: { other.append($0) }
+        )
+        let early = try controller.beginRecognitionFixture()
+        controller.handleRecognition(.transcript("early", isFinal: true, words: []), generation: early)
+        let retry = try controller.beginRecognitionFixture()
+        controller.finish()
+        controller.handleRecognition(.transcript("replayed", isFinal: true, words: []), generation: retry, reroutedTo: "en-US")
+        let final = try controller.beginRecognitionFixture()
+        controller.finish()
+        controller.handleRecognition(.transcript("confirmed", isFinal: true, words: []), generation: final)
+        XCTAssertEqual(eligible, ["confirmed"])
+        XCTAssertEqual(other, ["early", "replayed"])
+    }
+
     func testFinalizationTimeoutDeliversTheLatestPartial() throws {
         let delivered = expectation(description: "Partial delivered")
         var transcripts: [String] = []
         let controller = DictationController(
-            onTranscript: {
+            onTranscript: { _ in XCTFail("A timeout cannot confirm an action") },
+            onUnconfirmed: {
                 transcripts.append($0)
                 delivered.fulfill()
             },

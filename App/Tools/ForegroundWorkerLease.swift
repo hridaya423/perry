@@ -1,7 +1,6 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
-import PerryRuntimes
 
 final class ForegroundWorkerLease: @unchecked Sendable {
     private let lock = NSLock()

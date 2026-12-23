@@ -1,0 +1,5 @@
+{
+  "profile" : "# About you\n\nName: Ada\n- Work: Designs chips\n- Name: Ada L.\n",
+  "promptBlock" : "Profile:\n# About you\n\nName: Ada\n- Work: Designs chips\n- Name: Ada L.",
+  "tool-consent.json" : "{\"thread-1\":[\"files.write\"]}"
+}

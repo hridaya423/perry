@@ -1,0 +1,112 @@
+[
+  {
+    "events" : [
+      "frame@0.76:speechStarted",
+      "frame@7.14:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "commas",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@0.8:speechStarted",
+      "frame@2.52:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "fan-command",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@8.0:abort(PerryCore.EndOfTurnDetector.AbortReason.noSpeech)"
+    ],
+    "name" : "fan-only",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@0.8:speechStarted",
+      "frame@4.48:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "fan-pause",
+    "widenings" : 1
+  },
+  {
+    "events" : [
+      "frame@0.8:speechStarted",
+      "frame@3.18:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "fan-question",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@0.76:speechStarted",
+      "frame@7.78:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "long-request",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@0.74:speechStarted",
+      "frame@2.46:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "short-command",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@0.74:speechStarted",
+      "frame@2.68:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "short-question",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@8.0:abort(PerryCore.EndOfTurnDetector.AbortReason.noSpeech)"
+    ],
+    "name" : "silence-only",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@0.74:speechStarted",
+      "frame@4.32:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "thinking-pause",
+    "widenings" : 1
+  },
+  {
+    "events" : [
+      "frame@0.74:speechStarted",
+      "frame@5.12:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "trailing-so",
+    "widenings" : 1
+  },
+  {
+    "events" : [
+      "frame@0.88:speechStarted",
+      "frame@2.18:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "two-words",
+    "widenings" : 0
+  },
+  {
+    "events" : [
+      "frame@0.74:speechStarted",
+      "frame@5.32:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "um-pause",
+    "widenings" : 1
+  },
+  {
+    "events" : [
+      "frame@0.74:speechStarted",
+      "frame@3.2:commit(PerryCore.EndOfTurnDetector.CommitReason.silence)"
+    ],
+    "name" : "weather",
+    "widenings" : 0
+  }
+]

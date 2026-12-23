@@ -11,14 +11,20 @@ final class MicCaptureTests: XCTestCase {
         mixer.removeTap(onBus: 0)
     }
 
-    func testLevelIsTheRootMeanSquareOfTheBuffer() throws {
+    func testAnalyzerOwnsAMicrophoneBufferBeforeItIsYieldedAsynchronously() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("SpeechAnalyzer needs macOS 26") }
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
-        buffer.frameLength = 1024
-        let samples = try XCTUnwrap(buffer.floatChannelData?[0])
-        for index in 0..<1024 { samples[index] = index.isMultiple(of: 2) ? 0.5 : -0.5 }
-        XCTAssertEqual(MicCapture.rms(buffer), 0.5, accuracy: 1e-6)
-        buffer.frameLength = 0
-        XCTAssertEqual(MicCapture.rms(buffer), 0)
+        let tap = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
+        tap.frameLength = 4
+        let channel = try XCTUnwrap(tap.floatChannelData?[0])
+        for index in 0..<4 { channel[index] = Float(index) }
+
+        let copied = try XCTUnwrap(AnalyzerRecognitionSession.ownedBuffer(tap, owned: false))
+        XCTAssertFalse(copied === tap)
+        for index in 0..<4 { channel[index] = -1 }
+        XCTAssertEqual((0..<4).map { copied.floatChannelData![0][$0] }, [0, 1, 2, 3])
+
+        let handedOver = try XCTUnwrap(AnalyzerRecognitionSession.ownedBuffer(tap, owned: true))
+        XCTAssertTrue(handedOver === tap)
     }
 }

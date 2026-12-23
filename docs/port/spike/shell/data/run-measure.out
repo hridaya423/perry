@@ -1,0 +1,403 @@
++ C='node D:/perry-port-shell-spike/launch/ctl.js'
++ M='powershell -NoProfile -ExecutionPolicy Bypass -File D:/perry-port-shell-spike/launch/measure.ps1'
++ rm -f logs/spike.log
++ MSYS_NO_PATHCONV=1
++ schtasks /run /tn PerrySpikeApp
+SUCCESS: Attempted to run the scheduled task "PerrySpikeApp".
++ sleep 15
++ node D:/perry-port-shell-spike/launch/ctl.js state
+{"first_paint_ms":450.552734375,"hook":{"key_events":0,"mouse_moves":0,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}
++ powershell -NoProfile -ExecutionPolicy Bypass -File D:/perry-port-shell-spike/launch/measure.ps1 -Label idle-rest -Seconds 60
+{
+    "label":  "idle-rest",
+    "seconds":  60,
+    "cores":  32,
+    "avg_cpu_pct_core":  1.052,
+    "avg_cpu_pct_machine":  0.0329,
+    "max_cpu_pct_core":  13.816,
+    "max_ws_mb":  343,
+    "max_private_mb":  161.9,
+    "last_ws_mb":  340.4,
+    "last_private_mb":  160.1,
+    "procs":  7,
+    "per_process":  [
+                        {
+                            "pid":  66332,
+                            "name":  "perry-shell-spike.exe",
+                            "type":  "app",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  29,
+                            "private_mb":  8.3
+                        },
+                        {
+                            "pid":  50796,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "browser",
+                            "cpu_pct_core":  0.197,
+                            "ws_mb":  114.5,
+                            "private_mb":  31.5
+                        },
+                        {
+                            "pid":  66660,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "crashpad-handler",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  12.5,
+                            "private_mb":  3.2
+                        },
+                        {
+                            "pid":  49432,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "gpu-process",
+                            "cpu_pct_core":  0.504,
+                            "ws_mb":  71.5,
+                            "private_mb":  73.7
+                        },
+                        {
+                            "pid":  40320,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0.044,
+                            "ws_mb":  36.5,
+                            "private_mb":  11.1
+                        },
+                        {
+                            "pid":  24204,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  18.6,
+                            "private_mb":  7.3
+                        },
+                        {
+                            "pid":  37604,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "renderer",
+                            "cpu_pct_core":  0.307,
+                            "ws_mb":  57.8,
+                            "private_mb":  24.9
+                        }
+                    ]
+}
++ node D:/perry-port-shell-spike/launch/ctl.js notch peek
+notch peek
++ sleep 3
++ powershell -NoProfile -ExecutionPolicy Bypass -File D:/perry-port-shell-spike/launch/measure.ps1 -Label notch-peek -Seconds 60
+{
+    "label":  "notch-peek",
+    "seconds":  60,
+    "cores":  32,
+    "avg_cpu_pct_core":  0.56,
+    "avg_cpu_pct_machine":  0.0175,
+    "max_cpu_pct_core":  13.993,
+    "max_ws_mb":  366.3,
+    "max_private_mb":  250.1,
+    "last_ws_mb":  361.2,
+    "last_private_mb":  244.8,
+    "procs":  7,
+    "per_process":  [
+                        {
+                            "pid":  66332,
+                            "name":  "perry-shell-spike.exe",
+                            "type":  "app",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  28.9,
+                            "private_mb":  8.3
+                        },
+                        {
+                            "pid":  50796,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "browser",
+                            "cpu_pct_core":  0.538,
+                            "ws_mb":  115.5,
+                            "private_mb":  31.7
+                        },
+                        {
+                            "pid":  66660,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "crashpad-handler",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  12.4,
+                            "private_mb":  3.1
+                        },
+                        {
+                            "pid":  49432,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "gpu-process",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  85,
+                            "private_mb":  156.3
+                        },
+                        {
+                            "pid":  40320,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0.022,
+                            "ws_mb":  36.6,
+                            "private_mb":  11.1
+                        },
+                        {
+                            "pid":  24204,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  18.6,
+                            "private_mb":  7.3
+                        },
+                        {
+                            "pid":  37604,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "renderer",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  64.1,
+                            "private_mb":  27.1
+                        }
+                    ]
+}
++ node D:/perry-port-shell-spike/launch/ctl.js notch close
+notch close
++ sleep 2
++ node D:/perry-port-shell-spike/launch/ctl.js stats reset
+reset
++ node D:/perry-port-shell-spike/launch/ctl.js a on
+a on 1 monitors exstyle=0x80c0138
++ sleep 4
++ powershell -NoProfile -ExecutionPolicy Bypass -File D:/perry-port-shell-spike/launch/measure.ps1 -Label overlay-a -Seconds 60
+{
+    "label":  "overlay-a",
+    "seconds":  60,
+    "cores":  32,
+    "avg_cpu_pct_core":  10.012,
+    "avg_cpu_pct_machine":  0.3129,
+    "max_cpu_pct_core":  18.983,
+    "max_ws_mb":  436.7,
+    "max_private_mb":  224.1,
+    "last_ws_mb":  435.7,
+    "last_private_mb":  222.4,
+    "procs":  8,
+    "per_process":  [
+                        {
+                            "pid":  66332,
+                            "name":  "perry-shell-spike.exe",
+                            "type":  "app",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  31.1,
+                            "private_mb":  10.4
+                        },
+                        {
+                            "pid":  50796,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "browser",
+                            "cpu_pct_core":  0.11,
+                            "ws_mb":  117.5,
+                            "private_mb":  34
+                        },
+                        {
+                            "pid":  66660,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "crashpad-handler",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  12.4,
+                            "private_mb":  3
+                        },
+                        {
+                            "pid":  49432,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "gpu-process",
+                            "cpu_pct_core":  6.587,
+                            "ws_mb":  85.5,
+                            "private_mb":  97.4
+                        },
+                        {
+                            "pid":  40320,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  36.7,
+                            "private_mb":  11.1
+                        },
+                        {
+                            "pid":  24204,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  18.6,
+                            "private_mb":  7.3
+                        },
+                        {
+                            "pid":  37604,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "renderer",
+                            "cpu_pct_core":  0.198,
+                            "ws_mb":  65.4,
+                            "private_mb":  28.4
+                        },
+                        {
+                            "pid":  48456,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "renderer",
+                            "cpu_pct_core":  3.118,
+                            "ws_mb":  68.5,
+                            "private_mb":  30.9
+                        }
+                    ]
+}
++ node D:/perry-port-shell-spike/launch/ctl.js stats
++ node D:/perry-port-shell-spike/launch/ctl.js a off
+a off
++ sleep 2
++ node D:/perry-port-shell-spike/launch/ctl.js stats reset
+reset
++ node D:/perry-port-shell-spike/launch/ctl.js b on
+b on 1 monitors
++ sleep 4
++ powershell -NoProfile -ExecutionPolicy Bypass -File D:/perry-port-shell-spike/launch/measure.ps1 -Label overlay-b -Seconds 60
+{
+    "label":  "overlay-b",
+    "seconds":  60,
+    "cores":  32,
+    "avg_cpu_pct_core":  9.171,
+    "avg_cpu_pct_machine":  0.2866,
+    "max_cpu_pct_core":  38.149,
+    "max_ws_mb":  418.4,
+    "max_private_mb":  325,
+    "last_ws_mb":  414.1,
+    "last_private_mb":  315.7,
+    "procs":  7,
+    "per_process":  [
+                        {
+                            "pid":  66332,
+                            "name":  "perry-shell-spike.exe",
+                            "type":  "app",
+                            "cpu_pct_core":  6.923,
+                            "ws_mb":  64,
+                            "private_mb":  66.4
+                        },
+                        {
+                            "pid":  50796,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "browser",
+                            "cpu_pct_core":  0.292,
+                            "ws_mb":  118.6,
+                            "private_mb":  33.4
+                        },
+                        {
+                            "pid":  66660,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "crashpad-handler",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  12.5,
+                            "private_mb":  3.1
+                        },
+                        {
+                            "pid":  49432,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "gpu-process",
+                            "cpu_pct_core":  1.439,
+                            "ws_mb":  92.6,
+                            "private_mb":  161.1
+                        },
+                        {
+                            "pid":  40320,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  36.8,
+                            "private_mb":  11.1
+                        },
+                        {
+                            "pid":  24204,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  18.9,
+                            "private_mb":  7.4
+                        },
+                        {
+                            "pid":  37604,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "renderer",
+                            "cpu_pct_core":  0.517,
+                            "ws_mb":  70.8,
+                            "private_mb":  33.1
+                        }
+                    ]
+}
++ node D:/perry-port-shell-spike/launch/ctl.js stats
++ node D:/perry-port-shell-spike/launch/ctl.js b off
+b off
++ sleep 10
++ powershell -NoProfile -ExecutionPolicy Bypass -File D:/perry-port-shell-spike/launch/measure.ps1 -Label idle-after -Seconds 60
+{
+    "label":  "idle-after",
+    "seconds":  60,
+    "cores":  32,
+    "avg_cpu_pct_core":  0.666,
+    "avg_cpu_pct_machine":  0.0208,
+    "max_cpu_pct_core":  5.67,
+    "max_ws_mb":  378.4,
+    "max_private_mb":  194.1,
+    "last_ws_mb":  316.5,
+    "last_private_mb":  192.6,
+    "procs":  7,
+    "per_process":  [
+                        {
+                            "pid":  66332,
+                            "name":  "perry-shell-spike.exe",
+                            "type":  "app",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  32.1,
+                            "private_mb":  15.4
+                        },
+                        {
+                            "pid":  50796,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "browser",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  98.2,
+                            "private_mb":  33.2
+                        },
+                        {
+                            "pid":  66660,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "crashpad-handler",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  9.7,
+                            "private_mb":  3
+                        },
+                        {
+                            "pid":  49432,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "gpu-process",
+                            "cpu_pct_core":  0.4,
+                            "ws_mb":  72.7,
+                            "private_mb":  88.6
+                        },
+                        {
+                            "pid":  40320,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0.022,
+                            "ws_mb":  29.4,
+                            "private_mb":  11
+                        },
+                        {
+                            "pid":  24204,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0.022,
+                            "ws_mb":  14.5,
+                            "private_mb":  7.3
+                        },
+                        {
+                            "pid":  37604,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "renderer",
+                            "cpu_pct_core":  0.222,
+                            "ws_mb":  59.8,
+                            "private_mb":  34.1
+                        }
+                    ]
+}
++ node D:/perry-port-shell-spike/launch/ctl.js state
+{"first_paint_ms":450.552734375,"hook":{"key_events":4,"mouse_moves":1164,"rects":{"shape":[891,0,138,34],"zone":[885,0,150,40]},"talk":[]},"notch_exstyle":"0x80c0138"}

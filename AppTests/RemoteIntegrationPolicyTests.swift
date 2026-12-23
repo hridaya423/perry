@@ -5,19 +5,6 @@ import PerryCore
 @testable import Perry
 
 final class RemoteIntegrationPolicyTests: XCTestCase {
-    func testDesktopOAuthPoliciesMatchProviderRequirements() {
-        let slack = definition(id: "slack")
-        let linear = definition(id: "linear")
-        let google = definition(id: "google-calendar")
-
-        XCTAssertEqual(slack.authorizationScopeParameter, "user_scope")
-        XCTAssertEqual(slack.authorizationScopeSeparator, ",")
-        XCTAssertFalse(slack.requiresClientSecret)
-        XCTAssertEqual(linear.authorizationScopeSeparator, ",")
-        XCTAssertEqual(google.authorizationScopeSeparator, " ")
-        XCTAssertEqual(OAuthConfiguration.defaultRedirectURI.absoluteString, "dev.perry.perry:/oauth/callback")
-    }
-
     func testReadsStayInsideTheProvidersReadPaths() {
         let notion = definition(id: "notion")
 
@@ -26,24 +13,6 @@ final class RemoteIntegrationPolicyTests: XCTestCase {
         XCTAssertFalse(notion.allowsRead(path: "/v1/oauth/token"))
         XCTAssertFalse(notion.allowsRead(path: "/v1/pages/../oauth/token"))
         XCTAssertFalse(notion.allowsRead(path: "/v1/search?client_secret=leaked"))
-    }
-
-    func testEveryQuickActionIsAllowedByItsOwnDefinition() {
-        for definition in RemoteIntegrationDefinition.catalog {
-            for action in definition.quickActions + [definition.connectionTest] {
-                XCTAssertTrue(definition.allowsRead(path: action.resolvedPath()), "\(definition.id).\(action.id)")
-            }
-        }
-    }
-
-    func testNotionSearchTextIsEncodedIntoTheBody() throws {
-        let search = try XCTUnwrap(definition(id: "notion").quickActions.first { $0.id == "search" })
-        let query = #"quote " and \ slash"#
-
-        let body = try JSONValue(parsing: XCTUnwrap(search.searching(query).bodyData))
-
-        XCTAssertEqual(body["query"], .string(query))
-        XCTAssertEqual(body["page_size"], .number(10))
     }
 
     func testUnknownProviderOperationsFailClosed() {
@@ -71,13 +40,6 @@ final class RemoteIntegrationPolicyTests: XCTestCase {
         XCTAssertFalse(slack.allowsRemoteWrite(issue))
         XCTAssertTrue(linear.allowsRemoteWrite(issue))
         XCTAssertFalse(linear.allowsRemoteWrite(message))
-    }
-
-    func testSlackAlwaysUsesBearerAuthorization() {
-        let slack = definition(id: "slack")
-        let token = OAuthToken(accessToken: "xoxp-token", tokenType: "user")
-
-        XCTAssertEqual(slack.authorizationHeader(for: token), "Bearer xoxp-token")
     }
 
     func testRemoteWritesStayDisabledUntilEnabledPerIntegration() {

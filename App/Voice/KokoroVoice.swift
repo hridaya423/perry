@@ -10,7 +10,6 @@ struct KokoroVoice: NeuralVoice {
         CloudVoiceOption(id: "bf_emma", name: "Emma", detail: "Clear, British"),
         CloudVoiceOption(id: "bm_george", name: "George", detail: "Low, British"),
     ]
-    static let voicePreferenceKey = "perry.speech.kokoroVoice"
 
     let voice: String
     let speed: Double
@@ -25,7 +24,8 @@ struct KokoroVoice: NeuralVoice {
     static var usesLegacyRoute: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 }
 
     static var helperArguments: [String] {
-        ["--models", modelsDirectory.path] + (usesLegacyRoute ? ["--legacy"] : [])
+        let voice = PerryPreferences.kokoroVoice ?? defaultVoice
+        return ["--models", modelsDirectory.path, "--voice", voice] + (usesLegacyRoute ? ["--legacy"] : [])
     }
 
     private static var marker: URL {
@@ -38,23 +38,36 @@ struct KokoroVoice: NeuralVoice {
 
     static func installed(speed: Double) -> KokoroVoice? {
         guard isInstalled, !KokoroHelper.shared.crashed else { return nil }
-        let voice = UserDefaults.standard.string(forKey: voicePreferenceKey) ?? defaultVoice
+        let voice = PerryPreferences.kokoroVoice ?? defaultVoice
         return KokoroVoice(voice: voice, speed: speed)
     }
 
     func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error> {
         let request = KokoroHelper.Request(text: text, voice: voice, speed: Float(speed))
+        let abandoned = OSAllocatedUnfairLock(initialState: false)
         return AsyncThrowingStream { continuation in
-            KokoroHelper.shared.synthesize(request) { result in
-                switch result {
-                case .success(let pcm):
-                    continuation.yield(pcm)
-                    continuation.finish()
-                case .failure(let error):
-                    continuation.finish(throwing: error)
+            continuation.onTermination = { _ in abandoned.withLock { $0 = true } }
+            KokoroHelper.shared.synthesizeStream(
+                request,
+                isCancelled: { abandoned.withLock { $0 } },
+                onChunk: { chunk in
+                    guard !abandoned.withLock({ $0 }) else { return }
+                    continuation.yield(chunk)
+                },
+                completion: { result in
+                    switch result {
+                    case .success:
+                        continuation.finish()
+                    case .failure(let error):
+                        continuation.finish(throwing: error)
+                    }
                 }
-            }
+            )
         }
+    }
+
+    func prewarm() {
+        KokoroHelper.shared.warm()
     }
 
     static func install(progress: @escaping @Sendable (String) -> Void) async throws {
@@ -111,6 +124,81 @@ final class KokoroInstaller: ObservableObject {
     }
 }
 
+struct KokoroKeepAlive {
+    static let afterWarm: TimeInterval = 60
+    static let afterSpeech: TimeInterval = 180
+    static let shortestReuse: TimeInterval = 90
+    static let longestReuse: TimeInterval = 600
+    static let reuseMargin = 1.5
+    static let gapsKept = 5
+
+    private(set) var deadline: TimeInterval = -.infinity
+    private var lastSpoke: TimeInterval?
+    private var gaps: [TimeInterval] = []
+
+    mutating func extend(now: TimeInterval, spoke: Bool) -> TimeInterval {
+        if spoke {
+            if let lastSpoke, now > lastSpoke, now - lastSpoke < Self.longestReuse * 2 {
+                gaps.append(now - lastSpoke)
+                if gaps.count > Self.gapsKept { gaps.removeFirst() }
+            }
+            lastSpoke = now
+        }
+        deadline = max(deadline, now + (spoke ? speechWindow : Self.afterWarm))
+        return deadline - now
+    }
+
+    var speechWindow: TimeInterval {
+        guard gaps.count >= 2, let longest = gaps.max() else { return Self.afterSpeech }
+        return min(max(longest * Self.reuseMargin, Self.shortestReuse), Self.longestReuse)
+    }
+
+    func isExpired(now: TimeInterval) -> Bool { now >= deadline }
+
+    mutating func reset() {
+        deadline = -.infinity
+        lastSpoke = nil
+        gaps.removeAll()
+    }
+}
+
+struct KokoroLineBuffer {
+    private var buffer = Data()
+
+    mutating func append(_ chunk: Data) {
+        buffer.append(chunk)
+    }
+
+    mutating func nextLine() -> Data? {
+        guard let newline = buffer.firstIndex(of: 0x0A) else { return nil }
+        let line = Data(buffer[buffer.startIndex..<newline])
+        let after = buffer.index(after: newline)
+        if after < buffer.endIndex {
+            buffer = buffer[after...]
+        } else {
+            buffer.removeAll(keepingCapacity: true)
+        }
+        return line
+    }
+
+    mutating func takeBytes(upTo maxCount: Int) -> Data? {
+        guard maxCount > 0, !buffer.isEmpty else { return nil }
+        let take = min(maxCount, buffer.count)
+        let end = buffer.index(buffer.startIndex, offsetBy: take)
+        let out = Data(buffer[buffer.startIndex..<end])
+        if end < buffer.endIndex {
+            buffer = buffer[end...]
+        } else {
+            buffer.removeAll(keepingCapacity: true)
+        }
+        return out
+    }
+
+    mutating func clear() {
+        buffer.removeAll(keepingCapacity: false)
+    }
+}
+
 final class KokoroHelper: @unchecked Sendable {
     struct Request: Encodable {
         let text: String
@@ -120,39 +208,70 @@ final class KokoroHelper: @unchecked Sendable {
 
     static let shared = KokoroHelper()
 
-    private let queue = DispatchQueue(label: "dev.perry.kokoro")
+    private let queue = DispatchQueue(label: "dev.perry.kokoro", qos: .userInitiated)
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
+    private var readBuffer = KokoroLineBuffer()
     private var idleTimer: DispatchWorkItem?
+    private var keepAlive = KokoroKeepAlive()
     private let crashFlag = OSAllocatedUnfairLock(initialState: false)
+    private var pressure: DispatchSourceMemoryPressure?
+    private static let logger = Logger(subsystem: "ai.perry.talk", category: "kokoro")
+
+    init() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: queue)
+        source.setEventHandler { [weak self] in
+            guard let self, process != nil else { return }
+            PerfMark.mark("tts.kokoro.memory_pressure_exit")
+            idleTimer?.cancel()
+            terminate()
+        }
+        pressure = source
+        source.resume()
+    }
+
+    deinit { pressure?.cancel() }
 
     var crashed: Bool { crashFlag.withLock { $0 } }
 
     func warm() {
+        guard !crashed else { return }
         queue.async { [self] in
-            _ = try? started()
-            scheduleIdleExit()
+            _ = try? started(prewarm: true)
+            scheduleIdleExit(spoke: false)
         }
     }
 
-    private func scheduleIdleExit() {
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    private func scheduleIdleExit(spoke: Bool) {
         idleTimer?.cancel()
-        let timer = DispatchWorkItem { [weak self] in self?.terminate() }
+        let delay = keepAlive.extend(now: Self.now, spoke: spoke)
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self, keepAlive.isExpired(now: Self.now) else { return }
+            terminate()
+        }
         idleTimer = timer
-        queue.asyncAfter(deadline: .now() + 60, execute: timer)
+        queue.asyncAfter(deadline: .now() + delay, execute: timer)
     }
 
-    func synthesize(_ request: Request, completion: @escaping (Result<Data, Error>) -> Void) {
+    func synthesizeStream(
+        _ request: Request,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onChunk: @escaping (Data) -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
         queue.async { [self] in
+            guard !isCancelled() else { return completion(.failure(CancellationError())) }
             idleTimer?.cancel()
-            completion(Result { try run(request) })
-            scheduleIdleExit()
+            completion(Result { try run(request, onChunk: onChunk) })
+            scheduleIdleExit(spoke: true)
         }
     }
 
-    private func run(_ request: Request) throws -> Data {
-        let (input, output) = try started()
+    private func run(_ request: Request, onChunk: (Data) -> Void) throws {
+        let (input, output) = try started(prewarm: false)
         var line = try JSONEncoder().encode(request)
         line.append(0x0A)
         try input.write(contentsOf: line)
@@ -160,55 +279,71 @@ final class KokoroHelper: @unchecked Sendable {
         if let error = header["error"] as? String, (header["bytes"] as? Int ?? 0) == 0 {
             throw NeuralSpeechError(message: "The local voice failed: \(error)")
         }
-        let count = header["bytes"] as? Int ?? 0
-        var pcm = Data()
-        while pcm.count < count {
-            guard let chunk = try output.read(upToCount: count - pcm.count), !chunk.isEmpty else {
+        var remaining = header["bytes"] as? Int ?? 0
+        var sawFirstChunk = false
+        while remaining > 0 {
+            if let buffered = readBuffer.takeBytes(upTo: remaining) {
+                remaining -= buffered.count
+                if !sawFirstChunk { sawFirstChunk = true; PerfMark.mark("tts.kokoro.first_pcm") }
+                onChunk(buffered)
+                continue
+            }
+            guard let chunk = try output.read(upToCount: min(remaining, 8_192)), !chunk.isEmpty else {
                 crashFlag.withLock { $0 = true }
                 terminate()
                 throw NeuralSpeechError(message: "The local voice stopped unexpectedly.")
             }
-            pcm.append(chunk)
+            remaining -= chunk.count
+            if !sawFirstChunk { sawFirstChunk = true; PerfMark.mark("tts.kokoro.first_pcm") }
+            onChunk(chunk)
         }
-        return pcm
     }
 
-    private func started() throws -> (FileHandle, FileHandle) {
+    private func started(prewarm: Bool) throws -> (FileHandle, FileHandle) {
         if let process, process.isRunning, let input, let output { return (input, output) }
         guard let helper = Bundle.main.url(forAuxiliaryExecutable: "perry-voice") else {
             throw NeuralSpeechError(message: "The local voice helper is missing from this build.")
         }
         let process = Process()
         process.executableURL = helper
-        process.arguments = KokoroVoice.helperArguments
+        process.arguments = KokoroVoice.helperArguments + (prewarm ? ["--warm"] : [])
+        process.qualityOfService = .userInitiated
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
+        PerfMark.mark("tts.kokoro.spawn")
         try process.run()
         self.process = process
         input = stdin.fileHandleForWriting
         output = stdout.fileHandleForReading
+        readBuffer.clear()
         let ready = try readHeader(stdout.fileHandleForReading)
         guard ready["ready"] as? Bool == true else {
             terminate()
             throw NeuralSpeechError(message: "The local voice could not start.")
         }
+        PerfMark.mark("tts.kokoro.ready")
+        if let phases = ready["phases"] as? [String: Any] {
+            Self.logger.info("kokoro cold phases ms: \(String(describing: phases), privacy: .public)")
+        }
         return (stdin.fileHandleForWriting, stdout.fileHandleForReading)
     }
 
     private func readHeader(_ handle: FileHandle) throws -> [String: Any] {
-        var line = Data()
         while true {
-            guard let byte = try handle.read(upToCount: 1), let value = byte.first else {
+            if let line = readBuffer.nextLine() {
+                return (try JSONSerialization.jsonObject(with: line) as? [String: Any]) ?? [:]
+            }
+            // The helper waits for a request after its short ready line. A full-size read can deadlock.
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else {
                 crashFlag.withLock { $0 = true }
                 terminate()
                 throw NeuralSpeechError(message: "The local voice stopped unexpectedly.")
             }
-            if value == 0x0A { break }
-            line.append(value)
+            readBuffer.append(chunk)
         }
-        return (try JSONSerialization.jsonObject(with: line) as? [String: Any]) ?? [:]
     }
 
     private func terminate() {
@@ -216,5 +351,7 @@ final class KokoroHelper: @unchecked Sendable {
         process = nil
         input = nil
         output = nil
+        readBuffer.clear()
+        keepAlive.reset()
     }
 }

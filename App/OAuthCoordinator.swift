@@ -105,17 +105,16 @@ final class OAuthCoordinator {
         return token
     }
 
-    func token(for definition: RemoteIntegrationDefinition) async throws -> OAuthToken? {
-        guard let credential = try await credentialStore.load(for: definition), !credential.token.isExpired else { return nil }
-        return credential.token
-    }
-
     func storedCredential(for definition: RemoteIntegrationDefinition) async throws -> StoredOAuthCredential? {
         try await credentialStore.load(for: definition)
     }
 
     func hasCredential(for definition: RemoteIntegrationDefinition) async throws -> Bool {
         try await credentialStore.load(for: definition) != nil
+    }
+
+    func connectedNames() async -> [String] {
+        await credentialStore.connectedNames()
     }
 
     @discardableResult

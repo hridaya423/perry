@@ -1,0 +1,13 @@
+Name this recorded macOS routine and write one short summary per step.
+Reply with ONLY a JSON object: {"name": string, "stepSummaries": [string]} —
+exactly 8 summaries, no other keys, no prose.
+App: com.example.app, com.example.helper
+Steps:
+1. click button "Save"
+2. double-click button "Save"
+3. type recorded text into textField "Search"
+4. type {q} into textField "Search"
+5. press return on no target
+6. press command-shift-s
+7. wait 400 ms
+8. click no target

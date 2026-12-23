@@ -1,3 +1,4 @@
+import AppKit
 import PerryOverlay
 import SwiftUI
 
@@ -27,13 +28,16 @@ struct Keycap: View {
 struct WorkspaceComposer: View {
     @Binding var text: String
     var placeholder = "Ask Perry anything"
+    var sendLabel = "Send"
+    var lineLimit = 6
     var canSend: Bool
     var focusOnAppear: Bool
+    @FocusState.Binding var focused: Bool
     var onVoice: (() -> Void)?
     var onExpand: (() -> Void)?
     let send: () -> Void
-    @FocusState private var focused: Bool
     @State private var dropTargeted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -42,18 +46,31 @@ struct WorkspaceComposer: View {
             TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(PerryTheme.Colors.textTertiary), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(PerryTheme.Scale.input)
-                .lineLimit(1...6)
+                .lineLimit(1...lineLimit)
                 .focused($focused)
+                .onKeyPress(keys: [.return]) { press in
+                    guard press.modifiers.contains(.shift),
+                          let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                          !editor.hasMarkedText() else { return .ignored }
+                    Task { @MainActor [weak editor] in
+                        guard let editor, editor.window?.firstResponder === editor else { return }
+                        editor.insertText("\n", replacementRange: editor.selectedRange())
+                    }
+                    return .handled
+                }
                 .onSubmit { if hasText && canSend { send() } }
                 .padding(.vertical, 5)
                 .task(id: focusOnAppear) {
                     if focusOnAppear {
                         await Task.yield()
-                        focused = true
+                        if !Task.isCancelled { focused = true }
                     }
                 }
             if hasText {
-                Button(action: send) {
+                Button {
+                    send()
+                    focused = true
+                } label: {
                     Image(systemName: "arrow.up")
                         .font(PerryTheme.Icon.status)
                         .foregroundStyle(PerryTheme.Colors.onPrimaryAction)
@@ -62,9 +79,10 @@ struct WorkspaceComposer: View {
                 }
                 .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.card))
                 .disabled(!canSend)
+                .opacity(canSend ? 1 : 0.45)
                 .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("Send")
-                .help("Send (Return)")
+                .accessibilityLabel(sendLabel)
+                .help("\(sendLabel) (Return)")
             } else if let onVoice {
                 Button(action: onVoice) {
                     Image(systemName: "mic")
@@ -87,10 +105,10 @@ struct WorkspaceComposer: View {
         .background(RoundedRectangle(cornerRadius: PerryTheme.Radius.panel, style: .circular).fill(PerryTheme.Colors.surface))
         .overlay(
             RoundedRectangle(cornerRadius: PerryTheme.Radius.panel, style: .circular)
-                .strokeBorder(dropTargeted ? PerryTheme.Colors.accent.opacity(0.8) : focused ? PerryTheme.Colors.accent.opacity(0.35) : PerryTheme.Colors.subtleSeparator, lineWidth: dropTargeted ? 2 : 1)
+                .strokeBorder(dropTargeted ? PerryTheme.Colors.accent : focused ? PerryTheme.Colors.accent.opacity(0.75) : PerryTheme.Colors.subtleSeparator, lineWidth: dropTargeted ? 2 : 1)
         )
-        .animation(PerryTheme.Motion.panelStateChange, value: focused)
-        .animation(PerryTheme.Motion.panelStateChange, value: dropTargeted)
+        .animation(reduceMotion ? nil : PerryTheme.Motion.panelStateChange, value: focused)
+        .animation(reduceMotion ? nil : PerryTheme.Motion.panelStateChange, value: dropTargeted)
         .dropDestination(for: URL.self) { urls, _ in
             attach(urls)
         } isTargeted: { dropTargeted = $0 }

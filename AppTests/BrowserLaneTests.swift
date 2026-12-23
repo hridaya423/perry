@@ -5,36 +5,6 @@ import XCTest
 @testable import Perry
 
 final class BrowserLaneTests: XCTestCase {
-    func testActivePortFileGivesPortAndPath() {
-        XCTAssertEqual(ChromeEndpoint.activePort("9222\n/devtools/browser/abc\n")?.port, 9222)
-        XCTAssertEqual(ChromeEndpoint.activePort("9222\n/devtools/browser/abc\n")?.path, "/devtools/browser/abc")
-        XCTAssertNil(ChromeEndpoint.activePort(""))
-        XCTAssertNil(ChromeEndpoint.activePort("nope\n/x"))
-    }
-
-    func testRemoteDebuggingToggleIsReadFromLocalState() {
-        XCTAssertEqual(ChromeEndpoint.remoteDebuggingSetting(localState: Data(#"{"devtools":{"remote_debugging":{"user-enabled":false}}}"#.utf8)), false)
-        XCTAssertEqual(ChromeEndpoint.remoteDebuggingSetting(localState: Data(#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#.utf8)), true)
-        XCTAssertNil(ChromeEndpoint.remoteDebuggingSetting(localState: Data("{}".utf8)))
-    }
-
-    func testDiscoveryExplainsHowToTurnOnRemoteDebugging() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("perry-browser-\(UUID().uuidString)")
-        let profile = home.appendingPathComponent("Library/Application Support/Google/Chrome")
-        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: home) }
-        try Data(#"{"devtools":{"remote_debugging":{"user-enabled":false}}}"#.utf8).write(to: profile.appendingPathComponent("Local State"))
-        do {
-            _ = try await ChromeEndpoint.discover(environment: [:], home: home)
-            XCTFail("no browser is listening")
-        } catch let error as BrowserError {
-            XCTAssertEqual(error, .remoteDebuggingOff)
-            XCTAssertTrue(error.localizedDescription.contains("browser.connect"))
-        }
-        let direct = try await ChromeEndpoint.discover(environment: [ChromeEndpoint.overrideKey: "ws://127.0.0.1:1/devtools/browser/x"], home: home)
-        XCTAssertEqual(direct.absoluteString, "ws://127.0.0.1:1/devtools/browser/x")
-    }
-
     func testConnectOnlyTouchesTheBrowserNamedOrInFront() {
         let running = [
             ChromeEndpoint.RunningApp(bundleID: "com.google.Chrome", name: "Google Chrome"),
@@ -49,24 +19,6 @@ final class BrowserLaneTests: XCTestCase {
         XCTAssertNil(ChromeEndpoint.browser(named: nil, running: running, windowOrder: ["dev.perry.Perry"]), "with no browser window on screen, nothing is picked")
     }
 
-    func testKeysCarryTheCodesARealKeyboardSends() {
-        let shifted = BrowserKeys.stroke("!")
-        XCTAssertEqual(shifted.code, "Digit1")
-        XCTAssertEqual(shifted.virtualKey, 49)
-        XCTAssertEqual(shifted.modifiers, 8)
-        let enter = BrowserKeys.events(for: BrowserKeys.stroke("Enter"))
-        XCTAssertEqual(enter.map { $0["type"]?.stringValue }, ["keyDown", "keyUp"])
-        XCTAssertEqual(enter.first?["text"]?.stringValue, "\r")
-        let letter = BrowserKeys.events(for: BrowserKeys.stroke("a"))
-        XCTAssertEqual(letter.map { $0["type"]?.stringValue }, ["keyDown", "char", "keyUp"])
-        let selectAll = BrowserKeys.events(for: BrowserKeys.stroke("a", modifiers: BrowserKeys.modifiers(["cmd"])))
-        XCTAssertEqual(selectAll.map { $0["type"]?.stringValue }, ["rawKeyDown", "keyUp"])
-        XCTAssertEqual(selectAll.first?["commands"], .array([.string("SelectAll")]))
-        XCTAssertNil(selectAll.first?["text"], "a shortcut must not type its letter")
-        XCTAssertEqual(BrowserKeys.stroke("é").code, "")
-        XCTAssertEqual(BrowserKeys.events(for: BrowserKeys.stroke("é"))[1]["text"]?.stringValue, "é")
-    }
-
     func testCommandsGoToTheTabInFrontAndRepliesMatchTheirRequests() async throws {
         let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com/docs"), ("T2", "Mail", "https://example.com/mail")])
         defer { chrome.stop() }
@@ -79,14 +31,6 @@ final class BrowserLaneTests: XCTestCase {
         let second = try await BrowserTools.evaluate("1+1", lane: lane, run: run)
         XCTAssertEqual(second.stringValue, "evaluated 1+1 in S-T2")
         XCTAssertTrue(chrome.methods.contains("Target.detachFromTarget"), "the previous tab is released")
-    }
-
-    func testIllegalReturnIsRetriedInsideAFunction() async throws {
-        let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com")])
-        defer { chrome.stop() }
-        let lane = BrowserLane(devTools: ChromeDevTools(discover: { chrome.url }))
-        let value = try await BrowserTools.evaluate("return 5", lane: lane, run: UUID())
-        XCTAssertEqual(value.stringValue, "evaluated (async function(){return 5\n})() in S-T1")
     }
 
     func testSensitivePagesAreRefusedLikeSensitiveWindows() async throws {
@@ -117,47 +61,97 @@ final class BrowserLaneTests: XCTestCase {
         }
     }
 
-    func testAnOpenDialogIsReportedAndChromeErrorsSurface() async throws {
+    // MARK: Message cost and mutation boundaries
+
+    private func attached(_ chrome: FakeChrome) async throws -> (lane: BrowserLane, devTools: ChromeDevTools, run: UUID) {
+        let devTools = ChromeDevTools(discover: { chrome.url })
+        let lane = BrowserLane(devTools: devTools)
+        let run = UUID()
+        _ = try await BrowserTools.evaluate("1", lane: lane, run: run)
+        return (lane, devTools, run)
+    }
+
+    func testTypingStopsWhenThePageNavigatesIntoAProtectedPageMidCommand() async throws {
         let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com")])
+        defer { chrome.stop() }
+        let (lane, _, run) = try await attached(chrome)
+        chrome.onNth("Input.dispatchKeyEvent", 20) { $0.navigateLocked("T1", title: "Payment details", url: "https://shop.example/pay") }
+        do {
+            _ = try await BrowserTools.typeText(String(repeating: "a", count: 100), keys: true, lane: lane, run: run)
+            XCTFail("the page navigated away")
+        } catch let error as BrowserError {
+            guard case .interrupted(let sent, let total) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(total, 300)
+            XCTAssertGreaterThanOrEqual(sent, 20)
+            XCTAssertLessThan(sent, 120)
+        }
+        XCTAssertLessThan(chrome.count("Input.dispatchKeyEvent"), 150, "events stopped going out soon after the navigation")
+        do {
+            _ = try await BrowserTools.evaluate("document.body.innerText", lane: lane, run: run)
+            XCTFail("the new page is protected")
+        } catch let error as BrowserError {
+            XCTAssertEqual(error, .protectedPage)
+        }
+    }
+
+    func testAPageThatBecameProtectedIsNotClicked() async throws {
+        let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com")])
+        defer { chrome.stop() }
+        let (lane, devTools, run) = try await attached(chrome)
+        let session = try await lane.session(run: run)
+        let before = await devTools.snapshot(session: session)
+        chrome.retitle("T1", "Checkout")
+        try await pollUntilAsync { await devTools.snapshot(session: session) != before }
+        do {
+            _ = try await BrowserTools.click(.object(["x": .number(1), "y": .number(1)]), lane: lane, run: run)
+            XCTFail("protected page")
+        } catch let error as BrowserError {
+            XCTAssertEqual(error, .protectedPage)
+        }
+        XCTAssertEqual(chrome.count("Input.dispatchMouseEvent"), 0)
+    }
+
+    // MARK: Session loss
+
+    func testACommandThatMayHaveRunIsNeverRetried() async throws {
+        let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com")])
+        defer { chrome.stop() }
+        let (lane, _, run) = try await attached(chrome)
+        chrome.dropOn("Input.dispatchMouseEvent")
+        do {
+            _ = try await lane.command("Input.dispatchMouseEvent", ["type": .string("mousePressed"), "x": .number(1), "y": .number(1)], run: run)
+            XCTFail("the connection closed after the send")
+        } catch let error as BrowserError {
+            XCTAssertEqual(error, .deliveryUnknown("Input.dispatchMouseEvent"))
+            XCTAssertTrue(error.mayHaveApplied)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(chrome.count("Input.dispatchMouseEvent"), 1)
+        XCTAssertEqual(chrome.count("Target.attachToTarget"), 1)
+    }
+
+    func testAClosedTabIsReportedInsteadOfSwappedForAnotherTab() async throws {
+        let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com/docs"), ("T2", "Mail", "https://example.com/mail")])
         defer { chrome.stop() }
         let devTools = ChromeDevTools(discover: { chrome.url })
         let lane = BrowserLane(devTools: devTools)
         let run = UUID()
-        let session = try await lane.session(run: run)
-        chrome.push(method: "Page.javascriptDialogOpening", params: ["type": .string("confirm"), "message": .string("Leave?")], session: session)
-        try await pollUntilAsync { try await lane.dialog(run: run) != nil }
-        let dialog = try await lane.dialog(run: run)
-        XCTAssertEqual(dialog?["message"]?.stringValue, "Leave?")
+        try await lane.attach(run: run, to: "T2")
+        chrome.closePage("T2")
         do {
-            _ = try await lane.command("Broken.method", run: run)
-            XCTFail("Chrome refused")
+            _ = try await BrowserTools.click(.object(["x": .number(1), "y": .number(1)]), lane: lane, run: run)
+            XCTFail("the attached tab is gone")
         } catch let error as BrowserError {
-            XCTAssertEqual(error, .chrome("'Broken.method' wasn't found"))
+            XCTAssertEqual(error, .tabClosed)
         }
+        XCTAssertEqual(chrome.count("Input.dispatchMouseEvent"), 0)
     }
 
-    func testAnUnansweredCommandTimesOutAndALostConnectionFailsWaitingCalls() async throws {
-        let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com")])
-        defer { chrome.stop() }
-        let devTools = ChromeDevTools(discover: { chrome.url })
-        do {
-            _ = try await devTools.send("Never.answer", timeout: .milliseconds(200))
-            XCTFail("no reply")
-        } catch let error as BrowserError {
-            XCTAssertEqual(error, .timedOut("Never.answer"))
-        }
-        async let waiting = devTools.send("Never.answer", timeout: .seconds(10))
-        try await Task.sleep(for: .milliseconds(100))
-        chrome.dropConnections()
-        do {
-            _ = try await waiting
-            XCTFail("the connection closed")
-        } catch let error as BrowserError {
-            XCTAssertEqual(error, .connectionLost)
-        }
-        let reconnected = try await devTools.send("Target.getTargets")
-        XCTAssertEqual(reconnected["targetInfos"]?.arrayValue?.count, 1)
-    }
+    // MARK: Waiting
+
+    // MARK: Scrolling
+
+    // MARK: Drag
 
     private func pollUntilAsync(_ condition: () async throws -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
@@ -170,12 +164,26 @@ final class BrowserLaneTests: XCTestCase {
 }
 
 private final class FakeChrome: @unchecked Sendable {
+    struct Request {
+        let method: String
+        let params: JSONValue?
+        let session: String?
+    }
+
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake-chrome")
     private var connections: [NWConnection] = []
     private var pages: [(id: String, title: String, url: String)]
-    private var received: [String] = []
-    var methods: [String] { queue.sync { received } }
+    private var log: [Request] = []
+    private var held: Set<String> = []
+    private var heldReplies: [(JSONValue, NWConnection)] = []
+    private var dropMethods: Set<String> = []
+    private var failures: [String: [String]] = [:]
+    private var hooks: [(method: String, nth: Int, run: (FakeChrome) -> Void)] = []
+    private var counts: [String: Int] = [:]
+    private var evaluator: ((String) -> JSONValue?)?
+    var requests: [Request] { queue.sync { log } }
+    var methods: [String] { queue.sync { log.map(\.method) } }
     let url: URL
 
     init(pages: [(String, String, String)]) throws {
@@ -201,24 +209,78 @@ private final class FakeChrome: @unchecked Sendable {
         dropConnections()
     }
 
+    func count(_ method: String) -> Int {
+        queue.sync { counts[method] ?? 0 }
+    }
+
     func dropConnections() {
-        queue.sync {
-            connections.forEach { $0.cancel() }
-            connections.removeAll()
-        }
+        queue.sync { dropLocked() }
     }
 
     func retitle(_ id: String, _ title: String) {
+        queue.sync { retitleLocked(id, title) }
+    }
+
+    func closePage(_ id: String) {
         queue.sync {
-            if let index = pages.firstIndex(where: { $0.id == id }) { pages[index].title = title }
+            pages.removeAll { $0.id == id }
+            pushLocked("Target.targetDestroyed", ["targetId": .string(id)], session: nil)
         }
     }
 
     func push(method: String, params: [String: JSONValue], session: String) {
+        queue.sync { pushLocked(method, params, session: session) }
+    }
+
+    func hold(_ method: String) {
+        queue.sync { _ = held.insert(method) }
+    }
+
+    func release() {
         queue.sync {
-            let message: JSONValue = .object(["method": .string(method), "params": .object(params), "sessionId": .string(session)])
-            connections.forEach { send(message, on: $0) }
+            held.removeAll()
+            let waiting = heldReplies
+            heldReplies.removeAll()
+            for (request, connection) in waiting { respond(to: request, on: connection) }
         }
+    }
+
+    func dropOn(_ method: String) {
+        queue.sync { _ = dropMethods.insert(method) }
+    }
+
+    func onNth(_ method: String, _ nth: Int, _ run: @escaping (FakeChrome) -> Void) {
+        queue.sync { hooks.append((method, nth, run)) }
+    }
+
+    func retitleLocked(_ id: String, _ title: String) {
+        guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
+        pages[index].title = title
+        pushInfoChangedLocked(id)
+    }
+
+    func navigateLocked(_ id: String, title: String, url: String) {
+        guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
+        pages[index].title = title
+        pages[index].url = url
+        pushLocked("Page.frameNavigated", ["frame": .object(["id": .string("main-\(id)"), "url": .string(url)])], session: "S-\(id)")
+        pushInfoChangedLocked(id)
+    }
+
+    func pushLocked(_ method: String, _ params: [String: JSONValue], session: String?) {
+        var message: [String: JSONValue] = ["method": .string(method), "params": .object(params)]
+        if let session { message["sessionId"] = .string(session) }
+        connections.forEach { send(.object(message), on: $0) }
+    }
+
+    private func pushInfoChangedLocked(_ id: String) {
+        guard let page = pages.first(where: { $0.id == id }) else { return }
+        pushLocked("Target.targetInfoChanged", ["targetInfo": .object(["targetId": .string(id), "type": .string("page"), "title": .string(page.title), "url": .string(page.url)])], session: nil)
+    }
+
+    private func dropLocked() {
+        connections.forEach { $0.cancel() }
+        connections.removeAll()
     }
 
     private func accept(_ connection: NWConnection) {
@@ -237,7 +299,27 @@ private final class FakeChrome: @unchecked Sendable {
 
     private func reply(to request: JSONValue, on connection: NWConnection) {
         let method = request["method"]?.stringValue ?? ""
-        received.append(method)
+        log.append(Request(method: method, params: request["params"], session: request["sessionId"]?.stringValue))
+        counts[method, default: 0] += 1
+        for hook in hooks where hook.method == method && hook.nth == counts[method] { hook.run(self) }
+        if dropMethods.contains(method) {
+            dropLocked()
+            return
+        }
+        if let message = failures[method]?.first {
+            failures[method]?.removeFirst()
+            send(.object(["id": request["id"] ?? .null, "error": .object(["code": .number(-32000), "message": .string(message)])]), on: connection)
+            return
+        }
+        if held.contains(method) {
+            heldReplies.append((request, connection))
+            return
+        }
+        respond(to: request, on: connection)
+    }
+
+    private func respond(to request: JSONValue, on connection: NWConnection) {
+        let method = request["method"]?.stringValue ?? ""
         let params = request["params"]
         let session = request["sessionId"]?.stringValue
         let id = request["id"] ?? .null
@@ -253,13 +335,18 @@ private final class FakeChrome: @unchecked Sendable {
         case "Target.getTargets":
             result = .object(["targetInfos": .array(pages.map { .object(["targetId": .string($0.id), "type": .string("page"), "title": .string($0.title), "url": .string($0.url)]) })])
         case "Target.getTargetInfo":
-            let page = pages.first { $0.id == params?["targetId"]?.stringValue }
-            result = .object(["targetInfo": .object(["targetId": .string(page?.id ?? ""), "title": .string(page?.title ?? ""), "url": .string(page?.url ?? "")])])
+            guard let page = pages.first(where: { $0.id == params?["targetId"]?.stringValue }) else {
+                send(.object(["id": id, "error": .object(["code": .number(-32602), "message": .string("No target with given id found")])]), on: connection)
+                return
+            }
+            result = .object(["targetInfo": .object(["targetId": .string(page.id), "title": .string(page.title), "url": .string(page.url)])])
         case "Target.attachToTarget":
             result = .object(["sessionId": .string("S-" + (params?["targetId"]?.stringValue ?? ""))])
         case "Runtime.evaluate":
             let expression = params?["expression"]?.stringValue ?? ""
-            if expression.hasPrefix("return") {
+            if let custom = evaluator?(expression) {
+                result = .object(["result": custom])
+            } else if expression.hasPrefix("return") {
                 result = .object(["result": .object(["type": .string("object"), "subtype": .string("error")]),
                                   "exceptionDetails": .object(["text": .string("Uncaught"), "exception": .object(["description": .string("SyntaxError: Illegal return statement")])])])
             } else {

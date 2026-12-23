@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Perry's notch and permission helper webviews: Perry's own commands and events only.","local":true,"windows":["notch","permission_helper"],"permissions":["core:event:default"]}}

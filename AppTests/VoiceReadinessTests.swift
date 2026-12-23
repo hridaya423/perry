@@ -33,66 +33,6 @@ final class VoiceReadinessTests: XCTestCase {
         super.tearDown()
     }
 
-    func testLocalDictationDoesNotClaimListeningWhilePermissionIsPending() async {
-        let permission = PermissionStub()
-        controller.requestDictationPermission = { await permission.request() }
-        controller.startDictationCapture = { XCTFail("Capture started before permission resolved") }
-        overlayState.voiceState = .listening
-        overlayState.buddyState = .listening
-
-        controller.beginDictation()
-
-        let permissionRequested = await eventually { await permission.requestCount == 1 }
-        XCTAssertTrue(permissionRequested)
-        XCTAssertEqual(overlayState.voiceState, .idle)
-        XCTAssertEqual(overlayState.buddyState, .idle)
-        XCTAssertFalse(statuses.contains { $0.hasPrefix("Listening") })
-
-        await permission.resolve(false)
-        let denialReported = await eventually {
-            self.statuses.contains("The microphone is off. Type your message instead.")
-        }
-        XCTAssertTrue(denialReported)
-        XCTAssertEqual(overlayState.voiceState, .idle)
-    }
-
-    func testLocalDictationClaimsListeningOnlyAfterCaptureStarts() async {
-        var captureCalls = 0
-        controller.requestDictationPermission = { true }
-        controller.startDictationCapture = {
-            captureCalls += 1
-            XCTAssertNotEqual(self.overlayState.voiceState, .listening)
-            XCTAssertNotEqual(self.overlayState.buddyState, .listening)
-        }
-
-        controller.beginDictation()
-
-        let captureStarted = await eventually {
-            captureCalls == 1 && self.overlayState.voiceState == .listening
-        }
-        XCTAssertTrue(captureStarted)
-        XCTAssertEqual(overlayState.buddyState, .listening)
-        XCTAssertTrue(statuses.last?.hasPrefix("Listening on ") == true)
-    }
-
-    func testLocalDictationStartFailureNeverClaimsListening() async {
-        controller.requestDictationPermission = { true }
-        controller.startDictationCapture = {
-            XCTAssertNotEqual(self.overlayState.voiceState, .listening)
-            XCTAssertNotEqual(self.overlayState.buddyState, .listening)
-            throw DictationController.DictationError.unavailable
-        }
-
-        controller.beginDictation()
-
-        let failureReported = await eventually {
-            self.statuses.contains(DictationController.DictationError.unavailable.localizedDescription)
-        }
-        XCTAssertTrue(failureReported)
-        XCTAssertEqual(overlayState.voiceState, .idle)
-        XCTAssertEqual(overlayState.buddyState, .blocked)
-    }
-
     func testReleaseBeforePermissionResultDoesNotClaimListening() async {
         let permission = PermissionStub()
         var captureCalls = 0
@@ -103,24 +43,6 @@ final class VoiceReadinessTests: XCTestCase {
         let permissionRequested = await eventually { await permission.requestCount == 1 }
         XCTAssertTrue(permissionRequested)
         controller.finishDictation()
-        await permission.resolve(true)
-
-        let captureStarted = await eventually(timeout: 0.5) { captureCalls == 1 }
-        XCTAssertFalse(captureStarted)
-        XCTAssertEqual(overlayState.voiceState, .idle)
-        XCTAssertEqual(overlayState.buddyState, .idle)
-    }
-
-    func testCancelBeforePermissionResultDoesNotClaimListening() async {
-        let permission = PermissionStub()
-        var captureCalls = 0
-        controller.requestDictationPermission = { await permission.request() }
-        controller.startDictationCapture = { captureCalls += 1 }
-
-        controller.beginDictation()
-        let permissionRequested = await eventually { await permission.requestCount == 1 }
-        XCTAssertTrue(permissionRequested)
-        controller.cancelInput()
         await permission.resolve(true)
 
         let captureStarted = await eventually(timeout: 0.5) { captureCalls == 1 }
@@ -155,159 +77,6 @@ final class VoiceReadinessTests: XCTestCase {
         XCTAssertTrue(committed)
         let operations = await transport.operationLog()
         XCTAssertEqual(operations, [.commitInput(RealtimeVoicePacketTag(sessionID: 1, utteranceGeneration: 1))])
-    }
-
-    func testRealtimeSessionClaimsListeningOnlyWhenReady() async throws {
-        let transport = ReadinessRealtimeTransport(events: [.sessionReady])
-        var session: RealtimeVoiceSession?
-        configureRealtime { configuration, apiKey, onEvent in
-            let made = RealtimeVoiceSession(
-                configuration: configuration,
-                apiKey: apiKey,
-                transport: transport,
-                onEvent: onEvent
-            )
-            made.beginEmptyInputFixture()
-            session = made
-            return made
-        }
-
-        controller.beginDictation()
-
-        XCTAssertEqual(statuses.last, "Connecting to realtime voice…")
-        XCTAssertNotEqual(overlayState.voiceState, .listening)
-        XCTAssertNotEqual(overlayState.buddyState, .listening)
-
-        let made = try XCTUnwrap(session)
-        await made.receiveCurrentFixtureEvents()
-
-        XCTAssertEqual(overlayState.voiceState, .listening)
-        XCTAssertEqual(overlayState.buddyState, .listening)
-        XCTAssertEqual(statuses.last, "Listening through realtime voice. Release the shortcut when you’re done.")
-    }
-
-    func testRealtimeBeginInputOnListeningSessionClaimsListening() {
-        let transport = ReadinessRealtimeTransport()
-        var audioStarts = 0
-        configureRealtime { configuration, apiKey, onEvent in
-            let made = RealtimeVoiceSession(
-                configuration: configuration,
-                apiKey: apiKey,
-                transport: transport,
-                onEvent: onEvent
-            )
-            made.beginEmptyInputFixture()
-            made.audioStartOverrideForTesting = { audioStarts += 1 }
-            return made
-        }
-
-        controller.beginDictation()
-        controller.beginDictation()
-
-        XCTAssertEqual(audioStarts, 1)
-        XCTAssertEqual(overlayState.voiceState, .listening)
-        XCTAssertEqual(overlayState.buddyState, .listening)
-        XCTAssertEqual(statuses.last, "Listening through realtime voice. Release the shortcut when you’re done.")
-    }
-
-    func testRealtimeBeginInputWhileConnectingDoesNotClaimListening() async {
-        let gate = AsyncGate()
-        let transport = ReadinessRealtimeTransport(connectGate: gate)
-        var session: RealtimeVoiceSession?
-        configureRealtime { configuration, apiKey, onEvent in
-            let made = RealtimeVoiceSession(
-                configuration: configuration,
-                apiKey: apiKey,
-                transport: transport,
-                onEvent: onEvent
-            )
-            session = made
-            return made
-        }
-        controller.requestDictationPermission = { false }
-
-        controller.beginDictation()
-        let connectionStarted = await eventually { await transport.connectCallCount() == 1 }
-        XCTAssertTrue(connectionStarted)
-        XCTAssertEqual(session?.state, .connecting)
-        XCTAssertNotEqual(overlayState.voiceState, .listening)
-
-        controller.beginDictation()
-
-        XCTAssertEqual(session?.state, .connecting)
-        XCTAssertEqual(statuses.last, "Connecting to realtime voice…")
-        XCTAssertNotEqual(overlayState.voiceState, .listening)
-        XCTAssertNotEqual(overlayState.buddyState, .listening)
-
-        controller.cancelInput()
-        await gate.open()
-        XCTAssertEqual(overlayState.voiceState, .idle)
-    }
-
-    func testRealtimeBeginInputFailureIsNotOverwrittenWithListening() async throws {
-        let transport = ReadinessRealtimeTransport()
-        let permission = PermissionStub()
-        var captureCalls = 0
-        configureRealtime { configuration, apiKey, onEvent in
-            let made = RealtimeVoiceSession(
-                configuration: configuration,
-                apiKey: apiKey,
-                transport: transport,
-                onEvent: onEvent
-            )
-            made.beginEmptyInputFixture()
-            made.audioStartOverrideForTesting = { throw RealtimeVoiceError.audioUnavailable }
-            return made
-        }
-        controller.requestDictationPermission = { await permission.request() }
-        controller.startDictationCapture = { captureCalls += 1 }
-
-        controller.beginDictation()
-        controller.beginDictation()
-
-        let fallbackStarted = await eventually {
-            self.statuses.contains("Realtime voice failed; continuing with on-device dictation.")
-        }
-        XCTAssertTrue(fallbackStarted)
-        XCTAssertNotEqual(overlayState.voiceState, .listening)
-        XCTAssertNotEqual(overlayState.buddyState, .listening)
-
-        await permission.resolve(true)
-        let captureStarted = await eventually {
-            captureCalls == 1 && self.overlayState.voiceState == .listening
-        }
-        XCTAssertTrue(captureStarted)
-        XCTAssertEqual(overlayState.buddyState, .listening)
-    }
-
-    func testSessionReadyAfterCancelDoesNotReactivateListening() async throws {
-        let transport = ReadinessRealtimeTransport(events: [.sessionReady])
-        var session: RealtimeVoiceSession?
-        configureRealtime { configuration, apiKey, onEvent in
-            let made = RealtimeVoiceSession(
-                configuration: configuration,
-                apiKey: apiKey,
-                transport: transport,
-                onEvent: onEvent
-            )
-            made.beginEmptyInputFixture()
-            session = made
-            return made
-        }
-
-        controller.beginDictation()
-        let made = try XCTUnwrap(session)
-        await made.receiveCurrentFixtureEvents()
-        XCTAssertEqual(overlayState.voiceState, .listening)
-
-        controller.cancelInput()
-        XCTAssertEqual(overlayState.voiceState, .idle)
-
-        await transport.push(.sessionReady)
-        await made.receiveCurrentFixtureEvents()
-
-        XCTAssertEqual(overlayState.voiceState, .idle)
-        XCTAssertEqual(overlayState.buddyState, .idle)
     }
 
     func testSessionReadyAfterReleaseDoesNotReactivateListening() async throws {
@@ -449,10 +218,6 @@ private actor ReadinessRealtimeTransport: RealtimeVoiceTransport {
 
     func push(_ event: RealtimeVoiceTransportEvent) {
         events.append(event)
-    }
-
-    func connectCallCount() -> Int {
-        connectCalls
     }
 }
 

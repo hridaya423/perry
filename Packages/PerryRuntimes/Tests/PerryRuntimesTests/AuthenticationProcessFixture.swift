@@ -50,18 +50,6 @@ final class AuthenticationProcessFixture: Sendable {
         FileManager.default.fileExists(atPath: launchMarker.path)
     }
 
-    func waitUntilLaunched(timeout: TimeInterval = 2) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !wasLaunched && Date() < deadline {
-            do {
-                try await Task.sleep(nanoseconds: 5_000_000)
-            } catch {
-                return false
-            }
-        }
-        return wasLaunched
-    }
-
     func cleanup() throws {
         try FileManager.default.removeItem(at: directory)
     }

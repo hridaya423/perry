@@ -1,0 +1,95 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "workspace"
+   }
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "routines": [
+    {
+     "id": "22222222-2222-2222-2222-222222222222",
+     "name": "File the weekly report",
+     "app_bundle_ids": [
+      "C:\\Program Files\\Notepad++\\notepad++.exe"
+     ],
+     "step_summaries": [
+      "Open the Reports folder",
+      "Create a file named with today\u2019s date"
+     ],
+     "verified_runs": 2,
+     "created_at": 1762800000.0
+    },
+    {
+     "id": "33333333-3333-3333-3333-333333333333",
+     "name": "Tidy downloads",
+     "app_bundle_ids": [
+      "explorer.exe"
+     ],
+     "step_summaries": [
+      "Open Downloads",
+      "Sort by date",
+      "Move installers to Archive"
+     ],
+     "verified_runs": 0,
+     "created_at": 1762700000.0
+    },
+    {
+     "id": "44444444-4444-4444-4444-444444444444",
+     "name": "Draft the standup note",
+     "app_bundle_ids": [
+      "org.xfce.mousepad"
+     ],
+     "step_summaries": [
+      "Open a new note",
+      "Type yesterday\u2019s summary"
+     ],
+     "verified_runs": 1,
+     "created_at": 1762600000.0
+    },
+    {
+     "id": "55555555-5555-5555-5555-555555555555",
+     "name": "Check the build",
+     "app_bundle_ids": [
+      "google-chrome"
+     ],
+     "step_summaries": [
+      "Open the build page",
+      "Read the latest result"
+     ],
+     "verified_runs": 0,
+     "created_at": 1762500000.0
+    }
+   ],
+   "sidebar_selection": {
+    "kind": "routines"
+   }
+  }
+ }
+}

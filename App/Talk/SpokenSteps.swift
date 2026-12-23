@@ -1,0 +1,233 @@
+import Foundation
+
+/// "Open Clock, go to the stopwatch and start it" is three presses. This finds them, and says which ones are safe to do
+/// before the user has finished talking.
+struct SpokenSteps: Equatable {
+    let steps: [String]
+
+    /// Presses and app launches. Anything else needs the full model.
+    private static let presses: Set<String> = [
+        "open", "launch", "start", "click", "tap", "press", "hit", "choose", "select", "pick", "switch", "go", "jump", "take", "bring",
+        "stop", "play", "pause", "resume", "reset", "show",
+    ]
+    private static let otherVerbs: Set<String> = [
+        "type", "write", "enter", "search", "find", "turn", "set", "make", "create", "add", "tell", "work", "calculate", "scroll",
+        "close", "check", "look", "read", "send", "reply", "delete", "remove", "save", "copy", "paste", "drag", "move", "rename",
+        "download", "figure", "give", "put", "change", "ask", "draft", "summarize", "summarise", "explain", "fill", "draw", "see",
+    ]
+    private static let joiners: Set<String> = ["and", "then", "next"]
+    private static let articles: Set<String> = ["the", "a", "an", "my", "on", "to", "up", "me"]
+    /// The user may be taking back what they just said.
+    private static let vetoes: Set<String> = [
+        "actually", "wait", "no", "not", "don't", "dont", "never", "instead", "cancel", "undo", "sorry", "scratch", "if", "unless", "when",
+        "until", "after", "before", "or", "without", "except", "maybe", "how", "what", "why", "where", "should", "could", "would",
+    ]
+    /// Pressing one of these can start, send, change or lose something, so it waits until the user lets go.
+    private static let consequential: Set<String> = [
+        "save", "start", "run", "stop", "play", "pause", "resume", "record", "accept", "agree", "allow", "deny", "decline", "apply", "ok",
+        "okay", "yes", "done", "finish", "continue", "join", "call", "answer", "end", "leave", "reply", "forward", "print", "export",
+        "import", "upload", "download", "update", "upgrade", "restart", "shut", "sleep", "lock", "sign", "log", "enable", "disable", "turn",
+        "block", "follow", "like", "close", "new", "add", "create", "merge", "deploy", "approve", "reject", "connect", "disconnect", "eject",
+        "book", "subscribe", "donate", "upvote", "vote", "mute", "hang", "launch", "build", "burn", "restore", "revert", "undo", "redo",
+    ]
+
+    init(_ said: String) {
+        steps = Self.clauses(QuickPick.spokenGoal(said)) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
+    }
+
+    var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
+
+    static func isPress(_ step: String) -> Bool {
+        words(step).first.map(presses.contains) == true
+            && (QuickPick.eligible(step) || QuickPick.namesAControl(step) || (step.hasPrefix("show ") && QuickPick.viewWords(step) != nil))
+    }
+
+    /// Words that mean whatever the pointer is on, which a list of names can't answer.
+    var pointsAtSomething: Bool {
+        steps.contains { !Set(Self.words(Self.request($0))).isDisjoint(with: ["this", "that", "here", "there", "it", "these", "those", "them"]) }
+    }
+
+    /// What the finished request still needs. If the user changed their mind mid-sentence, that is all of it:
+    /// everything done early only moved between screens, so doing it again costs nothing.
+    func remaining(after done: [String]) -> [String] {
+        guard done.count <= steps.count, zip(done, steps).allSatisfy(Self.same) else { return steps }
+        return Array(steps.dropFirst(done.count))
+    }
+
+    /// The opening steps that are certain: the user has already moved on to the next one. "Click save and close" could be one
+    /// button, so a new verb alone isn't enough, unless the step before it opens an app by its full name.
+    static func ready(_ heard: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
+        guard !heard.contains(where: \.isNewline), !takesBack(heard) else { return [] }
+        var clauses = clauses(QuickPick.spokenGoal(heard), opensApp: opensApp)
+        if let last = clauses.last, words(last).count < 2, clauses.count < 2 || !opensApp(clauses[clauses.count - 2]) { clauses.removeLast() }
+        return Array(clauses.dropLast().prefix { isPress($0) && !isUnfinished($0) })
+    }
+
+    static func joined(_ steps: [String]) -> String { steps.joined(separator: ", then ") }
+
+    /// "Look up laconic and tell me what it means" ends in a question. Perry does the steps, and a model answers from what they show.
+    var endsInAQuestion: Bool {
+        guard steps.count > 1, let last = steps.last, Self.isQuestion(last), !Self.takesBack(Self.joined(steps.dropLast())) else { return false }
+        return Set(Self.words(last)).isDisjoint(with: ["actually", "wait", "no", "never", "instead", "cancel", "undo", "sorry", "scratch"])
+    }
+
+    /// All that is left is to answer something, so nothing Perry does next will change the window.
+    func onlyAsks(after done: [String]) -> Bool {
+        let left = remaining(after: done)
+        guard left.count == 1, let first = Self.words(left[0]).first else { return false }
+        return Self.isQuestion(left[0]) || ["what", "what's", "which", "who", "who's", "whose", "how", "when", "where", "why", "is", "are", "does", "did", "has"].contains(first)
+    }
+
+    /// "Tell me which cities I have on the world clock" names the World Clock tab, so Perry goes there before asking.
+    static func pageNamed(in question: String, among tabs: [String]) -> String? {
+        let said = words(question)
+        let named = tabs.filter { tab in
+            let tab = words(tab)
+            return tab.joined().count > 3 && said.count >= tab.count && (0...(said.count - tab.count)).contains { said[$0..<($0 + tab.count)] == tab[...] }
+        }
+        let longest = named.map { words($0).count }.max(), best = named.filter { words($0).count == longest }
+        return best.count == 1 ? best[0] : nil
+    }
+
+    static func isQuestion(_ step: String) -> Bool {
+        words(step).first.map(["tell", "read", "explain", "describe", "summarize", "summarise", "say"].contains) == true
+    }
+
+    static func takesBack(_ heard: String) -> Bool {
+        QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: words(QuickPick.spokenGoal(heard)))
+    }
+
+    /// Whether a name the user said, or the control it found, could do more than change what is on screen.
+    static func isConsequential(_ text: String) -> Bool {
+        PreparedText.isSensitive(text) || !consequential.isDisjoint(with: words(text))
+    }
+
+    static func movesBetweenScreens(_ step: String) -> Bool {
+        step.firstMatch(of: #/^(?:(?:go|switch|jump)(?: back)? to|(?:take|bring) me(?: back)? to|open|show me) /#) != nil
+    }
+
+    /// "Start it" presses Start.
+    static func request(_ step: String) -> String {
+        guard let match = step.wholeMatch(of: #/(start|stop|play|pause|resume|reset) (?:it|that|this)(?: now)?/#) else { return step }
+        return "click \(match.1)"
+    }
+
+    /// "Start the stopwatch" is two presses when the stopwatch is a page of its own. Pressing whatever Start is on screen
+    /// could start a timer instead.
+    static func onItsPage(_ step: String) -> (page: String, press: String)? {
+        guard let match = step.wholeMatch(of: #/(start|stop|play|pause|resume|reset) (?:the|my) (.+)/#) else { return nil }
+        return ("go to \(match.2)", "click \(match.1)")
+    }
+
+    /// "The stopwatch is already running", when its page offers Stop and no Start.
+    static func isAlready(_ step: String, page: String, showing labels: [String]) -> String? {
+        guard let match = step.wholeMatch(of: #/click (start|stop|play|pause|resume)/#) else { return nil }
+        let labels = Set(labels.map(PreparedText.key)), verb = String(match.1), runs = !["stop", "pause"].contains(verb)
+        let opposite: Set<String> = runs ? ["stop", "pause"] : ["start", "resume", "play"]
+        guard !labels.contains(verb), labels.intersection(opposite).count == 1 else { return nil }
+        return "The \(page) is already \(runs ? verb == "play" ? "playing" : "running" : "stopped")."
+    }
+
+    static func same(_ one: String, _ other: String) -> Bool {
+        func bare(_ step: String) -> String { words(step).filter { !articles.contains($0) }.joined() }
+        let one = bare(one), other = bare(other)
+        return one == other || (QuickPick.sound(one).count > 2 && QuickPick.sound(one) == QuickPick.sound(other))
+    }
+
+    private static func isUnfinished(_ step: String) -> Bool {
+        words(step).last.map(articles.contains) ?? true
+    }
+
+    private static func words(_ text: some StringProtocol) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
+    }
+
+    private static func clauses(_ goal: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
+        let tokens = goal.split(whereSeparator: \.isWhitespace).map(String.init)
+        let bare = tokens.map { words($0).joined() }
+        var clauses: [String] = [], current: [String] = [], index = 0
+        func close() {
+            var clause = QuickPick.spokenGoal(current.joined(separator: " ").trimmingCharacters(in: .init(charactersIn: " ,.;:!")))
+            // "Click Disk, then Energy" leaves out the second verb.
+            if let last = clauses.last, isPress(last), let first = words(clause).first, words(clause).count <= 3, !presses.contains(first), !otherVerbs.contains(first) {
+                clause = "click " + clause
+            }
+            if !clause.isEmpty { clauses.append(clause) }
+            current = []
+        }
+        while index < tokens.count {
+            if !current.isEmpty {
+                var next = index
+                while next < tokens.count, joiners.contains(bare[next]) { next += 1 }
+                let paused = current.last.map { ",.;:".contains($0.last ?? " ") } ?? false
+                let saidThen = bare[index..<next].contains("then")
+                let isVerb = next < tokens.count && (presses.contains(bare[next]) || otherVerbs.contains(bare[next]))
+                let names = Set(current.map { words($0).joined() }).subtracting(articles).subtracting(presses)
+                // The fast decoder writes no commas, so a phrase that can only begin a step ends the one before.
+                let isStrong = next + 1 < tokens.count && !names.isEmpty && (["go to", "switch to"].contains("\(bare[next]) \(bare[next + 1])")
+                    || (["click", "tap"].contains(bare[next]) && !["right", "left", "double", "control", "middle"].contains(bare[index - 1])))
+                let followsApp = isVerb && next == index && !paused && opensApp(QuickPick.spokenGoal(current.joined(separator: " ")))
+                if next < tokens.count, (saidThen || (isVerb && (paused || next > index)) || isStrong || followsApp) {
+                    close()
+                    index = next
+                }
+            }
+            current.append(tokens[index])
+            index += 1
+        }
+        close()
+        return clauses
+    }
+}
+
+/// Decides, partial by partial, what to do while the user is still talking. Each step runs at most once and in order.
+struct EarlySteps {
+    struct Done: Equatable, Sendable {
+        let step: String
+        let receipt: String
+    }
+
+    enum Outcome: Equatable, Sendable {
+        case done(String)
+        /// Nothing was pressed: no app or control has that name, or pressing it early isn't allowed.
+        case notFound
+        /// Something was pressed, and nothing proves it worked.
+        case unsure
+    }
+
+    /// Two recognizers listen at once. Either may be the first to have a step right.
+    enum Source: CaseIterable { case decoder, recognizer }
+
+    private(set) var done: [Done] = []
+    private(set) var latest = ""
+    private let opensApp: (String) -> Bool
+    private var heard: [Source: String] = [:]
+    private var notFound: Set<String> = []
+    private(set) var isClosed = false
+
+    init(opensApp: @escaping (String) -> Bool = { _ in false }) { self.opensApp = opensApp }
+
+    mutating func hear(_ text: String, from source: Source) {
+        heard[source] = text
+        latest = text
+    }
+
+    var next: String? {
+        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.takesBack($0) }) else { return nil }
+        for source in Source.allCases {
+            let ready = SpokenSteps.ready(heard[source] ?? "", opensApp: opensApp)
+            if ready.count > done.count, zip(done, ready).allSatisfy({ SpokenSteps.same($0.step, $1) }), !notFound.contains(ready[done.count]) {
+                return ready[done.count]
+            }
+        }
+        return nil
+    }
+
+    mutating func finish(_ step: String, _ outcome: Outcome) {
+        switch outcome {
+        case .done(let receipt): done.append(Done(step: step, receipt: receipt))
+        case .notFound: notFound.insert(step)
+        case .unsure: isClosed = true
+        }
+    }
+}

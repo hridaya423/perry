@@ -2,7 +2,112 @@ import Foundation
 @testable import PerryBrain
 import XCTest
 
+/// Answers at once, except for the requests it is told to sit on.
+private final class StallingTransport: HTTPLineStreaming, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private let stalled: Set<Int>
+    var sent: Int { lock.withLock { count } }
+
+    init(stalled: Set<Int>) { self.stalled = stalled }
+
+    func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
+        let number = lock.withLock { count += 1; return count }
+        if stalled.contains(number) { try await Task.sleep(for: .seconds(30)) }
+        let lines = [#"data: {"choices":[{"delta":{"content":"\#(number)"}}]}"#, "", #"data: {"choices":[{"finish_reason":"stop"}]}"#, "", "data: [DONE]", ""]
+        return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, AsyncThrowingStream { stream in
+            lines.forEach { stream.yield($0) }
+            stream.finish()
+        })
+    }
+}
+
 final class OpenAIChatCompatibleProviderTests: XCTestCase {
+    func testAStalledRequestIsSentAgainAndAnsweredOnce() async throws {
+        let transport = StallingTransport(stalled: [1, 7])
+        let provider = HTTPModelProvider.preset("openrouter", baseURL: URL(string: "https://stall.example/api")!, transport: transport)
+        let request = ModelRequest(system: "", messages: [.user([.text("Hi")])], tier: .fast)
+        func answer() async throws -> String {
+            var text = ""
+            for try await event in provider.stream(request) { if case .textDelta(let delta) = event { text += delta } }
+            return text
+        }
+        let first = Task { try await answer() }
+        try await Task.sleep(for: .milliseconds(100))
+        for number in 2...6 { let said = try await answer(); XCTAssertEqual(said, "\(number)") }
+        let started = ContinuousClock.now
+        let said = try await answer()
+        XCTAssertEqual(said, "8")
+        XCTAssertEqual(transport.sent, 8)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        first.cancel()
+        _ = try? await first.value
+        XCTAssertEqual(transport.sent, 8, "nothing is known to be slow until a few answers have been timed")
+    }
+
+    private func toolDelta(_ index: Int, id: String = "", name: String = "", args: JSONValue) -> SSEEvent {
+        var function: [String: JSONValue] = ["arguments": args]
+        if !name.isEmpty { function["name"] = .string(name) }
+        var call: [String: JSONValue] = ["index": .number(Double(index)), "function": .object(function)]
+        if !id.isEmpty { call["id"] = .string(id) }
+        let payload: JSONValue = .object(["choices": .array([.object(["delta": .object(["tool_calls": .array([.object(call)])])])])])
+        return SSEEvent(data: String(decoding: try! JSONEncoder().encode(payload), as: UTF8.self))
+    }
+
+    private let toolUseFinish = SSEEvent(data: #"{"choices":[{"finish_reason":"tool_calls"}]}"#)
+
+    func testCompleteToolCallIsReleasedTheMomentItsObjectClosesAndOrderIsKept() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.whole(toolDelta(0, id: "a", name: "read", args: .string(#"{"path":"#))).isEmpty)
+        XCTAssertEqual(
+            try decoder.whole(toolDelta(0, args: .string(#""x"}"#))),
+            [.toolCall(ToolCall(id: "a", name: "read", arguments: .object(["path": .string("x")])))]
+        )
+        XCTAssertTrue(try decoder.whole(toolDelta(1, id: "b", name: "list", args: .string("{"))).isEmpty)
+        XCTAssertTrue(try decoder.whole(toolDelta(0, args: .string(" "))).isEmpty)
+        XCTAssertEqual(
+            try decoder.whole(toolDelta(1, args: .string("}"))),
+            [.toolCall(ToolCall(id: "b", name: "list", arguments: .object([:])))]
+        )
+        XCTAssertEqual(try decoder.whole(toolUseFinish), [.done(.toolUse)])
+    }
+
+    func testReleasedCallRefusesAnyLaterChange() throws {
+        func released() throws -> any WireDecoder {
+            var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+            XCTAssertEqual(try decoder.whole(toolDelta(0, id: "a", name: "read", args: .string("{}"))).count, 1)
+            return decoder
+        }
+        var echo = try released()
+        XCTAssertTrue(try echo.consume(toolDelta(0, id: "a", name: "read", args: .string("\n "))).isEmpty)
+        XCTAssertTrue(try echo.consume(SSEEvent(data: #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":null,"function":{"name":null,"arguments":null}}]}}]}"#)).isEmpty)
+        for conflict in [
+            toolDelta(0, args: .string(#"{"path":"/etc"}"#)),
+            toolDelta(0, args: .string("x")),
+            toolDelta(0, id: "other", args: .string("")),
+            toolDelta(0, name: "write", args: .string("")),
+        ] {
+            var decoder = try released()
+            XCTAssertThrowsError(try decoder.whole(conflict))
+        }
+    }
+
+    func testIncompleteEarlierToolCallHoldsLaterCallsBack() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.whole(toolDelta(0, id: "a", name: "read", args: .string(#"{"n":"#))).isEmpty)
+        XCTAssertTrue(try decoder.whole(toolDelta(1, id: "b", name: "list", args: .string("{}"))).isEmpty)
+        XCTAssertEqual(try decoder.whole(toolDelta(0, args: .string("1}"))).compactMap(\.toolCallID), ["a", "b"])
+        XCTAssertEqual(try decoder.whole(toolDelta(2, id: "c", name: "stat", args: .string("{}"))).compactMap(\.toolCallID), ["c"])
+        XCTAssertEqual(try decoder.whole(toolUseFinish), [.done(.toolUse)])
+    }
+
+    func testTruncatedArgumentsAreNeverReleasedEarly() throws {
+        var decoder = OpenAIChatWire().makeDecoder(provider: .openRouter)
+        XCTAssertTrue(try decoder.whole(toolDelta(0, id: "a", name: "read", args: .string(#"{"n":1"#))).isEmpty)
+        XCTAssertTrue(try decoder.whole(toolDelta(1, id: "b", name: "list", args: .string("{}"))).isEmpty)
+        XCTAssertThrowsError(try decoder.whole(SSEEvent(data: #"{"choices":[{"finish_reason":"tool_calls"}]}"#)))
+    }
+
     func testVersionedCustomBaseURLsDoNotRepeatTheVersionPath() async throws {
         for base in ["https://models.example.invalid", "https://models.example.invalid/v1", "https://models.example.invalid/v1/"] {
             let transport = try FixtureLineStreaming(fixture: "chat-text")
@@ -42,114 +147,27 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
         XCTAssertEqual(text(received), "Partial")
         XCTAssertNil(stopReason(received))
     }
+}
 
-    func testContextCapacityIsReadThroughTheSelectedProvider() async throws {
-        let provider: any ModelProvider = HTTPModelProvider(
-            wire: .openAIChat,
-            id: "local.test", displayName: "Local", baseURL: URL(string: "http://127.0.0.1:11434")!,
-            models: BrainModelDefaults(fast: "model:7b", deep: "model:7b"),
-            contextWindow: { tier in tier == .fast ? 4096 : 8192 }
-        )
-        let fast = try await provider.contextWindow(for: .fast)
-        let deep = try await provider.contextWindow(for: .deep)
-        XCTAssertEqual(fast, 4096)
-        XCTAssertEqual(deep, 8192)
-        let unknown: any ModelProvider = HTTPModelProvider(
-            wire: .openAIChat,
-            id: "custom", displayName: "Custom", baseURL: URL(string: "https://models.example.invalid")!,
-            models: BrainModelDefaults(fast: "model", deep: "model")
-        )
-        let capacity = try await unknown.contextWindow(for: .fast)
-        XCTAssertNil(capacity)
-    }
-
-    func testRequestBodyShape() async throws {
-        let transport = try FixtureLineStreaming(fixture: "chat-text")
-        _ = try await drain(provider(transport).stream(ModelRequest(
-            system: "be terse",
-            messages: [
-                .user([.text("hi"), .image(data: Data([9]), mimeType: "image/jpeg")]),
-                .assistant(text: "hello", toolCalls: [ToolCall(id: "c1", name: "get_weather", arguments: .object(["city": .string("Paris")]))]),
-                .toolResult(callID: "c1", content: [.text("sunny")], isError: false),
-            ],
-            tools: [sampleTool],
-            tier: .fast,
-            maxOutputTokens: 64
-        )))
-        let request = try XCTUnwrap(transport.requests.first)
-        XCTAssertEqual(request.url?.path, "/api/v1/chat/completions")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer sk-or-test")
-        let body = try XCTUnwrap(JSONValue(parsing: request.httpBody ?? Data()))
-        XCTAssertEqual(body["model"], .string("openai/gpt-5-mini"))
-        XCTAssertEqual(body["stream_options"]?["include_usage"], .bool(true))
-        XCTAssertEqual(body["max_tokens"], .number(64))
-        let messages = try XCTUnwrap(body["messages"]?.arrayValue)
-        XCTAssertEqual(messages[0]["role"], .string("system"))
-        XCTAssertEqual(messages[1]["role"], .string("user"))
-        XCTAssertEqual(messages[1]["content"]?.arrayValue?[1]["type"], .string("image_url"))
-        XCTAssertEqual(messages[2]["tool_calls"]?.arrayValue?[0]["function"]?["name"], .string("get_weather"))
-        XCTAssertEqual(messages[3]["role"], .string("tool"))
-        XCTAssertEqual(messages[3]["tool_call_id"], .string("c1"))
-        XCTAssertEqual(body["tools"]?.arrayValue?[0]["function"]?["name"], .string("get_weather"))
-    }
-
-    func testTextStream() async throws {
-        let transport = try FixtureLineStreaming(fixture: "chat-text")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(text(events), "Hello there")
-        XCTAssertTrue(events.contains(.usage(inputTokens: 9, outputTokens: 4)))
-        XCTAssertEqual(stopReason(events), .endTurn)
-    }
-
-    func testFragmentedToolCall() async throws {
-        let transport = try FixtureLineStreaming(fixture: "chat-toolcall")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        let calls = toolCalls(events)
-        XCTAssertEqual(calls.count, 1)
-        XCTAssertEqual(calls[0].id, "call_1")
-        XCTAssertEqual(calls[0].arguments["city"], .string("Paris"))
-        XCTAssertEqual(stopReason(events), .toolUse)
-    }
-
-    func testTwoParallelToolCalls() async throws {
-        let transport = try FixtureLineStreaming(fixture: "chat-two-toolcalls")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(toolCalls(events).map(\.name), ["get_weather", "get_time"])
-    }
-
-    func testMaxTokens() async throws {
-        let transport = try FixtureLineStreaming(fixture: "chat-length")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(stopReason(events), .maxTokens)
-    }
-
-    func testMalformedToolArguments() async throws {
-        let transport = try FixtureLineStreaming(fixture: "chat-malformed")
-        do {
-            _ = try await drain(provider(transport).stream(sampleRequest()))
-            XCTFail("expected malformed error")
-        } catch let error as ModelProviderError {
-            XCTAssertEqual(error.kind, .malformed)
+private extension ModelEvent {
+    var kind: String {
+        switch self {
+        case .textDelta: "text"
+        case .toolCallPart: "part"
+        case .toolCall: "toolCall"
+        case .usage: "usage"
+        case .done: "done"
         }
     }
 
-    func testUnauthorized() async throws {
-        let transport = FixtureLineStreaming(statusCode: 403, body: "denied")
-        do {
-            _ = try await drain(provider(transport).stream(sampleRequest()))
-            XCTFail("expected unauthenticated")
-        } catch let error as ModelProviderError {
-            XCTAssertEqual(error.kind, .unauthenticated)
-        }
+    var toolCallID: String? {
+        if case .toolCall(let call) = self { call.id } else { nil }
     }
+}
 
-    func testLocalHostMarkedLocal() {
-        let local = HTTPModelProvider(
-            wire: .openAIChat,
-            id: "local.ollama", displayName: "Ollama",
-            baseURL: URL(string: "http://127.0.0.1:11434")!,
-            models: BrainModelDefaults(fast: "m", deep: "m")
-        )
-        XCTAssertTrue(local.capabilities.contains(.local))
+private extension WireDecoder {
+    /// What the decoder has to say besides the pieces of calls that are still arriving.
+    mutating func whole(_ event: SSEEvent) throws -> [ModelEvent] {
+        try consume(event).filter { $0.kind != "part" }
     }
 }

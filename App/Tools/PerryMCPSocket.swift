@@ -218,14 +218,17 @@ final class PerryMCPSocket: MCPScopeHost, @unchecked Sendable {
             let count = recv(fd, &buffer, buffer.count, 0)
             if count < 0, errno == EINTR { continue }
             guard count > 0 else { return }
-            pending.append(contentsOf: buffer[..<count])
-            while let newline = pending.firstIndex(of: 0x0a) {
-                guard pending.distance(from: pending.startIndex, to: newline) <= 1_048_576,
-                      let line = String(data: pending.prefix(upTo: newline), encoding: .utf8) else { return }
-                pending.removeSubrange(...newline)
+            var start = 0
+            while let newline = buffer[start..<count].firstIndex(of: 0x0a) {
+                guard pending.count + (newline - start) <= 1_048_576 else { return }
+                pending.append(contentsOf: buffer[start..<newline])
+                guard let line = String(data: pending, encoding: .utf8) else { return }
+                pending.removeAll(keepingCapacity: true)
                 if case .dropped = incoming.continuation.yield(line) { return }
+                start = newline + 1
             }
-            if pending.count > 1_048_576 { return }
+            guard pending.count + (count - start) <= 1_048_576 else { return }
+            pending.append(contentsOf: buffer[start..<count])
         }
     }
 

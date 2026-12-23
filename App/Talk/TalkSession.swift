@@ -10,6 +10,25 @@ protocol VoiceConversationInput: AnyObject {
     func start() throws
     func finish()
     func cancel()
+    var inputLatency: TimeInterval { get }
+    func prepare()
+}
+
+extension VoiceConversationInput {
+    var inputLatency: TimeInterval { 0.03 }
+    func prepare() {}
+}
+
+enum TalkCaptureFreshness {
+    static let maximumAge: TimeInterval = 20
+
+    /// A capture made while the user spoke is reused only if it is of the target still pinned and is recent enough.
+    static func isUsable(processID: Int32?, windowID: Int64?, hint: ScreenTargetHint, age: TimeInterval) -> Bool {
+        if age > maximumAge { return false }
+        if let expected = hint.processID, let actual = processID, expected != actual { return false }
+        if let expected = hint.windowID, let actual = windowID, expected != actual { return false }
+        return true
+    }
 }
 
 extension DictationController: VoiceConversationInput {}
@@ -38,11 +57,24 @@ final class TalkSession: ObservableObject {
         var capture: () async throws -> GuideObservation
         var acceptInput: (String, UUID?, TalkContextKey?) -> HomeController.AcceptedInput
         var targetHint: () -> ScreenTargetHint = { ScreenTargetHint() }
+        var circledArea: () -> CGRect? = { nil }
         var run: (HomeController.AcceptedInput, AgentCoordinator.SpatialContext?) -> (threadID: UUID, events: AsyncStream<AgentLoopEvent>, completion: Task<Void, Never>?)
         var waitForConversation: (UUID) async -> Void = { _ in }
         var guide: ((HomeController.AcceptedInput, AgentCoordinator.SpatialContext, Bool) -> Void)? = nil
         var warm: () async -> Void = {}
         var skill: (GuideObservation) -> String? = { _ in nil }
+        var prepareInput: () -> Void = {}
+        var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
+        var rehearse: ((String, ScreenTargetHint) async -> Void)?
+        /// False when the request needs the main brain.
+        var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Bool)?
+        /// Asks the main brain for its first move, which waits until the user lets go.
+        var askAhead: ((String, GuideObservation) async -> Void)?
+        var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
+        var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
+        /// Reads the window for the model while the request is still being saved.
+        var readAhead: ((_ screenIsChanging: Bool) async -> WindowLook.View)?
+        var repin: () -> Void = {}
         var requestPermission: () async -> Bool = { await DictationController.ensurePermission() }
         var makeClickInput: (
             _ onTranscript: @escaping (String) -> Void,
@@ -56,6 +88,8 @@ final class TalkSession: ObservableObject {
         }
         var stop: (UUID) -> Void = { _ in }
         var clickOutput: (any TalkSpeechOutput)?
+        var hasSteerableTasks: () -> Bool = { false }
+        var steer: (String, SteerPointer) -> Bool = { _, _ in false }
         var speechDrain: (() async -> Void)?
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var silenceTimeout: TimeInterval = 20
@@ -84,13 +118,29 @@ final class TalkSession: ObservableObject {
     private var clickOpenedForReply = false
     private var clickThreadID: UUID?
     private var clickSubmitted = false
-    private var clickDetector: EndOfTurnDetector?
-    private var clickMeteredAt = -TimeInterval.infinity
+    private let endpointer = ClickEndpointer()
+    private var speculation: Task<Void, Never>?
+    private(set) var isEndPending = false
+    private var captureHint: ScreenTargetHint?
+    private var captureStartedAt: TimeInterval?
+    private var turnGeneration = 0
     private static var screenAccessNoticeShown = false
     private static let bubbleCapacity = 150
     private var input: (any TalkSpeechInput)?
     private var warmTask: Task<Void, Never>?
     private var captureTask: Task<GuideObservation, Error>?
+    private var clickProbe: Task<Void, Never>?
+    private var rehearsal: Task<Void, Never>?
+    private var rehearsing = ""
+    private var rehearsals = 0
+    private var planTask: Task<Void, Never>?, keptPlan: Task<Void, Never>?
+    private var lookTask: Task<Void, Never>?
+    private var planned = ""
+    private var plans = 0
+    private var asks = 0
+    private var early = TalkSession.noEarlySteps
+    private var earlyTask: Task<Void, Never>?
+    private var scannedClick: VerifiedAXSession.ClickScan?
     var turnTask: Task<Void, Never>?
     var presentationTask: Task<Void, Never>?
     var askTransitionTask: Task<Void, Never>?
@@ -156,6 +206,7 @@ final class TalkSession: ObservableObject {
         sessionController.updateTalk { $0.isListening = true }
         output?.guideShowOverlay()
         PerfMark.mark("talk.listening")
+        services.prepareInput()
     }
 
     func holdCommitted() {
@@ -164,6 +215,25 @@ final class TalkSession: ObservableObject {
         tracer.start()
         let speech = services.makeInput()
         input = speech
+        (speech as? SFSpeechInput)?.onClickCandidate = { [weak self, weak speech] in
+            guard let self, self.phase == .listening, self.input === speech else { return }
+            self.probeClick()
+        }
+        forgetRehearsal()
+        forgetEarlySteps()
+        speech.onHeard = { [weak self, weak speech] text in
+            guard let self, self.input === speech else { return }
+            self.rehearse(text)
+            self.lookFor(text)
+            self.actEarly(text, from: .recognizer)
+            self.planAhead(text)
+        }
+        speech.onStreamed = { [weak self, weak speech] text in
+            guard let self, self.input === speech else { return }
+            self.lookFor(text)
+            self.actEarly(text, from: .decoder)
+            self.planAhead(text)
+        }
         let startedSynchronously: Bool
         do {
             startedSynchronously = try speech.startIfReady()
@@ -180,19 +250,34 @@ final class TalkSession: ObservableObject {
                 }
             }
         }
+        captureHint = services.targetHint()
+        captureStartedAt = services.now()
         captureTask = Task { @MainActor in try await services.capture() }
-        warmTask = Task { @MainActor in await services.warm() }
+        warmTask = Task { @MainActor [captureHint] in
+            async let glimpse: Void = Self.lookAhead(captureHint)
+            await services.warm()
+            await glimpse
+        }
+        services.output.prewarm()
+    }
+
+    private static func lookAhead(_ hint: ScreenTargetHint?) async {
+        guard let hint else { return }
+        MenuCommand.take(hint.processID)
+        await WindowEyes.prepare(hint)
     }
 
     func keyUp() {
         guard phase == .listening else { return }
+        let releasedAt = DispatchTime.now().uptimeNanoseconds
         phase = .thinking
         overlayState.voiceState = .processing
         overlayState.buddyState = .thinking
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = true }
         let trace = tracer.stop()
-        turnTask = Task { @MainActor [weak self] in
-            await self?.run(trace: trace)
+        services.output.prewarm()
+        turnTask = Task.now { [weak self] in
+            await self?.run(trace: trace, releasedAt: releasedAt)
         }
     }
 
@@ -221,14 +306,20 @@ final class TalkSession: ObservableObject {
     }
 
     private func abortActiveWork() {
+        turnGeneration += 1
+        captureHint = nil
+        captureStartedAt = nil
         turnTask?.cancel()
         turnTask = nil
         warmTask?.cancel()
         warmTask = nil
+        clearClickProbe()
         captureTask?.cancel()
         captureTask = nil
         input?.cancel()
         input = nil
+        forgetRehearsal()
+        forgetEarlySteps()
         services.output.shutUp()
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = false }
         overlayState.voiceState = .idle
@@ -236,6 +327,7 @@ final class TalkSession: ObservableObject {
     }
 
     private func inputFailed(_ error: Error) {
+        clearClickProbe()
         PerfMark.mark("talk.input_failed")
         input?.cancel()
         input = nil
@@ -250,15 +342,213 @@ final class TalkSession: ObservableObject {
         phase = .idle
     }
 
-    private func run(trace: [TraceSample]) async {
+    /// Each early question costs the user a model call. The recognizer adds words every half second or so,
+    /// but hands them over one by one within a few milliseconds.
+    private static let maxRehearsals = 6
+    private static let burst: Duration = .milliseconds(20)
+
+    private func rehearse(_ heard: String) {
+        guard let rehearse = services.rehearse, let captureTask, let pinned = captureHint else { return }
+        let goal = QuickPick.spokenGoal(heard)
+        guard goal != rehearsing else { return }
+        rehearsing = goal
+        rehearsal?.cancel()
+        guard rehearsals < Self.maxRehearsals, QuickPick.eligible(heard), !services.hasSteerableTasks(), services.circledArea() == nil else { return }
+        rehearsal = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.burst, tolerance: .zero)
+            await self?.waitForPause()
+            guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
+                  observation.processID == pinned.processID, observation.windowID == pinned.windowID,
+                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            self?.rehearsals += 1
+            await rehearse(heard, pinned)
+        }
+    }
+
+    /// Asks for the whole plan while the user is still talking, so the answer is ready or on its way when they stop.
+    private func planAhead(_ heard: String, isFinal: Bool = false) {
+        guard let plan = services.planAhead, let captureTask, let pinned = captureHint, earlyTask == nil, early.next == nil else { return }
+        let done = early.done.map(\.step)
+        let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
+        let key = SpokenNumbers.key(goal)
+        // The slower recognizer repeats words the faster one already sent.
+        let canPlan = OnePlan.eligible(goal), canAsk = !isFinal && done.isEmpty && services.askAhead != nil && AgentCoordinator.canAskAhead(goal)
+        guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), canPlan || canAsk,
+              !services.hasSteerableTasks(), services.circledArea() == nil else { return }
+        // The same words again are the same question, and cancelling it would throw away the answer on its way.
+        if isFinal, key == planned { keptPlan = planTask } else { planTask?.cancel() }
+        planned = key
+        planTask = Task { @MainActor [weak self] in
+            if !isFinal {
+                try? await Task.sleep(for: self?.input?.isPausing == true ? .milliseconds(5) : Self.burst, tolerance: .zero)
+                await self?.waitForPause()
+            }
+            guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
+                  observation.processID == pinned.processID, observation.windowID == pinned.windowID,
+                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            self?.plans += 1
+            if canPlan, await plan(goal, pinned, isFinal) { return }
+            guard canAsk, let self, !Task.isCancelled, input?.isPausing == true, asks < Self.maxAsks else { return }
+            asks += 1
+            await services.askAhead?(goal, observation)
+        }
+    }
+
+    private static let maxPlans = 10
+    private static let maxAsks = 2
+    private static let longestWait: Duration = .milliseconds(400)
+
+    /// A question about half a sentence is thrown away, and each one costs the user a model call. More words cancel this wait.
+    private func waitForPause() async {
+        let deadline = ContinuousClock.now + Self.longestWait
+        while !Task.isCancelled, input?.isPausing == false, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10), tolerance: .zero)
+        }
+    }
+
+    /// The words before a step can still change for a moment after they are heard.
+    private static let steadyTime: Duration = .milliseconds(140)
+
+    /// Does the steps the user has already moved on from. The one they are saying now always waits for the key to come up.
+    private func actEarly(_ heard: String, from source: EarlySteps.Source) {
+        early.hear(heard, from: source)
+        guard let act = services.actEarly, earlyTask == nil, early.next != nil, phase == .listening,
+              !services.hasSteerableTasks(), services.circledArea() == nil else { return }
+        earlyTask = Task { @MainActor [weak self] in
+            while let step = self?.early.next {
+                guard (try? await Task.sleep(for: Self.steadyTime, tolerance: .zero)) != nil, self?.phase == .listening else { break }
+                guard self?.early.next == step else { continue }
+                let outcome = await act(step, self?.early.done.isEmpty == false)
+                guard !Task.isCancelled, let self else { return }
+                early.finish(step, outcome)
+                guard case .done(let receipt) = outcome else { continue }
+                PerfMark.mark("talk.early_step")
+                sessionController.updateTalk { $0.earlyReceipt = receipt }
+                lookAgain()
+            }
+            guard !Task.isCancelled, let self else { return }
+            earlyTask = nil
+            planned = ""
+            planAhead(early.latest)
+        }
+    }
+
+    /// Finds the button while its name is still being said. Nothing is pressed here.
+    private func lookFor(_ heard: String) {
+        guard let look = services.lookFor, let pinned = captureHint, earlyTask == nil, early.done.isEmpty else { return }
+        let steps = SpokenSteps(heard).steps
+        guard steps.count == 1, SpokenSteps.isPress(steps[0]), !SpokenSteps.isConsequential(steps[0]) else { return }
+        lookTask?.cancel()
+        lookTask = Task { await look(steps[0], pinned) }
+    }
+
+    /// Once the key is up the last step is certain too. Harmless ones are pressed at once, while the request is being saved.
+    /// True when nothing is left to do.
+    private func actOnTheRest(of transcript: String) async -> Bool {
+        let spoken = SpokenSteps(transcript)
+        guard let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
+              spoken.isLiteral, !spoken.pointsAtSomething, !SpokenSteps.takesBack(transcript), captureHint != nil else { return false }
+        let left = spoken.remaining(after: early.done.map(\.step))
+        guard !left.isEmpty, left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }
+        for step in left {
+            let outcome = await act(step, !early.done.isEmpty)
+            guard !Task.isCancelled else { return false }
+            early.finish(step, outcome)
+            guard case .done(let receipt) = outcome else { return false }
+            PerfMark.mark("talk.last_step")
+            sessionController.updateTalk { $0.earlyReceipt = receipt }
+        }
+        return true
+    }
+
+    private func readAhead(_ heard: String) -> Task<WindowLook.View, Never>? {
+        guard let read = services.readAhead, services.circledArea() == nil, SpokenSteps(heard).onlyAsks(after: early.done.map(\.step)) else { return nil }
+        let isChanging = !early.done.isEmpty
+        return Task { await read(isChanging) }
+    }
+
+    private func lookAgain() {
+        services.repin()
+        captureHint = services.targetHint()
+        captureStartedAt = services.now()
+        captureTask?.cancel()
+        captureTask = Task { @MainActor [services] in try await services.capture() }
+        clearClickProbe()
+    }
+
+    private func forgetEarlySteps() {
+        earlyTask?.cancel()
+        earlyTask = nil
+        early = Self.noEarlySteps
+    }
+
+    private static var noEarlySteps: EarlySteps { EarlySteps { QuickPick.launch($0) != nil } }
+
+    private func forgetRehearsal() {
+        rehearsal?.cancel()
+        rehearsal = nil
+        rehearsing = ""
+        rehearsals = 0
+        planTask?.cancel()
+        keptPlan?.cancel()
+        (planTask, keptPlan) = (nil, nil)
+        lookTask?.cancel()
+        lookTask = nil
+        planned = ""
+        plans = 0
+        asks = 0
+        QuickPick.forgetRehearsal()
+    }
+
+    // A partial can trigger one label-only read. The turn never waits for it.
+    private func probeClick() {
+        guard clickProbe == nil, VerifiedPlanTool.enabled, let captureTask, let pinned = captureHint else { return }
+        clickProbe = Task { @MainActor [weak self] in
+            guard let observation = try? await captureTask.value, !Task.isCancelled,
+                  observation.processID == pinned.processID, observation.windowID == pinned.windowID,
+                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            let hint = ScreenTargetHint(bundleID: pinned.bundleID, processID: pinned.processID,
+                                        windowID: pinned.windowID, windowTitle: pinned.windowTitle ?? observation.snapshot.windowTitle)
+            let scan = await VerifiedAXSession.scanClick(hint: hint)
+            if !Task.isCancelled { self?.scannedClick = scan }
+        }
+    }
+
+    private func clearClickProbe() {
+        clickProbe?.cancel()
+        clickProbe = nil
+        scannedClick = nil
+    }
+
+    private func run(trace: [TraceSample], releasedAt: UInt64) async {
+        let generation = turnGeneration
         do {
             try Task.checkCancellation()
             guard let speech = input else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(250))
+            if scannedClick?.isFresh == false { clearClickProbe() }
+            if speech.anticipatingClick { probeClick() }
+            defer {
+                if generation == turnGeneration {
+                    clearClickProbe()
+                    forgetRehearsal()
+                }
+            }
+            var reading = earlyTask == nil ? readAhead(early.latest) : nil
+            defer { reading?.cancel() }
+            try await speech.drainAfterRelease()
+            let tailDone = DispatchTime.now().uptimeNanoseconds
+            PerfMark.mark("talk.stt.tail_done")
             let (transcript, words) = await speech.finalize()
+            let transcriptReady = DispatchTime.now().uptimeNanoseconds
+            let lastVoice = speech.lastVoicedUptime
+            let allowsSpeechPlan = speech.allowsSpeechPlan
+            let preparedSpeech = speech.preparedSpeech
             PerfMark.mark("talk.stt.final")
             input = nil
+            await earlyTask?.value
             try Task.checkCancellation()
+            if !SpokenSteps(transcript).onlyAsks(after: early.done.map(\.step)) { reading?.cancel(); reading = nil }
+            else if reading == nil { reading = readAhead(transcript) }
             sessionController.updateTalk { $0.transcript = transcript }
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 output?.guideReportFailure("I didn’t catch that. Hold ⌃⌥ and try again.", recovery: nil)
@@ -269,8 +559,20 @@ final class TalkSession: ObservableObject {
                 return
             }
             try Task.checkCancellation()
+            if services.hasSteerableTasks() {
+                let captured = try? await captureTask?.value
+                try Task.checkCancellation()
+                let visible = captured.flatMap { (try? GuideTargetValidator.requireUnprotected($0)) != nil ? $0 : nil }
+                let pointer = SteerPointer.read(words: words, trace: trace, elements: visible?.observedElements ?? [],
+                                                window: SteerPointer.liveWindow)
+                if services.steer(transcript, pointer) {
+                    cancel()
+                    _ = sessionController.requestDismissal()
+                    return
+                }
+            }
             guard case .talking(let original) = sessionController.state else { throw CancellationError() }
-            let hint = services.targetHint()
+            var hint = services.targetHint()
             let contextKey: TalkContextKey?
             if let processID = hint.processID, let windowID = hint.windowID {
                 contextKey = TalkContextKey(processID: processID, windowID: windowID)
@@ -278,17 +580,39 @@ final class TalkSession: ObservableObject {
                 contextKey = nil
             }
             let accepted = services.acceptInput(transcript, original.threadID, contextKey)
-            sessionController.updateTalk { $0.threadID = accepted.threadID }
-            try await accepted.saved.value
-            PerfMark.mark("talk.saved")
-            try Task.checkCancellation()
-            let observation: GuideObservation
-            if let captureTask {
-                observation = try await captureTask.value
-                self.captureTask = nil
-            } else {
-                observation = try await services.capture()
+            let runID = accepted.request.id
+            PerfMark.write("voice.accepted", runID: runID)
+            if let lastVoice, lastVoice > 0, lastVoice <= Double(transcriptReady) / 1e9 {
+                PerfMark.write("voice.last_buffer", runID: runID, atUptimeNS: UInt64(lastVoice * 1e9))
             }
+            PerfMark.write("voice.released", runID: runID, atUptimeNS: releasedAt)
+            PerfMark.write("voice.audio_end", runID: runID, atUptimeNS: tailDone)
+            PerfMark.write("voice.transcript", runID: runID, atUptimeNS: transcriptReady)
+            sessionController.updateTalk { $0.threadID = accepted.threadID }
+            let guide: (start: (HomeController.AcceptedInput, AgentCoordinator.SpatialContext, Bool) -> Void, full: Bool)? = services.guide.flatMap {
+                switch GuideIntentParser.parse(transcript) {
+                case .guide: ($0, false)
+                case .showEverything: ($0, true)
+                default: nil
+                }
+            }
+            var isDone = false
+            if allowsSpeechPlan, guide == nil {
+                let before = early.done.count
+                isDone = await actOnTheRest(of: transcript)
+                try Task.checkCancellation()
+                if !isDone {
+                    if early.done.count > before {
+                        lookAgain()
+                        hint = services.targetHint()
+                    }
+                    planAhead(transcript, isFinal: true)
+                }
+            }
+            // With everything done, the picture from before the presses is only a record of what the request was about.
+            let taken = isDone ? try? await captureTask?.value : nil
+            let observation = if let taken { taken } else { try await observationForTurn(hint: hint) }
+            PerfMark.write("voice.observed", runID: runID)
             try Task.checkCancellation()
             try GuideTargetValidator.requireUnprotected(observation)
             if observation.screenshotData == nil, !Self.screenAccessNoticeShown, !CGPreflightScreenCaptureAccess() {
@@ -312,29 +636,51 @@ final class TalkSession: ObservableObject {
             } else {
                 PerfMark.markDynamic("deixis.window")
             }
-            let spatial = AgentCoordinator.SpatialContext(
-                observation: observation, bindings: bindings, skill: services.skill(observation)
+            var spatial = AgentCoordinator.SpatialContext(
+                observation: observation, bindings: bindings, skill: services.skill(observation),
+                circledArea: services.circledArea()
             )
+            spatial.early = early.done
+            spatial.reading = reading
+            if allowsSpeechPlan, let pinned = captureHint, accepted.request.text.utf8.elementsEqual(transcript.utf8),
+               pinned.processID == observation.processID, pinned.windowID == observation.windowID {
+                spatial.allowsSpeechPlan = true
+                spatial.preparedSpeech = preparedSpeech
+                if hint == pinned {
+                    spatial.earlyClick = scannedClick
+                    if let prepare = services.preparePlan, VerifiedPlanTool.enabled, spatial.circledArea == nil,
+                       pinned.processID != nil, pinned.windowID != nil, spatial.target == pinned,
+                       let command = AgentCoordinator.speechPlan(spatial, goal: transcript),
+                       scannedClick?.isFresh != true {
+                        clearClickProbe()
+                        spatial.preparedSpeech = command
+                        let context = spatial
+                        spatial.preparedPlan = .init(command: command, preparation: Task {
+                            await prepare(command, context, accepted.threadID, runID)
+                        })
+                    }
+                }
+                if preparedSpeech != nil { PerfMark.write("voice.plan_reused", runID: runID) }
+            }
+            defer { spatial.preparedPlan?.preparation.cancel() }
+            PerfMark.write("voice.context", runID: runID)
+            try await accepted.saved.value
+            PerfMark.write("voice.saved", runID: runID)
+            PerfMark.mark("talk.saved")
             await presentationTask?.value
             try Task.checkCancellation()
+            guard generation == turnGeneration else { throw CancellationError() }
             guard case .talking(let talk) = sessionController.state else { throw CancellationError() }
-            if let guide = services.guide {
-                let full: Bool?
-                switch GuideIntentParser.parse(transcript) {
-                case .guide: full = false
-                case .showEverything: full = true
-                default: full = nil
-                }
-                if let full {
-                    if let threadID = talk.threadID { await services.waitForConversation(threadID) }
-                    try Task.checkCancellation()
-                    guard case .talking(let current) = sessionController.state, current.id == talk.id else { throw CancellationError() }
-                    cancel()
-                    _ = sessionController.requestDismissal()
-                    guide(accepted, spatial, full)
-                    return
-                }
+            if let guide {
+                if let threadID = talk.threadID { await services.waitForConversation(threadID) }
+                try Task.checkCancellation()
+                guard case .talking(let current) = sessionController.state, current.id == talk.id else { throw CancellationError() }
+                cancel()
+                _ = sessionController.requestDismissal()
+                guide.start(accepted, spatial, guide.full)
+                return
             }
+            PerfMark.write("voice.routed", runID: runID)
             let run = services.run(accepted, spatial)
             presentationTask = run.completion
             sessionController.updateTalk { $0.threadID = run.threadID }
@@ -343,7 +689,8 @@ final class TalkSession: ObservableObject {
                 output?.guideReportFailure("Your sound is off, so the full answer is in our conversation.", recovery: .thread(run.threadID))
             }
             if Self.asksForReply(answerText) {
-                while services.output.isSpeaking, !Task.isCancelled { try await Task.sleep(for: .milliseconds(100)) }
+                await services.output.waitUntilFinished(limit: Self.speechWaitLimit)
+                try Task.checkCancellation()
                 startClick(forReply: true)
             }
         } catch is CancellationError {
@@ -370,6 +717,7 @@ final class TalkSession: ObservableObject {
         }
     }
 
+    static let speechWaitLimit: Duration = .seconds(180)
     static let logger = Logger(subsystem: "ai.perry.talk", category: "turn")
 
     static func failureText(_ error: Error) -> String {
@@ -390,10 +738,30 @@ final class TalkSession: ObservableObject {
         var errorDescription: String? { message }
     }
 
+    private func observationForTurn(hint: ScreenTargetHint) async throws -> GuideObservation {
+        guard let captureTask else { return try await services.capture() }
+        let startedAt = captureStartedAt
+        let observation = try await captureTask.value
+        self.captureTask = nil
+        let age = startedAt.map { services.now() - $0 } ?? 0
+        guard TalkCaptureFreshness.isUsable(
+            processID: observation.processID, windowID: observation.windowID, hint: hint, age: age
+        ) else {
+            PerfMark.mark("talk.capture_stale")
+            try Task.checkCancellation()
+            return try await services.capture()
+        }
+        return observation
+    }
+
     private func stream(events: AsyncStream<AgentLoopEvent>, observation: GuideObservation) async throws {
         var chunker = SentenceChunker()
         var completed = false
         answerText = ""
+        let preview = AnswerPreview { [weak self] text in
+            self?.sessionController.updateTalk { $0.answerText = text }
+        }
+        defer { preview.flush() }
         firstTextMarked = false
         marks.beginTurn()
         firstAudioMarked = false
@@ -402,7 +770,7 @@ final class TalkSession: ObservableObject {
             switch event {
             case .textDelta(let delta):
                 answerText += delta
-                sessionController.updateTalk { $0.answerText = self.answerText }
+                preview.submit(answerText)
                 if !firstTextMarked {
                     firstTextMarked = true
                     PerfMark.mark("answer.first_text")
@@ -427,6 +795,7 @@ final class TalkSession: ObservableObject {
             }
         }
         try Task.checkCancellation()
+        preview.flush()
         guard completed else {
             throw ResponseError(message: "The spoken answer ended unexpectedly. Your question and partial answer are still shown.")
         }
@@ -434,10 +803,8 @@ final class TalkSession: ObservableObject {
             speak(remainder)
         }
         sessionController.updateTalk { $0.isWorking = false; $0.turnCount += 1 }
-        while services.output.isSpeaking {
-            try Task.checkCancellation()
-            try await Task.sleep(for: .milliseconds(25))
-        }
+        await services.output.waitUntilFinished(limit: Self.speechWaitLimit)
+        try Task.checkCancellation()
         overlayState.voiceState = .idle
         overlayState.buddyState = .success
         phase = .idle
@@ -471,13 +838,18 @@ final class TalkSession: ObservableObject {
         error = nil
         clickThreadID = nil
         clickState = .requestingPermission
+        let endpointer = self.endpointer
         let input = services.makeClickInput(
             { [weak self] text in Task { @MainActor in self?.handleClickTranscript(text, generation: generation) } },
             { [weak self] text in Task { @MainActor in self?.handleClickPartial(text, generation: generation) } },
-            { [weak self] time, rms in Task { @MainActor in self?.handleClickLevel(rms, at: time, generation: generation) } },
+            { [weak self, endpointer] time, rms in
+                guard let outcome = endpointer.frame(rms: rms, at: time, generation: generation) else { return }
+                Task { @MainActor in self?.handleClickOutcome(outcome, generation: generation) }
+            },
             { [weak self] failure in Task { @MainActor in self?.handleClickFailure(failure, generation: generation) } }
         )
         clickInput = input
+        input.prepare()
         clickPermissionTask = Task { [weak self] in
             guard let self else { return }
             let granted = await services.requestPermission()
@@ -496,9 +868,9 @@ final class TalkSession: ObservableObject {
                 input.cancel()
                 return
             }
-            clickDetector = EndOfTurnDetector(startedAt: services.now())
-            clickMeteredAt = -.infinity
+            endpointer.arm(generation: generation, startedAt: services.now())
             clickState = .listening
+            clickSpeech.prewarm()
             armClickSilenceTimeout(generation: generation)
         }
     }
@@ -508,11 +880,11 @@ final class TalkSession: ObservableObject {
         if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             cancelClick()
         } else {
-            finishListening()
+            finishListening(drainingOutstandingAudio: true)
         }
     }
 
-    func finishListening() {
+    func finishListening(drainingOutstandingAudio: Bool = false) {
         guard clickState == .listening else { return }
         level = 0
         endProgress = 0
@@ -521,8 +893,27 @@ final class TalkSession: ObservableObject {
         clickFinalizeTask = nil
         clickSilenceTask?.cancel()
         clickSilenceTask = nil
-        clickInput?.finish()
+        endpointer.disarm()
+        isEndPending = false
+        speculation = nil
         let generation = clickGeneration
+        let pad = drainingOutstandingAudio
+            ? endpointer.releasePad(now: services.now(), latency: clickInput?.inputLatency ?? 0, generation: generation)
+            : .zero
+        guard pad > .zero else {
+            closeClickInput(generation: generation)
+            return
+        }
+        PerfMark.mark("talk.click.release_drain")
+        clickFinalizeTask = Task { [weak self] in
+            try? await Task.sleep(for: pad)
+            guard let self, !Task.isCancelled, self.clickGeneration == generation, self.clickState == .thinking else { return }
+            self.closeClickInput(generation: generation)
+        }
+    }
+
+    private func closeClickInput(generation: Int) {
+        clickInput?.finish()
         let timeout = services.finalTranscriptTimeout
         clickFinalizeTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
@@ -540,6 +931,10 @@ final class TalkSession: ObservableObject {
 
     func cancelClick() {
         clickGeneration += 1
+        endpointer.disarm()
+        isEndPending = false
+        speculation?.cancel()
+        speculation = nil
         clickPermissionTask?.cancel()
         clickPermissionTask = nil
         clickFinalizeTask?.cancel()
@@ -576,29 +971,45 @@ final class TalkSession: ObservableObject {
     private func handleClickPartial(_ text: String, generation: Int) {
         guard clickGeneration == generation, clickState == .listening, !clickSubmitted, !text.isEmpty else { return }
         transcript = text
-        _ = clickDetector?.transcript(at: services.now(), text: text, lastWordEnd: 0)
+        if let outcome = endpointer.transcript(text, at: services.now(), generation: generation) {
+            handleClickOutcome(outcome, generation: generation)
+        }
         armClickSilenceTimeout(generation: generation)
     }
 
-    private func handleClickLevel(_ rms: Double, at time: TimeInterval, generation: Int) {
+    func handleClickOutcome(_ outcome: ClickEndpointer.Outcome, generation: Int) {
         guard clickGeneration == generation, clickState == .listening else { return }
-        switch clickDetector?.frame(at: time, rms: rms) {
-        case .commit?:
+        switch outcome {
+        case .meter(let value, let progress):
+            level = value
+            endProgress = progress
+        case .pending:
+            beginSpeculation()
+        case .resumed:
+            cancelSpeculation()
+        case .commit:
             finishListening()
-        case .abort?:
+        case .abort:
             failClick("I didn’t hear anything. Check your microphone.")
-        case .silence(_, let progress)?:
-            meter(rms, progress: progress, at: time)
-        default:
-            meter(rms, progress: 0, at: time)
         }
     }
 
-    private func meter(_ rms: Double, progress: Double, at time: TimeInterval) {
-        guard time - clickMeteredAt >= 0.05 else { return }
-        clickMeteredAt = time
-        level = min(max((20 * log10(max(rms, 1e-7)) + 60) / 50, 0), 1)
-        endProgress = progress
+    /// While the user may still continue, prepare only what is local and read-only. Nothing the draft says leaves the
+    /// device, no tool runs, and nothing is saved until the turn commits.
+    private func beginSpeculation() {
+        guard speculation == nil, !clickSubmitted else { return }
+        isEndPending = true
+        PerfMark.mark("talk.end.pending")
+        clickSpeech.prewarm()
+        speculation = Task { @MainActor [services] in await services.warm() }
+    }
+
+    private func cancelSpeculation() {
+        guard isEndPending else { return }
+        PerfMark.mark("talk.end.resumed")
+        isEndPending = false
+        speculation?.cancel()
+        speculation = nil
     }
 
     private func handleClickFailure(_ failure: Error, generation: Int) {
@@ -633,6 +1044,7 @@ final class TalkSession: ObservableObject {
         transcript = trimmed
         clickState = .thinking
         clickInput = nil
+        clickSpeech.prewarm()
         let run = services.run(services.acceptInput(trimmed, nil, nil), nil)
         clickThreadID = run.threadID
         clickTurnTask = Task { [weak self] in
@@ -709,10 +1121,7 @@ final class TalkSession: ObservableObject {
             await speechDrain()
             return
         }
-        for _ in 0..<1200 {
-            guard clickSpeech.isSpeaking, !Task.isCancelled else { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+        await clickSpeech.waitUntilFinished(limit: Self.speechWaitLimit)
     }
 
     private func armClickSilenceTimeout(generation: Int) {
@@ -727,6 +1136,10 @@ final class TalkSession: ObservableObject {
     }
 
     private func failClick(_ message: String) {
+        endpointer.disarm()
+        isEndPending = false
+        speculation?.cancel()
+        speculation = nil
         clickFinalizeTask?.cancel()
         clickFinalizeTask = nil
         clickSilenceTask?.cancel()

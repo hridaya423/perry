@@ -1,9 +1,8 @@
 import Foundation
-import PerryGuide
 import PerryRuntimes
 
 enum ScreenWorkerScope: Hashable, Sendable {
-    case background, foreground, guide, dictation, health
+    case background, foreground, guide, dictation
 
     var capacity: Int { self == .background ? 3 : 1 }
 }
@@ -32,29 +31,42 @@ struct ScreenWorkerHandle: Sendable {
     fileprivate let service: ScreenWorkerService
     fileprivate let allocation: UUID
 
-    func capture(target: ScreenTargetHint?, includeScreenshot: Bool = true) async throws -> ScreenCapturedWindow {
-        try await service.capture(target: target, includeScreenshot: includeScreenshot, allocation: allocation)
+    /// Without a hint, the window in front.
+    func find(_ hint: ScreenTargetHint?) async throws -> ScreenWindowTarget {
+        try await service.find(hint, allocation: allocation)
     }
 
-    func execute(_ action: ComputerAction) async throws -> StepResult {
-        try await service.execute(action, allocation: allocation)
+    /// Without a target, the window it read last, or else the one in front.
+    func capture(target: ScreenTargetHint? = nil, _ part: WindowReader.Part = .both) async throws -> ScreenCapturedWindow {
+        try await service.capture(target: target, part, allocation: allocation)
     }
 
-    func insertText(_ text: String, target: ScreenTargetHint) async throws -> ScreenWindowTarget {
+    /// Acts in the window it read last, by the controls it found there.
+    func perform(_ action: ComputerAction) async throws {
+        try await service.perform(action, allocation: allocation)
+    }
+
+    /// The same, only while that window is still the one a plan was made for.
+    func perform(_ action: ComputerAction, in window: ExecutableAction.WindowIdentity) async throws {
+        try await service.perform(action, in: window, allocation: allocation)
+    }
+
+    func insertText(_ text: String, target: ScreenTargetHint) async throws {
         try await service.insertText(text, target: target, allocation: allocation)
-    }
-
-    func probeTarget(_ target: ScreenTargetHint?) async throws -> ScreenWindowTarget {
-        try await service.probeTarget(target, allocation: allocation)
     }
 
     func claimResources(_ resources: Set<BackgroundTaskResource>) async throws {
         try await service.claim(resources, allocation: allocation)
     }
+}
 
-    func retire() async throws {
-        try await service.retire(allocation)
-    }
+/// How a worker reaches windows. Tests put windows of their own here.
+struct WindowAccess: Sendable {
+    var find: @Sendable (ScreenTargetHint?) async throws -> ScreenWindowTarget
+    var read: @Sendable (ScreenWindowTarget, WindowReader.Part) async throws -> WindowReader.Reading
+    var act: @Sendable (ComputerAction, WindowHands) async throws -> Void
+
+    static let live = WindowAccess(find: { try WindowReader.resolve($0) }, read: { try await WindowReader.read($0, $1) }, act: { try await $1.perform($0) })
 }
 
 private enum ScreenWorkerContext {
@@ -66,47 +78,25 @@ actor ScreenWorkerService {
 
     private struct Worker {
         let scope: ScreenWorkerScope
-        let client: AgentDesktopClient
         var resources: Set<BackgroundTaskResource>
+        /// The window it read last.
+        var hands: WindowHands?
         var cancelOperation: @Sendable () -> Void = {}
         var operationFinished = false
         var waiter: CheckedContinuation<Void, Never>?
-        var retirement: Task<Void, Error>?
+        var isRetiring = false
         var completion: Task<Void, Error>?
         var stopDeadline: ContinuousClock.Instant?
-        var droppedActions = 0
+        var drainWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     }
 
     private let serviceID = UUID()
-    private let configuration: AgentDesktopConfiguration?
-    private let fallbackSource: FallbackSource
+    private let windows: WindowAccess
     private var admission = Admission.accepting
     private var workers: [UUID: Worker] = [:]
     private var maintenanceCompletion: Task<Void, Never>?
 
-    private enum FallbackSource {
-        case discover
-        case resolved(CuaDriverConfiguration?)
-    }
-
-    init() {
-        configuration = nil
-        fallbackSource = .discover
-    }
-
-    init(configuration: AgentDesktopConfiguration, fallback: CuaDriverConfiguration? = nil) {
-        self.configuration = configuration
-        fallbackSource = .resolved(fallback)
-    }
-
-    private func fallbackConfiguration() -> CuaDriverConfiguration? {
-        switch fallbackSource {
-        case .discover:
-            return CuaDriverConfiguration.discoverWithInstalledApps()
-        case .resolved(let configuration):
-            return configuration
-        }
-    }
+    init(windows: WindowAccess = .live) { self.windows = windows }
 
     func withWorker<Value: Sendable>(
         scope: ScreenWorkerScope,
@@ -121,13 +111,7 @@ actor ScreenWorkerService {
         let allocation = UUID()
         let resources = Self.normalized(resources)
         try requireAvailable(resources, excluding: allocation)
-        let fallback = fallbackConfiguration().map {
-            CuaDriverClient(configuration: $0, allowsRestart: true, allowsForegroundInput: false)
-        }
-        let client = configuration.map {
-            AgentDesktopClient(configuration: $0, allowsRestart: true, allowsForegroundInput: scope == .foreground, fallback: fallback)
-        } ?? AgentDesktopClient(allowsRestart: true, allowsForegroundInput: scope == .foreground, fallback: fallback)
-        workers[allocation] = Worker(scope: scope, client: client, resources: resources)
+        workers[allocation] = Worker(scope: scope, resources: resources)
         let handle = ScreenWorkerHandle(service: self, allocation: allocation)
         let serviceID = serviceID
         let task = Task {
@@ -199,140 +183,80 @@ actor ScreenWorkerService {
         await maintenanceCompletion?.value
     }
 
-    func reloadConfiguration() async throws {
-        try await withWorkersStopped {}
-    }
-
-    func health() async -> ScreenDriverHealth {
-        do {
-            return try await withWorker(scope: .health, resources: []) { handle in
-                let client = try await self.client(for: handle.allocation)
-                return await client.health()
-            }
-        } catch {
-            return ScreenDriverHealth(ready: false, summary: "Screen control isn’t responding. Try again.")
-        }
-    }
-
     fileprivate func claim(_ resources: Set<BackgroundTaskResource>, allocation: UUID) throws {
         try Task.checkCancellation()
-        _ = try client(for: allocation)
+        _ = try activeWorker(allocation)
         let resources = Self.normalized(resources)
         try requireAvailable(resources, excluding: allocation)
         workers[allocation]?.resources.formUnion(resources)
     }
 
-    private static let maxReadRetries = 3
+    fileprivate func capture(target hint: ScreenTargetHint?, _ part: WindowReader.Part, allocation: UUID) async throws -> ScreenCapturedWindow {
+        let worker = try activeWorker(allocation)
+        PerfMark.mark("guide.resolve.begin")
+        let target = try await windows.find(hint ?? worker.hands?.target.hint)
+        PerfMark.mark("guide.resolve.end")
+        try claim([.application(target.bundleID)], allocation: allocation)
+        PerfMark.mark("guide.state.begin")
+        defer { PerfMark.mark("guide.state.end") }
+        let reading = try await windows.read(target, part)
+        _ = try activeWorker(allocation)
+        workers[allocation]?.hands = WindowHands(target: target, controls: reading.controls)
+        return reading.window
+    }
 
-    private func retryingRead<Value>(
-        _ allocation: UUID,
-        _ read: (AgentDesktopClient) async throws -> Value
-    ) async throws -> Value {
-        var retriesLeft = Self.maxReadRetries
-        while true {
-            do {
-                return try await read(try client(for: allocation))
-            } catch let error as ScreenDriverError where error == .noTargetWindow || error == .appBusy {
-                throw error
-            } catch let error as ScreenDriverError where error.isRespawnableReadFailure && retriesLeft > 0 {
-                retriesLeft -= 1
-            } catch {
-                beginRetirement(allocation)
-                throw error
-            }
+    fileprivate func find(_ hint: ScreenTargetHint?, allocation: UUID) async throws -> ScreenWindowTarget {
+        _ = try activeWorker(allocation)
+        return try await windows.find(hint)
+    }
+
+    fileprivate func perform(_ action: ComputerAction, in window: ExecutableAction.WindowIdentity? = nil, allocation: UUID) async throws {
+        try Task.checkCancellation()
+        guard let hands = try activeWorker(allocation).hands else { throw ScreenError.targetNotFound }
+        guard window.map({ $0.processID == hands.target.processID && Int64($0.windowID) == hands.target.windowID && $0.bundleID.caseInsensitiveCompare(hands.target.bundleID) == .orderedSame }) ?? true else {
+            throw ScreenError.targetMismatch
         }
+        try claim([.application(hands.target.bundleID)], allocation: allocation)
+        try await windows.act(action, hands)
     }
 
-    fileprivate func capture(target hint: ScreenTargetHint?, includeScreenshot: Bool = true, allocation: UUID) async throws -> ScreenCapturedWindow {
-        try await retryingRead(allocation) { client in
-            let sessionID = allocation.uuidString
-            PerfMark.mark("guide.resolve.begin")
-            let target = try await client.resolveTarget(hint, sessionID: sessionID)
-            PerfMark.mark("guide.resolve.end")
-            try self.claim([.application(target.bundleID)], allocation: allocation)
-            PerfMark.mark("guide.state.begin")
-            defer { PerfMark.mark("guide.state.end") }
-            return try await client.capture(resolvedTarget: target, sessionID: sessionID, includeScreenshot: includeScreenshot)
-        }
+    fileprivate func insertText(_ text: String, target hint: ScreenTargetHint, allocation: UUID) async throws {
+        _ = try activeWorker(allocation)
+        let target = try await windows.find(hint)
+        try claim([.application(target.bundleID)], allocation: allocation)
+        try await windows.act(.type(text, into: nil), WindowHands(target: target, controls: [:]))
     }
 
-    fileprivate func probeTarget(_ hint: ScreenTargetHint?, allocation: UUID) async throws -> ScreenWindowTarget {
-        try await retryingRead(allocation) { client in
-            try await client.resolveTarget(hint, sessionID: allocation.uuidString)
-        }
-    }
-
-    fileprivate func insertText(_ text: String, target hint: ScreenTargetHint, allocation: UUID) async throws -> ScreenWindowTarget {
-        do {
-            let client = try client(for: allocation)
-            let sessionID = allocation.uuidString
-            let target = try await client.resolveTarget(hint, sessionID: sessionID)
-            try claim([.application(target.bundleID)], allocation: allocation)
-            return try await client.insertText(text, resolvedTarget: target, sessionID: sessionID)
-        } catch {
-            beginRetirement(allocation)
-            throw error
-        }
-    }
-
-    fileprivate func execute(_ action: ComputerAction, allocation: UUID) async throws -> StepResult {
-        do {
-            try Task.checkCancellation()
-            let client = try client(for: allocation)
-            guard let target = await client.target(for: allocation.uuidString) else {
-                throw ScreenDriverError.targetNotFound
-            }
-            try claim([.application(target.bundleID)], allocation: allocation)
-            let result = try await client.execute(action, sessionID: allocation.uuidString)
-            workers[allocation]?.droppedActions = 0
-            return result
-        } catch let error as ScreenDriverError where error.isTargetFact {
-            throw error
-        } catch let error as ScreenDriverError where error.isRespawnableReadFailure
-            && (workers[allocation]?.droppedActions ?? Self.maxReadRetries) < Self.maxReadRetries {
-            workers[allocation]?.droppedActions += 1
-            throw ScreenDriverError.actionUnanswered
-        } catch {
-            beginRetirement(allocation)
-            throw error
-        }
-    }
-
-    fileprivate func retire(_ allocation: UUID) async throws {
-        guard workers[allocation] != nil else { throw ScreenWorkerError.retired }
-        try await beginRetirement(allocation).value
-    }
-
-    private func client(for allocation: UUID) throws -> AgentDesktopClient {
-        guard let worker = workers[allocation], worker.retirement == nil else {
+    private func activeWorker(_ allocation: UUID) throws -> Worker {
+        guard let worker = workers[allocation], !worker.isRetiring else {
             throw ScreenWorkerError.retired
         }
-        return worker.client
+        return worker
     }
 
     private func operationFinished(_ allocation: UUID) {
         workers[allocation]?.operationFinished = true
+        if let drained = workers[allocation]?.drainWaiters {
+            workers[allocation]?.drainWaiters = [:]
+            for waiter in drained.values { waiter.resume() }
+        }
         let waiter = workers[allocation]?.waiter
         workers[allocation]?.waiter = nil
         waiter?.resume()
     }
 
     private func waitForOperationOrRetirement(_ allocation: UUID) async {
-        guard let worker = workers[allocation], !worker.operationFinished, worker.retirement == nil else { return }
+        guard let worker = workers[allocation], !worker.operationFinished, !worker.isRetiring else { return }
         await withCheckedContinuation { workers[allocation]?.waiter = $0 }
     }
 
-    @discardableResult
-    private func beginRetirement(_ allocation: UUID) -> Task<Void, Error> {
-        guard let worker = workers[allocation] else { return Task {} }
-        if let retirement = worker.retirement { return retirement }
-        let retirement = Task { try await worker.client.retire() }
+    private func beginRetirement(_ allocation: UUID) {
+        guard let worker = workers[allocation], !worker.isRetiring else { return }
         workers[allocation]?.stopDeadline = .now.advanced(by: .milliseconds(500))
-        workers[allocation]?.retirement = retirement
+        workers[allocation]?.isRetiring = true
         worker.cancelOperation()
         workers[allocation]?.waiter = nil
         worker.waiter?.resume()
-        return retirement
     }
 
     private func waitForStoppedOperation(_ allocation: UUID) async throws {
@@ -340,22 +264,36 @@ actor ScreenWorkerService {
             guard let deadline = worker.stopDeadline, ContinuousClock.now < deadline else {
                 throw ScreenWorkerError.operationDidNotStop
             }
-            try await Task.sleep(until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))), clock: .continuous)
+            await awaitOperationFinished(allocation, until: deadline)
         }
+    }
+
+    /// Wakes when the operation reports it finished, or at the deadline, whichever comes first.
+    private func awaitOperationFinished(_ allocation: UUID, until deadline: ContinuousClock.Instant) async {
+        let token = UUID()
+        let timer = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            self.wakeDrainWaiter(allocation, token)
+        }
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            guard let worker = workers[allocation], !worker.operationFinished else { return waiter.resume() }
+            workers[allocation]?.drainWaiters[token] = waiter
+        }
+        timer.cancel()
+    }
+
+    private func wakeDrainWaiter(_ allocation: UUID, _ token: UUID) {
+        workers[allocation]?.drainWaiters.removeValue(forKey: token)?.resume()
     }
 
     private func completeRetirement(_ allocation: UUID) -> Task<Void, Error> {
         if let worker = workers[allocation], let completion = worker.completion, !worker.operationFinished {
             return completion
         }
-        let retirement = beginRetirement(allocation)
+        beginRetirement(allocation)
         let completion = Task {
             defer { self.workers[allocation] = nil }
-            let retired = await retirement.result
             try await self.waitForStoppedOperation(allocation)
-            if case .failure(let error) = retired, error as? ScreenDriverError != .terminationUnconfirmed {
-                throw error
-            }
         }
         workers[allocation]?.completion = completion
         return completion

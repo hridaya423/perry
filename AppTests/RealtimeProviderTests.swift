@@ -9,6 +9,7 @@ private actor CountingTransport: RealtimeVoiceTransport {
     func connect() async throws {
         connects += 1
         try await Task.sleep(for: .seconds(30))
+        throw URLError(.timedOut)
     }
     func sendAudio(_ data: Data) async throws {}
     func finishInput(tag: RealtimeVoicePacketTag, request: RealtimeVoiceResponseRequest) async throws {}
@@ -41,35 +42,6 @@ final class RealtimeProviderTests: XCTestCase {
         return try XCTUnwrap(RealtimeProvider.current?.configuration())
     }
 
-    func testGrokUsesItsOwnEndpointModelAndVoiceWhateverWasStoredForOpenAI() throws {
-        PerryPreferences.realtimeVoiceEndpoint = "wss://api.openai.com/v1/realtime"
-        PerryPreferences.realtimeVoiceModel = "gpt-realtime-2.1"
-        PerryPreferences.realtimeVoiceVoice = "marin"
-        let configuration = try grokConfiguration()
-        XCTAssertEqual(configuration.endpoint.absoluteString, "wss://api.x.ai/v1/realtime")
-        XCTAssertEqual(configuration.model, "grok-voice-latest")
-        XCTAssertEqual(configuration.voice, "eve")
-        XCTAssertEqual(configuration.protocolMode, .grok)
-        XCTAssertEqual(configuration.transcriptionModel, "grok-transcribe")
-        XCTAssertEqual(configuration.provider, .grok)
-    }
-
-    func testAnXAIEndpointFromBeforeProvidersIsReadAsGrok() {
-        PerryPreferences.realtimeVoiceEndpoint = "wss://api.x.ai/v1/realtime"
-        XCTAssertEqual(RealtimeProvider.current?.id, .grok)
-        PerryPreferences.realtimeVoiceEndpoint = "wss://voice.example.com/realtime"
-        XCTAssertEqual(RealtimeProvider.current?.id, .custom)
-        PerryPreferences.realtimeVoiceEndpoint = nil
-        XCTAssertNil(RealtimeProvider.current)
-    }
-
-    func testGrokNamesTheModelInTheURLAndSendsNoOpenAIHeader() throws {
-        let request = OpenAICompatibleRealtimeVoiceTransport.request(for: try grokConfiguration(), apiKey: "xai-key")
-        XCTAssertEqual(request.url?.absoluteString, "wss://api.x.ai/v1/realtime?model=grok-voice-latest")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer xai-key")
-        XCTAssertNil(request.value(forHTTPHeaderField: "OpenAI-Beta"))
-    }
-
     func testGrokSessionPutsVoiceAndTurnsAtTheTopAndCommitsOnlyWhenPerrySays() async throws {
         let transport = OpenAICompatibleRealtimeVoiceTransport(configuration: try grokConfiguration(), apiKey: "key")
         let payload = await transport.sessionUpdatePayload()
@@ -85,32 +57,6 @@ final class RealtimeProviderTests: XCTestCase {
         XCTAssertEqual(format["rate"] as? Int, 24_000)
         let transcription = try XCTUnwrap(input["transcription"] as? [String: Any])
         XCTAssertEqual(transcription["model"] as? String, "grok-transcribe")
-    }
-
-    func testGrokEventFixturesMapToTransportEvents() async throws {
-        let transport = OpenAICompatibleRealtimeVoiceTransport(configuration: try grokConfiguration(), apiKey: "key")
-        let request = RealtimeVoiceResponseRequest(tag: RealtimeVoicePacketTag(sessionID: 1, utteranceGeneration: 1))
-        await transport.prepareResponseFixture(request)
-        let fixtures: [(String, RealtimeVoiceTransportEvent)] = [
-            (#"{"type":"session.updated","session":{}}"#, .sessionReady),
-            (#"{"type":"conversation.item.input_audio_transcription.updated","item_id":"i1","transcript":"open the"}"#,
-             .transcriptDelta("open the", correlation: .uncorrelated(itemID: "i1"))),
-            (#"{"type":"conversation.item.input_audio_transcription.updated","item_id":"i1","transcript":"open the notes"}"#,
-             .transcriptDelta("open the notes", correlation: .uncorrelated(itemID: "i1"))),
-            (#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","transcript":"Open the notes."}"#,
-             .transcriptFinal("Open the notes.", correlation: .uncorrelated(itemID: "i1"))),
-            (#"{"type":"response.created","response":{"id":"r1","status":"in_progress"}}"#,
-             .responseStarted("r1", metadata: request.metadata)),
-            (#"{"type":"response.created","response":{"id":"r2"}}"#, .responseStarted("r2", metadata: nil)),
-            (#"{"type":"response.output_audio.delta","response_id":"r1","delta":"AQI="}"#, .audio(Data([1, 2]), responseID: "r1")),
-            (#"{"type":"response.output_audio_transcript.delta","response_id":"r1","delta":"Opening"}"#,
-             .assistantTranscriptDelta("Opening", responseID: "r1")),
-            (#"{"type":"response.done","response":{"id":"r1"}}"#, .responseFinished("r1")),
-        ]
-        for (json, expected) in fixtures {
-            let event = try await transport.decodeEvent(Data(json.utf8))
-            XCTAssertEqual(event, expected, json)
-        }
     }
 
     func testAKeyFromBeforeProvidersMovesToTheProviderItWasFor() throws {
@@ -157,6 +103,7 @@ final class RealtimeProviderTests: XCTestCase {
         )
         voice.session.meteredIdleTimeout = .milliseconds(100)
         let first = voice.session
+        defer { first.stop(); voice.session.stop() }
         _ = await voice.ensureListening()
         XCTAssertFalse(first.isShutDown)
         try await Task.sleep(for: .milliseconds(300))

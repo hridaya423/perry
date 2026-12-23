@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import PerryOverlay
 import SwiftUI
 
 @MainActor

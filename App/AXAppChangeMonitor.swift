@@ -2,9 +2,17 @@ import ApplicationServices
 import Foundation
 
 final class AXAppChangeMonitor: @unchecked Sendable {
+    /// What a notification is handed. It can arrive while the monitor is being freed on another thread.
+    private final class Address: @unchecked Sendable {
+        private(set) weak var monitor: AXAppChangeMonitor?
+        init(_ monitor: AXAppChangeMonitor) { self.monitor = monitor }
+    }
+
     private struct State {
         var observer: AXObserver?
+        var address: Address?
         var observedPID: pid_t?
+        var notificationNames: [String] = []
         var pending = 0
         var delivered = 0
         var waiter: CheckedContinuation<Bool, Never>?
@@ -14,7 +22,7 @@ final class AXAppChangeMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private var state = State()
 
-    private static let notifications: [String] = [
+    static let notifications: [String] = [
         kAXCreatedNotification,
         kAXUIElementDestroyedNotification,
         kAXFocusedUIElementChangedNotification,
@@ -27,11 +35,49 @@ final class AXAppChangeMonitor: @unchecked Sendable {
 
     func waitForChange(pid: pid_t, within: Duration) async -> Bool {
         guard within > .zero, ensureObserver(pid: pid) else { return false }
+        return await park(within: within) { state in
+            guard state.pending > state.delivered else { return false }
+            state.delivered = state.pending
+            return true
+        }
+    }
+
+    var changeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.pending
+    }
+
+    /// Starts watching `pid` and returns the change count to wait past, or nil when the app can't be observed.
+    /// Give each caller its own monitor and `release()` it when done: a monitor has one waiter and one watched app,
+    /// so sharing one between runs would let one run's wait end another's.
+    /// `notifications` narrows what is subscribed, which is one cross-process call per name.
+    func arm(pid: pid_t, notifications: [String] = AXAppChangeMonitor.notifications) -> Int? {
+        guard ensureObserver(pid: pid, messagingTimeout: 0.25, names: notifications) else { return nil }
+        return changeCount
+    }
+
+    /// Returns true as soon as the count is past `mark`, including a change that landed before this call.
+    /// False means the time ran out or the wait was cancelled.
+    func wait(after mark: Int, within: Duration) async -> Bool {
+        await park(within: within) { $0.pending > mark }
+    }
+
+    func release() {
+        tearDownObserver()
+    }
+
+    private func park(within: Duration, ready: @escaping (inout State) -> Bool) async -> Bool {
+        guard within > .zero else { return false }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                 lock.lock()
-                if state.pending > state.delivered {
-                    state.delivered = state.pending
+                if Task.isCancelled {
+                    lock.unlock()
+                    cont.resume(returning: false)
+                    return
+                }
+                if ready(&state) {
                     lock.unlock()
                     cont.resume(returning: true)
                     return
@@ -42,6 +88,7 @@ final class AXAppChangeMonitor: @unchecked Sendable {
                 lock.unlock()
                 let timeout = Task { [weak self] in
                     try? await Task.sleep(for: within)
+                    guard !Task.isCancelled else { return }
                     self?.resumeWaiter(signaled: false)
                 }
                 lock.lock()
@@ -58,7 +105,7 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         }
     }
 
-    private func noteSignal() {
+    func noteSignal() {
         lock.lock()
         state.pending += 1
         let waiter = state.waiter
@@ -76,6 +123,7 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         lock.lock()
         let waiter = state.waiter
         state.waiter = nil
+        state.timeout?.cancel()
         state.timeout = nil
         if waiter != nil, signaled {
             state.delivered = state.pending
@@ -84,29 +132,34 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         waiter?.resume(returning: signaled)
     }
 
-    private func ensureObserver(pid: pid_t) -> Bool {
+    private func ensureObserver(
+        pid: pid_t, messagingTimeout: Float = 0, names: [String] = AXAppChangeMonitor.notifications
+    ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if state.observedPID == pid, state.observer != nil { return true }
+        if state.observedPID == pid, state.observer != nil, state.notificationNames == names { return true }
         tearDownObserverLocked()
         guard AXIsProcessTrusted() else { return false }
         var observer: AXObserver?
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let address = Address(self), refcon = Unmanaged.passUnretained(address).toOpaque()
         guard AXObserverCreate(pid, { _, _, _, refcon in
             guard let refcon else { return }
-            Unmanaged<AXAppChangeMonitor>.fromOpaque(refcon)
-                .takeUnretainedValue()
-                .noteSignal()
+            Unmanaged<Address>.fromOpaque(refcon).takeUnretainedValue().monitor?.noteSignal()
         }, &observer) == .success, let observer else { return false }
         let app = AXUIElementCreateApplication(pid)
-        for name in Self.notifications {
-            AXObserverAddNotification(observer, app, name as CFString, refcon)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        for name in names where AXObserverAddNotification(observer, app, name as CFString, refcon) == .cannotComplete {
+            // The app is busy, and each name still to come would wait just as long.
+            DispatchQueue.main.async { withExtendedLifetime(address) {} }
+            return false
         }
         let runLoop = CFRunLoopGetMain()
         CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
         CFRunLoopWakeUp(runLoop)
         state.observer = observer
+        state.address = address
         state.observedPID = pid
+        state.notificationNames = names
         state.pending = 0
         state.delivered = 0
         return true
@@ -116,12 +169,15 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         guard let observer = state.observer else { return }
         let app = state.observedPID.map { AXUIElementCreateApplication($0) }
         if let app {
-            for name in Self.notifications {
-                AXObserverRemoveNotification(observer, app, name as CFString)
-            }
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            for name in state.notificationNames where AXObserverRemoveNotification(observer, app, name as CFString) == .cannotComplete { break }
         }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        // A notification already being delivered on the main thread still uses the address.
+        let address = state.address
+        DispatchQueue.main.async { withExtendedLifetime(address) {} }
         state.observer = nil
+        state.address = nil
         state.observedPID = nil
     }
 

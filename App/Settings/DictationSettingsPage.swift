@@ -7,6 +7,7 @@ struct DictationSettingsPage: View {
     @AppStorage(PerryPreferences.$dictationInputDeviceID.key) private var inputDeviceRaw = 0
     @State private var inputDevices: [DictationInputDevice] = []
     @StateObject private var meter = MicrophoneLevelMeter()
+    @ObservedObject private var speech = StreamingSpeechInstaller.shared
     @State private var entries: [String: String] = [:]
     @State private var newSpoken = ""
     @State private var newReplacement = ""
@@ -48,6 +49,18 @@ struct DictationSettingsPage: View {
                     }
                 }
                 .onChange(of: languageRaw) { _, _ in update() }
+                if languageRaw == "automatic" ? StreamingSpeechInstaller.isOffered() : StreamingSpeechInstaller.isOffered(language: languageRaw) {
+                    SettingsDivider()
+                    SettingsRow(title: "Quicker English", detail: speech.failure ?? "Perry follows your words as you say them. 225 MB, runs on this Mac.") {
+                        if let progress = speech.progress {
+                            Text(progress, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(PerryTheme.Colors.textSecondary)
+                        } else {
+                            Button("Download") { speech.start() }
+                        }
+                    }
+                }
             }
             SettingsCard(title: "Replacements", footer: "When you say the first phrase, Perry types the second.") {
                 ForEach(entries.keys.sorted(), id: \.self) { spoken in

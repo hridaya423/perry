@@ -1,0 +1,307 @@
+[
+  {
+    "goal" : "create file \"notes.txt\" with \"hello\"",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "action",
+          "id" : "91970A24-17D1-48A7-BF58-5F7BD0C2B594",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "transform" : {
+              "command" : {
+                "createUTF8File" : {
+                  "contents" : "hello",
+                  "path" : "notes.txt"
+                }
+              },
+              "workspace" : "file:///nonexistent-perry/plan%20fixture/ws/"
+            }
+          },
+          "postcondition" : {
+            "fileContents" : {
+              "_0" : "hello"
+            }
+          },
+          "summary" : "create file \"notes.txt\" with \"hello\"",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "create file \"notes.txt\" with \"hello\"",
+      "requestedScopes" : [
+        "workspaceWrite"
+      ],
+      "taskID" : "fabricated"
+    }
+  },
+  {
+    "goal" : "create file \"notes.txt\" with \"slack remote gui rename folder trash click Save\"",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "action",
+          "id" : "ACD1AE84-6D86-4559-8F8E-78D03F1CC200",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "transform" : {
+              "command" : {
+                "createUTF8File" : {
+                  "contents" : "slack remote gui rename folder trash click Save",
+                  "path" : "notes.txt"
+                }
+              },
+              "workspace" : "file:///nonexistent-perry/plan%20fixture/ws/"
+            }
+          },
+          "postcondition" : {
+            "fileContents" : {
+              "_0" : "slack remote gui rename folder trash click Save"
+            }
+          },
+          "summary" : "create file \"notes.txt\" with \"slack remote gui rename folder trash click Save\"",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "create file \"notes.txt\" with \"slack remote gui rename folder trash click Save\"",
+      "requestedScopes" : [
+        "workspaceWrite"
+      ],
+      "taskID" : "fabricated"
+    }
+  },
+  {
+    "goal" : "create file \" report.txt \" with \"hello\"",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "action",
+          "id" : "DA967B7F-B09C-414F-9074-F3000F604662",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "transform" : {
+              "command" : {
+                "createUTF8File" : {
+                  "contents" : "hello",
+                  "path" : " report.txt "
+                }
+              },
+              "workspace" : "file:///nonexistent-perry/plan%20fixture/ws/"
+            }
+          },
+          "postcondition" : {
+            "fileContents" : {
+              "_0" : "hello"
+            }
+          },
+          "summary" : "create file \" report.txt \" with \"hello\"",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "create file \" report.txt \" with \"hello\"",
+      "requestedScopes" : [
+        "workspaceWrite"
+      ],
+      "taskID" : "fabricated"
+    }
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "Create File \"Notes.txt\" With \"a \"quoted\" word\""
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create a file called \"notes.txt\" containing \"hello\""
+  },
+  {
+    "goal" : "make file \"notes.txt\" with \"x\"",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "action",
+          "id" : "C5B5520E-60F4-4192-8F70-495833B4B5F2",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "transform" : {
+              "command" : {
+                "createUTF8File" : {
+                  "contents" : "x",
+                  "path" : "notes.txt"
+                }
+              },
+              "workspace" : "file:///nonexistent-perry/plan%20fixture/ws/"
+            }
+          },
+          "postcondition" : {
+            "fileContents" : {
+              "_0" : "x"
+            }
+          },
+          "summary" : "make file \"notes.txt\" with \"x\"",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "make file \"notes.txt\" with \"x\"",
+      "requestedScopes" : [
+        "workspaceWrite"
+      ],
+      "taskID" : "fabricated"
+    }
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create file \"notes.txt\" with \"slack click Save\" then move it to trash"
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create file \"notes.txt\" with \"x\" and rename it"
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create file report.txt with \"hello\""
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create file report.txt with hello"
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create file named report.txt"
+  },
+  {
+    "error" : "plan:invalid(\"workspace path must be relative without traversal\")",
+    "goal" : "create file \"../report.txt\" with \"hello\""
+  },
+  {
+    "error" : "plan:invalid(\"workspace path must be relative without traversal\")",
+    "goal" : "create file \"/tmp/report.txt\" with \"hello\""
+  },
+  {
+    "goal" : "create file \"a/b.txt\" with \"hello\"",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "action",
+          "id" : "61A9E301-0725-4B14-88F9-7E7339993F0F",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "transform" : {
+              "command" : {
+                "createUTF8File" : {
+                  "contents" : "hello",
+                  "path" : "a/b.txt"
+                }
+              },
+              "workspace" : "file:///nonexistent-perry/plan%20fixture/ws/"
+            }
+          },
+          "postcondition" : {
+            "fileContents" : {
+              "_0" : "hello"
+            }
+          },
+          "summary" : "create file \"a/b.txt\" with \"hello\"",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "create file \"a/b.txt\" with \"hello\"",
+      "requestedScopes" : [
+        "workspaceWrite"
+      ],
+      "taskID" : "fabricated"
+    }
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create file \"\" with \"hello\""
+  },
+  {
+    "goal" : "create file \"notes.txt\" with \"\"",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "action",
+          "id" : "B19EF827-FD1A-49A9-9A64-52FC78724522",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "transform" : {
+              "command" : {
+                "createUTF8File" : {
+                  "contents" : "",
+                  "path" : "notes.txt"
+                }
+              },
+              "workspace" : "file:///nonexistent-perry/plan%20fixture/ws/"
+            }
+          },
+          "postcondition" : {
+            "fileContents" : {
+              "_0" : ""
+            }
+          },
+          "summary" : "create file \"notes.txt\" with \"\"",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "create file \"notes.txt\" with \"\"",
+      "requestedScopes" : [
+        "workspaceWrite"
+      ],
+      "taskID" : "fabricated"
+    }
+  },
+  {
+    "goal" : "click Save",
+    "plan" : null
+  },
+  {
+    "goal" : "rename \"draft.txt\" to \"final.txt\"",
+    "plan" : null
+  },
+  {
+    "goal" : "send an email",
+    "plan" : null
+  },
+  {
+    "goal" : "  create file \"notes.txt\" with \"line1\nline2\"  ",
+    "plan" : {
+      "actions" : [
+        {
+          "approvalRequirement" : "action",
+          "id" : "8AE69398-5A8B-4C60-BA13-6ED43B2CB64D",
+          "idempotency" : "nonIdempotent",
+          "operation" : {
+            "transform" : {
+              "command" : {
+                "createUTF8File" : {
+                  "contents" : "line1\nline2",
+                  "path" : "notes.txt"
+                }
+              },
+              "workspace" : "file:///nonexistent-perry/plan%20fixture/ws/"
+            }
+          },
+          "postcondition" : {
+            "fileContents" : {
+              "_0" : "line1\nline2"
+            }
+          },
+          "summary" : "  create file \"notes.txt\" with \"line1\nline2\"  ",
+          "timeout" : 30
+        }
+      ],
+      "goal" : "  create file \"notes.txt\" with \"line1\nline2\"  ",
+      "requestedScopes" : [
+        "workspaceWrite"
+      ],
+      "taskID" : "fabricated"
+    }
+  },
+  {
+    "error" : "plan error: The local file planner needs one explicit request, such as create file \"report.txt\" with \"contents\". Compound requests require another planner.",
+    "goal" : "create file “notes.txt” with “hello”"
+  },
+  {
+    "goal" : "",
+    "plan" : null
+  }
+]

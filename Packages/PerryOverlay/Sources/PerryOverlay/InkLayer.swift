@@ -361,36 +361,6 @@ private struct PerrySmoothScribblePath: Shape {
 
         return path
     }
-
-    static func point(on points: [CGPoint], progress: CGFloat) -> CGPoint? {
-        guard let first = points.first else { return nil }
-        guard points.count > 1 else { return first }
-
-        let segments = zip(points, points.dropFirst()).map { pair in
-            let start = pair.0
-            let end = pair.1
-            let dx = end.x - start.x
-            let dy = end.y - start.y
-            return (start: start, end: end, length: (dx * dx + dy * dy).squareRoot())
-        }
-        let totalLength = segments.reduce(CGFloat(0)) { $0 + $1.length }
-        guard totalLength > 0 else { return first }
-
-        var remaining = min(max(progress, 0), 1) * totalLength
-        for segment in segments {
-            guard segment.length > 0 else { continue }
-            if remaining <= segment.length {
-                let t = remaining / segment.length
-                return CGPoint(
-                    x: segment.start.x + (segment.end.x - segment.start.x) * t,
-                    y: segment.start.y + (segment.end.y - segment.start.y) * t
-                )
-            }
-            remaining -= segment.length
-        }
-
-        return points.last
-    }
 }
 
 private struct PerryGuidanceRectangleView: View {

@@ -6,18 +6,9 @@ import unittest
 
 
 SIGNER = Path(__file__).with_name("sign-distribution.sh")
-CAPABILITIES_PATH = "Contents/Resources/CuaDriver/capabilities.yaml"
-AGENT_DESKTOP_PATH = "Contents/Resources/AgentDesktop/bin/agent-desktop"
-AGENT_DESKTOP_HELPER_PATH = "Contents/Resources/AgentDesktop/bin/agent-desktop-macos-helper"
 REQUIRED_CODE_PATHS = (
     "Contents/MacOS/Perry",
     "Contents/MacOS/perry-mcp",
-    "Contents/Resources/CodexRuntime/bin/codex",
-    "Contents/Resources/CuaDriver/bin/cua-driver",
-    AGENT_DESKTOP_PATH,
-    AGENT_DESKTOP_HELPER_PATH,
-    "Contents/Resources/LocalEngine/libllama.dylib",
-    "Contents/Resources/LocalEngine/llama-server",
     "Contents/Frameworks/Sparkle.framework",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Sparkle",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Autoupdate",
@@ -29,12 +20,6 @@ REQUIRED_CODE_PATHS = (
     "Contents/Frameworks/Sparkle.framework/Versions/Current/XPCServices/Installer.xpc/Contents/MacOS/Installer",
 )
 SIGN_ORDER = (
-    "Contents/Resources/CodexRuntime/bin/codex",
-    "Contents/Resources/CuaDriver/bin/cua-driver",
-    AGENT_DESKTOP_HELPER_PATH,
-    AGENT_DESKTOP_PATH,
-    "Contents/Resources/LocalEngine/libllama.dylib",
-    "Contents/Resources/LocalEngine/llama-server",
     "Contents/MacOS/perry-mcp",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/XPCServices/Installer.xpc",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/XPCServices/Downloader.xpc",
@@ -61,7 +46,6 @@ class DistributionSigningTests(unittest.TestCase):
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
-        (self.app / CAPABILITIES_PATH).write_text("capabilities", encoding="utf-8")
         self.entitlements = self.root / "Perry.entitlements"
         self.entitlements.write_text("entitlements", encoding="utf-8")
         commands = self.root / "commands"
@@ -120,20 +104,18 @@ class DistributionSigningTests(unittest.TestCase):
             sign_index = call.index("--sign")
             self.assertEqual(call[sign_index + 1], "TEST IDENTITY")
             self.assertNotIn("--deep", call)
-        self.assertIn("--preserve-metadata=entitlements", calls[8])
-        self.assertTrue(all("--preserve-metadata=entitlements" not in call for call in calls[:8] + calls[9:-1]))
-        self.assertEqual(calls[2][calls[2].index("--identifier") + 1], "agent-desktop-macos-helper")
-        self.assertEqual(calls[3][calls[3].index("--identifier") + 1], "agent-desktop")
+        self.assertIn("--preserve-metadata=entitlements", calls[2])
+        self.assertTrue(all("--preserve-metadata=entitlements" not in call for call in calls[:2] + calls[3:-1]))
         self.assertIn("--entitlements", calls[-1])
         self.assertEqual(calls[-1][calls[-1].index("--entitlements") + 1], str(self.entitlements))
         self.assertTrue(all("--entitlements" not in call for call in calls[:-1]))
 
     def test_sign_failure_stops_before_app_seal(self):
-        failure_target = str(self.app / SIGN_ORDER[8])
+        failure_target = str(self.app / SIGN_ORDER[3])
         result = self.run_signer(failure_target)
         self.assertNotEqual(result.returncode, 0)
         calls = self.captured_calls()
-        self.assertEqual([call[-1] for call in calls], [str(self.app / path) for path in SIGN_ORDER[:9]])
+        self.assertEqual([call[-1] for call in calls], [str(self.app / path) for path in SIGN_ORDER[:4]])
         self.assertNotIn(str(self.app), [call[-1] for call in calls])
 
     def test_missing_nested_code_fails_before_any_sign(self):
@@ -151,68 +133,6 @@ class DistributionSigningTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing nested code object", result.stderr)
         self.assertEqual(self.captured_calls(), [])
-
-    def test_missing_cua_capabilities_fails_before_any_sign(self):
-        (self.app / CAPABILITIES_PATH).unlink()
-        result = self.run_signer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing Cua capabilities.yaml", result.stderr)
-        self.assertEqual(self.captured_calls(), [])
-
-    def test_external_cua_capabilities_symlink_fails_before_any_sign(self):
-        manifest = self.app / CAPABILITIES_PATH
-        external_manifest = self.root / "outside-capabilities.yaml"
-        external_manifest.write_text("external capabilities", encoding="utf-8")
-        manifest.unlink()
-        manifest.symlink_to(external_manifest)
-        result = self.run_signer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("resolves outside the app bundle", result.stderr)
-        self.assertEqual(self.captured_calls(), [])
-
-    def test_cua_capabilities_rejects_app_path_prefix_collision(self):
-        manifest = self.app / CAPABILITIES_PATH
-        collision_manifest = self.root / "Perry.app-sibling" / "capabilities.yaml"
-        collision_manifest.parent.mkdir(parents=True)
-        collision_manifest.write_text("collision capabilities", encoding="utf-8")
-        manifest.unlink()
-        manifest.symlink_to(collision_manifest)
-        result = self.run_signer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("resolves outside the app bundle", result.stderr)
-        self.assertEqual(self.captured_calls(), [])
-
-    def test_cua_capabilities_rejects_directory_symlink_escape(self):
-        resources = self.app / "Contents/Resources"
-        driver_directory = resources / "CuaDriver"
-        driver_directory.rename(resources / "CuaDriver-inside")
-        external_driver = self.root / "outside-cua-driver"
-        (external_driver / "bin").mkdir(parents=True)
-        (external_driver / "bin/cua-driver").touch()
-        (external_driver / "capabilities.yaml").write_text("external capabilities", encoding="utf-8")
-        driver_directory.symlink_to(external_driver, target_is_directory=True)
-        result = self.run_signer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("resolves outside the app bundle", result.stderr)
-        self.assertEqual(self.captured_calls(), [])
-
-    def test_directory_cua_capabilities_fails_before_any_sign(self):
-        manifest = self.app / CAPABILITIES_PATH
-        manifest.unlink()
-        manifest.mkdir()
-        result = self.run_signer()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not a regular file", result.stderr)
-        self.assertEqual(self.captured_calls(), [])
-
-    def test_internal_cua_capabilities_symlink_is_accepted(self):
-        manifest = self.app / CAPABILITIES_PATH
-        internal_manifest = self.app / "Contents/Resources/internal-capabilities.yaml"
-        internal_manifest.write_text("internal capabilities", encoding="utf-8")
-        manifest.unlink()
-        manifest.symlink_to(internal_manifest)
-        result = self.run_signer()
-        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,1 @@
+{"planDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","actionID":"write","planID":"12345678-90AB-4DEF-8234-567890ABCDEF","effect":{"renamed":{"inode":18446744073709551615,"source":"a.txt","device":16777234,"destination":"b.txt"}}}

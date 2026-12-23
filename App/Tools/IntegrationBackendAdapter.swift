@@ -13,6 +13,12 @@ struct AppIntegrationBackend: IntegrationBackend {
     let permissionStore: RemoteIntegrationPermissionStore
     var calendar = SystemCalendar()
 
+    func connectedAppNames() async -> [String] {
+        var names = await oauth.connectedNames()
+        if calendar.state == .granted { names.append("Calendar (this Mac)") }
+        return names
+    }
+
     func services() async throws -> [IntegrationService] {
         var result: [IntegrationService] = []
         for definition in RemoteIntegrationDefinition.catalog {

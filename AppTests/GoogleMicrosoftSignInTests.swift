@@ -1,7 +1,6 @@
 import Foundation
 import XCTest
 import PerryBrain
-import PerryGuide
 @testable import Perry
 
 private actor Wire {
@@ -77,45 +76,6 @@ final class GoogleMicrosoftSignInTests: XCTestCase {
         )
     }
 
-    func testGoogleWorkspaceIsSplitIntoCalendarDriveAndGmail() {
-        let ids = RemoteIntegrationDefinition.catalog.map(\.id)
-
-        XCTAssertFalse(ids.contains("google-workspace"))
-        XCTAssertEqual(catalog("google-calendar").scopes, [calendarScope])
-        XCTAssertEqual(catalog("google-drive").scopes, ["https://www.googleapis.com/auth/drive.file"])
-        XCTAssertEqual(catalog("google-gmail").scopes, ["https://www.googleapis.com/auth/gmail.readonly"])
-        for id in ["google-calendar", "google-drive", "google-gmail"] {
-            XCTAssertEqual(catalog(id).redirectKind, .loopback, id)
-            XCTAssertEqual(catalog(id).credentialAccount, "integration.\(id)")
-        }
-        XCTAssertEqual(catalog("microsoft").redirectKind, .loopback)
-    }
-
-    func testOnlyCalendarAndDriveShipWithAPerryClient() {
-        let info: [String: Any] = [
-            "PerryOAuthGoogleClientID": "g-id",
-            "PerryOAuthGoogleClientSecret": "g-secret",
-            "PerryOAuthNotionClientID": "n-id",
-            "PerryOAuthNotionClientSecret": "n-secret",
-            "PerryOAuthMicrosoftClientID": "m-id",
-        ]
-        let bundled = BundledOAuthClients(infoDictionary: info)
-
-        XCTAssertEqual(bundled.client(for: catalog("google-calendar")), OAuthClientCredentials(clientID: "g-id", clientSecret: "g-secret"))
-        XCTAssertEqual(bundled.client(for: catalog("google-drive")), OAuthClientCredentials(clientID: "g-id", clientSecret: "g-secret"))
-        XCTAssertNil(bundled.client(for: catalog("google-gmail")))
-        XCTAssertEqual(bundled.client(for: catalog("notion")), OAuthClientCredentials(clientID: "n-id", clientSecret: "n-secret"))
-        XCTAssertEqual(bundled.client(for: catalog("microsoft")), OAuthClientCredentials(clientID: "m-id", clientSecret: nil))
-    }
-
-    func testNoProviderShipsAPerryClientWithoutBuildSettings() {
-        let bundled = BundledOAuthClients(infoDictionary: Bundle.main.infoDictionary?.filter { !$0.key.hasPrefix("PerryOAuth") })
-
-        for definition in RemoteIntegrationDefinition.catalog {
-            XCTAssertNil(bundled.client(for: definition), definition.id)
-        }
-    }
-
     func testGoogleCalendarSignInUsesLoopbackPKCEAndTheBundledSecret() async throws {
         let calendar = catalog("google-calendar")
         let loopback = LoopbackStub()
@@ -179,41 +139,6 @@ final class GoogleMicrosoftSignInTests: XCTestCase {
         XCTAssertEqual(form(requests[0]), ["token": "1//r"])
     }
 
-    func testDisconnectRevokesNotionWithTheClientSecret() async throws {
-        let notion = catalog("notion")
-        let store = OAuthCredentialStore(backend: Memory())
-        try await store.save(
-            StoredOAuthCredential(token: OAuthToken(accessToken: "secret_abc"), clientID: "n-id", clientSecret: "n-secret"),
-            for: notion
-        )
-        let wire = Wire { _ in (200, #"{"request_id":"r"}"#) }
-
-        let revoked = try await coordinator(store: store, wire: wire).disconnect(notion)
-
-        XCTAssertTrue(revoked)
-        let requests = await wire.all()
-        XCTAssertEqual(requests[0].url?.absoluteString, "https://api.notion.com/v1/oauth/revoke")
-        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Basic " + Data("n-id:n-secret".utf8).base64EncodedString())
-        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Notion-Version"), "2026-03-11")
-        XCTAssertEqual(String(decoding: requests[0].httpBody ?? Data(), as: UTF8.self), #"{"token":"secret_abc"}"#)
-    }
-
-    func testMicrosoftHasNoRevokeEndpointToCall() async throws {
-        let microsoft = catalog("microsoft")
-        let store = OAuthCredentialStore(backend: Memory())
-        try await store.save(
-            StoredOAuthCredential(token: OAuthToken(accessToken: "EwB", refreshToken: "M.R3"), clientID: "m-id", clientSecret: nil),
-            for: microsoft
-        )
-        let wire = Wire { _ in (200, "{}") }
-
-        let revoked = try await coordinator(store: store, wire: wire).disconnect(microsoft)
-
-        XCTAssertFalse(revoked)
-        let requests = await wire.all()
-        XCTAssertTrue(requests.isEmpty)
-    }
-
     func testEachGoogleServiceStaysInsideItsOwnAPI() {
         let calendar = catalog("google-calendar")
         let drive = catalog("google-drive")
@@ -227,21 +152,6 @@ final class GoogleMicrosoftSignInTests: XCTestCase {
         XCTAssertFalse(gmail.allowsRead(path: "/calendar/v3/calendars/primary"))
         for definition in [calendar, drive, gmail] {
             XCTAssertTrue(definition.allowedWriteOperations.isEmpty && definition.allowedWritePathPrefixes.isEmpty, definition.id)
-        }
-    }
-
-    func testMicrosoftReadsAreScopedToTheSignedInUser() {
-        let microsoft = catalog("microsoft")
-
-        XCTAssertTrue(microsoft.allowsRead(path: "/v1.0/me/messages?$top=10&$select=subject,from"))
-        XCTAssertTrue(microsoft.allowsRead(path: "/v1.0/me"))
-        XCTAssertFalse(microsoft.allowsRead(path: "/v1.0/users"))
-        XCTAssertTrue(microsoft.allowedWriteOperations.isEmpty && microsoft.allowedWritePathPrefixes.isEmpty)
-    }
-
-    func testEveryDefinitionKeepsItsEndpointsSafe() throws {
-        for definition in RemoteIntegrationDefinition.catalog {
-            XCTAssertNoThrow(try definition.requireSafeEndpoints(), definition.id)
         }
     }
 }

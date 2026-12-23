@@ -8,11 +8,6 @@ struct WakeWordMatcher {
     private var recent: [Double] = []
     private var capture: (detector: EndOfTurnDetector, command: String)?
 
-    mutating func tap(rms: Double) -> Bool {
-        if capture == nil { record(rms) }
-        return capture != nil
-    }
-
     mutating func inspect(_ transcript: String, at now: TimeInterval) -> Bool {
         if var current = capture {
             current.command = Self.remainder(of: transcript)
@@ -135,9 +130,9 @@ final class WakeWordListener {
         try mic.start(deviceID: nil) { buffer, when in
             recognitionRequest.append(buffer)
             let rms = MicCapture.rms(buffer)
-            guard matcher.withLock({ $0.tap(rms: rms) }) else { return }
             let time = AVAudioTime.seconds(forHostTime: when.hostTime)
-            Task { @MainActor [weak self] in self?.hear(rms: rms, at: time) }
+            guard let command = matcher.withLock({ $0.hear(rms: rms, at: time) }) else { return }
+            Task { @MainActor [weak self] in self?.finishFromAudio(command, generation: generation) }
         }
         task = recognizer.recognitionTask(with: recognitionRequest) { result, error in
             if let result {
@@ -164,11 +159,9 @@ final class WakeWordListener {
         }
     }
 
-    private func hear(rms: Double, at time: TimeInterval) {
-        guard wantsToListen else { return }
-        if let command = matcher.withLock({ $0.hear(rms: rms, at: time) }) {
-            finish(with: command)
-        }
+    private func finishFromAudio(_ command: String, generation: UInt64) {
+        guard wantsToListen, activeGeneration == generation else { return }
+        finish(with: command)
     }
 
     private func finish(with command: String) {

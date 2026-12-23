@@ -24,9 +24,9 @@ final class HomeModel: ObservableObject {
         var title: String {
             switch self {
             case .ask: "Ask"
-            case .guide: "Guide"
-            case .task: "Do"
-            case .background: "Do in background"
+            case .guide: "Guide me"
+            case .task: "Do it"
+            case .background: "Background"
             }
         }
 
@@ -36,6 +36,33 @@ final class HomeModel: ObservableObject {
             case .guide: "hand.point.up.left"
             case .task: "bolt"
             case .background: "tray.and.arrow.down"
+            }
+        }
+
+        var prompt: String {
+            switch self {
+            case .ask: "Ask Perry anything"
+            case .guide: "What would you like to learn?"
+            case .task: "What should I do for you?"
+            case .background: "What can I work on while you’re busy?"
+            }
+        }
+
+        var action: String {
+            switch self {
+            case .ask: "Send"
+            case .guide: "Start guide"
+            case .task: "Start task"
+            case .background: "Start background task"
+            }
+        }
+
+        var hint: String {
+            switch self {
+            case .ask: "Ask a question about a window or anything else."
+            case .guide: "I’ll point out each step. You do the clicking."
+            case .task: "Watch me work. You can pause or stop me."
+            case .background: "Check my progress in Tasks."
             }
         }
     }
@@ -58,11 +85,28 @@ final class HomeModel: ObservableObject {
     @Published var newConversationTarget: ScreenTargetHint?
     @Published var conversationTargets: [UUID: ScreenTargetHint] = [:]
 
-    @Published var conversationPositions: [UUID: ConversationScrollPosition] = [:]
+    private var positions: [UUID: ConversationScrollPosition] = [:]
+    var conversationPositions: [UUID: ConversationScrollPosition] {
+        get { positions }
+        set {
+            objectWillChange.send()
+            positions = newValue
+        }
+    }
+
+    func recordScroll(_ position: ConversationScrollPosition, in thread: UUID) {
+        if (positions[thread]?.followsLatest ?? true) != position.followsLatest {
+            objectWillChange.send()
+        }
+        positions[thread] = position
+    }
     @Published var onboarding: OnboardingDirector?
     @Published var newConversationDraft = ""
     @Published var isCreatingConversation = false
-    @Published var search = ""
+    @Published var search = "" {
+        didSet { searchResults = nil }
+    }
+    private var searchResults: [PerryThread]?
     struct UnsavedInput: Identifiable {
         let threadID: UUID
         let request: PerryThread.WaitingInput
@@ -107,10 +151,24 @@ final class HomeModel: ObservableObject {
     var onRemoveWaitingInput: ((UUID, UUID) -> Void)?
 
     var filteredThreads: [PerryThread] {
-        guard !search.isEmpty else { return threads }
-        return threads.filter { thread in
-            thread.title.localizedCaseInsensitiveContains(search)
-                || thread.turns.contains { $0.question.localizedCaseInsensitiveContains(search) || $0.answer.localizedCaseInsensitiveContains(search) }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return threads }
+        if let searchResults { return searchResults }
+        let matches = threads.filter { thread in
+            thread.title.localizedStandardContains(query)
+                || thread.turns.contains { $0.question.localizedStandardContains(query) || $0.answer.localizedStandardContains(query) }
+        }
+        searchResults = matches
+        return matches
+    }
+
+    var starter: String? {
+        guard threads.isEmpty, newConversationDraft.isEmpty, !isCreatingConversation else { return nil }
+        switch composerMode {
+        case .ask: return newConversationTarget == nil ? "Help me plan my week" : "Explain what I’m looking at"
+        case .guide: return "Show me how to turn on Dark Mode"
+        case .task: return "Organize these notes into a checklist"
+        case .background: return "Compare two ways to back up my files"
         }
     }
 
@@ -122,6 +180,15 @@ final class HomeModel: ObservableObject {
     }
 
     func draft(for thread: PerryThread) -> String { drafts[thread.id] ?? thread.draft }
+
+    func canSuggest(in thread: PerryThread) -> Bool {
+        !isBusy(thread.id) && thread.pendingTurn == nil && draft(for: thread).isEmpty
+    }
+
+    func suggest(_ text: String, in threadID: UUID) {
+        guard let thread = threads.first(where: { $0.id == threadID }), canSuggest(in: thread) else { return }
+        draftChanged(threadID: threadID, draft: text)
+    }
 
     func displayedTurns(for thread: PerryThread) -> [PerryThread.Turn] {
         var turns = thread.turns
@@ -137,7 +204,10 @@ final class HomeModel: ObservableObject {
     }
 
     @Published var threads: [PerryThread] = [] {
-        didSet { sendQueuedFollowUps() }
+        didSet {
+            searchResults = nil
+            sendQueuedFollowUps()
+        }
     }
     @Published var perrys: [Perry] = []
     @Published var sidebarSelection: Selection?

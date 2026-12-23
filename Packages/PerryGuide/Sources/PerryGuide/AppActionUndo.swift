@@ -1,0 +1,223 @@
+import Foundation
+
+/// A live handle to one control Perry changed. Values it returns are private and must not be logged or stored.
+public protocol AppUndoTarget: Sendable {
+    /// Nil when the control is gone or is no longer the one Perry changed.
+    func currentValue() async -> String?
+    func restore(_ value: String) async
+    func isSameControl(as other: any AppUndoTarget) -> Bool
+}
+
+public struct AppActionEntry: Sendable {
+    public enum Change: Sendable {
+        case value(before: String, after: String, target: any AppUndoTarget)
+        case irreversible
+    }
+
+    public let id: UUID
+    public let appName: String
+    public let summary: String
+    public let date: Date
+    public var change: Change
+
+    public init(appName: String, summary: String, change: Change, date: Date = Date()) {
+        id = UUID()
+        self.appName = appName
+        self.summary = summary
+        self.change = change
+        self.date = date
+    }
+
+    public var name: String { appName.isEmpty ? summary : "\(summary) in \(appName)" }
+    public var isReversible: Bool {
+        if case .value = change { return true }
+        return false
+    }
+}
+
+public struct AppActionRun: Sendable {
+    public let id: UUID
+    public let goal: String
+    public var entries: [AppActionEntry]
+}
+
+/// Memory only, by design: nothing here is ever encoded, and it is gone when the process exits.
+public final class AppActionJournal: @unchecked Sendable {
+    public static let maxRuns = 10
+    public static let maxEntries = 50
+    public static let maxValueLength = 2000
+
+    private let lock = NSLock()
+    private var runs: [AppActionRun] = []
+    private var goals: [(id: UUID, goal: String)] = []
+
+    public init() {}
+
+    public func begin(run id: UUID, goal: String) {
+        lock.withLock {
+            goals.append((id, String(goal.prefix(300))))
+            if goals.count > Self.maxRuns * 2 { goals.removeFirst() }
+        }
+    }
+
+    public func record(_ entry: AppActionEntry, run id: UUID) {
+        var entry = entry
+        if case .value(let before, let after, _) = entry.change,
+           max(before.utf16.count, after.utf16.count) > Self.maxValueLength {
+            entry.change = .irreversible
+        }
+        lock.withLock {
+            var run = runs.firstIndex { $0.id == id }.map { runs.remove(at: $0) }
+                ?? AppActionRun(id: id, goal: goals.last { $0.id == id }?.goal ?? "", entries: [])
+            run.entries.append(entry)
+            if run.entries.count > Self.maxEntries { run.entries.removeFirst() }
+            runs.append(run)
+            if runs.count > Self.maxRuns { runs.removeFirst() }
+        }
+    }
+
+    /// The newest run, or the newest one whose app or goal is named by `target`.
+    public func run(matching target: String?) -> AppActionRun? {
+        lock.withLock {
+            guard let target else { return runs.last }
+            let wanted = Self.words(target)
+            return runs.last { run in
+                run.entries.contains { Self.contains(Self.words($0.appName), wanted) }
+                    || Self.contains(Self.words(run.goal), wanted)
+            }
+        }
+    }
+
+    public func remove(_ ids: Set<UUID>, run id: UUID) {
+        lock.withLock {
+            guard let index = runs.firstIndex(where: { $0.id == id }) else { return }
+            runs[index].entries.removeAll { ids.contains($0.id) }
+            if runs[index].entries.isEmpty { runs.remove(at: index) }
+        }
+    }
+
+    public func removeAll() {
+        lock.withLock {
+            runs = []
+            goals = []
+        }
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    private static func contains(_ words: [String], _ wanted: [String]) -> Bool {
+        guard !wanted.isEmpty, words.count >= wanted.count else { return false }
+        return (0...(words.count - wanted.count)).contains { Array(words[$0..<$0 + wanted.count]) == wanted }
+    }
+}
+
+/// Matches a whole utterance that asks to undo Perry's work. Anything longer or different is left to the model.
+public struct AppUndoRequest: Equatable, Sendable {
+    public let target: String?
+
+    public init?(_ text: String) {
+        var words = text.lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+            .split { $0.isWhitespace || ",.!?".contains($0) }
+            .joined(separator: " ")
+        words = words.replacing(#/^(?:(?:hey|ok|okay) )?(?:perry )?(?:(?:can|could|would) you )?(?:please )?/#, with: "")
+        words = words.replacing(#/(?: for me)?(?: please)?(?: perry)?$/#, with: "")
+        let general = #/undo(?: (?:that|this|it|that one|that last one|the last one|the last thing|the last change|that change|those changes|your changes|your last change|what you did|what you just did|the last thing you did))?/#
+        if words.wholeMatch(of: general) != nil {
+            target = nil
+            return
+        }
+        let named = #/undo (?:the )?([\p{L}\p{N}'\-]+(?: [\p{L}\p{N}'\-]+){0,2}?) (?:one|task|change|changes)/#
+        let within = #/undo (?:that|it|the changes|your changes|what you did) in ([\p{L}\p{N}'\-]+(?: [\p{L}\p{N}'\-]+){0,2})/#
+        guard let name = (words.wholeMatch(of: named)?.1 ?? words.wholeMatch(of: within)?.1).map(String.init) else { return nil }
+        target = ["last", "previous", "latest"].contains(name) ? nil : name
+    }
+}
+
+public struct AppUndoReport: Equatable, Sendable {
+    public var restored: [String] = []
+    public var leftAlone: [String] = []
+    public var notUndoable: [String] = []
+    public var stopped = false
+    public var settled: Set<UUID> = []
+
+    public init() {}
+
+    public var message: String {
+        func list(_ title: String, _ items: [String]) -> String? {
+            var seen = Set<String>()
+            let unique = items.filter { seen.insert($0).inserted }
+            return unique.isEmpty ? nil : "\(title): \(unique.joined(separator: "; "))."
+        }
+        let lines = [
+            list("Put back", restored),
+            list("Left alone", leftAlone),
+            list("Can’t undo", notUndoable),
+            stopped ? "I stopped before the rest." : nil,
+        ].compactMap { $0 }
+        return (restored.isEmpty ? ["I didn’t put anything back."] + lines : lines).joined(separator: "\n")
+    }
+}
+
+public enum AppUndoEngine {
+    /// Newest first. A value is written only over exactly what Perry left there, then read back.
+    public static func undo(
+        _ run: AppActionRun,
+        checkContinuation: @Sendable () async throws -> Void,
+        readBackDelay: Duration = .milliseconds(100)
+    ) async -> AppUndoReport {
+        var report = AppUndoReport()
+        var blocked: [any AppUndoTarget] = []
+        for entry in run.entries.reversed() {
+            guard case .value(let before, let after, let target) = entry.change else {
+                report.notUndoable.append(entry.name)
+                continue
+            }
+            if report.stopped || blocked.contains(where: { $0.isSameControl(as: target) }) { continue }
+            do {
+                try await checkContinuation()
+            } catch {
+                report.stopped = true
+                continue
+            }
+            func leave(_ reason: String) {
+                report.leftAlone.append("\(entry.name) (\(reason))")
+                blocked.append(target)
+            }
+            guard let current = await target.currentValue() else {
+                leave("it isn’t there any more")
+                continue
+            }
+            guard current == after else {
+                if current == before {
+                    report.settled.insert(entry.id)
+                    leave("already as it was")
+                } else {
+                    leave("changed since I edited it")
+                }
+                continue
+            }
+            do {
+                try await checkContinuation()
+            } catch {
+                report.stopped = true
+                continue
+            }
+            await target.restore(before)
+            var readBack = await target.currentValue()
+            for _ in 0..<10 where readBack != before {
+                try? await Task.sleep(for: readBackDelay)
+                readBack = await target.currentValue()
+            }
+            if readBack == before {
+                report.restored.append(entry.name)
+                report.settled.insert(entry.id)
+            } else {
+                leave("I couldn’t confirm it went back")
+            }
+        }
+        return report
+    }
+}

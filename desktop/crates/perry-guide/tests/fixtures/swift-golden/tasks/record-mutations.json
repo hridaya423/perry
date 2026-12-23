@@ -1,0 +1,123 @@
+[
+  {
+    "decoded" : "decoding",
+    "name" : "id"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "goal"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "goal-null"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "planKind"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "revision"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "name" : "revision-lower",
+    "next" : 0,
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "agent-execution-plan"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "agent-journal"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "agent-next-1"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "next-2"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "next-negative"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "name" : "next-float",
+    "next" : 0,
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "next-1-no-journal"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "inflight-and-suspended"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "suspended-wrong"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "suspended-right-no-journal"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "name" : "inflight-null",
+    "next" : 0,
+    "state" : "queued"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "restoredBackup",
+    "name" : "disposition-restored",
+    "next" : 0,
+    "state" : "ready"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "staleLegacyApproval",
+    "name" : "disposition-stale",
+    "next" : 0,
+    "state" : "ready"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "disposition-unknown"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "intent-missing"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "name" : "journal-null",
+    "next" : 0,
+    "state" : "ready"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "name" : "extra-field",
+    "next" : 0,
+    "state" : "ready"
+  },
+  {
+    "decoded" : "plan:invalid(\"unknown plan fields: x\")",
+    "name" : "plan-unknown-field"
+  },
+  {
+    "decoded" : "decoding",
+    "name" : "id-empty"
+  }
+]

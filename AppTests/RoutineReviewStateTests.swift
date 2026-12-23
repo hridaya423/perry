@@ -13,12 +13,4 @@ final class RoutineReviewStateTests: XCTestCase {
         ])
         XCTAssertEqual(state.parameterizedSteps, [1, 3])
     }
-
-    func testDefaultStaysWithinTheParameterLimit() {
-        let state = RoutineReviewState()
-        state.presentReview(steps: (0..<(LearnedRoutine.maximumParameters + 5)).map {
-            RoutineStep(summary: "Type \($0)", action: .typeText(.literal("x")))
-        })
-        XCTAssertEqual(state.parameterizedSteps.count, LearnedRoutine.maximumParameters)
-    }
 }

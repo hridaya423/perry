@@ -1,7 +1,6 @@
 import Foundation
 
 public enum RuntimeInstallationSource: String, Codable, CaseIterable, Equatable, Sendable {
-    case bundled
     case officialCLI
     case local
 }
@@ -10,18 +9,15 @@ public struct RuntimeInstallationIdentity: Equatable, Sendable {
     public let source: RuntimeInstallationSource
     public let version: String?
     public let executablePath: String?
-    public let artifactSHA256: String?
 
     public init(
         source: RuntimeInstallationSource,
         version: String? = nil,
-        executablePath: String? = nil,
-        artifactSHA256: String? = nil
+        executablePath: String? = nil
     ) {
         self.source = source
         self.version = version
         self.executablePath = executablePath
-        self.artifactSHA256 = artifactSHA256
     }
 }
 

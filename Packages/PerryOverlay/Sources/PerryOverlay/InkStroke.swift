@@ -216,8 +216,4 @@ public enum InkColor {
     public static func hex(forLuminance luminance: Double) -> String {
         luminance < threshold ? onDarkHex : onLightHex
     }
-
-    public static func color(forLuminance luminance: Double) -> Color {
-        Color(optionalHex: hex(forLuminance: luminance)) ?? PerryOverlayTheme.Colors.accent
-    }
 }

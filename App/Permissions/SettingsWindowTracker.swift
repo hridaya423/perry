@@ -70,7 +70,7 @@ final class SettingsWindowTracker {
     static func locate() -> SettingsWindowSnapshot? {
         let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").map(\.processIdentifier))
         guard !pids.isEmpty,
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+              let windows = WindowList.copy([.optionOnScreenOnly, .excludeDesktopElements])
         else { return nil }
         let candidates = windows.compactMap { info -> SettingsWindowSnapshot? in
             guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),

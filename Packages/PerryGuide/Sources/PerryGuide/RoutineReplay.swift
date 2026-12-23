@@ -51,17 +51,23 @@ public enum RoutineReplay {
         }
         guard let processID = observation.processID,
               let windowID = observation.windowID,
-              let generation = observation.connectionGeneration,
               windowID > 0, windowID <= Int64(UInt32.max) else {
             throw RoutineReplayError.windowIdentityUnavailable
         }
         let window = ExecutableAction.WindowIdentity(
             bundleID: routine.bundleID,
             processID: processID,
-            windowID: UInt32(windowID),
-            connectionGeneration: generation
+            windowID: UInt32(windowID)
         )
         var actions: [ExecutableAction] = []
+        let roleIndex = RoleIndex(observation.snapshot.elements)
+        var cachedBaseline: ExecutableAction.Postcondition?
+        func baseline(step: Int) throws -> ExecutableAction.Postcondition {
+            if let cachedBaseline { return cachedBaseline }
+            let made = try visualBaseline(for: observation, step: step)
+            cachedBaseline = made
+            return made
+        }
         for (index, step) in routine.steps.enumerated() {
             if case .wait = step.action { continue }
             if step.requiresHuman {
@@ -75,10 +81,11 @@ public enum RoutineReplay {
                 continue
             }
             let selector: ExecutableAction.Selector? = try step.target.map { target in
+                let candidates = roleIndex.elements(role: target.role)
                 guard !actions.isEmpty else {
-                    return .accessibilityID(try resolve(target, in: observation.snapshot.elements, step: index))
+                    return .accessibilityID(try resolve(target, in: candidates, step: index))
                 }
-                return (try? resolve(target, in: observation.snapshot.elements, step: index))
+                return (try? resolve(target, in: candidates, step: index))
                     .map(ExecutableAction.Selector.accessibilityID)
                     ?? .accessibilityID("deferred-step-\(index)")
             }
@@ -87,10 +94,10 @@ public enum RoutineReplay {
             switch step.action {
             case .click:
                 command = .click(try require(selector, step: index))
-                postcondition = try visualBaseline(for: observation, step: index)
+                postcondition = try baseline(step: index)
             case .doubleClick:
                 command = .doubleClick(try require(selector, step: index))
-                postcondition = try visualBaseline(for: observation, step: index)
+                postcondition = try baseline(step: index)
             case .typeText(let source):
                 let text: String
                 switch source {
@@ -106,10 +113,10 @@ public enum RoutineReplay {
                 postcondition = .elementValue(text)
             case .pressKey(let key):
                 command = .pressKey(key, modifiers: [], target: selector)
-                postcondition = try visualBaseline(for: observation, step: index)
+                postcondition = try baseline(step: index)
             case .hotkey(let key, let modifiers):
                 command = .hotkey(key: key, modifiers: try keyModifiers(modifiers, step: index), target: selector)
-                postcondition = try visualBaseline(for: observation, step: index)
+                postcondition = try baseline(step: index)
             case .wait:
                 continue
             }
@@ -130,9 +137,26 @@ public enum RoutineReplay {
         )
     }
 
+    /// Whether replaying `routine` ever needs a pixel baseline. Typing-only routines verify by element value, so their first read can skip the capture.
+    public static func needsScreenshot(_ routine: LearnedRoutine) -> Bool {
+        routine.steps.contains { step in
+            if step.requiresHuman { return false }
+            switch step.action {
+            case .wait, .typeText: return false
+            case .click, .doubleClick, .pressKey, .hotkey: return true
+            }
+        }
+    }
+
     public static func stepIndex(of action: ExecutableAction) -> Int? {
         guard action.id.rawValue.hasPrefix(stepIDPrefix) else { return nil }
         return Int(action.id.rawValue.dropFirst(stepIDPrefix.count))
+    }
+
+    public static func bindingNeedsScreenshot(_ action: ExecutableAction) -> Bool {
+        guard case .computer(_, let command) = action.operation else { return false }
+        if case .typeText = command { return false }
+        return true
     }
 
     public static func binding(
@@ -222,6 +246,21 @@ public enum RoutineReplay {
         guard let selector else { throw RoutineReplayError.targetNotFound(step: step) }
         return selector
     }
+}
+
+private struct RoleIndex {
+    private var byRole: [String: [AXElement]] = [:]
+
+    init(_ elements: [AXElement]) {
+        for element in elements {
+            byRole[element.role.rawValue, default: []].append(element)
+            if let raw = element.rawRole, raw != element.role.rawValue {
+                byRole[raw, default: []].append(element)
+            }
+        }
+    }
+
+    func elements(role: String) -> [AXElement] { byRole[role] ?? [] }
 }
 
 private extension Array {

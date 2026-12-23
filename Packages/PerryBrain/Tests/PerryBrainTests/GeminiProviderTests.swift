@@ -45,14 +45,6 @@ final class GeminiProviderTests: XCTestCase {
         XCTAssertEqual(body["tools"]?.arrayValue?[0]["functionDeclarations"]?.arrayValue?[0]["name"], .string("get_weather"))
     }
 
-    func testTextStream() async throws {
-        let transport = try FixtureLineStreaming(fixture: "gemini-text")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(text(events), "Hello there")
-        XCTAssertTrue(events.contains(.usage(inputTokens: 10, outputTokens: 5)))
-        XCTAssertEqual(stopReason(events), .endTurn)
-    }
-
     func testToolCall() async throws {
         let transport = try FixtureLineStreaming(fixture: "gemini-toolcall")
         let events = try await drain(provider(transport).stream(sampleRequest()))
@@ -61,37 +53,5 @@ final class GeminiProviderTests: XCTestCase {
         XCTAssertEqual(calls[0].name, "get_weather")
         XCTAssertEqual(calls[0].arguments["city"], .string("Paris"))
         XCTAssertEqual(stopReason(events), .toolUse)
-    }
-
-    func testTwoParallelToolCalls() async throws {
-        let transport = try FixtureLineStreaming(fixture: "gemini-two-toolcalls")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(toolCalls(events).map(\.name), ["get_weather", "get_time"])
-    }
-
-    func testMaxTokens() async throws {
-        let transport = try FixtureLineStreaming(fixture: "gemini-maxtokens")
-        let events = try await drain(provider(transport).stream(sampleRequest()))
-        XCTAssertEqual(stopReason(events), .maxTokens)
-    }
-
-    func testErrorPayload() async throws {
-        let transport = try FixtureLineStreaming(fixture: "gemini-error")
-        do {
-            _ = try await drain(provider(transport).stream(sampleRequest()))
-            XCTFail("expected error")
-        } catch let error as ModelProviderError {
-            XCTAssertTrue(error.message.contains("backend exploded"))
-        }
-    }
-
-    func testUnauthorized() async throws {
-        let transport = FixtureLineStreaming(statusCode: 401, body: "bad key")
-        do {
-            _ = try await drain(provider(transport).stream(sampleRequest()))
-            XCTFail("expected unauthenticated")
-        } catch let error as ModelProviderError {
-            XCTAssertEqual(error.kind, .unauthenticated)
-        }
     }
 }

@@ -12,11 +12,11 @@ struct LocalTalkObserver: GuideObserving {
     enum Failure: Error, Sendable {
         case accessibilityNotTrusted
         case noTargetWindow
-        case timeout
     }
 
-    private static let overallTimeout: TimeInterval = 4
-    private static let messagingTimeout: Float = 2
+    /// The request waits for this. What is near the pointer only helps with "this one", and a busy app gives it up.
+    private static let nearbyLimit: Duration = .milliseconds(400)
+    private static let pictureLimit: Duration = .milliseconds(1200)
     private static let maxSiblingDescribes = 30
     private static let maxHitChildDescribes = 10
     private static let screenshotMaxPoints: CGFloat = 1600
@@ -39,29 +39,34 @@ struct LocalTalkObserver: GuideObserving {
         guard AXIsProcessTrusted() else { throw Failure.accessibilityNotTrusted }
         let hint = self.hint
         let anchor = pointerAXPoint
-        let store = targetStore
-        return try await Self.withTimeout(seconds: Self.overallTimeout) {
-            guard let window = Self.resolveWindow(hint: hint, anchor: anchor) else {
-                throw Failure.noTargetWindow
-            }
-            async let shot = includeScreenshot ? Self.captureJPEG(windowID: window.windowID, bounds: window.bounds) : nil
-            let elements = Self.elementIndex(pid: window.pid, bounds: window.bounds, anchor: anchor)
-                + MenuBarReader.elements(pid: window.pid)
-            await store.set(window.hint)
-            return GuideObservation(
-                snapshot: AXSnapshot(appBundleID: window.bundleID, windowTitle: window.title, elements: elements),
-                processID: window.pid,
-                windowID: window.windowID,
-                connectionGeneration: nil,
-                windowBounds: AXElementFrame(
-                    x: Double(window.bounds.minX), y: Double(window.bounds.minY),
-                    width: Double(window.bounds.width), height: Double(window.bounds.height)
-                ),
-                screenshotData: await shot,
-                screenshotMIMEType: "image/jpeg",
-                observationID: "local-\(window.windowID)-\(Int(Date().timeIntervalSince1970 * 1000))"
-            )
-        }
+        guard let window = await Self.resolve(hint, anchor) else { throw Failure.noTargetWindow }
+        async let shot = includeScreenshot
+            ? within(Self.pictureLimit) { await Self.captureJPEG(windowID: window.windowID, bounds: window.bounds) } : nil
+        let elements = await within(Self.nearbyLimit) { await Self.nearby(window, anchor) }
+        if elements == nil { PerfMark.mark("talk.capture_app_busy") }
+        await targetStore.set(window.hint)
+        return GuideObservation(
+            snapshot: AXSnapshot(appBundleID: window.bundleID, windowTitle: window.title, elements: elements ?? []),
+            processID: window.pid,
+            windowID: window.windowID,
+            windowBounds: AXElementFrame(
+                x: Double(window.bounds.minX), y: Double(window.bounds.minY),
+                width: Double(window.bounds.width), height: Double(window.bounds.height)
+            ),
+            screenshotData: await shot,
+            screenshotMIMEType: "image/jpeg",
+            observationID: "local-\(window.windowID)-\(Int(Date().timeIntervalSince1970 * 1000))"
+        )
+    }
+
+    @concurrent private static func resolve(_ hint: ScreenTargetHint, _ anchor: CGPoint) async -> ResolvedWindow? {
+        resolveWindow(hint: hint, anchor: anchor)
+    }
+
+    /// Nil when the app doesn't answer.
+    @concurrent private static func nearby(_ window: ResolvedWindow, _ anchor: CGPoint) async -> [AXElement]? {
+        guard Keys.isAnswering(window.pid) else { return nil }
+        return elementIndex(pid: window.pid, bounds: window.bounds, anchor: anchor) + MenuBarReader.elements(pid: window.pid)
     }
 
     struct ResolvedWindow: Sendable {
@@ -78,16 +83,17 @@ struct LocalTalkObserver: GuideObserving {
 
     private static func resolveWindow(hint: ScreenTargetHint, anchor: CGPoint) -> ResolvedWindow? {
         if let windowID = hint.windowID,
-           let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowID)) as? [[String: Any]])?.first,
+           let info = WindowList.copy([.optionIncludingWindow], CGWindowID(windowID))?.first,
            (info[kCGWindowIsOnscreen as String] as? Bool) == true {
             return resolved(info)
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let onScreen = WindowList.copy([.optionOnScreenOnly]) ?? []
         func layer0Window(matching predicate: ([String: Any]) -> Bool) -> [String: Any]? {
             onScreen.first {
                 ($0[kCGWindowLayer as String] as? Int) == 0
                     && ($0[kCGWindowOwnerPID as String] as? Int32) != ownPID
+                    && !EnvironmentProbe.isAdornment($0)
                     && predicate($0)
             }
         }
@@ -121,7 +127,6 @@ struct LocalTalkObserver: GuideObserving {
 
     private static func elementIndex(pid: pid_t, bounds: CGRect, anchor: CGPoint) -> [AXElement] {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, messagingTimeout)
 
         var hitRef: AXUIElement?
         _ = AXUIElementCopyElementAtPosition(app, Float(anchor.x), Float(anchor.y), &hitRef)
@@ -138,19 +143,19 @@ struct LocalTalkObserver: GuideObserving {
         }
 
         include(hit)
-        let parent = axValue(hit, kAXParentAttribute)
+        let parent = AXQuery.element(hit, kAXParentAttribute)
         var neighbourhoodSource = parent ?? hit
         if let parent {
             include(parent)
-            if axString(parent, kAXRoleAttribute) == "AXApplication" {
+            if AXQuery.string(parent, kAXRoleAttribute) == "AXApplication" {
                 neighbourhoodSource = hit
             }
         }
-        for sibling in axValues(neighbourhoodSource, kAXChildrenAttribute).prefix(maxSiblingDescribes) {
+        for sibling in AXQuery.elements(neighbourhoodSource, kAXChildrenAttribute).prefix(maxSiblingDescribes) {
             include(sibling)
         }
         if neighbourhoodSource !== hit {
-            for child in axValues(hit, kAXChildrenAttribute).prefix(maxHitChildDescribes) {
+            for child in AXQuery.elements(hit, kAXChildrenAttribute).prefix(maxHitChildDescribes) {
                 include(child)
             }
         }
@@ -158,16 +163,12 @@ struct LocalTalkObserver: GuideObserving {
     }
 
     private static func describe(_ element: AXUIElement, index: Int) -> AXElement? {
-        let names = [
-            kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute,
-            kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute,
-        ] as CFArray
-        var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, names, [], &values) == .success,
-              let list = values as? [Any], list.count == 6,
+        guard let list = AXQuery.batch(element, [
+            kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute,
+        ]),
               let rawRole = list[0] as? String,
-              let position = axCGPoint(list[4]),
-              let size = axCGSize(list[5]) else { return nil }
+              let position = AXQuery.point(list[4]),
+              let size = AXQuery.size(list[5]) else { return nil }
         let role = axGuideRole(rawRole)
         return AXElement(
             stableID: "local-\(index)",
@@ -182,14 +183,14 @@ struct LocalTalkObserver: GuideObserving {
             value: nil,
             rawRole: rawRole,
             subrole: list[1] as? String,
-            sensitivity: rawRole == "AXSecureTextField" ? .secure : .unknown
+            sensitivity: AXQuery.isSecure(role: rawRole, subrole: list[1] as? String) ? .secure : .unknown
         )
     }
 
     private static func matchingAXWindow(app: AXUIElement, bounds: CGRect) -> AXUIElement? {
-        for window in axValues(app, kAXWindowsAttribute) {
-            guard let position = axCGPoint(axRawValue(window, kAXPositionAttribute)),
-                  let size = axCGSize(axRawValue(window, kAXSizeAttribute)),
+        for window in AXQuery.elements(app, kAXWindowsAttribute) {
+            guard let position = AXQuery.point(window, kAXPositionAttribute),
+                  let size = AXQuery.size(window, kAXSizeAttribute),
                   abs(position.x - bounds.minX) < 4,
                   abs(position.y - bounds.minY) < 4,
                   abs(size.width - bounds.width) < 4,
@@ -197,43 +198,6 @@ struct LocalTalkObserver: GuideObserving {
             return window
         }
         return nil
-    }
-
-    static func axRawValue(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
-        return value
-    }
-
-    static func axValue(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
-    }
-
-    static func axValues(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return [] }
-        return value as? [AXUIElement] ?? []
-    }
-
-    static func axString(_ element: AXUIElement, _ attribute: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
-        return value as? String
-    }
-
-    static func axCGPoint(_ value: Any?) -> CGPoint? {
-        guard let value, CFGetTypeID(value as CFTypeRef) == AXValueGetTypeID() else { return nil }
-        var point = CGPoint.zero
-        return AXValueGetValue(value as! AXValue, .cgPoint, &point) ? point : nil
-    }
-
-    static func axCGSize(_ value: Any?) -> CGSize? {
-        guard let value, CFGetTypeID(value as CFTypeRef) == AXValueGetTypeID() else { return nil }
-        var size = CGSize.zero
-        return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
     }
 
     private static func captureJPEG(windowID: Int64, bounds: CGRect) async -> Data? {
@@ -248,22 +212,8 @@ struct LocalTalkObserver: GuideObserving {
         guard let image = try? await SCScreenshotManager.captureImage(
             contentFilter: SCContentFilter(desktopIndependentWindow: window),
             configuration: configuration
-        ), let rep = NSBitmapImageRep(cgImage: image).representation(
-            using: .jpeg, properties: [.compressionFactor: jpegQuality]
         ) else { return nil }
-        return rep
-    }
-
-    private static func withTimeout<T: Sendable>(seconds: TimeInterval, work: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw Failure.timeout
-            }
-            defer { group.cancelAll() }
-            return try await group.next()!
-        }
+        return ModelImage.jpeg(image, quality: jpegQuality)
     }
 }
 

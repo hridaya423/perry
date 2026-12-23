@@ -6,12 +6,6 @@ xcuserdata/
 .build/
 vendor/
 .swiftpm/
-App/Resources/CodexRuntime/
-App/Resources/LocalEngine/*
-!App/Resources/LocalEngine/.gitkeep
-App/Resources/AgentDesktop/
-App/Resources/CuaDriver/*
-!App/Resources/CuaDriver/capabilities.yaml
 .swiftpm/
 __pycache__/
 Config/*.local.xcconfig
@@ -19,3 +13,4 @@ Config/*.local.xcconfig
 .audit/
 cook/
 progress.md
+launch/*.mp4

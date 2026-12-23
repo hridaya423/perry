@@ -7,19 +7,17 @@ struct AppsSettingsPage: View {
     @State private var skills: [AppSkill] = []
     @State private var skillEnabled: [String: Bool] = [:]
     @State private var error: String?
+    @State private var integrations: [RemoteIntegrationDefinition] = []
 
     var body: some View {
         SettingsScroll {
-            SettingsCard(title: "Apps", footer: "Connections stay in this Mac’s Keychain. Each app starts read-only. Perry asks before it changes anything.") {
+            SettingsCard(title: "Apps", footer: integrations.isEmpty ? nil : "Connections stay in this Mac’s Keychain. Each app starts read-only. Perry asks before it changes anything.") {
                 SystemCalendarRow()
                     .settingsRowPadding()
-                SettingsDivider()
-                ForEach(RemoteIntegrationDefinition.catalog) { definition in
+                ForEach(integrations) { definition in
+                    SettingsDivider()
                     IntegrationRow(definition: definition, connections: controller.subsystems.integrationConnections)
                         .settingsRowPadding()
-                    if definition.id != RemoteIntegrationDefinition.catalog.last?.id {
-                        SettingsDivider()
-                    }
                 }
             }
             CustomConnectorsSection(connectors: controller.subsystems.customConnectors)
@@ -44,6 +42,7 @@ struct AppsSettingsPage: View {
             }
         }
         .onAppear(perform: refreshSkills)
+        .task { integrations = await controller.subsystems.integrationConnections.offered() }
         .settingsErrorDialog($error)
     }
 

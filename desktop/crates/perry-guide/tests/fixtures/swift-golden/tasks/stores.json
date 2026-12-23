@@ -1,0 +1,59 @@
+[
+  {
+    "decoding" : "store:unsupportedVersion(9001)",
+    "description" : "unsupported task persistence version 9001",
+    "name" : "version-9001"
+  },
+  {
+    "decoding" : "store:unsupportedVersion(0)",
+    "description" : "unsupported task persistence version 0",
+    "name" : "version-0"
+  },
+  {
+    "ids" : [
+
+    ],
+    "name" : "version-2-junk"
+  },
+  {
+    "decoding" : "decoding",
+    "description" : "The data couldn’t be read because it isn’t in the correct format.",
+    "name" : "version-2-non-object"
+  },
+  {
+    "decoding" : "decoding",
+    "description" : "The data couldn’t be read because it isn’t in the correct format.",
+    "name" : "version-2-plankind-number"
+  },
+  {
+    "ids" : [
+      "task-one"
+    ],
+    "name" : "version-5-legacy"
+  },
+  {
+    "name" : "duplicate",
+    "validation" : "store:duplicateID(task-one)"
+  },
+  {
+    "decoding" : "journal:invalidCurrentAction(index: 0)",
+    "description" : "The operation couldn’t be completed. (PerryGuide.WorkspaceExecutionJournalError error 3.)",
+    "name" : "grant-reuse"
+  },
+  {
+    "ids" : [
+
+    ],
+    "name" : "version-float"
+  },
+  {
+    "decoding" : "decoding",
+    "description" : "The data couldn’t be read because it is missing.",
+    "name" : "missing-tasks"
+  },
+  {
+    "decoding" : "decoding",
+    "description" : "The data couldn’t be read because it is missing.",
+    "name" : "tasks-null"
+  }
+]

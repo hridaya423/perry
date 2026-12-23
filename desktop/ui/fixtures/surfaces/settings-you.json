@@ -1,0 +1,134 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "workspace"
+   }
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "sidebar_selection": {
+    "kind": "settings"
+   },
+   "remembered": {
+    "11111111-1111-1111-1111-111111111111": [
+     {
+      "id": "77777777-7777-7777-7777-777777777777",
+      "category": "preference",
+      "app_bundle_id": null,
+      "summary": "Prefers short answers with bullet points",
+      "created_at": 1762800000.0,
+      "subject": null,
+      "expires_at": null
+     }
+    ]
+   }
+  },
+  "settings": {
+   "preferences": {
+    "settings_tab": "you"
+   },
+   "memory": {
+    "enabled": true,
+    "categories": [
+     {
+      "category": "aboutYou",
+      "title": "About you",
+      "enabled": true
+     },
+     {
+      "category": "appWorkflow",
+      "title": "App workflows",
+      "enabled": true
+     },
+     {
+      "category": "preference",
+      "title": "Preferences",
+      "enabled": true
+     },
+     {
+      "category": "pastSession",
+      "title": "Past conversations",
+      "enabled": true
+     }
+    ],
+    "records": [
+     {
+      "id": "77777777-7777-7777-7777-777777777777",
+      "category": "aboutYou",
+      "app_bundle_id": null,
+      "summary": "Designs product interfaces at a small studio",
+      "created_at": 1762800000.0,
+      "subject": null,
+      "expires_at": null
+     },
+     {
+      "id": "88888888-8888-8888-8888-888888888888",
+      "category": "preference",
+      "app_bundle_id": null,
+      "summary": "Prefers short answers with bullet points",
+      "created_at": 1762900000.0,
+      "subject": null,
+      "expires_at": null
+     }
+    ],
+    "record_notes": [
+     "About you · 2 days ago",
+     "Preferences · Yesterday"
+    ],
+    "profile": [
+     {
+      "field": "Name",
+      "value": "Sam"
+     },
+     {
+      "field": "Work",
+      "value": "Designer"
+     },
+     {
+      "field": "Apps",
+      "value": "Figma, Slack"
+     },
+     {
+      "field": "Learning goal",
+      "value": ""
+     },
+     {
+      "field": "Answer style",
+      "value": ""
+     }
+    ],
+    "import_request": "I’m moving to a new assistant. List everything you remember about me: my name, work, projects, the people I mention, the tools I use, my preferences and how I like answers written. Use one short plain fact per line, with no commentary.",
+    "can_import": true,
+    "importing": false,
+    "import_result": null,
+    "error": null
+   }
+  }
+ }
+}

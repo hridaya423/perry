@@ -1,0 +1,116 @@
+[
+  {
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"verbalOnly\":{}},\"waitForUserAction\":true}",
+    "output" : {
+      "id" : "00000000-0000-4000-8000-000000000001",
+      "instruction" : "x",
+      "opensWindow" : false,
+      "target" : {
+        "verbalOnly" : {
+
+        }
+      },
+      "waitForUserAction" : true
+    }
+  },
+  {
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"verbalOnly\":{\"junk\":1}},\"waitForUserAction\":true,\"opensWindow\":null}",
+    "output" : {
+      "id" : "00000000-0000-4000-8000-000000000001",
+      "instruction" : "x",
+      "opensWindow" : false,
+      "target" : {
+        "verbalOnly" : {
+
+        }
+      },
+      "waitForUserAction" : true
+    }
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"axElement\":{\"stableID\":\"a\"},\"verbalOnly\":{}},\"waitForUserAction\":true}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{},\"waitForUserAction\":true}"
+  },
+  {
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"screenPoint\":{\"_0\":{\"x\":1,\"y\":2}}},\"waitForUserAction\":false,\"postcondition\":null}",
+    "output" : {
+      "id" : "00000000-0000-4000-8000-000000000001",
+      "instruction" : "x",
+      "opensWindow" : false,
+      "target" : {
+        "screenPoint" : {
+          "_0" : {
+            "x" : 1,
+            "y" : 2
+          }
+        }
+      },
+      "waitForUserAction" : false
+    }
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"screenPoint\":{\"x\":1,\"y\":2}},\"waitForUserAction\":false}"
+  },
+  {
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"axElement\":{\"stableID\":\"a\"}},\"waitForUserAction\":true,\"postcondition\":{\"windowTitleEquals\":{\"_0\":\"T\"}}}",
+    "output" : {
+      "id" : "00000000-0000-4000-8000-000000000001",
+      "instruction" : "x",
+      "opensWindow" : false,
+      "postcondition" : {
+        "windowTitleEquals" : {
+          "_0" : "T"
+        }
+      },
+      "target" : {
+        "axElement" : {
+          "stableID" : "a"
+        }
+      },
+      "waitForUserAction" : true
+    }
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"axElement\":{\"stableID\":\"a\"}},\"waitForUserAction\":true,\"postcondition\":{\"elementGone\":{\"stableID\":\"a\"}}}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"axElement\":{\"id\":\"a\"}},\"waitForUserAction\":true}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"verbalOnly\":{}}}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"not-a-uuid\",\"instruction\":\"x\",\"target\":{\"verbalOnly\":{}},\"waitForUserAction\":true}"
+  },
+  {
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"verbalOnly\":{}},\"waitForUserAction\":true,\"opensWindow\":true,\"more\":1}",
+    "output" : {
+      "id" : "00000000-0000-4000-8000-000000000001",
+      "instruction" : "x",
+      "opensWindow" : true,
+      "target" : {
+        "verbalOnly" : {
+
+        }
+      },
+      "waitForUserAction" : true
+    }
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"verbalOnly\":[]},\"waitForUserAction\":true}"
+  },
+  {
+    "error" : "decoding",
+    "input" : "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"instruction\":\"x\",\"target\":{\"verbalOnly\":null},\"waitForUserAction\":true}"
+  }
+]

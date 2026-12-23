@@ -26,8 +26,10 @@ final class BrainController: ObservableObject {
         get { selectedModel }
         set {
             guard acceptsSetup else { return }
+            let changed = selectedModel != newValue
             selectedModel = newValue
             defaults.set(newValue.rawValue, forKey: PerryPreferences.$modelChoice.key)
+            if changed { warmSelectedCodex() }
         }
     }
 
@@ -56,6 +58,8 @@ final class BrainController: ObservableObject {
     private let discoverLocalModels: () async -> [LocalModel]
     private let openAuthenticationURL: (URL) -> Bool
     private let codexFactory: () -> CodexAppServerProvider?
+    private let installCodex: () async throws -> Void
+    @Published private var isInstallingCodex = false
     private lazy var codex: CodexAppServerProvider? = codexFactory()
     var toolScopes: (any MCPScopeHost)?
     var bundledLocal: () -> LocalEngineProvider? = { nil }
@@ -102,9 +106,11 @@ final class BrainController: ObservableObject {
         defaults: UserDefaults = .standard,
         discoverLocalModels: @escaping () async -> [LocalModel] = { await LocalServerDiscovery().discover() },
         codexFactory: (() -> CodexAppServerProvider?)? = nil,
+        installCodex: @escaping () async throws -> Void = { try await CodexRuntime.install() },
         openAuthenticationURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) {
         self.openAuthenticationURL = openAuthenticationURL
+        self.installCodex = installCodex
         self.codexFactory = codexFactory ?? { Self.makeCodexProvider(defaults: defaults) }
         self.readCredential = readCredential
         self.saveCredential = saveCredential
@@ -128,6 +134,7 @@ final class BrainController: ObservableObject {
     var acpAgentAvailable: Bool { acpAgent?.executable() != nil }
 
     var redactionVaults: RedactionVaults?
+    private var cachedQuick: (profile: ModelProfile, provider: any ModelProvider)?
 
     var hasSavedChoice: Bool { defaults.string(forKey: PerryPreferences.$modelChoice.key) != nil }
 
@@ -141,14 +148,15 @@ final class BrainController: ObservableObject {
     static let claudeCodeModels = [
         ModelOption(id: nil, title: "Automatic"),
         ModelOption(id: "claude-haiku-5-5", title: "Haiku 5.5"),
+        ModelOption(id: "claude-sonnet-5-6", title: "Sonnet 5.6"),
         ModelOption(id: "claude-sonnet-5-5", title: "Sonnet 5.5"),
         ModelOption(id: "claude-opus-5-5", title: "Opus 5.5"),
     ]
 
     static let chatGPTModels = [
         ModelOption(id: nil, title: "Automatic"),
-        ModelOption(id: BrainModelCatalog.codex.fast, title: BrainModelCatalog.codex.fast),
-        ModelOption(id: BrainModelCatalog.codex.deep, title: BrainModelCatalog.codex.deep),
+        ModelOption(id: "gpt-6-luna", title: "gpt-6-luna"),
+        ModelOption(id: "gpt-5.6-terra", title: "gpt-5.6-terra"),
     ]
 
     var claudeCodeModel: String? {
@@ -206,6 +214,7 @@ final class BrainController: ObservableObject {
         }
         profiles.removeAll { $0.id == profile.id }
         profileStore.save(profiles)
+        if quickProfileID == nil { cachedQuick = nil }
         profileChecks[profile.id] = nil
         if activeProfileID == profile.id {
             profileStore.activeID = profiles.first?.id
@@ -272,9 +281,23 @@ final class BrainController: ObservableObject {
         return (png, digits)
     }
 
+    func warmSelectedCodex() {
+        guard acceptsSetup, modelChoice == .chatGPT, account != .signedOut, let codex else { return }
+        Task.detached(priority: .userInitiated) { await codex.warm() }
+    }
+
+    private func refreshAccount(generation: UUID) async {
+        guard acceptsSetup, setupGeneration == generation, modelChoice == .chatGPT, !Task.isCancelled else { return }
+        let status = await codex?.account.status() ?? .unknown
+        guard acceptsSetup, setupGeneration == generation, modelChoice == .chatGPT, !Task.isCancelled else { return }
+        account = status
+    }
+
     func refresh() async {
         guard acceptsSetup else { return }
+        findInstalledBrains()
         let generation = setupGeneration
+        async let accountRefresh: Void = refreshAccount(generation: generation)
         let discovered = await discoverLocalModels()
         guard acceptsSetup, setupGeneration == generation, !Task.isCancelled else { return }
         localModels = discovered
@@ -283,11 +306,10 @@ final class BrainController: ObservableObject {
             if case .checked(let model, _) = state { return localModels.contains(model) }
             return true
         }
-        if modelChoice == .chatGPT {
-            let status = await codex?.account.status() ?? .unknown
-            guard acceptsSetup, setupGeneration == generation, !Task.isCancelled else { return }
-            account = status
+        for check in savedLocalChecks where localChecks[check.model.id] == nil && localModels.contains(check.model) {
+            localChecks[check.model.id] = .checked(check.model, check.result)
         }
+        await accountRefresh
     }
 
     func checkLocalModel(_ model: LocalModel) {
@@ -301,12 +323,23 @@ final class BrainController: ObservableObject {
                 try Task.checkCancellation()
                 guard self.localModels.contains(model) else { self.localChecks[model.id] = nil; return }
                 self.localChecks[model.id] = .checked(model, result)
+                self.savedLocalChecks = self.savedLocalChecks.filter { $0.model.id != model.id } + [SavedLocalCheck(model: model, result: result)]
             } catch is CancellationError {
                 self.localChecks[model.id] = nil
             } catch {
                 self.localChecks[model.id] = .failed(error.localizedDescription)
             }
         }
+    }
+
+    private struct SavedLocalCheck: Codable {
+        let model: LocalModel
+        let result: ModelCapabilityProbe.Result
+    }
+
+    private var savedLocalChecks: [SavedLocalCheck] {
+        get { defaults.data(forKey: PerryPreferences.$localChecks.key).flatMap { try? JSONDecoder().decode([SavedLocalCheck].self, from: $0) } ?? [] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: PerryPreferences.$localChecks.key) }
     }
 
     func cancelLocalCheck(_ model: LocalModel) {
@@ -343,9 +376,23 @@ final class BrainController: ObservableObject {
     }
 
     func reopenAdmission() {
-        if codex == nil { codex = codexFactory() }
+        findInstalledBrains()
         acceptsSetup = true
     }
+
+    /// Codex and Claude Code belong to the Mac, not to Perry, so either can be installed while Perry is running.
+    private func findInstalledBrains() {
+        if codex == nil {
+            codex = codexFactory()
+            if codex != nil { cachedRouting = nil }
+        }
+        if claudeCode == nil {
+            claudeCode = Self.makeClaudeCodeProvider(scopes: toolScopes, defaults: defaults)
+            if claudeCode != nil { cachedRouting = nil }
+        }
+    }
+
+    var signInProgress: String { isInstallingCodex ? "Installing Codex…" : "Waiting for sign-in…" }
 
     func stopSetup() async {
         closeAdmission()
@@ -368,10 +415,11 @@ final class BrainController: ObservableObject {
         guard acceptsSetup else { throw CancellationError() }
         let usesDirect = scope == nil || scope == .direct
         let profile = usesDirect ? activeProfile : nil
-        let bundled = bundledLocal()
+        let usesLocal = scope == nil || scope == .local
+        let bundled = usesLocal ? bundledLocal() : nil
         let profileKey = try profile.flatMap { try readCredential($0.keyAccount) }
         let appleAvailable: Bool
-        if #available(macOS 26, *) {
+        if usesLocal, #available(macOS 26, *) {
             appleAvailable = AppleFoundationModelProvider.isAvailable
         } else {
             appleAvailable = false
@@ -383,7 +431,7 @@ final class BrainController: ObservableObject {
         }
         let configuration = RoutingConfiguration(
             profile: profile, profileKey: profileKey, profileCapabilities: profileCapabilities,
-            acpAgent: scope == nil || scope == .acp ? acpAgent : nil, localModels: localModels,
+            acpAgent: scope == nil || scope == .acp ? acpAgent : nil, localModels: usesLocal ? localModels : [],
             bundledLocalID: bundled?.id,
             localCapabilities: localChecks.compactMapValues { state in
                 if case .checked(_, let result) = state, result.text == .passed { return result.capabilities }
@@ -400,9 +448,10 @@ final class BrainController: ObservableObject {
     func route(_ requirement: RouteRequirement) async throws -> RouteDecision {
         let choice = modelChoice
         var requirement = requirement
+        findInstalledBrains()
         switch choice {
         case .chatGPT:
-            guard account != .signedOut else {
+            guard account != .signedOut, codex != nil else {
                 throw ModelProviderError(kind: .notConfigured, provider: .codex, message: PromptAssembler.noBrainAnswer)
             }
             requirement.providerID = .codex
@@ -429,6 +478,57 @@ final class BrainController: ObservableObject {
         activeExplanation = decision.explanation
         guard defaults.bool(forKey: PerryPreferences.$hidePersonalDetails.key), let redactionVaults else { return decision }
         return decision.hidingPersonalDetails(with: redactionVaults)
+    }
+
+    var quickProfileID: String? {
+        get { defaults.string(forKey: PerryPreferences.$quickModelProfile.key).flatMap { id in profiles.contains { $0.id == id } ? id : nil } }
+        set {
+            objectWillChange.send()
+            // Pictures were allowed for the old service, not this one.
+            if newValue != quickProfileID { defaults.set(false, forKey: PerryPreferences.$quickPictures.key) }
+            defaults.set(newValue, forKey: PerryPreferences.$quickModelProfile.key)
+            cachedQuick = nil
+        }
+    }
+
+    var quickPicturesAllowed: Bool {
+        get { defaults.bool(forKey: PerryPreferences.$quickPictures.key) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: PerryPreferences.$quickPictures.key)
+        }
+    }
+
+    /// Nil unless the user separately allowed window pictures. Choosing a service for button names is not enough.
+    func quickEyes() -> (any ModelProvider)? {
+        quickPicturesAllowed ? quickProvider() : nil
+    }
+
+    /// Nil unless the user chose a service for quick clicks. Button names never go to a service picked by default.
+    func quickProvider() -> (any ModelProvider)? {
+        guard acceptsSetup, let id = quickProfileID, let profile = profiles.first(where: { $0.id == id }) else { return nil }
+        let provider: any ModelProvider
+        if let cachedQuick, cachedQuick.profile == profile {
+            provider = cachedQuick.provider
+        } else {
+            let key = (try? readCredential(profile.keyAccount))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !profile.preset.keyRequired || key?.isEmpty == false else { return nil }
+            provider = profile.preset.makeProvider(
+                id: profile.providerID, displayName: profile.displayName, baseURL: profile.baseURL, key: key,
+                models: profile.models, capabilities: [.streaming], transport: transport
+            )
+            cachedQuick = (profile, provider)
+        }
+        guard defaults.bool(forKey: PerryPreferences.$hidePersonalDetails.key), let redactionVaults else { return provider }
+        return provider.hidingPersonalDetails(with: redactionVaults)
+    }
+
+    /// The brain that lists the steps of a simple request: the fast one if there is one, else the one that would do the whole
+    /// request anyway. A model on this Mac is too slow to be worth asking first.
+    func planner() async -> (any ModelProvider)? {
+        if let quick = quickProvider() { return quick }
+        guard modelChoice != .local, modelChoice != .acp else { return nil }
+        return try? await route(RouteRequirement(capabilities: [.streaming], tier: .fast)).provider
     }
 
     func completeOnDevice(_ prompt: String) async throws -> String {
@@ -489,7 +589,7 @@ final class BrainController: ObservableObject {
                         throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The guide answer was too long. Try a more specific question.")
                     }
                 case .done(.endTurn): completed = true
-                case .done, .toolCall:
+                case .done, .toolCall, .toolCallPart:
                     throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The brain didn’t finish the guide. Try again.")
                 case .usage: break
                 }
@@ -508,11 +608,6 @@ final class BrainController: ObservableObject {
 
     func signInWithChatGPT(onCompletion: @escaping (Bool) -> Void = { _ in }) {
         guard acceptsSetup, !isSigningIn else { return }
-        guard let codex else {
-            signInError = "Perry’s bundled ChatGPT connection is missing. Reinstall Perry to restore it."
-            onCompletion(false)
-            return
-        }
         isSigningIn = true
         signInError = nil
         let attempt = UUID()
@@ -531,6 +626,14 @@ final class BrainController: ObservableObject {
                 await previousCleanup?.value
                 try Task.checkCancellation()
                 guard self.loginAttempt == attempt else { return }
+                let installed = try await self.installCodexIfMissing()
+                guard self.loginAttempt == attempt, let codex = self.codex else { return }
+                if installed, case .signedIn = await codex.account.status() {
+                    await self.refresh()
+                    guard self.loginAttempt == attempt, !Task.isCancelled else { return }
+                    onCompletion(true)
+                    return
+                }
                 let events = try await codex.account.loginEvents()
                 let session = try await codex.account.signIn()
                 guard self.loginAttempt == attempt, !Task.isCancelled else {
@@ -572,6 +675,24 @@ final class BrainController: ObservableObject {
                 onCompletion(false)
             }
         }
+    }
+
+    private func installCodexIfMissing() async throws -> Bool {
+        findInstalledBrains()
+        guard codex == nil else { return false }
+        isInstallingCodex = true
+        defer { isInstallingCodex = false }
+        do {
+            try await installCodex()
+        } catch where !(error is CancellationError) {
+            throw ModelProviderError(kind: .unavailable, provider: .codex, message: "Codex didn’t install. Check your internet connection, then try again.")
+        }
+        try Task.checkCancellation()
+        findInstalledBrains()
+        guard codex != nil else {
+            throw ModelProviderError(kind: .unavailable, provider: .codex, message: "Codex installed, but Perry couldn’t confirm it’s OpenAI software, so it won’t use it.")
+        }
+        return true
     }
 
     func cancelSignIn() {
@@ -627,7 +748,7 @@ final class BrainController: ObservableObject {
                 result.append(profile.preset.makeProvider(
                     id: profile.providerID, displayName: profile.displayName, baseURL: profile.baseURL, key: key,
                     models: profile.models, capabilities: configuration.profileCapabilities ?? [.vision, .tools, .streaming],
-                    transport: transport
+                    transport: transport, mark: { PerfMark.markDynamic($0) }
                 ))
             }
         }
@@ -647,7 +768,8 @@ final class BrainController: ObservableObject {
             id: model.id, displayName: "\(model.name) (on this Mac)", baseURL: model.baseURL,
             models: BrainModelDefaults(fast: model.name, deep: model.name),
             capabilities: capabilities, transport: transport,
-            contextWindow: { _ in try await LocalServerDiscovery(timeout: 2).loadedContextWindow(for: model) }
+            contextWindow: { _ in try await LocalServerDiscovery(timeout: 2).loadedContextWindow(for: model) },
+            mark: { PerfMark.markDynamic($0) }
         )
     }
 
@@ -657,7 +779,7 @@ final class BrainController: ObservableObject {
         locate: () throws -> URL = { try CLIRuntime.locateExecutable() }
     ) -> ClaudeCodeProvider? {
         guard let executable = try? locate(),
-              RuntimeExecutableVerifier.isSignedByAnthropic(executable) else { return nil }
+              CodeSignature.isAnthropic(executable) else { return nil }
         let key = PerryPreferences.$claudeCodeModel.key
         return ClaudeCodeProvider(
             executable: executable,
@@ -675,8 +797,7 @@ final class BrainController: ObservableObject {
     }
 
     private static func makeCodexProvider(defaults: UserDefaults) -> CodexAppServerProvider? {
-        guard let binary = Bundle.main.resourceURL?.appendingPathComponent("CodexRuntime/bin/codex"),
-              FileManager.default.isExecutableFile(atPath: binary.path),
+        guard let binary = try? CodexRuntime.locateExecutable(),
               let home = RuntimeCatalog.codexRuntimeHome else { return nil }
         let workingDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("perry-brain-cwd", isDirectory: true)
@@ -685,7 +806,7 @@ final class BrainController: ObservableObject {
             stderrLogURL: home.appendingPathComponent("app-server-stderr.log")
         )), models: { [key = PerryPreferences.$chatGPTModel.key] in
             Self.models(chosen: defaults.string(forKey: key), otherwise: BrainModelCatalog.codex)
-        })
+        }, mark: { PerfMark.markDynamic($0) })
     }
 
 #if DEBUG

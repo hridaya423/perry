@@ -17,6 +17,9 @@ struct OpenAIResponsesWire: WireFormat {
         if !request.system.isEmpty {
             body["instructions"] = .string(request.system)
         }
+        if let key = request.conversationKey {
+            body["prompt_cache_key"] = .string(key)
+        }
         if !request.tools.isEmpty {
             body["tools"] = .array(request.tools.map { tool in
                 .object([
@@ -28,6 +31,10 @@ struct OpenAIResponsesWire: WireFormat {
             })
         }
         return body
+    }
+
+    func leastThinking(model: String) -> [[String: JSONValue]] {
+        ["none", "minimal", "low"].map { ["reasoning": .object(["effort": .string($0)])] }
     }
 
     private static func inputContent(_ parts: [ModelContentPart]) -> [JSONValue] {
@@ -105,6 +112,7 @@ struct OpenAIResponsesWire: WireFormat {
             case "response.function_call_arguments.delta":
                 if let itemID = payload["item_id"]?.stringValue, let delta = payload["delta"]?.stringValue {
                     pendingCalls[itemID]?.arguments += delta
+                    if let call = pendingCalls[itemID] { return [.toolCallPart(id: call.callID, name: call.name, json: delta)] }
                 }
                 return []
             case "response.output_item.done":

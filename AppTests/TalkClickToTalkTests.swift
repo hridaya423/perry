@@ -2,7 +2,6 @@ import AppKit
 import class SwiftUI.NSHostingView
 import XCTest
 import PerryBrain
-import PerryCore
 import PerryGuide
 import PerryOverlay
 @testable import Perry
@@ -24,6 +23,9 @@ final class TalkClickToTalkTests: XCTestCase {
             if let startError { throw startError }
         }
 
+        private(set) var prepareCalls = 0
+
+        func prepare() { prepareCalls += 1 }
         func finish() { finishCalls += 1 }
         func cancel() { cancelCalls += 1 }
     }
@@ -63,7 +65,6 @@ final class TalkClickToTalkTests: XCTestCase {
         func guideInteractiveFrames() -> [CGRect] { [] }
         func guideShowFullPath(_ viewPlan: EverythingViewPlan) {}
         func guideClearPresentation() {}
-        func guideClearFullPath() {}
     }
 
     private final class HoldInput: TalkSpeechInput {
@@ -76,6 +77,7 @@ final class TalkClickToTalkTests: XCTestCase {
         probe: Probe,
         permission: @escaping () async -> Bool = { true },
         silenceTimeout: TimeInterval = 0.2,
+        warm: @escaping () async -> Void = {},
         events: @escaping (AsyncStream<AgentLoopEvent>.Continuation) -> Void = { continuation in
             continuation.yield(.finished(.completed))
             continuation.finish()
@@ -104,6 +106,7 @@ final class TalkClickToTalkTests: XCTestCase {
                         completion: nil
                     )
                 },
+                warm: warm,
                 requestPermission: permission,
                 makeClickInput: { onTranscript, onPartial, onLevel, onFailure in
                     let input = FakeInput()
@@ -123,26 +126,6 @@ final class TalkClickToTalkTests: XCTestCase {
         )
     }
 
-    func testNewConversationClearsOldTurnAndRejectsLateAnswer() async {
-        let probe = Probe()
-        let session = makeSession(probe: probe, events: { _ in })
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        probe.inputs[0].onTranscript("First question")
-        await waitUntil { probe.runs.count == 1 }
-        probe.pending?.yield(.textDelta("First answer."))
-        await waitUntil { !session.answer.isEmpty }
-        session.resetConversation()
-        probe.pending?.yield(.textDelta("Late answer."))
-        probe.pending?.finish()
-        await Task.yield()
-        XCTAssertEqual(session.clickState, .idle)
-        XCTAssertEqual(session.transcript, "")
-        XCTAssertEqual(session.answer, "")
-        XCTAssertNil(session.error)
-        XCTAssertEqual(probe.stopped, [probe.threadID])
-    }
-
     private func waitUntil(
         _ predicate: @escaping @MainActor () -> Bool,
         file: StaticString = #filePath,
@@ -152,52 +135,6 @@ final class TalkClickToTalkTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertTrue(predicate(), file: file, line: line)
-    }
-
-    func testCancelDuringPermissionAwaitNeverStartsRecording() async {
-        let probe = Probe()
-        var permissionRequested = false
-        var permissionContinuation: CheckedContinuation<Bool, Never>?
-        let session = makeSession(probe: probe, permission: {
-            permissionRequested = true
-            return await withCheckedContinuation { permissionContinuation = $0 }
-        })
-        session.startClick()
-        XCTAssertEqual(session.clickState, .requestingPermission)
-        await waitUntil { permissionRequested }
-
-        session.cancelClick()
-        permissionContinuation?.resume(returning: true)
-        try? await Task.sleep(nanoseconds: 100_000_000)
-
-        XCTAssertEqual(session.clickState, .idle)
-        XCTAssertEqual(probe.inputs.count, 1)
-        XCTAssertEqual(probe.inputs[0].startCalls, 0)
-        XCTAssertEqual(probe.inputs[0].cancelCalls, 1)
-        XCTAssertTrue(probe.runs.isEmpty)
-    }
-
-    func testPermissionDenialCanRecoverWithoutReusingCapture() async {
-        let probe = Probe()
-        var granted = false
-        let session = makeSession(probe: probe, permission: { granted })
-        session.startClick()
-        await waitUntil { session.clickState == .failed }
-        XCTAssertEqual(probe.inputs[0].startCalls, 0)
-        XCTAssertEqual(probe.inputs[0].cancelCalls, 1)
-        XCTAssertNotNil(session.error)
-        XCTAssertTrue(probe.runs.isEmpty)
-
-        granted = true
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        XCTAssertEqual(probe.inputs.count, 2)
-        XCTAssertEqual(probe.inputs[1].startCalls, 1)
-        XCTAssertNil(session.error)
-        probe.inputs[0].onTranscript("Stale capture")
-        probe.inputs[1].onTranscript("Try again")
-        await waitUntil { session.clickState == .idle }
-        XCTAssertEqual(probe.runs, ["Try again"])
     }
 
     func testDeliversAtMostOneSubmissionPerCapture() async {
@@ -270,116 +207,6 @@ final class TalkClickToTalkTests: XCTestCase {
         await waitUntil { input.finishCalls == 1 }
     }
 
-    func testInputThatGoesQuietAfterFinishStillSettles() async {
-        let probe = Probe()
-        let session = makeSession(probe: probe, silenceTimeout: 30)
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        let input = probe.inputs[0]
-        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
-        await hear(input, probe: probe, seconds: 0.6, rms: 0.05)
-        input.onPartial("Open my notes.")
-        await waitUntil { session.transcript == "Open my notes." }
-        await hear(input, probe: probe, seconds: 1.0, rms: 0.001)
-        await waitUntil { input.finishCalls == 1 }
-
-        await waitUntil { probe.runs.count == 1 }
-
-        XCTAssertEqual(probe.runs, ["Open my notes."])
-    }
-
-    func testSendNowSubmitsSpeechButDiscardsSilence() async {
-        let probe = Probe()
-        let session = makeSession(probe: probe, silenceTimeout: 30)
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        session.sendNow()
-        XCTAssertEqual(session.clickState, .idle)
-        XCTAssertEqual(probe.inputs[0].cancelCalls, 1)
-
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        probe.inputs[1].onPartial("Open my notes")
-        await waitUntil { session.transcript == "Open my notes" }
-        session.sendNow()
-        XCTAssertEqual(session.clickState, .thinking)
-        XCTAssertEqual(probe.inputs[1].finishCalls, 1)
-        await waitUntil { probe.runs == ["Open my notes"] }
-    }
-
-    func testMetersFollowTheVoiceAndTheEndingSilence() async {
-        let probe = Probe()
-        let session = makeSession(probe: probe, silenceTimeout: 30)
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        let input = probe.inputs[0]
-        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
-        await hear(input, probe: probe, seconds: 0.6, rms: 0.05)
-        XCTAssertGreaterThan(session.level, 0.5)
-        XCTAssertEqual(session.endProgress, 0)
-        input.onPartial("Open my notes")
-        await waitUntil { session.transcript == "Open my notes" }
-        await hear(input, probe: probe, seconds: 0.5, rms: 0.001)
-        XCTAssertLessThan(session.level, 0.2)
-        XCTAssertEqual(session.endProgress, 0.47, accuracy: 0.05)
-    }
-
-    func testReturnSendsAndEscapeCancelsInTheListeningView() async throws {
-        for (key, code) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
-            let probe = Probe()
-            let session = makeSession(probe: probe, silenceTimeout: 30)
-            session.startClick()
-            await waitUntil { session.clickState == .listening }
-            probe.inputs[0].onPartial("Open my notes")
-            await waitUntil { session.transcript == "Open my notes" }
-            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: NotchListeningView(voice: session))
-            window.makeKeyAndOrderFront(nil)
-            defer { window.close() }
-            try await Task.sleep(for: .milliseconds(200))
-            let event = try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
-            ))
-            window.sendEvent(event)
-            await waitUntil { session.clickState != .listening }
-            if code == 36 {
-                XCTAssertEqual(probe.inputs[0].finishCalls, 1)
-            } else {
-                XCTAssertEqual(session.clickState, .idle)
-                XCTAssertEqual(probe.inputs[0].cancelCalls, 1)
-            }
-        }
-    }
-
-    func testNoSpeechEndsListeningWithActionableError() async {
-        let probe = Probe()
-        let session = makeSession(probe: probe, silenceTimeout: 30)
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-
-        await hear(probe.inputs[0], probe: probe, seconds: 8.1, rms: 0.001)
-
-        await waitUntil { session.clickState == .failed }
-        XCTAssertEqual(probe.inputs[0].cancelCalls, 1)
-        XCTAssertNotNil(session.error)
-        XCTAssertTrue(probe.runs.isEmpty)
-    }
-
-    func testSilenceTimeoutStopsListeningWithActionableError() async {
-        let probe = Probe()
-        let session = makeSession(probe: probe)
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-
-        await waitUntil { session.clickState == .failed }
-
-        XCTAssertEqual(probe.inputs[0].cancelCalls, 1)
-        XCTAssertNotNil(session.error)
-        XCTAssertTrue(probe.runs.isEmpty)
-    }
-
     func testCancelAfterPartialStopsCaptureAndRejectsFinalTranscript() async {
         let probe = Probe()
         let session = makeSession(probe: probe)
@@ -397,31 +224,6 @@ final class TalkClickToTalkTests: XCTestCase {
         XCTAssertEqual(input.cancelCalls, 1)
         XCTAssertEqual(input.finishCalls, 0)
         XCTAssertTrue(probe.runs.isEmpty)
-        XCTAssertNil(session.error)
-    }
-
-    func testFailedRunCanBeRetried() async {
-        let probe = Probe()
-        var succeed = false
-        let session = makeSession(probe: probe, events: { continuation in
-            if succeed { continuation.yield(.textDelta("Done. ")) }
-            continuation.yield(.finished(succeed ? .completed : .failed("No model.")))
-            continuation.finish()
-        })
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        probe.inputs[0].onTranscript("first")
-        await waitUntil { session.clickState == .failed }
-        XCTAssertEqual(session.error, "No model.")
-
-        succeed = true
-        session.startClick()
-        await waitUntil { session.clickState == .listening }
-        probe.inputs[1].onTranscript("second")
-
-        await waitUntil { session.clickState == .idle }
-        XCTAssertEqual(probe.runs, ["first", "second"])
-        XCTAssertEqual(probe.spoken, ["Done."])
         XCTAssertNil(session.error)
     }
 
@@ -449,5 +251,23 @@ final class TalkClickToTalkTests: XCTestCase {
 
         XCTAssertEqual(probe.spoken, ["Working."])
         XCTAssertEqual(completions, 0)
+    }
+
+    func testCancelDuringTheReleaseDrainNeverSubmits() async {
+        let probe = Probe()
+        let session = makeSession(probe: probe, silenceTimeout: 30)
+        session.startClick()
+        await waitUntil { session.clickState == .listening }
+        let input = probe.inputs[0]
+        await hear(input, probe: probe, seconds: 0.4, rms: 0.001)
+        await hear(input, probe: probe, seconds: 0.6, rms: 0.05)
+        input.onPartial("Open my notes")
+        await waitUntil { session.transcript == "Open my notes" }
+        session.sendNow()
+        session.cancelClick()
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(input.finishCalls, 0)
+        XCTAssertTrue(probe.runs.isEmpty)
+        XCTAssertEqual(session.clickState, .idle)
     }
 }

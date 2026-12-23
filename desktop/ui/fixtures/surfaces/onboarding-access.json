@@ -1,0 +1,25 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "onboarding",
+    "content": null
+   }
+  },
+  "home": {
+   "onboarding_active": true
+  },
+  "onboarding": {
+   "beat": "access",
+   "permissions": {
+    "accessibility": false,
+    "screen_recording": "not_determined",
+    "microphone": "granted",
+    "input_monitoring": false
+   }
+  }
+ }
+}

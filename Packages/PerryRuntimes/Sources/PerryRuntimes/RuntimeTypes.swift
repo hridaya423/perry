@@ -51,17 +51,6 @@ public struct ScreenContext: Sendable {
     public static let empty = ScreenContext()
 }
 
-public struct StepResult: Sendable, Equatable {
-    public let stepID: String
-    public let success: Bool
-    public let message: String
-
-    public init(stepID: String, success: Bool, message: String) {
-        self.stepID = stepID
-        self.success = success
-        self.message = message
-    }
-}
 
 public enum VerificationStatus: Sendable, Equatable {
     case notRequired
@@ -96,16 +85,6 @@ public enum DoEvent: Sendable {
     case completed(stepsRun: Int)
     case stopped(reason: String)
     case failed(stepSummary: String, reason: String)
-}
-
-public struct PlanError: Error, CustomStringConvertible, LocalizedError {
-    public let message: String
-    public var description: String { "plan error: \(message)" }
-    public var errorDescription: String? { description }
-
-    public init(message: String) {
-        self.message = message
-    }
 }
 
 public struct ExecutionError: Error, CustomStringConvertible, LocalizedError {

@@ -1,0 +1,191 @@
+{
+  "ask" : {
+    "claims" : [
+
+    ],
+    "kind" : "askUser",
+    "minimumApproval" : "action",
+    "reversible" : true,
+    "trustTier" : "green"
+  },
+  "click" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "coding-task" : {
+    "claims" : [
+      "workspace:file:///nonexistent-perry/plan%20fixture/ws/"
+    ],
+    "kind" : "shell",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "create-directory" : {
+    "claims" : [
+      "workspace:file:///nonexistent-perry/plan%20fixture/ws/"
+    ],
+    "kind" : "transform",
+    "minimumApproval" : "plan",
+    "reversible" : true,
+    "trustTier" : "yellow"
+  },
+  "create-file" : {
+    "claims" : [
+      "workspace:file:///nonexistent-perry/plan%20fixture/ws/"
+    ],
+    "kind" : "transform",
+    "minimumApproval" : "plan",
+    "reversible" : true,
+    "trustTier" : "yellow"
+  },
+  "double-click" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "drag" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "hotkey" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "linear" : {
+    "claims" : [
+      "integration:acct"
+    ],
+    "kind" : "integration",
+    "minimumApproval" : "action",
+    "reversible" : false,
+    "trustTier" : "orange"
+  },
+  "notion-append" : {
+    "claims" : [
+      "integration:acct"
+    ],
+    "kind" : "integration",
+    "minimumApproval" : "action",
+    "reversible" : false,
+    "trustTier" : "orange"
+  },
+  "notion-create" : {
+    "claims" : [
+      "integration:acct"
+    ],
+    "kind" : "integration",
+    "minimumApproval" : "action",
+    "reversible" : false,
+    "trustTier" : "orange"
+  },
+  "notion-update" : {
+    "claims" : [
+      "integration:acct"
+    ],
+    "kind" : "integration",
+    "minimumApproval" : "action",
+    "reversible" : false,
+    "trustTier" : "orange"
+  },
+  "press-key" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "registered-command" : {
+    "claims" : [
+      "workspace:file:///nonexistent-perry/plan%20fixture/ws/"
+    ],
+    "kind" : "shell",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "rename" : {
+    "claims" : [
+      "workspace:file:///nonexistent-perry/plan%20fixture/ws/"
+    ],
+    "kind" : "transform",
+    "minimumApproval" : "plan",
+    "reversible" : true,
+    "trustTier" : "yellow"
+  },
+  "restore" : {
+    "claims" : [
+      "workspace:file:///nonexistent-perry/plan%20fixture/ws/"
+    ],
+    "kind" : "transform",
+    "minimumApproval" : "action",
+    "reversible" : false,
+    "trustTier" : "orange"
+  },
+  "right-click" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "scroll" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  },
+  "slack" : {
+    "claims" : [
+      "integration:workspace-one:user-two"
+    ],
+    "kind" : "integration",
+    "minimumApproval" : "action",
+    "reversible" : false,
+    "trustTier" : "orange"
+  },
+  "trash" : {
+    "claims" : [
+      "workspace:file:///nonexistent-perry/plan%20fixture/ws/"
+    ],
+    "kind" : "transform",
+    "minimumApproval" : "action",
+    "reversible" : false,
+    "trustTier" : "orange"
+  },
+  "type-text" : {
+    "claims" : [
+      "application:com.example.editor"
+    ],
+    "kind" : "computer",
+    "minimumApproval" : "plan",
+    "reversible" : false,
+    "trustTier" : "yellow"
+  }
+}

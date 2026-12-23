@@ -155,6 +155,11 @@ public actor TranscriptStore {
     }
 
     @discardableResult
+    public func removeEntries(startedAfter start: Date, finishedBefore cutoff: Date) -> Bool {
+        delete(Set(entries.filter { $0.startedAt >= start && $0.finishedAt < cutoff }.map(\.id)))
+    }
+
+    @discardableResult
     public func delete(_ ids: Set<UUID>) -> Bool {
         let doomed = entries.filter { ids.contains($0.id) }
         guard !doomed.isEmpty else { return true }

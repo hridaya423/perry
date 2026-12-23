@@ -10,6 +10,7 @@ import AppKit
 //   guide-drill done             the controls' Done button path (userActed)
 //   guide-drill task <goal>      dispatch <goal> as a typed command (--perry-task-drill)
 //   guide-drill frontmost        print the frontmost app's bundle id
+//   guide-drill pause|resume|halt  press Pause, Resume or Stop on the running task
 
 let args = CommandLine.arguments
 
@@ -38,6 +39,8 @@ case "task":
         exit(2)
     }
     post("app.perry.task-drill", userInfo: ["goal": args[2]])
+case "pause", "resume", "halt":
+    post("app.perry.task-drill-control", userInfo: ["action": args[1] == "halt" ? "stop" : args[1]])
 case "click", "tap":
     guard args.count >= 4, let x = Double(args[2]), let y = Double(args[3]) else {
         FileHandle.standardError.write("guide-drill \(args[1]) needs numeric x y\n".data(using: .utf8)!)

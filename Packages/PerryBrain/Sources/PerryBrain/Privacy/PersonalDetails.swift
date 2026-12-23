@@ -153,6 +153,17 @@ public final class Redactor: @unchecked Sendable {
         }
     }
 
+    /// For text that is still written as JSON.
+    func restoreJSON(_ json: String) -> String {
+        guard json.contains("⟨") else { return json }
+        return lock.withLock {
+            originals.reduce(json) { json, pair in
+                let quoted = (try? JSONValue.string(pair.value).data()).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+                return json.replacingOccurrences(of: pair.key, with: quoted.dropFirst().dropLast())
+            }
+        }
+    }
+
     public func redact(_ value: JSONValue) -> JSONValue {
         value.mapStrings(redact)
     }
@@ -194,6 +205,24 @@ public struct RestoringText {
     public mutating func flush() -> String {
         defer { pending = "" }
         return redactor.restore(pending)
+    }
+}
+
+/// Puts personal details back into a call's arguments as they arrive. A placeholder, or an escape that may start one, waits for its end.
+struct RestoringArguments {
+    let redactor: Redactor
+    private var pending = ""
+
+    init(redactor: Redactor) { self.redactor = redactor }
+
+    mutating func feed(_ chunk: String) -> String {
+        pending += chunk
+        pending.replace(#/\\\\|\\u27(?i:e)([89])/#) { $0.1.map { $0 == "8" ? "⟨" : "⟩" } ?? "\\\\" }
+        var ready = pending.endIndex
+        if let open = pending.lastIndex(of: "⟨"), !pending[open...].contains("⟩"), pending.distance(from: open, to: pending.endIndex) < 24 { ready = open }
+        if let escape = pending[..<ready].firstMatch(of: #/\\(?:u[0-9a-fA-F]{0,3})?$/#) { ready = escape.range.lowerBound }
+        defer { pending = String(pending[ready...]) }
+        return redactor.restoreJSON(String(pending[..<ready]))
     }
 }
 

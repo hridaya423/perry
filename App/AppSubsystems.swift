@@ -40,7 +40,6 @@ final class AppSubsystems {
         supportDirectory: self.storageDirectory,
         integrationBackend: self.integrationBackend,
         perryStore: self.perryStore,
-        locate: self.localBrain.clicker,
         openSettings: { [weak app = app] in app?.openSettings($0) }
     )
 
@@ -49,7 +48,7 @@ final class AppSubsystems {
 
     lazy var localBrain: LocalBrain = {
         let storage = self.storageDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("Perry", isDirectory: true)
-        let local = LocalBrain(engine: LocalBrain.bundledEngine(storage: storage), modelsDirectory: storage.appendingPathComponent("Models", isDirectory: true), benchURL: storage.appendingPathComponent("bench.json"))
+        let local = LocalBrain(installer: LocalEngineInstaller(directory: storage.appendingPathComponent("LocalEngine", isDirectory: true)), modelsDirectory: storage.appendingPathComponent("Models", isDirectory: true))
         local.startWatchingMemoryPressure()
         return local
     }()
@@ -102,38 +101,14 @@ final class AppSubsystems {
         scopes: self.toolScopes
     )
 
-    lazy var overlaySampleLog: PerformanceSampleLog? = {
-        try? PerformanceSampleLog.shared.get()
-    }()
-
-    lazy var overlayManager: OverlayWindowManager = {
-        let manager = OverlayWindowManager()
-        manager.onSample = { [unowned self] metricID, unit, value in
-            guard let log = self.overlaySampleLog else { return }
-            Task {
-                try? await log.append(
-                    PerformanceSample(
-                        metricID: metricID,
-                        collector: "overlay",
-                        unit: unit,
-                        value: value,
-                        scenario: "overlay"
-                    )
-                )
-            }
-        }
-        OverlayPerfProbe.shared.onCursorTrackingDegraded = {
-            PerfMark.markDynamic("cursor.follow.fallback")
-        }
-        return manager
-    }()
+    lazy var overlayManager = OverlayWindowManager()
 
     let workers = ScreenWorkerService()
 
     lazy var spatial: SpatialSelectionController = SpatialSelectionController(
         overlayState: self.overlayState,
         workers: self.workers,
-        targetHint: { [unowned self] in await self.probe.currentTargetHint() },
+        targetHint: { [unowned self] in self.probe.currentTargetHint() },
         speak: { [unowned self] in self.voice.deliverVoiceReply($0) },
         setStatus: { [unowned app = app] in app.sessionStatus = $0 }
     )
@@ -218,6 +193,7 @@ final class AppSubsystems {
                 capture: { [unowned self] in try await self.talkCapture.capture() },
                 acceptInput: { [unowned self] in self.homeController.acceptInput($0, threadID: $1, contextKey: $2) },
                 targetHint: { [unowned app = app] in app.guideBridge.guideTargetHint() },
+                circledArea: { [unowned self] in self.spatial.selection?.axRect },
                 run: { [unowned self] input, spatial in
                     self.homeController.runSpokenTurn(input, spatial: spatial, coordinator: self.agentCoordinator)
                 },
@@ -231,19 +207,57 @@ final class AppSubsystems {
                     self.guideCoordinator.startGuiding(goal: input.request.text, threadID: id, targetHint: spatial.target, full: full, waitingInput: input.request)
                 },
                 warm: { [unowned self] in
+                    if let planner = await self.brain.planner() { Task { await planner.prepare(for: OnePlan.request()) } }
+                    Task { await self.agentCoordinator.prepareSpokenTask() }
+                    Task(priority: .utility) { await WindowEyes.prewarm() }
                     guard let decision = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), !Task.isCancelled else { return }
                     await decision.provider.warm()
                 },
                 skill: { [unowned self] observation in
                     self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID)
                 },
+                prepareInput: { [unowned self] in
+                    if self.realtimeTalkVoice() == nil { self.talkSpeechInput.prepare() }
+                },
+                preparePlan: { [unowned self] command, context, threadID, runID in
+                    await self.agentCoordinator.prepareSpeechPlan(command, context: context, threadID: threadID, runID: runID)
+                },
+                rehearse: { [unowned self] heard, hint in
+                    guard VerifiedPlanTool.enabled else { return }
+                    await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
+                },
+                planAhead: { [unowned self] goal, hint, isFinal in
+                    guard VerifiedPlanTool.enabled else { return false }
+                    let quick = self.brain.quickProvider()
+                    let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
+                    return await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
+                },
+                askAhead: { [unowned self] goal, observation in
+                    guard PerryPreferences.actsWhileTalking, let pid = observation.processID, let window = observation.windowID else { return }
+                    let threadID = self.homeController.spokenThread(for: .init(processID: pid, windowID: window))
+                    await self.agentCoordinator.askAhead(goal, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
+                },
+                lookFor: { step, hint in
+                    guard VerifiedPlanTool.enabled else { return }
+                    await QuickPick.lookFor(step, hint: hint)
+                },
+                actEarly: { [unowned self] step, screenIsChanging in
+                    guard PerryPreferences.actsWhileTalking else { return .notFound }
+                    return await self.agentCoordinator.performEarly(step, screenIsChanging: screenIsChanging)
+                },
+                readAhead: { await WindowLook.look(screenIsChanging: $0) },
+                repin: { [unowned self] in self.probe.pinInvocationTarget() },
                 makeClickInput: { [unowned self] onTranscript, onPartial, onLevel, onFailure in
                     let input = DictationController(onTranscript: onTranscript, onPartial: onPartial, onLevel: onLevel, onFailure: onFailure)
                     input.configure((try? self.voice.currentDictationPreferences()) ?? .default)
                     return input
                 },
                 stop: { [unowned self] threadID in self.agentCoordinator.stop(threadID: threadID) },
-                clickOutput: self.talkOutput
+                clickOutput: self.talkOutput,
+                hasSteerableTasks: { [unowned self] in
+                    self.foreground.steerCandidate != nil || !self.backgroundTasks.steerCandidates.isEmpty
+                },
+                steer: { [unowned self] text, pointer in self.taskSteering.handle(text, pointer: pointer) }
             )
         )
         app.conversationVoiceObservation = session.$clickState.removeDuplicates().dropFirst()
@@ -273,6 +287,7 @@ final class AppSubsystems {
         onHoldCommit: { [weak app = app] in
             guard app?.modifierHoldIsSteering == false else { return }
             self.talkSession.holdCommitted()
+            if self.brain.modelChoice == .local { self.localBrain.prewarm() }
         },
         onHoldEnd: { [weak app = app] in
             guard let app else { return }
@@ -317,15 +332,19 @@ final class AppSubsystems {
             wake: { [weak app = app] in app?.wake(cue: false) },
             sessionIsIdle: { [weak app = app] in app?.isIdle ?? false },
             wakeListeningChanged: { [unowned self] listening in self.notchStatus.setListeningForWake(listening) },
-            executingTaskID: { [weak app = app] in app?.executingTaskID }
+            executingTaskID: { [weak app = app] in app?.executingTaskID },
+            observeForSteering: { [unowned self] in try? await self.talkCapture.capture() }
         )
     )
 
-    let oauthCoordinator = OAuthCoordinator()
+    private let integrationCredentials = OAuthCredentialStore()
+    lazy var oauthCoordinator = OAuthCoordinator(credentialStore: integrationCredentials)
 
     let remoteIntegrationPermissions = RemoteIntegrationPermissionStore()
 
-    lazy var integrationClient = RemoteIntegrationClient(permissionStore: self.remoteIntegrationPermissions)
+    lazy var integrationClient = RemoteIntegrationClient(
+        permissionStore: remoteIntegrationPermissions, credentialStore: integrationCredentials
+    )
 
     lazy var integrationConnections = IntegrationConnections(
         oauth: self.oauthCoordinator, client: self.integrationClient, permissions: self.remoteIntegrationPermissions
@@ -353,7 +372,6 @@ final class AppSubsystems {
         spatialSelection: { [unowned self] in self.spatial.selection },
         storageDirectory: { [unowned self] in self.storageDirectory },
         permissionSnapshotLoader: app.overrides.permissionSnapshotLoader,
-        screenHealthLoader: app.overrides.screenHealthLoader,
         screenContextLoader: app.overrides.screenContextLoader
     )
 
@@ -423,35 +441,48 @@ final class AppSubsystems {
         )
     }()
 
+    lazy var planMemory = PlanMemory(directory: self.storageDirectory)
+    lazy var upkeep = Upkeep(
+        threads: self.homeThreadStore, transcripts: self.transcriptStore, activity: self.activityLog, memory: self.memoryStore,
+        trash: self.storageDirectory?.appendingPathComponent("workspace/.trash", isDirectory: true)
+    )
+
     lazy var agentCoordinator = AgentCoordinator(
         provider: { [unowned app = app] requirement in
             try await self.brain.route(requirement).provider
         },
+        quickProvider: { self.brain.quickProvider() },
+        planner: { await self.brain.planner() },
+        quickEyes: { self.brain.quickEyes() },
+        planMemory: { PerryPreferences.remembersPlans ? self.planMemory : nil },
         host: self.toolHost, threads: self.homeThreadStore, consent: self.toolConsent,
         perrys: self.perryStore,
         workers: self.workers, workerLease: self.foregroundWorkerLease,
         memoryContext: { [memoryStore = self.memoryStore] question in
             let config = await memoryStore.currentConfiguration()
-            let profile = AppController.supportDirectory.map {
-                MemoryFiles(directory: $0.appendingPathComponent("memory", isDirectory: true)).promptBlock()
-            }
-            let records = await memoryStore.promptContext(appBundleID: nil, query: question)
-            let text = [profile, records].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
-            return (config.enabled, text.isEmpty ? nil : text)
+            guard config.enabled else { return (false, nil) }
+            async let profile = Self.profileForPrompt(in: AppController.supportDirectory)
+            async let records = memoryStore.promptContext(appBundleID: nil, query: question)
+            let text = await [profile, records].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            return (true, text.isEmpty ? nil : text)
         },
         promptEnvironment: { [integrationBackend = self.integrationBackend] in
+            async let names = integrationBackend.connectedAppNames()
             let permissions = await PerryPermissionSnapshot.probe()
-            let apps = (try? await integrationBackend.services()) ?? []
             return PromptEnvironment(
                 accessibility: permissions.accessibility,
                 screenRecording: permissions.screenRecording.isUsable,
-                connectedApps: apps.filter(\.connected).map(\.name)
+                connectedApps: await names
             )
         },
         onTurnCompleted: { [unowned self] id, question, answer in
             self.conversationLearner.turnCompleted(threadID: id, question: question, answer: answer)
         }
     )
+
+    @concurrent private static func profileForPrompt(in directory: URL?) async -> String? {
+        directory.map { MemoryFiles(directory: $0.appendingPathComponent("memory", isDirectory: true)).promptBlock() }
+    }
 
     lazy var notchPresence: NotchPresence = {
         let presence = NotchPresence(home: self.homeController)
@@ -603,6 +634,25 @@ final class AppSubsystems {
 
     lazy var backgroundTaskContextStore = BackgroundTaskContextStore(storageDirectory: self.storageDirectory)
 
+    lazy var taskSteering = TaskSteering(actions: TaskSteering.Actions(
+        candidates: { [unowned self] in
+            (self.foreground.steerCandidate.map { [$0] } ?? []) + self.backgroundTasks.steerCandidates
+        },
+        deliver: { [unowned self] id, instruction, context in
+            if id == ForegroundTaskController.steerID {
+                self.foreground.steer(instruction, context: context)
+            } else {
+                self.backgroundTasks.steer(TaskID(rawValue: id), instruction: instruction, context: context)
+            }
+        },
+        say: { [unowned self, weak app = app] message in
+            Task { @MainActor in
+                app?.sessionStatus = message
+                self.voice.speak(message)
+            }
+        }
+    ))
+
     lazy var backgroundTasks: BackgroundTaskController = {
         let hooks = BackgroundTaskController.Hooks(
             setStatus: { [weak app = app] status in app?.sessionStatus = status },
@@ -617,6 +667,10 @@ final class AppSubsystems {
                     backgroundCount: active,
                     awaitingApproval: awaiting
                 )
+            },
+            reportCorrection: { [weak app = app] message in
+                app?.sessionStatus = message
+                self.voice.speak(message)
             }
         )
         return BackgroundTaskController(
@@ -641,7 +695,8 @@ final class AppSubsystems {
             backgroundTaskContextStore: self.backgroundTaskContextStore,
             activityLog: self.activityLog,
             transcriptStore: self.transcriptStore,
-            memoryStore: self.memoryStore
+            memoryStore: self.memoryStore,
+            planMemory: self.planMemory
         ),
         ownedDataSweeper: PerryOwnedRootSweeper(
             roots: self.erasurePaths.completeErasureRoots

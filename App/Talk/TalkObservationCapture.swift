@@ -1,5 +1,4 @@
 import ApplicationServices
-import PerryCore
 import PerryGuide
 
 @MainActor
@@ -22,6 +21,7 @@ final class TalkObservationCapture {
     func capture() async throws -> GuideObservation {
         PerfMark.mark("talk.capture_begin")
         let hint = targetHint()
+        AXQuery.warm(hint.processID)
         await targetStore.set(hint)
         do {
             try Task.checkCancellation()

@@ -30,6 +30,19 @@ public struct ToolContext: Sendable {
     public var redConfirmed: Bool
     public var approve: (@Sendable (ToolCall, ToolSpec) async -> ToolApproval)?
     public var unattended: Bool
+    /// True only when the model had seen every earlier result before it wrote this call.
+    public internal(set) var sawLatestResult = false
+    /// The same, for a provider that runs the calls itself and sees when each one arrives.
+    @TaskLocal static var arrivedAfterLatestResult = false
+    /// Set when the model is still writing the call. Its arguments are then in here and not in the call.
+    public internal(set) var draft: ToolDraft?
+    /// Takes the result as it looks so far, while the tool makes sure of it. The model is asked at once, and what it answers is used
+    /// only when this turns out to be the result.
+    public var preview: (@Sendable (ToolResult) -> Void)?
+    /// True while the model thinks about this result, given to `preview`, and hasn't begun to answer. Until then the tool can go on
+    /// watching at no cost, and return another result if this one stops being true.
+    public var isPondering: (@Sendable (ToolResult) async -> Bool)?
+    public internal(set) var checkContinuation: @Sendable () async throws -> Void = { try Task.checkCancellation() }
 
     public init(
         surface: ToolSurface,
@@ -106,6 +119,23 @@ public final class PerryToolHost: Sendable {
             .sorted { $0.name < $1.name }
     }
 
+    /// Browser reads can attach to a tab and replace the shared session for the run.
+    public func canRunWithoutConsentOrSideEffects(_ call: ToolCall, context: ToolContext) -> Bool {
+        guard let spec = executor(named: call.name)?.spec,
+              spec.readOnly, !spec.name.hasPrefix("browser."),
+              spec.tier == .green || spec.tier == .yellow,
+              spec.isOffered(on: context.surface),
+              ToolGate.allows(call.name, on: context.surface) else { return false }
+        return Self.validate(call.arguments, against: spec.inputSchema) == nil
+    }
+
+    /// The list to read the steps from, when this tool may start before its call is finished.
+    func draftedList(of name: String, context: ToolContext) -> String? {
+        guard !context.unattended, let tool = executor(named: name) as? any DraftedToolExecutor, [.green, .yellow].contains(tool.spec.tier),
+              tool.spec.isOffered(on: context.surface), ToolGate.allows(name, on: context.surface) else { return nil }
+        return type(of: tool).draftedList
+    }
+
     public func handle(_ call: ToolCall, context: ToolContext) async -> ToolResult {
         func fail(_ error: ToolHostError) -> ToolResult {
             .text(call.id, error.localizedDescription, isError: true)
@@ -121,7 +151,7 @@ public final class PerryToolHost: Sendable {
         guard spec.isOffered(on: context.surface) else {
             return fail(.surfaceDenied(name: call.name, surface: context.surface))
         }
-        if let detail = Self.validate(call.arguments, against: spec.inputSchema) {
+        if context.draft == nil, let detail = Self.validate(call.arguments, against: spec.inputSchema) {
             return fail(.schemaViolation(name: call.name, detail: detail))
         }
         switch spec.tier {
@@ -173,7 +203,7 @@ public final class PerryToolHost: Sendable {
             guard case .object(let object) = value else { return "\(path): expected object" }
             let properties = schema["properties"]?.objectValue ?? [:]
             for required in schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? [] {
-                guard object[required] != nil else { return "\(path): missing required key \"\(required)\"" }
+                guard object[required] != nil || properties[required]?["default"] != nil else { return "\(path): missing required key \"\(required)\"" }
             }
             let rejectsUnknownKeys = schema["additionalProperties"].map { $0 == .bool(false) } ?? (schema["properties"] != nil)
             for key in object.keys where rejectsUnknownKeys && properties[key] == nil {

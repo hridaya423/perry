@@ -16,7 +16,12 @@ final class HomeController {
     private var acceptsInput = true
     private var work: [UUID: (task: Task<Void, Never>, cancelOnMaintenance: Bool)] = [:]
     private var inputSaveTask: Task<Void, Error>?
+    private var refreshTask: Task<Void, Never>?
     private let talkContextStore = TalkContextStore()
+    private var nextThreadID = UUID()
+    private var cancellables = Set<AnyCancellable>()
+    private var pendingDrafts: [UUID: String] = [:]
+    private var draftFlushScheduled = false
 
     func joinInputSaves() async {
         _ = await inputSaveTask?.result
@@ -34,6 +39,7 @@ final class HomeController {
                 continuation.resume()
             }
             Task { @MainActor in
+                await self.flushDrafts()
                 await self.joinInputSaves()
                 for task in drafts { await task.value }
                 finish()
@@ -51,6 +57,50 @@ final class HomeController {
     private var welcomeDraftSaveTask: Task<Void, Never>?
     private var recoveryWriteTask: Task<Void, Never>?
     private var draftSaveTask: Task<Void, Never>?
+
+    /// Coalesces keystrokes for one draft instead of rewriting the conversation per character.
+    private func queueDraft(_ draft: String, for id: UUID) {
+        guard acceptsInput else { return }
+        pendingDrafts[id] = draft
+        guard !draftFlushScheduled else { return }
+        draftFlushScheduled = true
+        let previous = draftSaveTask
+        draftSaveTask = Task { @MainActor in
+            await previous?.value
+            try? await Task.sleep(for: .milliseconds(300))
+            await self.flushDrafts()
+        }
+    }
+
+    func flushDrafts() async {
+        guard !pendingDrafts.isEmpty else {
+            draftFlushScheduled = false
+            return
+        }
+        guard let store = threadStore else {
+            pendingDrafts.removeAll()
+            draftFlushScheduled = false
+            return
+        }
+        while !pendingDrafts.isEmpty {
+            let batch = Array(pendingDrafts)
+            pendingDrafts.removeAll(keepingCapacity: true)
+            for (index, entry) in batch.enumerated() {
+                do {
+                    try await store.setDraft(entry.value, for: entry.key)
+                } catch {
+                    for remaining in batch[index...] where pendingDrafts[remaining.key] == nil {
+                        pendingDrafts[remaining.key] = remaining.value
+                    }
+                    draftFlushScheduled = false
+                    homeModel.storageError = "Couldn’t save your draft. Keep Perry open and try again. \(error.localizedDescription)"
+                    return
+                }
+            }
+        }
+        draftFlushScheduled = false
+        homeModel.storageError = nil
+    }
 
     var threadStore: ThreadStore?
     var captureTarget: (() -> ScreenTargetHint?)?
@@ -75,6 +125,7 @@ final class HomeController {
 
     func joinAll() async {
         for item in work.values { await item.task.value }
+        await flushDrafts()
         await joinInputSaves()
     }
 
@@ -85,6 +136,10 @@ final class HomeController {
 
     func reloadAfterErasure() async {
         _ = await threadStore?.reload()
+        pendingDrafts.removeAll()
+        draftFlushScheduled = false
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
         homeModel.drafts = [:]
         homeModel.clearQueues()
         homeModel.pendingQuestions = [:]
@@ -110,14 +165,16 @@ final class HomeController {
     }
 
     @discardableResult
-    private func performWork(cancelOnMaintenance: Bool = false, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+    private func performWork(cancelOnMaintenance: Bool = false, isUrgent: Bool = false, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
         guard acceptsInput else { return nil }
         let id = UUID()
-        let task = Task { @MainActor in
-            defer { self.work[id] = nil }
+        var isDone = false
+        let run = { @MainActor in
+            defer { (isDone, self.work[id]) = (true, nil) }
             await operation()
         }
-        work[id] = (task, cancelOnMaintenance)
+        let task = isUrgent ? Task.now(run) : Task { await run() }
+        if !isDone { work[id] = (task, cancelOnMaintenance) }
         return task
     }
 
@@ -167,6 +224,9 @@ final class HomeController {
 
     func closeHome() {
         homeModel.deps.controller?.collapseNotch()
+        if !pendingDrafts.isEmpty {
+            Task { @MainActor in await self.flushDrafts() }
+        }
     }
 
     init() {
@@ -246,6 +306,9 @@ final class HomeController {
             guard let self, self.acceptsInput,
                   self.homeModel.pendingQuestions[id] != nil || self.homeModel.workingThreads.contains(id),
                   self.homeModel.stoppingThreads.insert(id).inserted else { return }
+            if !self.pendingDrafts.isEmpty {
+                Task { @MainActor in await self.flushDrafts() }
+            }
             self.onStop?(id)
         }
         homeModel.onStartConversation = { [weak self] text in
@@ -288,16 +351,16 @@ final class HomeController {
             return true
         }
 
+        homeModel.$sidebarSelection
+            .dropFirst()
+            .sink { [weak self] _ in
+                guard let self, self.acceptsInput, !self.pendingDrafts.isEmpty else { return }
+                Task { @MainActor in await self.flushDrafts() }
+            }
+            .store(in: &cancellables)
         homeModel.onDraftChanged = { [weak self] id, draft in
             guard let self, self.acceptsInput else { return }
-            self.draftSaveTask = self.performWork {
-                do {
-                    try await self.threadStore?.setDraft(draft, for: id)
-                    self.homeModel.storageError = nil
-                } catch {
-                    self.homeModel.storageError = "Couldn’t save your draft. Keep Perry open and try again. \(error.localizedDescription)"
-                }
-            }
+            self.queueDraft(draft, for: id)
         }
         homeModel.onSuggestionAct = { [weak self] card in
             guard let self, self.acceptsInput else { return }
@@ -401,6 +464,11 @@ final class HomeController {
         }
     }
 
+    /// The conversation that words spoken over this window will go to.
+    func spokenThread(for key: TalkContextKey) -> UUID {
+        talkContextStore.thread(for: key).flatMap { id in homeModel.threads.contains { $0.id == id } ? id : nil } ?? nextThreadID
+    }
+
     func acceptInput(_ text: String, threadID requestedThreadID: UUID? = nil, contextKey: TalkContextKey? = nil, waitingInputID: UUID? = nil) -> AcceptedInput {
         guard acceptsInput else {
             return AcceptedInput(threadID: requestedThreadID ?? UUID(), request: .init(text: text), saved: Task { throw CancellationError() })
@@ -416,7 +484,8 @@ final class HomeController {
                homeModel.threads.contains(where: { $0.id == mapped }) {
                 threadID = mapped
             } else {
-                threadID = UUID()
+                threadID = nextThreadID
+                nextThreadID = UUID()
             }
         } else if case .thread(let selected) = homeModel.sidebarSelection {
             threadID = selected
@@ -440,18 +509,37 @@ final class HomeController {
 
     private func saveInput(_ request: PerryThread.WaitingInput, to threadID: UUID) -> Task<Void, Error> {
         let isRetry = homeModel.unsavedInputs.contains { $0.id == request.id }
-        homeModel.savingInputs.insert(request.id)
         let previousSave = inputSaveTask
+        if !isRetry, pendingDrafts.isEmpty, let store = threadStore {
+            // The main thread is redrawing now, and whoever waits for this save is about to act for the user.
+            let saved = Task.detached(priority: .userInitiated) {
+                _ = await previousSave?.result
+                do { try await store.stageInput(request, to: threadID) } catch {
+                    await self.retainUnsavedInput(request, threadID: threadID, error: error)
+                    throw error
+                }
+                Task { @MainActor in self.refreshSoon() }
+            }
+            inputSaveTask = saved
+            return saved
+        }
+        homeModel.savingInputs.insert(request.id)
         let saved = Task { @MainActor in
             _ = await previousSave?.result
             defer { self.homeModel.savingInputs.remove(request.id) }
+            await self.flushDrafts()
             do {
                 guard let store = self.threadStore else { throw CocoaError(.fileWriteUnknown) }
                 if isRetry { _ = await store.reload() }
                 try await store.stageInput(request, to: threadID)
                 self.homeModel.unsavedInputs.removeAll { $0.id == request.id }
-                await self.refreshThreads()
-                if isRetry { self.homeModel.sidebarSelection = .thread(threadID) }
+                if isRetry {
+                    await self.refreshThreads()
+                    self.homeModel.sidebarSelection = .thread(threadID)
+                } else {
+                    // Redrawing the list holds the main thread, and whoever waits for this save is about to press something.
+                    self.refreshSoon()
+                }
             } catch {
                 self.retainUnsavedInput(request, threadID: threadID, error: error)
                 throw error
@@ -461,10 +549,21 @@ final class HomeController {
         return saved
     }
 
+    private func refreshSoon() {
+        refreshTask?.cancel()
+        refreshTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self.refreshTask = nil
+            await self.refreshThreads()
+        }
+    }
+
     private func stageQueuedFollowUp(_ request: PerryThread.WaitingInput, to threadID: UUID) {
         let previousSave = inputSaveTask
         inputSaveTask = Task<Void, Error> { @MainActor in
             _ = await previousSave?.result
+            await self.flushDrafts()
             do {
                 guard let store = self.threadStore else { throw CocoaError(.fileWriteUnknown) }
                 try await store.stageInput(request, to: threadID)
@@ -500,16 +599,16 @@ final class HomeController {
             inputID: input.request.id
         )
         let target = spatial?.target ?? homeModel.conversationTargets[threadID] ?? homeModel.newConversationTarget
-        homeModel.sidebarSelection = .thread(threadID)
+        if homeModel.sidebarSelection != .thread(threadID) { homeModel.sidebarSelection = .thread(threadID) }
         homeModel.conversationTargets[threadID] = target
         let (events, continuation) = AsyncStream<AgentLoopEvent>.makeStream()
-        let task = performWork(cancelOnMaintenance: true) {
+        let task = performWork(cancelOnMaintenance: true, isUrgent: true) {
             do {
                 try await input.saved.value
             } catch {
                 self.homeModel.turnEnded(threadID: threadID, finish: .failed(error.localizedDescription))
-                self.homeModel.pendingQuestions[threadID] = nil
                 self.homeModel.stoppingThreads.remove(threadID)
+                self.homeModel.pendingQuestions[threadID] = nil
                 continuation.yield(.finished(.failed(self.homeModel.storageError ?? error.localizedDescription)))
                 continuation.finish()
                 return
@@ -546,23 +645,28 @@ final class HomeController {
         threadID: UUID, text: String,
         operation: (@escaping @MainActor @Sendable (String) -> Void) async -> AgentFinish
     ) async -> AgentFinish {
-        defer { homeModel.stoppingThreads.remove(threadID) }
         guard !Task.isCancelled, !homeModel.stoppingThreads.contains(threadID) else {
             homeModel.threadErrors[threadID] = "I stopped before starting. Your message is still here."
             homeModel.turnEnded(threadID: threadID, finish: .interrupted)
+            homeModel.stoppingThreads.remove(threadID)
             homeModel.pendingQuestions[threadID] = nil
             await refreshThreads()
             return .interrupted
         }
         homeModel.threadErrors[threadID] = nil
         var markedFirstText = false
-        let finish = await operation { [weak self] partial in
+        let preview = AnswerPreview { [weak self] partial in
+            guard let self, !self.homeModel.stoppingThreads.contains(threadID) else { return }
+            self.homeModel.streamingAnswers[threadID] = partial
+        }
+        let finish = await operation { partial in
             if !markedFirstText, !partial.isEmpty {
                 markedFirstText = true
                 PerfMark.mark("home.answer.first_text")
             }
-            self?.homeModel.streamingAnswers[threadID] = partial
+            preview.submit(partial)
         }
+        preview.flush()
         if !markedFirstText, finish == .completed {
             PerfMark.mark("home.answer.first_text")
         }
@@ -570,6 +674,7 @@ final class HomeController {
         if finish == .completed, homeModel.drafts[threadID] == text { homeModel.drafts[threadID] = nil }
         await refreshThreads()
         homeModel.turnEnded(threadID: threadID, finish: finish)
+        homeModel.stoppingThreads.remove(threadID)
         homeModel.pendingQuestions[threadID] = nil
         if homeModel.threads.first(where: { $0.id == threadID })?.pendingTurn == nil {
             homeModel.streamingAnswers[threadID] = nil
@@ -602,6 +707,8 @@ final class HomeController {
     }
 
     func refreshThreads() async {
+        refreshTask?.cancel()
+        refreshTask = nil
         var threads = await threadStore?.list() ?? []
         var hidden = Set(homeModel.queuedFollowUps.values.joined().map(\.id))
         hidden.formUnion(homeModel.pendingQuestions.values.compactMap(\.inputID))
@@ -612,5 +719,13 @@ final class HomeController {
         if let issue = await threadStore?.readIssues().first {
             homeModel.storageError = "Some conversations couldn’t be opened. Their original files are preserved at \(issue.file.path). \(issue.message)"
         }
+    }
+}
+
+extension Task where Success == Void, Failure == Never {
+    /// Starts before returning. A task that is only queued waits behind whatever the main thread is drawing.
+    @MainActor static func now(_ operation: @escaping @MainActor () async -> Void) -> Task {
+        if #available(macOS 26, *) { return .immediate { await operation() } }
+        return Task { await operation() }
     }
 }

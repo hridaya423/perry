@@ -1,3 +1,4 @@
+import NaturalLanguage
 import XCTest
 @testable import PerryGuide
 
@@ -24,12 +25,17 @@ final class MemoryLearningTests: XCTestCase {
         XCTAssertEqual(context, "- [aboutYou] Prefers short answers")
     }
 
-    func testRelevantFactsComeFirst() {
-        let records = [
-            MemoryRecord(category: .pastSession, summary: "Booked a dentist appointment", createdAt: Date()),
-            MemoryRecord(category: .pastSession, summary: "Wrote the quarterly sales report in Numbers", createdAt: Date().addingTimeInterval(-100)),
-        ]
-        let ranked = MemoryStore.ranked(records, query: "update the sales spreadsheet")
-        XCTAssertEqual(ranked.first?.summary, "Wrote the quarterly sales report in Numbers")
+    func testMemoryStaysSmallAndDropsWhatIsOver() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000), day: TimeInterval = 86_400
+        func record(_ category: MemoryRecord.Category, _ summary: String, age: Double, expires: Double? = nil) -> MemoryRecord {
+            MemoryRecord(category: category, summary: summary, createdAt: now - age * day, expiresAt: expires.map { now + $0 * day })
+        }
+        var records = [record(.aboutYou, "likes tea", age: 400), record(.aboutYou, "is in Rome", age: 3, expires: -1), record(.pastSession, "long ago", age: 31, expires: -1)]
+        records += (0..<80).map { record(.pastSession, "\($0)", age: 20 - Double($0) / 10) }
+        let kept = MemoryStore.tidied(records, at: now)
+        XCTAssertEqual(kept.count, 51)
+        XCTAssertEqual(kept.first?.summary, "likes tea")
+        XCTAssertEqual(kept[1].summary, "30", "the newest stay, in the order they came")
+        XCTAssertEqual(kept.last?.summary, "79")
     }
 }

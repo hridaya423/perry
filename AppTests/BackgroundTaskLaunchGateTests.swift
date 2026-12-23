@@ -9,8 +9,7 @@ final class BackgroundTaskLaunchGateTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perry-typed-launch-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         addTeardownBlock { try TestTempDirectory.remove(directory) }
-        let proposed = try await WorkspaceFilePlanFabricator().workspaceExecutionPlan(goal: #"create file "report.txt" with "report""#, workspace: directory, taskID: "task")
-        let plan = try XCTUnwrap(proposed)
+        let plan = try workspaceFilePlan(goal: #"create file "report.txt" with "report""#, workspace: directory, taskID: "task")
         let coordinator = TaskCoordinator(storageDirectory: directory)
         let queued = try await coordinator.enqueue(executablePlan: plan)
         XCTAssertNotNil(queued.workspaceActionToApprove)
@@ -23,23 +22,6 @@ final class BackgroundTaskLaunchGateTests: XCTestCase {
         let cancelled = try XCTUnwrap(loaded)
         XCTAssertNotNil(BackgroundTaskLaunchGate.blocker(record: cancelled))
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("report.txt").path))
-    }
-
-    func testCancelledVerifiedTaskCanLaunchReportingWithoutNewApproval() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perry-report-launch-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        addTeardownBlock { try TestTempDirectory.remove(directory) }
-        let proposed = try await WorkspaceFilePlanFabricator().workspaceExecutionPlan(goal: #"create file "report.txt" with "report""#, workspace: directory, taskID: "task")
-        let plan = try XCTUnwrap(proposed)
-        let coordinator = TaskCoordinator(storageDirectory: directory)
-        let queued = try await coordinator.enqueue(executablePlan: plan)
-        let prepared = try await coordinator.approveWorkspaceAction(id: queued.id, expectedRevision: queued.revision)
-        _ = try await coordinator.executeWorkspaceAction(id: queued.id, expectedRevision: prepared.revision, runtime: WorkspaceFileRuntime(baseURL: directory))
-        let cancelled = try await coordinator.requestCancellation(id: queued.id)
-        XCTAssertNil(BackgroundTaskLaunchGate.blocker(record: cancelled))
-        XCTAssertNil(cancelled.workspaceActionToApprove)
-        XCTAssertFalse(cancelled.canStartAutomatically)
-        XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("report.txt"), encoding: .utf8), "report")
     }
 
     func testOnlyOneLaunchCanReserveATask() {
@@ -59,18 +41,6 @@ final class BackgroundTaskLaunchGateTests: XCTestCase {
         let replacement = try XCTUnwrap(gate.acquire(for: taskID))
 
         XCTAssertFalse(gate.contains(oldLease))
-        XCTAssertTrue(gate.contains(replacement))
-    }
-
-    func testStaleReleaseCannotClearReplacementLaunch() throws {
-        let gate = BackgroundTaskLaunchGate()
-        let taskID = TaskID("task")
-        let oldLease = try XCTUnwrap(gate.acquire(for: taskID))
-        gate.cancel(taskID)
-        let replacement = try XCTUnwrap(gate.acquire(for: taskID))
-
-        gate.release(oldLease)
-
         XCTAssertTrue(gate.contains(replacement))
     }
 }

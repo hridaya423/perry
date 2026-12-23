@@ -1,6 +1,5 @@
 import AppKit
 import PerryBrain
-import PerryCore
 import PerryGuide
 import PerryOverlay
 
@@ -120,9 +119,7 @@ final class TalkMarks {
             return
         }
         guard let windowID,
-              let list = CGWindowListCopyWindowInfo(
-                  [.optionIncludingWindow], windowID
-              ) as? [[String: Any]],
+              let list = WindowList.copy([.optionIncludingWindow], windowID),
               let bounds = list.first?[kCGWindowBounds as String] as? [String: Any],
               let topLeft = CGRect(dictionaryRepresentation: bounds as CFDictionary)
         else { return }

@@ -10,54 +10,205 @@ extension HTTPLineStreaming {
     public func preconnect(to url: URL) async {}
 }
 
-public struct URLSessionLineStreaming: HTTPLineStreaming {
-    private let session: URLSession
+/// Splits a byte stream into lines on LF, CR or CRLF without decoding until a line is complete, so a multi-byte
+/// character or a CRLF pair may straddle any chunk boundary.
+struct LineSplitter {
+    private var pending = Data()
+    private var previousWasCR = false
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    mutating func feed(_ chunk: Data) -> [String] {
+        guard !chunk.isEmpty else { return [] }
+        var lines: [String] = []
+        chunk.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            var segmentStart = 0
+            for index in 0..<buffer.count {
+                let byte = buffer[index]
+                guard byte == 10 || byte == 13 else {
+                    previousWasCR = false
+                    continue
+                }
+                if byte == 10, previousWasCR {
+                    previousWasCR = false
+                    segmentStart = index + 1
+                    continue
+                }
+                previousWasCR = byte == 13
+                lines.append(emit(UnsafeRawBufferPointer(rebasing: buffer[segmentStart..<index])))
+                segmentStart = index + 1
+            }
+            if segmentStart < buffer.count {
+                pending.append(contentsOf: UnsafeRawBufferPointer(rebasing: buffer[segmentStart...]))
+            }
+        }
+        return lines
     }
 
-    public func preconnect(to url: URL) async {
+    mutating func finish() -> String? {
+        defer { pending.removeAll() }
+        return pending.isEmpty ? nil : String(decoding: pending, as: UTF8.self)
+    }
+
+    private mutating func emit(_ tail: UnsafeRawBufferPointer) -> String {
+        guard !pending.isEmpty else { return String(decoding: tail, as: UTF8.self) }
+        pending.append(contentsOf: tail)
+        defer { pending.removeAll(keepingCapacity: true) }
+        return String(decoding: pending, as: UTF8.self)
+    }
+}
+
+/// Streams response bodies as lines from chunks URLSession already delivers, instead of resuming a task per byte.
+/// One session per engine keeps connections warm between requests and lets `preconnect` warm the same pool.
+private final class LineStreamingEngine: @unchecked Sendable {
+    static let shared = LineStreamingEngine(configuration: URLSession.shared.configuration)
+
+    private let delegate: Delegate
+    private let session: URLSession
+
+    init(configuration: URLSessionConfiguration) {
+        let delegate = Delegate()
+        self.delegate = delegate
+        session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+
+    deinit { session.finishTasksAndInvalidate() }
+
+    func preconnect(to url: URL) async {
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.httpMethod = "HEAD"
         _ = try? await session.data(for: request)
     }
 
-    public func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw ModelProviderError(kind: .network, provider: "http", message: "provider returned a non-HTTP response")
-        }
-        let stream = AsyncThrowingStream<String, Error> { continuation in
-            let task = Task {
-                do {
-                    var line = Data()
-                    var previousWasCR = false
-                    for try await byte in bytes {
-                        try Task.checkCancellation()
-                        if byte == 10, previousWasCR {
-                            previousWasCR = false
-                            continue
-                        }
-                        previousWasCR = byte == 13
-                        if byte == 10 || byte == 13 {
-                            continuation.yield(String(decoding: line, as: UTF8.self))
-                            line.removeAll(keepingCapacity: true)
-                        } else {
-                            line.append(byte)
-                        }
-                    }
-                    if !line.isEmpty { continuation.yield(String(decoding: line, as: UTF8.self)) }
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish(throwing: CancellationError())
-                } catch {
-                    continuation.finish(throwing: error)
+    func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
+        let (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
+        let task = session.dataTask(with: request)
+        let state = TaskState(lines: continuation)
+        delegate.register(state, for: task)
+        continuation.onTermination = { _ in task.cancel() }
+        let response: HTTPURLResponse
+        do {
+            response = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<HTTPURLResponse, Error>) in
+                    state.awaitResponse(waiter)
+                    task.resume()
                 }
+            } onCancel: {
+                task.cancel()
+                state.finish(failing: URLError(.cancelled))
             }
-            continuation.onTermination = { _ in task.cancel() }
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         }
-        return (http, stream)
+        return (response, stream)
+    }
+
+    private final class TaskState: @unchecked Sendable {
+        private let lock = NSLock()
+        private let lines: AsyncThrowingStream<String, Error>.Continuation
+        private var splitter = LineSplitter()
+        private var waiter: CheckedContinuation<HTTPURLResponse, Error>?
+        private var response: HTTPURLResponse?
+        private var failure: Error?
+        private var completed = false
+
+        init(lines: AsyncThrowingStream<String, Error>.Continuation) { self.lines = lines }
+
+        func awaitResponse(_ waiter: CheckedContinuation<HTTPURLResponse, Error>) {
+            lock.lock()
+            if let response {
+                lock.unlock()
+                waiter.resume(returning: response)
+            } else if completed {
+                let failure = failure ?? URLError(.cancelled)
+                lock.unlock()
+                waiter.resume(throwing: failure)
+            } else {
+                self.waiter = waiter
+                lock.unlock()
+            }
+        }
+
+        func received(_ response: URLResponse) -> Bool {
+            guard let http = response as? HTTPURLResponse else {
+                finish(failing: ModelProviderError(kind: .network, provider: "http", message: "provider returned a non-HTTP response"))
+                return false
+            }
+            lock.lock()
+            self.response = http
+            let waiter = self.waiter
+            self.waiter = nil
+            lock.unlock()
+            waiter?.resume(returning: http)
+            return true
+        }
+
+        func received(_ data: Data) {
+            for line in splitter.feed(data) { lines.yield(line) }
+        }
+
+        func finish(failing error: Error?) {
+            lock.lock()
+            guard !completed else { lock.unlock(); return }
+            completed = true
+            failure = error
+            let waiter = self.waiter
+            self.waiter = nil
+            lock.unlock()
+            if let waiter {
+                waiter.resume(throwing: error ?? URLError(.badServerResponse))
+            }
+            if error == nil, let tail = splitter.finish() { lines.yield(tail) }
+            if let urlError = error as? URLError, urlError.code == .cancelled {
+                lines.finish(throwing: CancellationError())
+            } else {
+                lines.finish(throwing: error)
+            }
+        }
+    }
+
+    private final class Delegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var states: [Int: TaskState] = [:]
+
+        func register(_ state: TaskState, for task: URLSessionTask) {
+            lock.withLock { states[task.taskIdentifier] = state }
+        }
+
+        private func state(for task: URLSessionTask) -> TaskState? {
+            lock.withLock { states[task.taskIdentifier] }
+        }
+
+        func urlSession(
+            _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let state = state(for: dataTask) else { return completionHandler(.allow) }
+            completionHandler(state.received(response) ? .allow : .cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            state(for: dataTask)?.received(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let state = lock.withLock { states.removeValue(forKey: task.taskIdentifier) }
+            state?.finish(failing: error)
+        }
+    }
+}
+
+public struct URLSessionLineStreaming: HTTPLineStreaming {
+    private let engine: LineStreamingEngine
+
+    public init(session: URLSession = .shared) {
+        engine = session === URLSession.shared ? .shared : LineStreamingEngine(configuration: session.configuration)
+    }
+
+    public func preconnect(to url: URL) async {
+        await engine.preconnect(to: url)
+    }
+
+    public func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
+        try await engine.lines(for: request)
     }
 }
 

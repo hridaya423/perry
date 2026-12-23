@@ -25,8 +25,8 @@ struct InkButtonStyle: ButtonStyle {
         @State private var hovering = false
 
         var body: some View {
-            let hero = controlSize >= .large
-            let compact = controlSize <= .small
+            let hero = controlSize == .large || controlSize == .extraLarge
+            let compact = controlSize == .small || controlSize == .mini
             configuration.label
                 .font(.system(size: hero ? 15 : 13, weight: .medium))
                 .lineLimit(1)

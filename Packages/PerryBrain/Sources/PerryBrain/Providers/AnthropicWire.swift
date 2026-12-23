@@ -17,21 +17,53 @@ struct AnthropicWire: WireFormat {
             "model": .string(model),
             "max_tokens": .number(Double(request.maxOutputTokens)),
             "stream": .bool(true),
-            "messages": .array(request.messages.map(Self.message)),
+            "messages": .array(Self.cachingTail(of: request.messages.map(Self.message))),
         ]
         if !request.system.isEmpty {
-            body["system"] = .string(request.system)
+            // Tools alone are too short for some models to cache.
+            body["system"] = .array([Self.withCacheBreakpoint(.object(["type": .string("text"), "text": .string(request.system)]))])
         }
         if !request.tools.isEmpty {
-            body["tools"] = .array(request.tools.map { tool in
-                .object([
+            var tools = request.tools.map { tool in
+                JSONValue.object([
                     "name": .string(tool.name),
                     "description": .string(tool.description),
                     "input_schema": tool.inputSchema,
                 ])
-            })
+            }
+            tools[tools.count - 1] = Self.withCacheBreakpoint(tools[tools.count - 1])
+            body["tools"] = .array(tools)
         }
         return body
+    }
+
+    func leastThinking(model: String) -> [[String: JSONValue]] {
+        let off: [String: JSONValue] = ["thinking": .object(["type": .string("disabled")])]
+        let little: [String: JSONValue] = ["output_config": .object(["effort": .string("low")])]
+        return [off.merging(little) { $1 }, little, off]
+    }
+
+    private static let ephemeral = JSONValue.object(["type": .string("ephemeral")])
+
+    private static func withCacheBreakpoint(_ block: JSONValue) -> JSONValue {
+        guard case .object(var object) = block else { return block }
+        object["cache_control"] = ephemeral
+        return .object(object)
+    }
+
+    /// Marks the end of the conversation so the next turn of a tool loop reads everything before it from the prompt
+    /// cache instead of paying for it again. Tools carry their own breakpoint, so a trimmed or changed history still
+    /// reuses them.
+    static func cachingTail(of messages: [JSONValue]) -> [JSONValue] {
+        guard case .object(var last)? = messages.last,
+              case .array(var content)? = last["content"],
+              let tail = content.last else { return messages }
+        if case .object(let block) = tail, block["type"]?.stringValue == "text", block["text"]?.stringValue?.isEmpty != false {
+            return messages
+        }
+        content[content.count - 1] = withCacheBreakpoint(tail)
+        last["content"] = .array(content)
+        return Array(messages.dropLast()) + [.object(last)]
     }
 
     private static func blocks(_ parts: [ModelContentPart]) -> JSONValue {
@@ -98,8 +130,9 @@ struct AnthropicWire: WireFormat {
                   let type = payload["type"]?.stringValue else { return [] }
             switch type {
             case "message_start":
-                if let input = payload["message"]?["usage"]?["input_tokens"]?.doubleValue {
-                    inputTokens = Int(input)
+                if let usage = payload["message"]?["usage"] {
+                    inputTokens = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                        .reduce(0) { $0 + Int(usage[$1]?.doubleValue ?? 0) }
                 }
             case "content_block_start":
                 if let index = payload["index"]?.doubleValue,
@@ -121,6 +154,7 @@ struct AnthropicWire: WireFormat {
                 case "input_json_delta":
                     if let partial = delta["partial_json"]?.stringValue {
                         blocks[Int(index)]?.json += partial
+                        if let block = blocks[Int(index)], !partial.isEmpty { return [.toolCallPart(id: block.id, name: block.name, json: partial)] }
                     }
                 default:
                     break

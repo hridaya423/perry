@@ -11,6 +11,7 @@ extension ProviderDecorator {
     var executesTools: Bool { base.executesTools }
 
     func warm() async { await base.warm() }
+    func prepare(for request: ModelRequest) async { await base.prepare(for: request) }
 
     func contextWindow(for tier: ModelTier) async throws -> Int? {
         try await base.contextWindow(for: tier)
@@ -22,5 +23,13 @@ extension ProviderDecorator {
 
     func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
         base.stream(request, executeTool: executeTool)
+    }
+
+    func stream(
+        _ request: ModelRequest,
+        executeTool: @escaping ToolExecutionHandler,
+        overlaps: @escaping ToolOverlapPredicate
+    ) -> AsyncThrowingStream<ModelEvent, Error> {
+        base.stream(request, executeTool: executeTool, overlaps: overlaps)
     }
 }

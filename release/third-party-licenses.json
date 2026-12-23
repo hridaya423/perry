@@ -11,46 +11,6 @@
       "version": "2.9.4"
     },
     {
-      "archive_sha256": "7bee385196d7b478de80cf05ca4304aaa38f0eba593b3406ad3c247c1773be19",
-      "binary_sha256": "bf0a3c9256512f2f57288d37ccd17d7f03665fccc53c2f74011a49b98e61ba59",
-      "helper_sha256": "522829116cb006b5770c6a82b361f466a4775f794d6af4083e75231a2d6bb551",
-      "id": "runtime.agent-desktop",
-      "license": "Apache-2.0",
-      "license_url": "https://github.com/vercel-labs/agent-desktop/blob/a47ed664e0db00d1d4df364eb3fe8a5599882f3c/LICENSE",
-      "name": "agent-desktop",
-      "release_tag": "v1.0.2",
-      "source": "https://github.com/vercel-labs/agent-desktop",
-      "source_revision": "a47ed664e0db00d1d4df364eb3fe8a5599882f3c",
-      "target": "aarch64-apple-darwin",
-      "version": "1.0.2"
-    },
-    {
-      "archive_sha256": "341c4a08f9ce1935b3007376dc2a3d50a0a89112930e9a474ae61367218f6e8a",
-      "binary_sha256": "788a818fbb9596869c7a487554507cb8bdca17584b8671112b23f9e225ba35c8",
-      "id": "runtime.codex",
-      "license": "Apache-2.0",
-      "license_url": "https://github.com/openai/codex/blob/rust-v0.158.0/LICENSE",
-      "name": "Codex",
-      "source": "https://github.com/openai/codex",
-      "target": "aarch64-apple-darwin",
-      "version": "0.158.0"
-    },
-    {
-      "archive_binary_sha256": "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f",
-      "archive_sha256": "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72",
-      "binary_sha256": "6320105f0df8174175f75b68e59523fece754b83e62936ee9fbdead98fe15d9c",
-      "id": "runtime.cua-driver",
-      "license": "MIT",
-      "license_url": "https://github.com/trycua/cua/blob/85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19/LICENSE",
-      "name": "Cua Driver",
-      "signing_identifier": "cua-driver",
-      "signing_team": "YCK386LBJ7",
-      "source": "https://github.com/trycua/cua",
-      "source_revision": "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19",
-      "target": "aarch64-apple-darwin",
-      "version": "0.38.0"
-    },
-    {
       "archive_sha256": "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806",
       "archive_url": "https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip",
       "binary_sha256": "8774da746668bc18fe74e54cbaf10f2631a1fb05947cd374179aa912f14f99db",
@@ -65,9 +25,6 @@
   ],
   "schema_version": 1,
   "source": {
-    "agent_desktop_lock": "scripts/agent-desktop.lock",
-    "cua_driver_lock": "scripts/cua-driver.lock",
-    "runtime_lock": "scripts/codex-runtime.lock",
     "sparkle_lock": "scripts/sparkle.lock",
     "swift_package_graph": [
       "Packages/PerryCore",

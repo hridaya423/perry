@@ -88,9 +88,21 @@ public actor ActivityLog {
         persistenceIssue
     }
 
+    /// The whole log is written again for every step, so it can't be allowed to grow for ever.
+    static let maxEntries = 2000
+
+    @discardableResult
+    public func removeEntries(from start: Date, to cutoff: Date) -> Bool {
+        let nextEntries = entries.filter { $0.timestamp < start || $0.timestamp >= cutoff }
+        guard nextEntries.count < entries.count else { return true }
+        guard persist(nextEntries) else { return false }
+        entries = nextEntries
+        return true
+    }
+
     @discardableResult
     public func record(_ entry: ActivityEntry) -> Bool {
-        var nextEntries = entries
+        var nextEntries = Array(entries.suffix(Self.maxEntries - 1))
         nextEntries.append(entry)
         guard persist(nextEntries) else { return false }
         entries = nextEntries

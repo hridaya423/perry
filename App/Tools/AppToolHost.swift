@@ -12,23 +12,20 @@ enum AppToolHost {
         supportDirectory: URL?,
         integrationBackend: AppIntegrationBackend,
         perryStore: PerryStore?,
-        locate: LocateTarget? = nil,
         openSettings: @escaping @MainActor (SettingsPage) -> Void
     ) -> PerryToolHost {
         let observations = AgentObservationStore.shared
         let ghost = AgentGhostCursor(overlayState: overlayState)
+        let onActuation: @Sendable (CGPoint, String?) -> Void = { point, label in
+            Task { @MainActor in ghost.track(axPoint: point, label: label) }
+        }
         return PerryToolHost(executors:
             DrawTools(overlayState: overlayState, observations: observations).executors
             + ScreenTools(workers: workers, lease: lease, observations: observations, skills: AppSkillLibrary(storageDirectory: supportDirectory)).executors
-            + UITools(
-                workers: workers,
-                lease: lease,
-                observations: observations,
-                onActuation: { point, label in
-                    Task { @MainActor in ghost.track(axPoint: point, label: label) }
-                },
-                locate: locate
-            ).executors
+            + [NamedStepsTool(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations), onActuation: onActuation)]
+            + (VerifiedPlanTool.enabled ? [VerifiedPlanTool(worker: ToolWorkerContext(
+                workers: workers, lease: lease, observations: observations
+            ))] : [])
             + DocumentTools(workers: workers, lease: lease, observations: observations).executors
             + AppTools().executors
             + BrowserTools(lane: .shared, worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations)).executors
@@ -71,9 +68,16 @@ enum AppToolHost {
 }
 
 @MainActor
-private struct AgentGhostCursor {
+final class AgentGhostCursor {
     private static let id = UUID(uuidString: "A6E11C7E-0000-4A00-9E00-000000000007")!
-    let overlayState: PerryCursorState
+    private let overlayState: PerryCursorState
+    private let life: Duration
+    private var leaving: Task<Void, Never>?
+
+    init(overlayState: PerryCursorState, life: Duration = .seconds(2)) {
+        self.overlayState = overlayState
+        self.life = life
+    }
 
     func track(axPoint: CGPoint, label: String?) {
         let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
@@ -84,5 +88,10 @@ private struct AgentGhostCursor {
         cursor.caption = label
         overlayState.externalSecondaryCursors.removeAll { $0.id == Self.id }
         overlayState.externalSecondaryCursors.append(cursor)
+        leaving?.cancel()
+        leaving = Task { [overlayState, life] in
+            guard (try? await Task.sleep(for: life)) != nil else { return }
+            overlayState.externalSecondaryCursors.removeAll { $0.id == Self.id }
+        }
     }
 }

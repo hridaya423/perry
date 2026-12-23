@@ -1,0 +1,110 @@
+[
+  {
+    "customMatch" : null,
+    "input" : "Hey, Perry! It's me.",
+    "match" : "it s me",
+    "normalized" : "hey perry it s me"
+  },
+  {
+    "customMatch" : null,
+    "input" : "hey perry rename the files",
+    "match" : "rename the files",
+    "normalized" : "hey perry rename the files"
+  },
+  {
+    "customMatch" : null,
+    "input" : "HEY PERRY RENAME THE FILES",
+    "match" : "rename the files",
+    "normalized" : "hey perry rename the files"
+  },
+  {
+    "customMatch" : null,
+    "input" : "hey perry",
+    "match" : "",
+    "normalized" : "hey perry"
+  },
+  {
+    "customMatch" : null,
+    "input" : "hey perryx",
+    "match" : null,
+    "normalized" : "hey perryx"
+  },
+  {
+    "customMatch" : null,
+    "input" : "rename files hey perry",
+    "match" : null,
+    "normalized" : "rename files hey perry"
+  },
+  {
+    "customMatch" : null,
+    "input" : "  hey   perry  do  ",
+    "match" : "do",
+    "normalized" : "hey perry do"
+  },
+  {
+    "customMatch" : null,
+    "input" : "hey—perry…go",
+    "match" : "go",
+    "normalized" : "hey perry go"
+  },
+  {
+    "customMatch" : null,
+    "input" : "héy perry",
+    "match" : null,
+    "normalized" : "héy perry"
+  },
+  {
+    "customMatch" : null,
+    "input" : "hey perry 😀 x",
+    "match" : "x",
+    "normalized" : "hey perry x"
+  },
+  {
+    "customMatch" : null,
+    "input" : "Hey Perry,",
+    "match" : "",
+    "normalized" : "hey perry"
+  },
+  {
+    "customMatch" : null,
+    "input" : "",
+    "match" : null,
+    "normalized" : ""
+  },
+  {
+    "customMatch" : null,
+    "input" : "heý perry",
+    "match" : null,
+    "normalized" : "heý perry"
+  },
+  {
+    "customMatch" : null,
+    "input" : "HEY PERRY ①②",
+    "match" : "①②",
+    "normalized" : "hey perry ①②"
+  },
+  {
+    "customMatch" : null,
+    "input" : "hey_perry go",
+    "match" : "go",
+    "normalized" : "hey perry go"
+  },
+  {
+    "customMatch" : null,
+    "input" : "ﬁx hey perry",
+    "match" : null,
+    "normalized" : "ﬁx hey perry"
+  },
+  {
+    "customMatch" : null,
+    "input" : "İstanbul hey",
+    "match" : null,
+    "normalized" : "i̇stanbul hey"
+  },
+  {
+    "customMatch" : null,
+    "input" : "hey perry next",
+    "match" : "next",
+    "normalized" : "hey perry next"
+  }
+]

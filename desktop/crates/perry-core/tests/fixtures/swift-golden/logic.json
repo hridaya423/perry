@@ -1,0 +1,1316 @@
+[
+  {
+    "bundle" : null,
+    "input" : "open perry workspace",
+    "insertion" : null,
+    "insertionNoPrefix" : "open PerryDemo",
+    "kind" : "normalize",
+    "output" : "open PerryDemo"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "open perry workspace",
+    "insertion" : null,
+    "insertionNoPrefix" : "open PerryDemo",
+    "kind" : "normalize",
+    "output" : "open PerryDemo"
+  },
+  {
+    "bundle" : null,
+    "input" : "OPEN PERRY",
+    "insertion" : null,
+    "insertionNoPrefix" : "OPEN Perry",
+    "kind" : "normalize",
+    "output" : "OPEN Perry"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "OPEN PERRY",
+    "insertion" : null,
+    "insertionNoPrefix" : "OPEN Perry",
+    "kind" : "normalize",
+    "output" : "OPEN Perry"
+  },
+  {
+    "bundle" : null,
+    "input" : "a café au lait",
+    "insertion" : null,
+    "insertionNoPrefix" : "a Café au lait",
+    "kind" : "normalize",
+    "output" : "a Café au lait"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "a café au lait",
+    "insertion" : null,
+    "insertionNoPrefix" : "a Café au lait",
+    "kind" : "normalize",
+    "output" : "a Café au lait"
+  },
+  {
+    "bundle" : null,
+    "input" : "die straße",
+    "insertion" : null,
+    "insertionNoPrefix" : "die street",
+    "kind" : "normalize",
+    "output" : "die street"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "die straße",
+    "insertion" : null,
+    "insertionNoPrefix" : "die street",
+    "kind" : "normalize",
+    "output" : "die street"
+  },
+  {
+    "bundle" : null,
+    "input" : "Straße",
+    "insertion" : null,
+    "insertionNoPrefix" : "street",
+    "kind" : "normalize",
+    "output" : "street"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "Straße",
+    "insertion" : null,
+    "insertionNoPrefix" : "street",
+    "kind" : "normalize",
+    "output" : "street"
+  },
+  {
+    "bundle" : null,
+    "input" : "NAIVE approach",
+    "insertion" : null,
+    "insertionNoPrefix" : "naive approach",
+    "kind" : "normalize",
+    "output" : "naive approach"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "NAIVE approach",
+    "insertion" : null,
+    "insertionNoPrefix" : "naive approach",
+    "kind" : "normalize",
+    "output" : "naive approach"
+  },
+  {
+    "bundle" : null,
+    "input" : "the file",
+    "insertion" : null,
+    "insertionNoPrefix" : "the file",
+    "kind" : "normalize",
+    "output" : "the file"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "the file",
+    "insertion" : null,
+    "insertionNoPrefix" : "the file",
+    "kind" : "normalize",
+    "output" : "the file"
+  },
+  {
+    "bundle" : null,
+    "input" : "the ﬁle",
+    "insertion" : null,
+    "insertionNoPrefix" : "the file",
+    "kind" : "normalize",
+    "output" : "the file"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "the ﬁle",
+    "insertion" : null,
+    "insertionNoPrefix" : "the file",
+    "kind" : "normalize",
+    "output" : "the file"
+  },
+  {
+    "bundle" : null,
+    "input" : "an éclair",
+    "insertion" : null,
+    "insertionNoPrefix" : "an eclair",
+    "kind" : "normalize",
+    "output" : "an eclair"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "an éclair",
+    "insertion" : null,
+    "insertionNoPrefix" : "an eclair",
+    "kind" : "normalize",
+    "output" : "an eclair"
+  },
+  {
+    "bundle" : null,
+    "input" : "an éclair",
+    "insertion" : null,
+    "insertionNoPrefix" : "an eclair",
+    "kind" : "normalize",
+    "output" : "an eclair"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "an éclair",
+    "insertion" : null,
+    "insertionNoPrefix" : "an eclair",
+    "kind" : "normalize",
+    "output" : "an eclair"
+  },
+  {
+    "bundle" : null,
+    "input" : "ohm Ω Ω",
+    "insertion" : null,
+    "insertionNoPrefix" : "ohm ohm ohm",
+    "kind" : "normalize",
+    "output" : "ohm ohm ohm"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "ohm Ω Ω",
+    "insertion" : null,
+    "insertionNoPrefix" : "ohm ohm ohm",
+    "kind" : "normalize",
+    "output" : "ohm ohm ohm"
+  },
+  {
+    "bundle" : null,
+    "input" : "  type hello\n world  ",
+    "insertion" : "hello\n world",
+    "insertionNoPrefix" : "hello\n world",
+    "kind" : "normalize",
+    "output" : "type hello\n world"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "  type hello\n world  ",
+    "insertion" : "hello world",
+    "insertionNoPrefix" : "hello world",
+    "kind" : "normalize",
+    "output" : "type hello world"
+  },
+  {
+    "bundle" : null,
+    "input" : "paste   x",
+    "insertion" : "x",
+    "insertionNoPrefix" : "x",
+    "kind" : "normalize",
+    "output" : "paste   x"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "paste   x",
+    "insertion" : "x",
+    "insertionNoPrefix" : "x",
+    "kind" : "normalize",
+    "output" : "paste x"
+  },
+  {
+    "bundle" : null,
+    "input" : "Type it",
+    "insertion" : "it",
+    "insertionNoPrefix" : "it",
+    "kind" : "normalize",
+    "output" : "Type it"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "Type it",
+    "insertion" : "it",
+    "insertionNoPrefix" : "it",
+    "kind" : "normalize",
+    "output" : "Type it"
+  },
+  {
+    "bundle" : null,
+    "input" : "dictate",
+    "insertion" : null,
+    "insertionNoPrefix" : "dictate",
+    "kind" : "normalize",
+    "output" : "dictate"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "dictate",
+    "insertion" : null,
+    "insertionNoPrefix" : "dictate",
+    "kind" : "normalize",
+    "output" : "dictate"
+  },
+  {
+    "bundle" : null,
+    "input" : "type ",
+    "insertion" : null,
+    "insertionNoPrefix" : "type",
+    "kind" : "normalize",
+    "output" : "type"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "type ",
+    "insertion" : null,
+    "insertionNoPrefix" : "type",
+    "kind" : "normalize",
+    "output" : "type"
+  },
+  {
+    "bundle" : null,
+    "input" : "typed text",
+    "insertion" : null,
+    "insertionNoPrefix" : "typed text",
+    "kind" : "normalize",
+    "output" : "typed text"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "typed text",
+    "insertion" : null,
+    "insertionNoPrefix" : "typed text",
+    "kind" : "normalize",
+    "output" : "typed text"
+  },
+  {
+    "bundle" : null,
+    "input" : "typé x",
+    "insertion" : null,
+    "insertionNoPrefix" : "typé x",
+    "kind" : "normalize",
+    "output" : "typé x"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "typé x",
+    "insertion" : null,
+    "insertionNoPrefix" : "typé x",
+    "kind" : "normalize",
+    "output" : "typé x"
+  },
+  {
+    "bundle" : null,
+    "input" : "   ",
+    "insertion" : null,
+    "insertionNoPrefix" : null,
+    "kind" : "normalize",
+    "output" : ""
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "   ",
+    "insertion" : null,
+    "insertionNoPrefix" : null,
+    "kind" : "normalize",
+    "output" : ""
+  },
+  {
+    "bundle" : null,
+    "input" : "perryperry",
+    "insertion" : null,
+    "insertionNoPrefix" : "PerryPerry",
+    "kind" : "normalize",
+    "output" : "PerryPerry"
+  },
+  {
+    "bundle" : "com.apple.Terminal",
+    "input" : "perryperry",
+    "insertion" : null,
+    "insertionNoPrefix" : "PerryPerry",
+    "kind" : "normalize",
+    "output" : "PerryPerry"
+  },
+  {
+    "input" : "Meet wright at noon",
+    "kind" : "tokens",
+    "output" : [
+      "meet",
+      "wright",
+      "at",
+      "noon"
+    ]
+  },
+  {
+    "input" : "they're going to their house",
+    "kind" : "tokens",
+    "output" : [
+      "they're",
+      "going",
+      "to",
+      "their",
+      "house"
+    ]
+  },
+  {
+    "input" : "‘quoted’ 'single' don't",
+    "kind" : "tokens",
+    "output" : [
+      "quoted",
+      "single",
+      "don't"
+    ]
+  },
+  {
+    "input" : "call Michèle",
+    "kind" : "tokens",
+    "output" : [
+      "call",
+      "michèle"
+    ]
+  },
+  {
+    "input" : "éclair",
+    "kind" : "tokens",
+    "output" : [
+      "éclair"
+    ]
+  },
+  {
+    "input" : "a-b_c d.e",
+    "kind" : "tokens",
+    "output" : [
+      "a",
+      "b",
+      "c",
+      "d",
+      "e"
+    ]
+  },
+  {
+    "input" : "100% sure",
+    "kind" : "tokens",
+    "output" : [
+      "100",
+      "sure"
+    ]
+  },
+  {
+    "input" : "emoji😀word",
+    "kind" : "tokens",
+    "output" : [
+      "emoji😀word"
+    ]
+  },
+  {
+    "input" : "Straße İstanbul",
+    "kind" : "tokens",
+    "output" : [
+      "straße",
+      "i̇stanbul"
+    ]
+  },
+  {
+    "input" : "x²y ½",
+    "kind" : "tokens",
+    "output" : [
+      "x²y",
+      "½"
+    ]
+  },
+  {
+    "input" : "日本語 テキスト",
+    "kind" : "tokens",
+    "output" : [
+      "日本語",
+      "テキスト"
+    ]
+  },
+  {
+    "input" : "''",
+    "kind" : "tokens",
+    "output" : [
+
+    ]
+  },
+  {
+    "input" : "rock'n'roll",
+    "kind" : "tokens",
+    "output" : [
+      "rock'n'roll"
+    ]
+  },
+  {
+    "input" : "tab\tsep",
+    "kind" : "tokens",
+    "output" : [
+      "tab",
+      "sep"
+    ]
+  },
+  {
+    "inserted" : "meet wright at noon",
+    "kind" : "learn",
+    "observed" : "meet right at noon",
+    "output" : {
+      "wright" : "right"
+    }
+  },
+  {
+    "inserted" : "their going to there house",
+    "kind" : "learn",
+    "observed" : "they're going to their house",
+    "output" : {
+      "their" : "they're",
+      "there" : "their"
+    }
+  },
+  {
+    "inserted" : "call michele",
+    "kind" : "learn",
+    "observed" : "call Michèle",
+    "output" : {
+      "michele" : "Michèle"
+    }
+  },
+  {
+    "inserted" : "café time",
+    "kind" : "learn",
+    "observed" : "café time",
+    "output" : {
+
+    }
+  },
+  {
+    "inserted" : "a b a",
+    "kind" : "learn",
+    "observed" : "x b y",
+    "output" : {
+      "a" : "y"
+    }
+  },
+  {
+    "inserted" : "Hello world",
+    "kind" : "learn",
+    "observed" : "hello World",
+    "output" : {
+
+    }
+  },
+  {
+    "input" : "",
+    "kind" : "silence",
+    "output" : 0.69999999999999996
+  },
+  {
+    "input" : "Draft a reply and",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "Draft a reply and keep it short.",
+    "kind" : "silence",
+    "output" : 0.5
+  },
+  {
+    "input" : "Stop reading.",
+    "kind" : "silence",
+    "output" : 0.69999999999999996
+  },
+  {
+    "input" : "Stop reading. Remind me to",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "call Maya",
+    "kind" : "silence",
+    "output" : 1
+  },
+  {
+    "input" : "wait,",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "So...",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "Is it?",
+    "kind" : "silence",
+    "output" : 0.69999999999999996
+  },
+  {
+    "input" : "one two three four!",
+    "kind" : "silence",
+    "output" : 0.5
+  },
+  {
+    "input" : "AND",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "the.",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "the,",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "x.́",
+    "kind" : "silence",
+    "output" : 1
+  },
+  {
+    "input" : "hello  ",
+    "kind" : "silence",
+    "output" : 1
+  },
+  {
+    "input" : "I",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "(um)",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "«and»",
+    "kind" : "silence",
+    "output" : 1.2
+  },
+  {
+    "input" : "end。",
+    "kind" : "silence",
+    "output" : 1
+  },
+  {
+    "action" : "movePointer",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "highlightElement",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "readWindow",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "typeText",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "clickControl",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "createFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "renameFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "sendEmailOrMessage",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "moveToTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "overwriteFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "emptyTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "makePurchase",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "accessCredentials",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "runShellCommand",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Apple Store: Checkout"
+  },
+  {
+    "action" : "movePointer",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "highlightElement",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "readWindow",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "typeText",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "clickControl",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "createFile",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "renameFile",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "sendEmailOrMessage",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "moveToTrash",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "overwriteFile",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "emptyTrash",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "makePurchase",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "accessCredentials",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "runShellCommand",
+    "bundle" : "COM.LASTPASS.LASTPASS",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Vault"
+  },
+  {
+    "action" : "movePointer",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.green)",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "highlightElement",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.green)",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "readWindow",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.green)",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "typeText",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "clickControl",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "createFile",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "renameFile",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "sendEmailOrMessage",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.orange, reason: \"irreversible action needs one confirmation\")",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "moveToTrash",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.orange, reason: \"irreversible action needs one confirmation\")",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "overwriteFile",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.orange, reason: \"irreversible action needs one confirmation\")",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "emptyTrash",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "makePurchase",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "accessCredentials",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "runShellCommand",
+    "bundle" : "com.apple.finder",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Desktop"
+  },
+  {
+    "action" : "movePointer",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "highlightElement",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "readWindow",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "typeText",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "clickControl",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "createFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "renameFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "sendEmailOrMessage",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "moveToTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "overwriteFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "emptyTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "makePurchase",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "accessCredentials",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "runShellCommand",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "SIGN IN to continue"
+  },
+  {
+    "action" : "movePointer",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "highlightElement",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "readWindow",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "typeText",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "clickControl",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "createFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "renameFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "sendEmailOrMessage",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "moveToTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "overwriteFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "emptyTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "makePurchase",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "accessCredentials",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "runShellCommand",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "deny(reason: \"target window is on the blocked list\")",
+    "title" : "Banking"
+  },
+  {
+    "action" : "movePointer",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.green)",
+    "title" : "Login"
+  },
+  {
+    "action" : "highlightElement",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.green)",
+    "title" : "Login"
+  },
+  {
+    "action" : "readWindow",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.green)",
+    "title" : "Login"
+  },
+  {
+    "action" : "typeText",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Login"
+  },
+  {
+    "action" : "clickControl",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Login"
+  },
+  {
+    "action" : "createFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Login"
+  },
+  {
+    "action" : "renameFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "allowAutonomous(tier: PerryCore.TrustTier.yellow)",
+    "title" : "Login"
+  },
+  {
+    "action" : "sendEmailOrMessage",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.orange, reason: \"irreversible action needs one confirmation\")",
+    "title" : "Login"
+  },
+  {
+    "action" : "moveToTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.orange, reason: \"irreversible action needs one confirmation\")",
+    "title" : "Login"
+  },
+  {
+    "action" : "overwriteFile",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.orange, reason: \"irreversible action needs one confirmation\")",
+    "title" : "Login"
+  },
+  {
+    "action" : "emptyTrash",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Login"
+  },
+  {
+    "action" : "makePurchase",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Login"
+  },
+  {
+    "action" : "accessCredentials",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Login"
+  },
+  {
+    "action" : "runShellCommand",
+    "bundle" : "com.apple.Safari",
+    "kind" : "guard",
+    "output" : "requireConfirmation(tier: PerryCore.TrustTier.red, reason: \"high-risk action requires explicit approval\")",
+    "title" : "Login"
+  },
+  {
+    "input" : "https://api.example.com/v1",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "HTTP://LOCALHOST:1",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://127.0.0.1.evil.com",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://[::1]:80",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "ws://[0:0:0:0:0:0:0:1]",
+    "kind" : "endpoint",
+    "output" : "plaintext network endpoints are allowed only on loopback"
+  },
+  {
+    "input" : "ftp://x",
+    "kind" : "endpoint",
+    "output" : "unsupported network endpoint scheme: ftp"
+  },
+  {
+    "input" : "mailto:a@b.c",
+    "kind" : "endpoint",
+    "output" : "network endpoint is missing a host"
+  },
+  {
+    "input" : "https://",
+    "kind" : "endpoint",
+    "output" : "network endpoint is missing a host"
+  },
+  {
+    "input" : "http:///path",
+    "kind" : "endpoint",
+    "output" : "network endpoint is missing a host"
+  },
+  {
+    "input" : "//host/path",
+    "kind" : "endpoint",
+    "output" : "network endpoint is missing a scheme"
+  },
+  {
+    "input" : "localhost:8080",
+    "kind" : "endpoint",
+    "output" : "network endpoint is missing a host"
+  },
+  {
+    "input" : "file:///tmp/x",
+    "kind" : "endpoint",
+    "output" : "network endpoint is missing a host"
+  },
+  {
+    "input" : "http://user:pw@localhost/",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "https://例え.jp",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://127.1",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "HTTPS://EXAMPLE.COM",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://0x7f.0.0.1",
+    "kind" : "endpoint",
+    "output" : "plaintext network endpoints are allowed only on loopback"
+  },
+  {
+    "input" : "http://%31%32%37.0.0.1",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://%31%32%37.0.0.1:8080/x",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://%6Cocalhost",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://%3A%3A1",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://[%3A%3A1]",
+    "kind" : "endpoint",
+    "output" : "plaintext network endpoints are allowed only on loopback"
+  },
+  {
+    "input" : "http://127%2E0%2E0%2E1",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://%31%32%37.0.0.1.evil.com",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://%00127.0.0.1",
+    "kind" : "endpoint",
+    "output" : "plaintext network endpoints are allowed only on loopback"
+  },
+  {
+    "input" : "http://exa%20mple.com",
+    "kind" : "endpoint",
+    "output" : "plaintext network endpoints are allowed only on loopback"
+  },
+  {
+    "input" : "https://%41",
+    "kind" : "endpoint",
+    "output" : "ok"
+  },
+  {
+    "input" : "http://%2F",
+    "kind" : "endpoint",
+    "output" : "plaintext network endpoints are allowed only on loopback"
+  },
+  {
+    "input" : "http://user%40x@localhost",
+    "kind" : "endpoint",
+    "output" : "ok"
+  }
+]

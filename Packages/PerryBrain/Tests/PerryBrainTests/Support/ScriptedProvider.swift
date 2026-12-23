@@ -10,6 +10,7 @@ final class ScriptedProvider: ModelProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [[ModelEvent]]
     private(set) var requests: [ModelRequest] = []
+    private(set) var capacityReads = 0
 
     init(responses: [[ModelEvent]], capabilities: ModelCapabilities = [.tools, .streaming], capacity: Int? = nil) {
         self.queue = responses
@@ -29,13 +30,17 @@ final class ScriptedProvider: ModelProvider, @unchecked Sendable {
     }
 
     func warm() async {}
-    func contextWindow(for tier: ModelTier) async throws -> Int? { capacity }
+    func contextWindow(for tier: ModelTier) async throws -> Int? {
+        lock.withLock { capacityReads += 1 }
+        return capacity
+    }
 }
 
 final class RecordingExecutor: ToolExecutor, @unchecked Sendable {
     let spec: ToolSpec
     private let lock = NSLock()
     private(set) var calls: [ToolCall] = []
+    private(set) var contexts: [ToolContext] = []
     var body: @Sendable (ToolCall) async throws -> ToolResult = { .text($0.id, "ok") }
 
     init(spec: ToolSpec) { self.spec = spec }
@@ -43,7 +48,10 @@ final class RecordingExecutor: ToolExecutor, @unchecked Sendable {
     var callCount: Int { lock.withLock { calls.count } }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
-        lock.withLock { calls.append(call) }
+        lock.withLock {
+            calls.append(call)
+            contexts.append(context)
+        }
         return try await body(call)
     }
 }

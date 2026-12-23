@@ -6,7 +6,6 @@ import PerryBrain
 import PerryCore
 import PerryGuide
 import PerryOverlay
-import PerryRuntimes
 
 @MainActor
 final class VoiceController: NSObject, ObservableObject {
@@ -18,6 +17,7 @@ final class VoiceController: NSObject, ObservableObject {
         var sessionIsIdle: () -> Bool = { false }
         var wakeListeningChanged: (Bool) -> Void = { _ in }
         var executingTaskID: () -> UUID? = { nil }
+        var observeForSteering: () async -> GuideObservation? = { nil }
     }
 
     let overlayState: PerryCursorState
@@ -26,7 +26,9 @@ final class VoiceController: NSObject, ObservableObject {
     let supportDirectory: () -> URL?
     let hooks: Hooks
 
-    let synthesizer = AVSpeechSynthesizer()
+    var synthesizer = AVSpeechSynthesizer()
+    var warmingSynthesizer: AVSpeechSynthesizer?
+    var systemWarmth = SystemVoiceWarmth()
     let neuralSpeech = NeuralSpeechPlayer()
     var speechStream = SpeechText.Stream()
     var currentSpeechText: String?
@@ -35,27 +37,22 @@ final class VoiceController: NSObject, ObservableObject {
     private var realtimeCommandDispatched = false
     private var dictationAttemptID: UUID?
     var dictationScopedTaskID: UUID?
+    private var steerTracer: PointerTraceRecorder?
+    private var steerTrace: [TraceSample] = []
+    private var steerWords: [SpokenWord] = []
+    private var steerElements: [ObservedElement] = []
+    private var steerObservation: Task<Void, Never>?
     var dictationInsertsWithoutPrefix = false
     var dictationWorkerTask: Task<Void, Never>?
     var dictationInsertionID: UUID?
     var dictationLearnCheckTask: Task<Void, Never>?
     private var voiceInvocation = VoiceInvocationGate()
-    var dictationSpeechEndedAt: UInt64?
     var dictationTargetApplication: NSRunningApplication?
     var lastDictationLanguageIdentifier: String?
     var pasteboard = NSPasteboard.general
     var outputRoute: () -> (available: Bool, muted: Bool) = {
         (AudioRouteMonitor.defaultOutputAvailable(), AudioRouteMonitor.defaultOutputMuted())
     }
-
-    lazy var performanceSampleLog: PerformanceSampleLog? = {
-        do {
-            return try PerformanceSampleLog.shared.get()
-        } catch {
-            hooks.setStatus("Performance recording is unavailable: \(error.localizedDescription)")
-            return nil
-        }
-    }()
 
     var requestDictationPermission: () async -> Bool = DictationController.ensurePermission
     var readRealtimeVoiceAPIKey: @MainActor () throws -> String? = {
@@ -65,6 +62,7 @@ final class VoiceController: NSObject, ObservableObject {
         guard let self else { return }
         try self.dictation.start()
     }
+    lazy var warmSpeechOutput: @MainActor () -> Void = { [weak self] in self?.prewarmSpeech() }
     lazy var makeRealtimeVoiceSession: @MainActor (
         _ configuration: RealtimeVoiceConfiguration,
         _ apiKey: String,
@@ -73,9 +71,6 @@ final class VoiceController: NSObject, ObservableObject {
         RealtimeVoiceSession(
             configuration: configuration,
             apiKey: apiKey,
-            onPerformanceSample: { sample in self?.recordPerformance { try await $0.append(sample) } },
-            onPerformanceMarker: { marker in self?.recordPerformance { try await $0.append(marker) } },
-            onTaskSnapshot: { snapshot in self?.recordPerformance { try await $0.append(snapshot) } },
             onEvent: onEvent
         )
     }
@@ -114,6 +109,12 @@ final class VoiceController: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.voiceInvocation.id == invocationID else { return }
                 self.handleDetectedLanguage(identifier)
+            }
+        },
+        onWords: { [weak self] words in
+            Task { @MainActor [weak self] in
+                guard let self, self.steerObservation != nil else { return }
+                self.steerWords = words
             }
         }
     )
@@ -174,12 +175,25 @@ final class VoiceController: NSObject, ObservableObject {
         synthesizer.delegate = self
         neuralSpeech.onIdle = { [weak self] in self?.neuralSpeechFinished() }
         neuralSpeech.onError = { [weak self] message in self?.hooks.setStatus(message) }
-        neuralSpeech.onFailure = { [weak self] text in self?.speakWithSystemVoice(text) }
+        neuralSpeech.onFailure = { [weak self] text, error in self?.recover(text, from: error) }
     }
 
     func startInputListeners() {
         pushToTalk.start()
         audioRouteMonitor.start()
+        Self.warmVoiceCatalog()
+    }
+
+    func warmSpeechForExpectedReply() {
+        if let realtimeVoiceSession {
+            switch realtimeVoiceSession.state {
+            case .connecting, .listening, .responding:
+                return
+            case .idle, .failed:
+                break
+            }
+        }
+        warmSpeechOutput()
     }
 
     func beginDictation(steering: Bool = false, insertsWithoutPrefix: Bool = false) {
@@ -190,6 +204,8 @@ final class VoiceController: NSObject, ObservableObject {
         overlayState.buddyState = .idle
         voiceInvocation.begin()
         dictationScopedTaskID = steering ? hooks.executingTaskID() : nil
+        discardSteerPointer()
+        if dictationScopedTaskID != nil { startSteerPointer() }
         let frontmostApplication = NSWorkspace.shared.frontmostApplication
         dictationTargetApplication = frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
             ? nil
@@ -282,6 +298,7 @@ final class VoiceController: NSObject, ObservableObject {
                 hooks.setStatus(dictationScopedTaskID == nil
                     ? "Listening on \(dictation.activeInputDeviceName()). \(pushToTalk.gesture.releaseHint)."
                     : "Listening. Release to steer the task.")
+                if !dictationInsertsWithoutPrefix { warmSpeechForExpectedReply() }
             } catch {
                 dictationAttemptID = nil
                 overlayState.voiceState = .idle
@@ -292,10 +309,40 @@ final class VoiceController: NSObject, ObservableObject {
         }
     }
 
+    private func startSteerPointer() {
+        let tracer = PointerTraceRecorder.live()
+        tracer.start()
+        steerTracer = tracer
+        steerObservation = Task { @MainActor [weak self] in
+            guard let observation = await self?.hooks.observeForSteering(), !Task.isCancelled,
+                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            self?.steerElements = observation.observedElements
+        }
+    }
+
+    private func discardSteerPointer() {
+        _ = steerTracer?.stop()
+        steerTracer = nil
+        steerObservation?.cancel()
+        steerObservation = nil
+        steerTrace = []
+        steerWords = []
+        steerElements = []
+    }
+
+    /// The pointer bindings of the steering hold that just ended, if there was one.
+    func takeSteerPointer() -> SteerPointer {
+        defer { discardSteerPointer() }
+        return SteerPointer.read(words: steerWords, trace: steerTracer?.stop() ?? steerTrace, elements: steerElements, window: SteerPointer.liveWindow)
+    }
+
     func finishDictation() {
+        if let steerTracer {
+            steerTrace = steerTracer.stop()
+            self.steerTracer = nil
+        }
         voiceInvocation.finishInput()
         dictationAttemptID = nil
-        dictationSpeechEndedAt = DispatchTime.now().uptimeNanoseconds
         if let realtimeVoiceSession {
             realtimeVoiceSession.finishInputTranscribing()
             overlayState.voiceState = .processing
@@ -309,11 +356,11 @@ final class VoiceController: NSObject, ObservableObject {
     }
 
     func cancelInput() {
+        discardSteerPointer()
         voiceInvocation.cancel()
         dictationAttemptID = nil
         dictationScopedTaskID = nil
         dictationInsertsWithoutPrefix = false
-        dictationSpeechEndedAt = nil
         dictationTargetApplication = nil
         dictationInsertionID = nil
         dictationWorkerTask?.cancel()
@@ -403,17 +450,6 @@ final class VoiceController: NSObject, ObservableObject {
             }
         case .speechStopped, .audio, .ignored:
             break
-        }
-    }
-
-    private func recordPerformance(_ write: @escaping (PerformanceSampleLog) async throws -> Void) {
-        guard let performanceSampleLog else { return }
-        Task { @MainActor [weak self] in
-            do {
-                try await write(performanceSampleLog)
-            } catch {
-                self?.hooks.setStatus("Performance recording failed: \(error.localizedDescription)")
-            }
         }
     }
 
@@ -514,6 +550,7 @@ final class VoiceController: NSObject, ObservableObject {
     private func handleWakeHeard() {
         SoundPlayer.play(.wake)
         overlayState.voiceState = .listening
+        warmSpeechForExpectedReply()
     }
 
     private func handleWakeWord(_ command: String) {
@@ -525,6 +562,7 @@ final class VoiceController: NSObject, ObservableObject {
             return
         }
         hooks.wake()
+        warmSpeechForExpectedReply()
         hooks.dispatch(trimmed, nil)
     }
 

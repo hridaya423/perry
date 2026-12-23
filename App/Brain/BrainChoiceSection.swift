@@ -6,7 +6,6 @@ struct BrainChoiceSection: View {
     @ObservedObject var local: LocalBrain
     let catalog: RuntimeCatalog
     @State private var profile = MachineProfile.current()
-    @State private var bench: LocalBenchmark.Record?
 
     private var selection: CloudBrainList.Row? {
         switch brain.modelChoice {
@@ -46,10 +45,7 @@ struct BrainChoiceSection: View {
             .accessibilityAddTraits(brain.modelChoice == .local ? .isSelected : [])
         }
         detail
-            .task {
-                await brain.refreshSetupStates(using: catalog)
-                bench = LocalBenchmark.load(from: local.benchURL)
-            }
+            .task { await brain.refreshSetupStates(using: catalog) }
     }
 
     private var localCapability: String {
@@ -95,7 +91,7 @@ struct BrainChoiceSection: View {
                 .settingsRowPadding()
             }
         case .local:
-            LocalBrainView(brain: brain, local: local, profile: profile, bench: bench)
+            LocalBrainView(brain: brain, local: local, profile: profile)
         }
     }
 

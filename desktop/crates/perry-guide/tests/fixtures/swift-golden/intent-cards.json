@@ -1,0 +1,22 @@
+[
+  {
+    "encoded" : "{\"id\":\"00000000-0000-4000-8000-000000000010\",\"title\":\"About to move 34 files to Trash.\",\"tier\":\"green\",\"createdAt\":700000000.5,\"targetSummary\":\"Finder · Desktop\"}",
+    "redPhrase" : "Finder · Desktop",
+    "spokenLine" : "About to move 34 files to Trash."
+  },
+  {
+    "encoded" : "{\"id\":\"00000000-0000-4000-8000-000000000010\",\"title\":\"About to move 34 files to Trash.\",\"tier\":\"yellow\",\"createdAt\":700000000.5,\"targetSummary\":\"Finder · Desktop\"}",
+    "redPhrase" : "Finder · Desktop",
+    "spokenLine" : "About to move 34 files to Trash."
+  },
+  {
+    "encoded" : "{\"id\":\"00000000-0000-4000-8000-000000000010\",\"title\":\"About to move 34 files to Trash.\",\"tier\":\"orange\",\"reversible\":true,\"createdAt\":700000000.5,\"targetSummary\":\"Finder · Desktop\"}",
+    "redPhrase" : "Finder · Desktop",
+    "spokenLine" : "About to move 34 files to Trash. Approve or deny."
+  },
+  {
+    "encoded" : "{\"id\":\"00000000-0000-4000-8000-000000000010\",\"tier\":\"red\",\"createdAt\":700000000.5,\"requiredPhrase\":\"move 34 files\",\"detail\":\"Detail\",\"title\":\"About to move 34 files to Trash.\",\"targetSummary\":\"Finder · Desktop\"}",
+    "redPhrase" : "move 34 files",
+    "spokenLine" : "About to move 34 files to Trash. Confirm on screen. I can’t take a voice yes for this."
+  }
+]

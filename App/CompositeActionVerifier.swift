@@ -64,7 +64,7 @@ struct CompositeActionVerifier: TypedActionVerifier {
         }
         let capture: ScreenCapturedWindow
         do {
-            capture = try await worker.capture(target: nil)
+            capture = try await worker.capture()
         } catch {
             return .unverified(reason: "the target window could not be re-observed")
         }
@@ -76,9 +76,7 @@ struct CompositeActionVerifier: TypedActionVerifier {
         }
         switch action.postcondition {
         case .elementValue(let expected):
-            let labels = capture.accessibilitySnapshotModel?.elements.compactMap(\.label) ?? []
-            guard labels.contains(where: { $0.contains(expected) })
-                    || capture.accessibilitySnapshot?.contains(expected) == true else {
+            guard capture.mentions(expected) else {
                 return .unverified(reason: "the typed text was not observed in the window")
             }
             return .verified(evidence: "the typed text was observed in the window's accessibility tree")

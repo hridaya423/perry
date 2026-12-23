@@ -155,51 +155,6 @@ public struct PerryExternalCursor: Identifiable, Equatable {
     }
 }
 
-public final class OverlayPerfProbe {
-    public static let shared = OverlayPerfProbe()
-    public var isEnabled = false
-    public var onCursorTrackingDegraded: (() -> Void)?
-    public private(set) var cursorTrackingDegraded = false
-    private var lastTick: CFAbsoluteTime = 0
-    private var intervals: [Double] = []
-    private let lock = NSLock()
-
-    private init() {}
-
-    public func tick() {
-        guard isEnabled else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        lock.lock()
-        if lastTick > 0 {
-            intervals.append((now - lastTick) * 1000)
-        }
-        lastTick = now
-        lock.unlock()
-    }
-
-    public func reset() {
-        lock.lock()
-        lastTick = 0
-        intervals.removeAll()
-        lock.unlock()
-    }
-
-    public func drain() -> [Double] {
-        lock.lock()
-        defer { lock.unlock() }
-        let drained = intervals
-        intervals.removeAll()
-        lastTick = 0
-        return drained
-    }
-
-    public func markCursorTrackingDegraded(_ degraded: Bool) {
-        guard degraded != cursorTrackingDegraded else { return }
-        cursorTrackingDegraded = degraded
-        if degraded { onCursorTrackingDegraded?() }
-    }
-}
-
 public enum PerryWindowChrome {
     private static let interactiveCeiling = CGWindowLevelForKey(.draggingWindow)
 

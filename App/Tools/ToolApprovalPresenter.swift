@@ -1,7 +1,6 @@
 import AppKit
 import PerryBrain
 import PerryGuide
-import PerryRuntimes
 
 @MainActor
 enum ToolApprovalPresenter {
@@ -13,11 +12,13 @@ enum ToolApprovalPresenter {
         unattended: Bool = false,
         targetFrame: CGRect? = nil
     ) async -> ToolApproval {
+        guard !Task.isCancelled else { return .denied }
         if let consentScope,
            spec.tier < .red,
            await consentStore.isGranted(tool: spec.name, threadID: consentScope) {
             return .approvedOnce
         }
+        guard !Task.isCancelled else { return .denied }
 #if DEBUG
         if ProcessInfo.processInfo.environment["PERRY_LAB_AUTO_APPROVE"] == "1", spec.tier < .red {
             AgentTrace.record(.note("approval asked: \(call.name)"))
@@ -45,7 +46,6 @@ enum ToolApprovalPresenter {
     }
 
     static func headline(_ call: ToolCall, target: String?) -> String {
-        if let headline = UITools.headline(forTool: call.name, target: target) { return headline }
         let file = target.map { URL(fileURLWithPath: $0).lastPathComponent }
         switch call.name {
         case "app.launch": return "Open \(target ?? "this app")?"

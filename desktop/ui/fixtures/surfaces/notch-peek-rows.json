@@ -1,0 +1,20 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "peeking": true,
+   "layout_mode": {
+    "kind": "peek",
+    "content": null
+   },
+   "content_shown": true,
+   "peek_rows": [
+    { "id": "entry-1", "kind": { "kind": "needs_you" }, "title": "Move two files into Archive", "status": "Needs your OK", "brand": null },
+    { "id": "thread-1", "kind": { "kind": "task", "working": true }, "title": "Summarize the quarterly report", "status": "Release ⌥⌘Space when you’re done", "brand": null },
+    { "id": "perry.setup", "kind": { "kind": "setup" }, "title": "Finish setting up Perry", "status": "2 steps left", "brand": null },
+    { "id": "suggestion-1", "kind": { "kind": "suggestion" }, "title": "Tidy your Downloads folder", "status": "Suggestion", "brand": null }
+   ]
+  }
+ }
+}

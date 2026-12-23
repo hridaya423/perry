@@ -48,6 +48,7 @@ extension ExecutableAction.Operation {
 
 extension ExecutableAction.WindowIdentity {
     static func decodeStrict(from decoder: Decoder) throws -> Self {
+        // Plans saved before Perry read windows itself name the connection that found them.
         let fields = try PlanDecodingFields(
             decoder,
             allowed: ["bundleID", "processID", "windowID", "connectionGeneration"]
@@ -55,8 +56,7 @@ extension ExecutableAction.WindowIdentity {
         return Self(
             bundleID: try fields.decode(String.self, "bundleID"),
             processID: try fields.decode(Int32.self, "processID"),
-            windowID: try fields.decode(UInt32.self, "windowID"),
-            connectionGeneration: try fields.decode(UInt64.self, "connectionGeneration")
+            windowID: try fields.decode(UInt32.self, "windowID")
         )
     }
 }

@@ -1,0 +1,27 @@
+[
+  {
+    "input" : "{\"planID\":\"12345678-90AB-4DEF-8234-567890ABCDEF\",\"actionID\":\"write\",\"planDigest\":\"d\",\"path\":\"notes.txt\",\"byteCount\":5}",
+    "name" : "legacy-input",
+    "result" : "ok:{\"planDigest\":\"d\",\"byteCount\":5,\"actionID\":\"write\",\"planID\":\"12345678-90AB-4DEF-8234-567890ABCDEF\",\"path\":\"notes.txt\"}"
+  },
+  {
+    "input" : "{\"planID\":\"12345678-90AB-4DEF-8234-567890ABCDEF\",\"actionID\":\"write\",\"planDigest\":\"d\",\"path\":\"notes.txt\",\"effect\":{\"createdDirectory\":{\"path\":\"x\"}}}",
+    "name" : "mixed-input",
+    "result" : "plan:invalid(\"workspace receipt mixes effect representations\")"
+  },
+  {
+    "input" : "{\"planID\":\"12345678-90AB-4DEF-8234-567890ABCDEF\",\"actionID\":\"write\",\"planDigest\":\"d\"}",
+    "name" : "missing-effect-input",
+    "result" : "plan:invalid(\"workspace receipt is missing its effect\")"
+  },
+  {
+    "input" : "{\"planID\":\"12345678-90AB-4DEF-8234-567890ABCDEF\",\"actionID\":\"write\",\"planDigest\":\"d\",\"effect\":{\"trashed\":{\"source\":\"a\",\"entryName\":\"../x\",\"device\":1,\"inode\":2}}}",
+    "name" : "unsafe-entry-input",
+    "result" : "ok:{\"planDigest\":\"d\",\"actionID\":\"write\",\"planID\":\"12345678-90AB-4DEF-8234-567890ABCDEF\",\"effect\":{\"trashed\":{\"entryName\":\"..\\/x\",\"source\":\"a\",\"device\":1,\"inode\":2}}}"
+  },
+  {
+    "input" : "{\"planID\":\"12345678-90AB-4DEF-8234-567890ABCDEF\",\"actionID\":\"write\",\"planDigest\":\"d\",\"effect\":{\"createdFile\":{\"path\":\"a\",\"byteCount\":-1}}}",
+    "name" : "negative-bytes-input",
+    "result" : "plan:invalid(\"workspace receipt file effect is invalid\")"
+  }
+]

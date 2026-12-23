@@ -14,7 +14,7 @@ struct DocumentTools {
     }
 }
 
-private struct DocumentReadExecutor: ToolExecutor {
+struct DocumentReadExecutor: ToolExecutor {
     let worker: ToolWorkerContext
 
     private static let maxChars = 20_000
@@ -39,20 +39,20 @@ private struct DocumentReadExecutor: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         let bundleID = call.arguments["bundleID"]?.stringValue
-        let maxChars = call.arguments["maxChars"]?.doubleValue.map { min(Int($0), Self.maxChars) } ?? Self.maxChars
+        let maxChars = Self.characterLimit(call.arguments["maxChars"]?.doubleValue)
         let observations = worker.observations
         let hint = try observations.prepareCapture(runID: context.runID, bundleID: bundleID)
         let resources: Set<BackgroundTaskResource> = bundleID.map { [.application($0.lowercased())] } ?? []
 
         return try await worker.withWorker(runID: context.runID, resources: resources) { handle in
-            let captured = try await handle.capture(target: hint)
+            let captured = try await handle.capture(target: hint, .controls)
             observations.setTarget(captured.target.hint, runID: context.runID)
             let elements = captured.accessibilitySnapshotModel?.elements ?? []
-            let best = elements
-                .filter { Self.textRoles.contains($0.rawRole ?? "") }
-                .compactMap { captured.elementDetails[$0.stableID]?.value }
-                .max(by: { $0.count < $1.count })
-            guard var text = best ?? Self.openFileText(of: captured.target) else {
+            let field = elements.filter { Self.textRoles.contains($0.rawRole ?? "") }.compactMap { captured.values[$0.stableID] }.max { $0.count < $1.count }
+            // A web page or a message has no one field that holds it all.
+            let page = elements.filter { $0.rawRole == kAXStaticTextRole }.compactMap { captured.values[$0.stableID] }.joined(separator: "\n")
+            let best = page.count > field?.count ?? 0 ? page : field
+            guard var text = Self.openFileText(of: captured.target) ?? best else {
                 return .text(
                     call.id,
                     "document.read: no text-bearing element in \(captured.target.title) (\(captured.target.bundleID))",
@@ -68,6 +68,12 @@ private struct DocumentReadExecutor: ToolExecutor {
             if truncated { header += " — truncated at \(maxChars) chars" }
             return .text(call.id, "\(header)\n\(text)")
         }
+    }
+
+    /// A negative, huge or non-finite model-supplied value must not trap `Int(_:)` or `String.prefix`.
+    static func characterLimit(_ requested: Double?) -> Int {
+        guard let requested, requested.isFinite else { return maxChars }
+        return Int(min(max(requested, 1), Double(maxChars)))
     }
 
     private static func openFileText(of target: ScreenWindowTarget) -> String? {

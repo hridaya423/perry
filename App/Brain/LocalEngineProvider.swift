@@ -5,11 +5,13 @@ struct LocalEngineProvider: ModelProvider {
     let id: ProviderID
     let displayName: String
     let capabilities: ModelCapabilities = [.tools, .vision, .streaming, .local]
+    let engine: LocalEngine
     let endpoint: @Sendable () async throws -> LocalEngine.Endpoint
 
-    init(rung: ModelRung, endpoint: @escaping @Sendable () async throws -> LocalEngine.Endpoint) {
+    init(rung: ModelRung, engine: LocalEngine, endpoint: @escaping @Sendable () async throws -> LocalEngine.Endpoint) {
         id = ProviderID(rawValue: "local.perry.\(rung.id)")
         displayName = "\(LocalModelList.modelName(rung)) (on this Mac)"
+        self.engine = engine
         self.endpoint = endpoint
     }
 
@@ -17,8 +19,14 @@ struct LocalEngineProvider: ModelProvider {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    for try await event in try await server().stream(request) {
-                        continuation.yield(event)
+                    try await engine.withUse {
+                        try Task.checkCancellation()
+                        let server = try await server()
+                        try Task.checkCancellation()
+                        for try await event in server.stream(request) {
+                            try Task.checkCancellation()
+                            continuation.yield(event)
+                        }
                     }
                     continuation.finish()
                 } catch {

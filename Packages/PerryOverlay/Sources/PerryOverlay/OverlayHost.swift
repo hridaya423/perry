@@ -60,30 +60,33 @@ class OverlayWindow: NSWindow {
 
 private final class OverlayHost {
     let window: OverlayWindow
-    let hostingView: NSHostingView<PerryOverlaySurface>
     let boundState: PerryCursorState
+    private(set) var hostingView: NSHostingView<PerryOverlaySurface>?
+    var hasPresented = false
 
     init(screen: NSScreen, state: PerryCursorState) {
-        let window = OverlayWindow(screen: screen)
-        let rootView = PerryOverlaySurface(screenFrame: screen.frame, cursorState: state)
+        self.window = OverlayWindow(screen: screen)
+        self.boundState = state
+    }
+
+    /// The SwiftUI tree is the expensive part, so it is built only once this display is
+    /// actually needed rather than for every connected screen in warmup.
+    func attachContent() {
+        guard hostingView == nil else { return }
+        let rootView = PerryOverlaySurface(screenFrame: window.frame, cursorState: boundState)
         let hostingView = NSHostingView(rootView: rootView)
-        hostingView.frame = NSRect(origin: .zero, size: screen.frame.size)
+        hostingView.frame = NSRect(origin: .zero, size: window.frame.size)
         hostingView.autoresizingMask = [.width, .height]
         window.contentView = hostingView
-        self.window = window
         self.hostingView = hostingView
-        self.boundState = state
     }
 }
 
 public class OverlayWindowManager {
     private var hosts: [ObjectIdentifier: OverlayHost] = [:]
+    private var presented: Set<ObjectIdentifier> = []
     private var supervisorState: PerryCursorState?
     private var displayConfigurationObserver: NSObjectProtocol?
-
-    public var onSample: ((_ metricID: String, _ unit: String, _ value: Double) -> Void)? {
-        didSet { OverlayPerfProbe.shared.isEnabled = onSample != nil }
-    }
 
     public init() {
         displayConfigurationObserver = NotificationCenter.default.addObserver(
@@ -103,10 +106,35 @@ public class OverlayWindowManager {
         }
     }
 
-    public func warmRenderPipeline(state: PerryCursorState) {
-        for screen in NSScreen.screens {
-            _ = host(for: screen, state: state)
+    /// Warms the display the user invoked Perry on. Other displays are prepared when an
+    /// overlay actually reaches them, so an idle multi-monitor setup pays for one window
+    /// instead of one per screen.
+    public func warmRenderPipeline(state: PerryCursorState, on screen: NSScreen? = nil) {
+        guard let screen = screen ?? invokingScreen(for: state) else { return }
+        _ = host(for: screen, state: state)
+    }
+
+    private func invokingScreen(for state: PerryCursorState) -> NSScreen? {
+        if let panelFrame = state.panelScreenFrame,
+           let screen = NSScreen.screens.first(where: { $0.frame.intersects(panelFrame) }) {
+            return screen
         }
+        let cursor = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) {
+            return screen
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    /// The invoking display is presented first so the frame the user is watching is the one
+    /// that appears soonest.
+    private func invokingFirst(_ screens: [NSScreen], for state: PerryCursorState) -> [NSScreen] {
+        guard let invoking = invokingScreen(for: state),
+              let index = screens.firstIndex(where: { ObjectIdentifier($0) == ObjectIdentifier(invoking) }),
+              index > 0 else { return screens }
+        var ordered = screens
+        ordered.swapAt(0, index)
+        return ordered
     }
 
     private func host(for screen: NSScreen, state: PerryCursorState) -> OverlayHost {
@@ -117,14 +145,27 @@ public class OverlayWindowManager {
             return existing
         }
         hosts[key]?.window.orderOut(nil)
+        presented.remove(key)
         let host = OverlayHost(screen: screen, state: state)
+        hosts[key] = host
+        return host
+    }
+
+    /// Brings one display's overlay up. The first presentation commits the surface once so
+    /// later state deltas only redraw a warm window.
+    private func present(_ host: OverlayHost) {
+        host.attachContent()
+        guard !host.hasPresented else {
+            host.window.orderFrontRegardless()
+            return
+        }
+        host.hasPresented = true
         host.window.alphaValue = 0
         host.window.orderFrontRegardless()
         host.window.displayIfNeeded()
         host.window.orderOut(nil)
         host.window.alphaValue = 1
-        hosts[key] = host
-        return host
+        host.window.orderFrontRegardless()
     }
 
     public func showOverlay(onScreens screens: [NSScreen], state: PerryCursorState) {
@@ -135,21 +176,19 @@ public class OverlayWindowManager {
         let wanted = Set(screens.map { ObjectIdentifier($0) })
         for (key, host) in hosts where !wanted.contains(key) {
             host.window.orderOut(nil)
+            presented.remove(key)
         }
-        for screen in screens {
-            host(for: screen, state: state).window.orderFrontRegardless()
+        for screen in invokingFirst(screens, for: state) {
+            present(host(for: screen, state: state))
         }
 
-        OverlayPerfProbe.shared.reset()
-        DispatchQueue.main.async { [weak self] in
-            self?.onSample?("overlay.first_frame_ms", "ms", (CFAbsoluteTimeGetCurrent() - start) * 1000)
-        }
-        emitStallSample()
+        presented = wanted
     }
 
     public func fadeOutAndHideOverlay(duration: TimeInterval = 0.24) {
         let start = CFAbsoluteTimeGetCurrent()
         supervisorState?.overlayVisible = false
+        presented.removeAll()
         let windowsToFade = hosts.values.map(\.window)
 
         NSAnimationContext.runAnimationGroup({ context in
@@ -158,38 +197,12 @@ public class OverlayWindowManager {
             for window in windowsToFade {
                 window.animator().alphaValue = 0
             }
-        }, completionHandler: { [weak self] in
+        }, completionHandler: {
             for window in windowsToFade {
                 window.orderOut(nil)
                 window.alphaValue = 1
             }
-            self?.emitFrameIntervalSamples()
-            self?.emit("overlay.fade_cleanup_ms", value: (CFAbsoluteTimeGetCurrent() - start) * 1000)
-            self?.emitStallSample()
         })
-    }
-
-    private func emit(_ metricID: String, value: Double) {
-        onSample?(metricID, "ms", value)
-    }
-
-    private func emitFrameIntervalSamples() {
-        let intervals = OverlayPerfProbe.shared.drain()
-        guard !intervals.isEmpty else { return }
-        emit("overlay.frame_interval_ms", value: intervals.reduce(0, +) / Double(intervals.count))
-        if let worst = intervals.max() {
-            emit("overlay.frame_interval_max_ms", value: worst)
-        }
-    }
-
-    private func emitStallSample() {
-        guard onSample != nil else { return }
-        let queued = CFAbsoluteTimeGetCurrent()
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            DispatchQueue.main.async {
-                self?.emit("overlay.main_thread_stall_ms", value: (CFAbsoluteTimeGetCurrent() - queued) * 1000)
-            }
-        }
     }
 
     public func isShowingOverlay() -> Bool {
@@ -202,6 +215,7 @@ public class OverlayWindowManager {
             host.window.orderOut(nil)
             host.window.contentView = nil
             hosts[key] = nil
+            presented.remove(key)
         }
         guard let state = supervisorState else { return }
         showOverlay(onScreens: NSScreen.screens, state: state)

@@ -31,11 +31,7 @@ struct TypedActionRouter: ExecutableActionExecutor {
                 throw ExecutionError(message: "Perry can’t control apps right now. Restart Perry.")
             }
             let binding = try await bindComputerCommand?(action)
-            let computerAction = try ComputerAction(actionID: action.id.rawValue, command: binding?.command ?? command, expectedWindow: window)
-            let result = try await worker.execute(computerAction)
-            guard result.success else {
-                throw ExecutionError(message: result.message)
-            }
+            try await worker.perform(ComputerAction(binding?.command ?? command), in: window)
             return ActionExecutionResult(action: action, evidence: binding?.baselineSHA256.map(ActionExecutionEvidence.windowBaseline))
         case .integration:
             guard let remoteIntegrations else {

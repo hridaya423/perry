@@ -5,7 +5,6 @@ import Speech
 import PerryCore
 import PerryGuide
 import PerryOverlay
-import PerryRuntimes
 
 extension VoiceController {
     func handleTranscript(_ text: String) {
@@ -50,14 +49,13 @@ extension VoiceController {
             requiresPrefix: !insertsWithoutPrefix
         ) {
             guard let frontmostApplication else {
-                dictationSpeechEndedAt = nil
                 keepUnsentDictation(insertion, language: lastDictationLanguageIdentifier)
                 return
             }
             insertTextIntoFrontmostApp(insertion, target: frontmostApplication)
             return
         }
-        dictationSpeechEndedAt = nil
+        if !request.isEmpty { warmSpeechForExpectedReply() }
         hooks.dispatch(request.isEmpty ? nil : request, voiceTaskScope)
     }
 
@@ -69,22 +67,21 @@ extension VoiceController {
             keepUnsentDictation(text, language: lastDictationLanguageIdentifier)
             return
         }
-        let speechEndedAt = dictationSpeechEndedAt
-        dictationSpeechEndedAt = nil
         let language = lastDictationLanguageIdentifier
         let targetHint = ScreenTargetHint(bundleID: bundleID, processID: target.processIdentifier)
         let insertionID = UUID()
         let previousTask = dictationWorkerTask
         dictationInsertionID = insertionID
         dictationLearnCheckTask?.cancel()
-        previousTask?.cancel()
         hooks.setStatus("Typing…")
+        // Inserts into one field run strictly in order and none is dropped. Stop clears the id and cancels the
+        // newest task, and each task passes that cancellation to the one before it.
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             if let previousTask {
-                await previousTask.value
+                await withTaskCancellationHandler { await previousTask.value } onCancel: { previousTask.cancel() }
             }
-            guard self.dictationInsertionID == insertionID else {
+            guard self.dictationInsertionID != nil, !Task.isCancelled else {
                 if self.dictationInsertionID == nil {
                     self.dictationWorkerTask = nil
                 }
@@ -95,46 +92,25 @@ extension VoiceController {
                     scope: .dictation,
                     resources: [.application(bundleID)]
                 ) { @MainActor worker in
-                    _ = try await worker.insertText(text, target: targetHint)
-                    guard let speechEndedAt,
-                          let performanceSampleLog = self.performanceSampleLog else { return }
-                    let elapsed = DispatchTime.now().uptimeNanoseconds - speechEndedAt
-                    do {
-                        try await performanceSampleLog.append(PerformanceSample(
-                            metricID: "dictation.speech_end_to_insert",
-                            collector: "perry.app.cua-dictation-insert.v1",
-                            unit: "ms",
-                            value: Double(elapsed) / 1_000_000,
-                            scenario: "cua-verified-text-insertion"
-                        ))
-                    } catch {
-                        guard self.dictationInsertionID == insertionID, !Task.isCancelled else { return }
-                        self.hooks.setStatus("Performance recording failed: \(error.localizedDescription)")
-                    }
+                    try await worker.insertText(text, target: targetHint)
                 }
-                guard self.dictationInsertionID == insertionID else {
-                    if self.dictationInsertionID == nil {
-                        self.dictationWorkerTask = nil
-                    }
-                    return
-                }
+                self.recordDictationBackup(text, language: language, deferred: true)
+                guard self.dictationInsertionID == insertionID else { return }
                 self.dictationInsertionID = nil
                 self.dictationWorkerTask = nil
                 self.deliverVoiceReply("Typed it.")
-                self.recordDictationBackup(text, language: language)
                 self.scheduleDictationLearnChecks(
                     inserted: text, target: targetHint, bundleID: bundleID, insertedAt: Date()
                 )
             } catch {
-                guard self.dictationInsertionID == insertionID else {
-                    if self.dictationInsertionID == nil {
-                        self.dictationWorkerTask = nil
-                    }
-                    return
+                let stopped = self.dictationInsertionID == nil
+                if self.dictationInsertionID == insertionID {
+                    self.dictationInsertionID = nil
+                    self.dictationWorkerTask = nil
+                } else if stopped {
+                    self.dictationWorkerTask = nil
                 }
-                self.dictationInsertionID = nil
-                self.dictationWorkerTask = nil
-                guard !Task.isCancelled else { return }
+                guard !stopped, !Task.isCancelled else { return }
                 self.keepUnsentDictation(text, language: language, mayHaveTyped: true)
             }
         }
@@ -152,11 +128,21 @@ extension VoiceController {
         deliverVoiceReply(message)
     }
 
-    private func recordDictationBackup(_ text: String, language: String?) {
+    private static let backupQueue = DispatchQueue(label: "perry.dictation-backup", qos: .utility)
+
+    /// A delivered insertion's backup is not needed to decide anything, so it leaves the ordered chain.
+    /// A failed insertion records synchronously, before the clipboard is touched.
+    private func recordDictationBackup(_ text: String, language: String?, deferred: Bool = false) {
         guard let support = supportDirectory() else { return }
-        try? DictationBackupStore(
+        let store = DictationBackupStore(
             directory: support.appendingPathComponent(DictationBackupStore.directoryName, isDirectory: true)
-        ).record(text: text, language: language)
+        )
+        let at = Date()
+        if deferred {
+            Self.backupQueue.async { try? store.record(text: text, language: language, at: at) }
+        } else {
+            try? store.record(text: text, language: language, at: at)
+        }
     }
 
     private func scheduleDictationLearnChecks(
@@ -174,32 +160,16 @@ extension VoiceController {
         }
     }
 
-    private static let dictationTextRoles: Set<String> = [
+    private nonisolated static let dictationTextRoles: Set<String> = [
         "AXTextArea", "AXTextField", "AXWebArea", "AXScrollArea", "AXStaticText", "AXComboBox",
     ]
 
-    private func focusedTextValue(target: ScreenTargetHint, bundleID: String) -> String? {
-        guard AXIsProcessTrusted() else { return nil }
-        let pid = target.processID
-            ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .first?.processIdentifier
-        guard let pid else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            app, kAXFocusedUIElementAttribute as CFString, &focusedRef
-        ) == .success, let focused = focusedRef else { return nil }
-        let element = focused as! AXUIElement
-        var roleRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, kAXRoleAttribute as CFString, &roleRef
-        ) == .success,
-              Self.dictationTextRoles.contains(roleRef as? String ?? "") else { return nil }
-        var valueRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, kAXValueAttribute as CFString, &valueRef
-        ) == .success else { return nil }
-        return valueRef as? String
+    private nonisolated static func focusedText(target: ScreenTargetHint, bundleID: String) async -> String? {
+        guard AXIsProcessTrusted(),
+              let pid = target.processID ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,
+              let focused = AXQuery.element(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+              dictationTextRoles.contains(AXQuery.string(focused, kAXRoleAttribute) ?? "") else { return nil }
+        return AXQuery.string(focused, kAXValueAttribute)
     }
 
     private func learnDictationEdits(
@@ -207,7 +177,7 @@ extension VoiceController {
     ) async {
         let insertedTokens = DictationWords.tokens(inserted)
         guard !insertedTokens.isEmpty else { return }
-        guard let observed = focusedTextValue(target: target, bundleID: bundleID) else { return }
+        guard let observed = await Self.focusedText(target: target, bundleID: bundleID) else { return }
         let learned = PersonalDictionaryLearner.learn(
             inserted: inserted, observed: observed, insertedAt: insertedAt, observedAt: Date()
         )

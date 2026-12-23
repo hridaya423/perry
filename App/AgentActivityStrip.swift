@@ -344,10 +344,6 @@ struct AgentActivityStripView: View {
         return parts.joined(separator: ". ")
     }
 
-    private var colorForTier: Color {
-        color(for: state.tier)
-    }
-
     private func color(for tier: TrustTier?) -> Color {
         switch tier {
         case .yellow: return PerryTheme.Colors.caution

@@ -1,0 +1,58 @@
+[
+  {
+    "input" : "",
+    "output" : null
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"turn.started\"}}",
+    "output" : null
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"first\"}}}\n{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"second\"}}}",
+    "output" : "second"
+  },
+  {
+    "input" : "not json\n{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"answer\"}}}\n{\"unrelated\":true}",
+    "output" : "answer"
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"content\":[{\"text\":\"1. One\"},{\"text\":\"\\n2. Two\"}]}}}",
+    "output" : "1. One\n2. Two"
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"\",\"content\":[{\"text\":\"from blocks\"}]}}}",
+    "output" : "from blocks"
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":7}}}",
+    "output" : null
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"content\":[{\"text\":1}]}}}",
+    "output" : null
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"content\":[{\"other\":\"x\"},{\"text\":\"y\"}]}}}",
+    "output" : "y"
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\"}}}",
+    "output" : null
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"a\"}}}\r\n{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"b\"}}}\r\n",
+    "output" : "b"
+  },
+  {
+    "input" : "{\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"a\"}}} {\"msg\":{\"type\":\"item.completed\",\"payload\":{\"type\":\"agent_message\",\"text\":\"b\"}}}",
+    "output" : "b"
+  },
+  {
+    "input" : "{\"msg\":{\"type\":5,\"payload\":{\"type\":\"agent_message\",\"text\":\"typed\"}}}",
+    "output" : null
+  },
+  {
+    "input" : "{\"msg\":[]}",
+    "output" : null
+  }
+]

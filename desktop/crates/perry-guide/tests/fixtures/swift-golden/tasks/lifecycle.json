@@ -1,0 +1,1468 @@
+[
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "none",
+    "record" : "queued",
+    "state" : "queued",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "pause",
+    "record" : "queued",
+    "state" : "queued",
+    "valid" : "store:invalidState(task-one, \"queued tasks must have no pause intent or active checkpoint\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "queued",
+    "state" : "queued",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "none",
+    "record" : "queued",
+    "state" : "ready",
+    "valid" : "store:invalidState(task-one, \"ready tasks require an approved action or verified receipt\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "pause",
+    "record" : "queued",
+    "state" : "ready",
+    "valid" : "store:invalidState(task-one, \"ready tasks require an approved action or verified receipt\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "queued",
+    "state" : "ready",
+    "valid" : "store:invalidState(task-one, \"ready tasks require an approved action or verified receipt\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "none",
+    "record" : "queued",
+    "state" : "running",
+    "valid" : "store:invalidState(task-one, \"running executable tasks require a dispatched action or reportable prefix\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "pause",
+    "record" : "queued",
+    "state" : "running",
+    "valid" : "store:invalidState(task-one, \"running tasks cannot await approval\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "queued",
+    "state" : "running",
+    "valid" : "store:invalidState(task-one, \"running executable tasks require a dispatched action or reportable prefix\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "none",
+    "record" : "queued",
+    "state" : "paused",
+    "valid" : "store:invalidState(task-one, \"paused tasks must be paused or cancelled\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write"
+    },
+    "intent" : "pause",
+    "record" : "queued",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "queued",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "queued",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-one, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "queued",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-one, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "queued",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-one, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "queued",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-one, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "queued",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-one, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "queued",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-one, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "queued",
+    "state" : "failed",
+    "valid" : "store:terminalTask(task-one)"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "queued",
+    "state" : "failed",
+    "valid" : "store:terminalTask(task-one)"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "queued",
+    "state" : "failed",
+    "valid" : "store:terminalTask(task-one)"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "prepared",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "prepared",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "prepared",
+    "state" : "queued"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : true,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "prepared",
+    "state" : "ready",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "prepared",
+    "state" : "ready"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "prepared",
+    "state" : "ready",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "prepared",
+    "state" : "running"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "prepared",
+    "state" : "running"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "prepared",
+    "state" : "running"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "prepared",
+    "state" : "paused"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "prepared",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "prepared",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "prepared",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "prepared",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "prepared",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "prepared",
+    "state" : "blocked"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "prepared",
+    "state" : "blocked"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "prepared",
+    "state" : "blocked"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "prepared",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "prepared",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "prepared",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "dispatched",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "dispatched",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "dispatched",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "dispatched",
+    "state" : "ready"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "dispatched",
+    "state" : "ready"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "dispatched",
+    "state" : "ready"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : true,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "dispatched",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "dispatched",
+    "state" : "running"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : true,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "dispatched",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "dispatched",
+    "state" : "paused"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : true,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "dispatched",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : true,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "dispatched",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "dispatched",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "dispatched",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "dispatched",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "dispatched",
+    "state" : "blocked"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "dispatched",
+    "state" : "blocked"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "dispatched",
+    "state" : "blocked"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "dispatched",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "dispatched",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "dispatched",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "partial",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "partial",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "partial",
+    "state" : "queued"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write-b"
+    },
+    "intent" : "none",
+    "record" : "partial",
+    "state" : "ready",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "partial",
+    "state" : "ready"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : true,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "partial",
+    "state" : "ready",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write-b"
+    },
+    "intent" : "none",
+    "record" : "partial",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "partial",
+    "state" : "running"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "partial",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "partial",
+    "state" : "paused"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : "write-b"
+    },
+    "intent" : "pause",
+    "record" : "partial",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "partial",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "partial",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "partial",
+    "state" : "completed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "partial",
+    "state" : "completed"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "partial",
+    "state" : "blocked",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "partial",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-two, \"terminal record with live intent pause\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "partial",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-two, \"terminal record with live intent cancel\")"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "partial",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "partial",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "partial",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "complete",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "complete",
+    "state" : "queued"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "complete",
+    "state" : "queued"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : true,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "complete",
+    "state" : "ready",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "complete",
+    "state" : "ready"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : true,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "complete",
+    "state" : "ready",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "complete",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "complete",
+    "state" : "running"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "complete",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "complete",
+    "state" : "paused"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "complete",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : true,
+      "canResume" : true,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "complete",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "complete",
+    "state" : "completed",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "complete",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-two, \"terminal record with live intent pause\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "complete",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-two, \"terminal record with live intent cancel\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "complete",
+    "state" : "blocked",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "complete",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-two, \"terminal record with live intent pause\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "complete",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-two, \"terminal record with live intent cancel\")"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "none",
+    "record" : "complete",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "pause",
+    "record" : "complete",
+    "state" : "failed"
+  },
+  {
+    "decoded" : "decoding",
+    "intent" : "cancel",
+    "record" : "complete",
+    "state" : "failed"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "agent",
+    "state" : "queued",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "agent",
+    "state" : "queued",
+    "valid" : "store:invalidState(task-agent, \"queued tasks must have no pause intent or active checkpoint\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "agent",
+    "state" : "queued",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "agent",
+    "state" : "ready",
+    "valid" : "store:invalidState(task-agent, \"ready tasks require an approved action or verified receipt\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "agent",
+    "state" : "ready",
+    "valid" : "store:invalidState(task-agent, \"ready tasks require an approved action or verified receipt\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "agent",
+    "state" : "ready",
+    "valid" : "store:invalidState(task-agent, \"ready tasks require an approved action or verified receipt\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "agent",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "agent",
+    "state" : "running",
+    "valid" : "store:invalidState(task-agent, \"running tasks cannot await approval\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "agent",
+    "state" : "running",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "agent",
+    "state" : "paused",
+    "valid" : "store:invalidState(task-agent, \"paused tasks must be paused or cancelled\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : true,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "agent",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "agent",
+    "state" : "paused",
+    "valid" : true
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "agent",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-agent, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "agent",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-agent, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "agent",
+    "state" : "completed",
+    "valid" : "store:invalidState(task-agent, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "agent",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-agent, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "agent",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-agent, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "agent",
+    "state" : "blocked",
+    "valid" : "store:invalidState(task-agent, \"terminal record without journal\")"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "none",
+    "record" : "agent",
+    "state" : "failed",
+    "valid" : "store:terminalTask(task-agent)"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "pause",
+    "record" : "agent",
+    "state" : "failed",
+    "valid" : "store:terminalTask(task-agent)"
+  },
+  {
+    "decoded" : true,
+    "disposition" : "current",
+    "flags" : {
+      "canReport" : false,
+      "canResume" : false,
+      "canResumeAgent" : false,
+      "canStart" : false,
+      "reconcile" : false,
+      "toApprove" : null
+    },
+    "intent" : "cancel",
+    "record" : "agent",
+    "state" : "failed",
+    "valid" : "store:terminalTask(task-agent)"
+  }
+]

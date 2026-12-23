@@ -1,0 +1,1 @@
+{"summary":"Fixture create-directory","operation":{"transform":{"workspace":"file:\/\/\/nonexistent-perry\/plan%20fixture\/ws\/","command":{"createDirectory":{"path":"reports"}}}},"postcondition":{"directoryExists":{}},"timeout":0.5,"idempotency":"nonIdempotent","approvalRequirement":"action","id":"create-directory"}

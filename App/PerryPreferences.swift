@@ -107,22 +107,34 @@ enum PerryPreferences {
     @Preference("perry.brain.modelChoice") static var modelChoice = "chatGPT"
     @Preference("perry.brain.profiles") static var modelProfiles: Data? = nil
     @Preference("perry.brain.activeProfile") static var activeModelProfile: String? = nil
+    @Preference("perry.brain.quickProfile") static var quickModelProfile: String? = nil
+    @Preference("perry.brain.quickPictures") static var quickPictures = false
+    @Preference("perry.talk.actsWhileTalking") static var actsWhileTalking = true
+    @Preference("perry.talk.remembersPlans") static var remembersPlans = true
+    @Preference("perry.brain.localChecks") static var localChecks: Data? = nil
     @Preference("perry.brain.acpAgent") static var acpAgent: Data? = nil
     @Preference("perry.brain.claudeCodeModel") static var claudeCodeModel: String? = nil
     @Preference("perry.brain.chatGPTModel") static var chatGPTModel: String? = nil
     @Preference("perry.byok.vision.endpoint") static var byokVisionEndpoint: String? = nil
     @Preference("perry.byok.vision.model") static var byokVisionModel: String? = nil
     @Preference("perry.local.memoryBudget") static var localMemoryBudget = "nothing"
-    @Preference("perry.local.cloudFallback") static var localCloudFallback = "ask"
     @Preference("perry.local.model") static var localModel: String? = nil
 
 
     @Preference("perry.speech.outputEnabled") static var speechOutputEnabled = true
     @Preference("perry.speech.rate") static var speechRate = 1.0
     @Preference("perry.speech.voiceIdentifier") static var speechVoiceIdentifier: String? = nil
+    @Preference("perry.speech.kokoroVoice") static var kokoroVoice: String? = nil
+    static func cloudVoice(for service: VoiceService) -> Preference<String?> {
+        Preference(wrappedValue: nil, service.voicePreferenceKey)
+    }
     @Preference("perry.speech.engine") static var speechEngine = ""
     @Preference("perry.setup.priority") static var setupPriority = SetupPriority.recommended
     @Preference("perry.privacy.hidePersonalDetails") static var hidePersonalDetails = false
+    /// Zero keeps everything.
+    @Preference("perry.privacy.historyDays") static var historyDays = 30
+    /// Set once. What was written before Perry had a limit is never removed by it.
+    @Preference("perry.privacy.historyLimitedSince") static var historyLimitedSince = 0.0
     @Preference("perry.dictation.language") static var dictationLanguage = "automatic"
     @Preference("perry.dictation.inputDeviceID") static var dictationInputDeviceID: Int? = nil
     @Preference("perry.gesture.talk") static var talkGesture = Gesture.defaultTalk

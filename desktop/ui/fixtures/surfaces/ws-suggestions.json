@@ -1,0 +1,56 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "workspace"
+   }
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "sidebar_selection": {
+    "kind": "suggestions"
+   },
+   "suggestions": [
+    {
+     "id": "88888888-8888-8888-8888-888888888888",
+     "title": "Reply to Maya about the launch date",
+     "body": "She asked in Slack yesterday and the thread is still open.",
+     "source_perry_id": null,
+     "source_service_id": "slack",
+     "source_service_name": "Slack",
+     "score": 0.9
+    }
+   ]
+  },
+  "settings": {
+   "preferences": {
+    "suggestions_enabled": true
+   }
+  }
+ }
+}

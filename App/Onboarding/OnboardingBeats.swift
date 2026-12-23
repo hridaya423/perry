@@ -276,7 +276,7 @@ struct BrainBeat: View {
     @ViewBuilder
     private var primary: some View {
         if brain.isSigningIn {
-            Button {} label: { OnboardingPrimaryLabel(title: "Waiting for sign-in…") }
+            Button {} label: { OnboardingPrimaryLabel(title: brain.signInProgress) }
                 .disabled(true)
         } else if selected == .local {
             Button {

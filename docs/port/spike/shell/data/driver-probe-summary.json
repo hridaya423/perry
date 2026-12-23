@@ -1,0 +1,68 @@
+{
+ "driver": "cua-driver 0.31.0 (0.47.8 available)",
+ "timings": {
+  "initialize_ms_since_spawn": 964.5,
+  "tools_list_ms": 3.6,
+  "launch_app_ms": 6646.2,
+  "snapshot_ms": [
+   247.3,
+   224.8,
+   221.2,
+   203.7,
+   210.2,
+   233.3
+  ]
+ },
+ "tool_count": 59,
+ "element_count": 42,
+ "element_keys": [
+  "actions",
+  "depth",
+  "element_index",
+  "element_token",
+  "enabled",
+  "frame",
+  "label",
+  "role"
+ ],
+ "elements_with_frame": 40,
+ "elements_with_index_and_token": "12 of 12 sampled",
+ "sample_element": {
+  "actions": [
+   "invoke"
+  ],
+  "depth": 4,
+  "element_index": 4,
+  "element_token": "s00000001:4",
+  "enabled": true,
+  "frame": {
+   "h": 17,
+   "w": 17,
+   "x": 1547,
+   "y": 207
+  },
+  "in_web_content": true,
+  "label": "Line up",
+  "parent_index": 3,
+  "role": "Button"
+ },
+ "window_keys": [
+  "app_name",
+  "bounds",
+  "is_on_screen",
+  "layer",
+  "minimized",
+  "pid",
+  "title",
+  "window_id",
+  "z_index"
+ ],
+ "killed_only_launched_pid": {
+  "content": [
+   {
+    "text": "✅ Terminated pid 60336.",
+    "type": "text"
+   }
+  ]
+ }
+}

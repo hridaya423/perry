@@ -1,0 +1,60 @@
+[
+  {
+    "input" : "{\"name\":\"Save a draft\",\"stepSummaries\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\"]}",
+    "name" : "Save a draft",
+    "summaries" : [
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+      "g",
+      "h"
+    ]
+  },
+  {
+    "input" : "```json\n{\"name\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"stepSummaries\":[\" One \",\"\",\"x\",\"x\",\"x\",\"x\",\"x\",\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"]}\n```",
+    "name" : "Save a \"report\"",
+    "summaries" : [
+      "One",
+      "Double-click it",
+      "x",
+      "x",
+      "x",
+      "x",
+      "x",
+      "Do it yourself"
+    ]
+  },
+  {
+    "error" : "routine:invalidDocument",
+    "input" : "{\"name\":\"x\",\"stepSummaries\":[\"only one\"]}"
+  },
+  {
+    "error" : "routine:invalidDocument",
+    "input" : "{\"name\":\"x\",\"stepSummaries\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\"],\"extra\":true}"
+  },
+  {
+    "error" : "other:Error Domain=NSCocoaErrorDomain Code=3840 \"JSON text did not start with array or object and option to allow fragments not set. around line 1, column 0.\" UserInfo={NSDebugDescription=JSON text did not start with array or object and option to allow fragments not set. around line 1, column 0., NSJSONSerializationErrorIndex=0}",
+    "input" : "not json"
+  },
+  {
+    "input" : "```\n{\"name\":\"  \",\"stepSummaries\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\"]}```",
+    "name" : "Save a \"report\"",
+    "summaries" : [
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+      "g",
+      "h"
+    ]
+  },
+  {
+    "error" : "routine:invalidDocument",
+    "input" : "{\"name\":\"x\",\"stepSummaries\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",1]}"
+  }
+]

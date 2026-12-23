@@ -1,0 +1,22 @@
+{
+  "emptyArray" : [
+
+  ],
+  "emptyObject" : {
+
+  },
+  "flag" : true,
+  "nested" : [
+    {
+      "x" : [
+        1,
+        2
+      ]
+    }
+  ],
+  "numbers" : [
+    1,
+    0.5,
+    -2
+  ]
+}

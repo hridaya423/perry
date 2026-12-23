@@ -1,0 +1,26 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "current": "77777777-7777-7777-7777-777777777777",
+   "layout_mode": { "kind": "focused", "content": null },
+   "entries": [
+    {
+     "id": "77777777-7777-7777-7777-777777777777",
+     "priority": "voice",
+     "title": null,
+     "card": { "kind": "voice" },
+     "preserves_workspace": false,
+     "content_height": null
+    }
+   ]
+  },
+  "talk": {
+   "click_state": "speaking",
+   "transcript": "What is the capital of France?",
+   "answer": "**Paris** is the capital of France, on the [Seine](https://en.wikipedia.org/wiki/Seine) river. Try `bonjour`."
+  }
+ }
+}

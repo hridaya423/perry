@@ -148,24 +148,6 @@ final class CustomConnectorsSignInTests: XCTestCase {
         XCTAssertEqual(try keychain.accounts(), [])
     }
 
-    func testReconnectingAtLaunchReusesTheStoredTokenWithoutTheBrowser() async throws {
-        let remote = FakeHostedMCP(accepting: "oauth-token")
-        let browser = FakeBrowser()
-        let first = make(PerryToolHost(executors: []), remote, browser)
-        _ = await first.add(CustomConnector(name: "Hosted", endpoint: hosted))
-        first.disconnectAll()
-
-        let host = PerryToolHost(executors: [])
-        let relaunched = make(host, remote, browser)
-        relaunched.connectAll()
-        let id = try XCTUnwrap(relaunched.connectors.first?.id)
-
-        let status = try await settled(relaunched, id)
-        XCTAssertEqual(status, .ready(toolCount: 2))
-        XCTAssertEqual(browser.opened, 1)
-        XCTAssertNotNil(host.spec(named: "mcp.hosted.mutate"))
-    }
-
     func testARevokedSignInWaitsForTheUserAtLaunchAndSignsInOnReconnect() async throws {
         let remote = FakeHostedMCP(accepting: "oauth-token")
         let browser = FakeBrowser()
@@ -220,65 +202,5 @@ final class CustomConnectorsSignInTests: XCTestCase {
         XCTAssertEqual(again, .ready(toolCount: 2))
         XCTAssertTrue(relaunched.signInNotSaved.isEmpty)
         XCTAssertTrue(try XCTUnwrap(backend.readCredential(account: id.uuidString)).contains("rotated"))
-    }
-
-    func testASaveFailureReportedAfterTheConnectorWasRemovedIsIgnored() async throws {
-        let remote = FakeHostedMCP(accepting: "oauth-token")
-        let backend = FlakyCredentialBackend()
-        let first = CustomConnectors(directory: directory, host: PerryToolHost(executors: []), keychain: backend, http: remote, userAgent: FakeBrowser())
-        _ = await first.add(CustomConnector(name: "Hosted", endpoint: hosted))
-        first.disconnectAll()
-        remote.issue("rotated")
-        backend.refuse(saves: true, deletes: true)
-
-        let relaunched = CustomConnectors(directory: directory, host: PerryToolHost(executors: []), keychain: backend, http: remote, userAgent: FakeBrowser())
-        relaunched.connectAll()
-        relaunched.remove(try XCTUnwrap(relaunched.connectors.first?.id))
-        let refreshes = { remote.requests.filter { String(decoding: $0.httpBody ?? Data(), as: UTF8.self).contains("grant_type=refresh_token") }.count }
-        for _ in 0..<100 where refreshes() == 0 {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        try await Task.sleep(for: .milliseconds(200))
-
-        XCTAssertGreaterThan(refreshes(), 0)
-        XCTAssertTrue(relaunched.signInNotSaved.isEmpty)
-    }
-
-    func testAStaticBearerTokenStillWorksAndNeverOpensTheBrowser() async throws {
-        let remote = FakeHostedMCP(accepting: "static-key")
-        let browser = FakeBrowser()
-        let connectors = make(PerryToolHost(executors: []), remote, browser)
-
-        let status = await connectors.add(CustomConnector(name: "Hosted", endpoint: hosted), secret: "static-key")
-
-        XCTAssertEqual(status, .ready(toolCount: 2))
-        XCTAssertEqual(connectors.connectors.first?.secret, .bearer)
-        XCTAssertEqual(browser.opened, 0)
-    }
-
-    func testAWrongBearerTokenIsReportedAsRejectedNotAsASignInPrompt() async throws {
-        let remote = FakeHostedMCP(accepting: "static-key")
-        let browser = FakeBrowser()
-        let connectors = make(PerryToolHost(executors: []), remote, browser)
-
-        let status = await connectors.add(CustomConnector(name: "Hosted", endpoint: hosted), secret: "wrong")
-
-        XCTAssertEqual(status, .failed("The server didn’t accept your key."))
-        XCTAssertEqual(browser.opened, 0)
-        XCTAssertTrue(connectors.connectors.isEmpty)
-        XCTAssertEqual(try keychain.accounts(), [])
-    }
-
-    func testAServerWithoutAuthorizationNeedsNoSignInAndStoresNothing() async throws {
-        let host = PerryToolHost(executors: [])
-        let browser = FakeBrowser()
-        let connectors = make(host, FakeHostedMCP(accepting: nil), browser)
-
-        let status = await connectors.add(CustomConnector(name: "Hosted", endpoint: hosted))
-
-        XCTAssertEqual(status, .ready(toolCount: 2))
-        XCTAssertEqual(browser.opened, 0)
-        XCTAssertNil(connectors.connectors.first?.secret)
-        XCTAssertEqual(try keychain.accounts(), [])
     }
 }

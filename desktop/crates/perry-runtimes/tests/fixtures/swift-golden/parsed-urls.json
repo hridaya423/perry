@@ -1,0 +1,58 @@
+[
+  {
+    "absoluteString" : "file:///a%20b/c",
+    "host" : null,
+    "input" : "file:///a%20b/c",
+    "isFileURL" : true,
+    "path" : "/a b/c",
+    "valid" : true
+  },
+  {
+    "absoluteString" : "file:///a/b/",
+    "host" : null,
+    "input" : "file:///a/b/",
+    "isFileURL" : true,
+    "path" : "/a/b",
+    "valid" : true
+  },
+  {
+    "absoluteString" : "file:///a/%2F/b",
+    "host" : null,
+    "input" : "file:///a/%2F/b",
+    "isFileURL" : true,
+    "path" : "/a/%2F/b",
+    "valid" : true
+  },
+  {
+    "absoluteString" : "file://localhost/a",
+    "host" : "localhost",
+    "input" : "file://localhost/a",
+    "isFileURL" : true,
+    "path" : "/a",
+    "valid" : true
+  },
+  {
+    "absoluteString" : "file:///a/b%3Fc",
+    "host" : null,
+    "input" : "file:///a/b%3Fc",
+    "isFileURL" : true,
+    "path" : "/a/b?c",
+    "valid" : true
+  },
+  {
+    "absoluteString" : "https://example.com/a",
+    "host" : "example.com",
+    "input" : "https://example.com/a",
+    "isFileURL" : false,
+    "path" : "/a",
+    "valid" : true
+  },
+  {
+    "absoluteString" : "file:///a%20b",
+    "host" : null,
+    "input" : "file:///a b",
+    "isFileURL" : true,
+    "path" : "/a b",
+    "valid" : true
+  }
+]

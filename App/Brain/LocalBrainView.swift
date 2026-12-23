@@ -5,9 +5,7 @@ struct LocalBrainView: View {
     @ObservedObject var brain: BrainController
     @ObservedObject var local: LocalBrain
     let profile: MachineProfile
-    var bench: LocalBenchmark.Record?
     @AppStorage(PerryPreferences.$localMemoryBudget.key) private var budgetRaw = LocalBrain.Budget.nothing.rawValue
-    @AppStorage(PerryPreferences.$localCloudFallback.key) private var fallbackRaw = LocalBrain.CloudFallback.ask.rawValue
     @State private var offers: [ModelOffer] = []
 
     static func machineLine(_ profile: MachineProfile) -> String {
@@ -46,13 +44,7 @@ struct LocalBrainView: View {
         SettingsCard(title: "Keep the brain loaded", footer: "Perry also unloads the brain when macOS runs low on memory.") {
             ForEach(Array(LocalBrain.Budget.allCases.enumerated()), id: \.element) { index, budget in
                 if index > 0 { SettingsDivider() }
-                choiceRow(budget.title, detail: detail(budget), selected: budgetRaw == budget.rawValue) { budgetRaw = budget.rawValue }
-            }
-        }
-        SettingsCard(title: "When this Mac’s brain can’t do a task") {
-            ForEach(Array(LocalBrain.CloudFallback.allCases.enumerated()), id: \.element) { index, fallback in
-                if index > 0 { SettingsDivider() }
-                choiceRow(fallback.title, detail: nil, selected: fallbackRaw == fallback.rawValue) { fallbackRaw = fallback.rawValue }
+                choiceRow(budget.title, detail: detail(budget), selected: (LocalBrain.Budget(rawValue: budgetRaw) ?? .nothing) == budget) { budgetRaw = budget.rawValue }
             }
         }
         SettingsCard(title: "Use a brain you already have", footer: brain.localModels.isEmpty ? "Start Ollama or LM Studio and load one, then look again." : "Perry uses only what passed the check. Check again after you change it.") {
@@ -123,7 +115,7 @@ struct LocalBrainView: View {
     }
 
     private var readyRow: some View {
-        SettingsRow(title: "Private brain", detail: [bench.flatMap { LocalBenchmark.summary($0.interactive) }, abilityLine].compactMap { $0 }.joined(separator: " ")) {
+        SettingsRow(title: "Private brain", detail: abilityLine) {
             StatusMark(.ok)
                 .accessibilityLabel("Ready")
         }
@@ -132,8 +124,7 @@ struct LocalBrainView: View {
     private func detail(_ budget: LocalBrain.Budget) -> String {
         switch budget {
         case .nothing: "Perry unloads it after 30 idle minutes. The next answer takes a few seconds longer."
-        case .upTo2GB: "Only the small brain stays ready."
-        case .keepMainReady: "The main brain stays loaded, about \(Self.gigabytes(rung.warmGB, digits: 0)) GB."
+        case .keepMainReady: "Always ready. Uses about \(Self.gigabytes(rung.warmGB, digits: 0)) GB of memory."
         }
     }
 

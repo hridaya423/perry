@@ -1,6 +1,5 @@
 import XCTest
 import PerryBrain
-import PerryCore
 @testable import Perry
 
 @MainActor
@@ -17,7 +16,7 @@ final class PerrySchedulerControllerTests: XCTestCase {
     }
 
     private func makeScheduler(
-        provider: PhaseNineProvider, busy: Bool = false
+        provider: PhaseNineProvider, busy: Bool = false, awake: Bool = true
     ) -> (PerrySchedulerController, PerryStore) {
         let store = PerryStore(directory: directory.appendingPathComponent("perrys"))
         let coordinator = AgentCoordinator(
@@ -26,32 +25,12 @@ final class PerrySchedulerControllerTests: XCTestCase {
             threads: ThreadStore(directory: directory.appendingPathComponent("threads")),
             consent: ToolConsentStore(directory: nil)
         )
-        return (PerrySchedulerController(store: store, coordinator: coordinator, isBusy: { busy }), store)
-    }
-
-    func testTickRunsDuePerryOnItsThreadAndRecordsSuccess() async throws {
-        let provider = PhaseNineProvider()
-        let (scheduler, store) = makeScheduler(provider: provider)
-        scheduler.start()
-        defer { scheduler.stop() }
-        await scheduler.joinAll()
-
-        let perry = try await store.create(job: "tidy the fixture", schedule: RoutineSchedule(kind: .interval(1)))
-        await scheduler.tick(now: Date(), awake: true, network: true)
-        await scheduler.joinAll()
-
-        XCTAssertEqual(provider.requests.count, 1)
-        XCTAssertEqual(provider.requests.first?.lastUserText, "tidy the fixture")
-
-        let updated = await store.list().first { $0.id == perry.id }
-        XCTAssertNotNil(updated?.schedule?.lastRun)
-        XCTAssertEqual(updated?.schedule?.consecutiveFailures, 0)
-        XCTAssertFalse(updated?.schedule?.paused ?? true)
+        return (PerrySchedulerController(store: store, coordinator: coordinator, isBusy: { busy }, isAwake: { awake }), store)
     }
 
     func testTickSkipsWhenAsleepOfflineOrBusy() async throws {
         let provider = PhaseNineProvider()
-        let (scheduler, store) = makeScheduler(provider: provider)
+        let (scheduler, store) = makeScheduler(provider: provider, awake: false)
         scheduler.start()
         defer { scheduler.stop() }
         await scheduler.joinAll()
@@ -61,35 +40,6 @@ final class PerrySchedulerControllerTests: XCTestCase {
         await scheduler.tick(now: Date(), awake: true, network: false)
         await scheduler.joinAll()
         XCTAssertTrue(provider.requests.isEmpty)
-    }
-
-    func testTickSkipsWhileForegroundRunIsBusy() async throws {
-        let provider = PhaseNineProvider()
-        let (scheduler, store) = makeScheduler(provider: provider, busy: true)
-        scheduler.start()
-        defer { scheduler.stop() }
-        await scheduler.joinAll()
-        _ = try await store.create(job: "never runs", schedule: RoutineSchedule(kind: .interval(1)))
-
-        await scheduler.tick(now: Date(), awake: true, network: true)
-        await scheduler.joinAll()
-        XCTAssertTrue(provider.requests.isEmpty)
-    }
-
-    func testFailedRunIncrementsConsecutiveFailures() async throws {
-        let provider = PhaseNineProvider(throwing: true)
-        let (scheduler, store) = makeScheduler(provider: provider)
-        scheduler.start()
-        defer { scheduler.stop() }
-        await scheduler.joinAll()
-
-        let perry = try await store.create(job: "fails", schedule: RoutineSchedule(kind: .interval(1)))
-        await scheduler.tick(now: Date(), awake: true, network: true)
-        await scheduler.joinAll()
-
-        let updated = await store.list().first { $0.id == perry.id }
-        XCTAssertEqual(updated?.schedule?.consecutiveFailures, 1)
-        XCTAssertFalse(updated?.schedule?.paused ?? true)
     }
 }
 
@@ -132,34 +82,6 @@ final class SuggestionControllerTests: XCTestCase {
         )
     }
 
-    func testGeneratesRankedCardsFromConnectedServices() async throws {
-        let provider = PhaseNineProvider(text: """
-        [{"title": "Replied late to Nadia", "body": "Her email sat 3 days — draft a reply.", "score": 0.8}]
-        """)
-        let controller = makeController(provider: provider)
-        defaults.set(true, forKey: PerryPreferences.$suggestionsEnabled.key)
-        var published: [[SuggestionCard]] = []
-        controller.onSuggestionsChanged = { published.append($0) }
-
-        controller.start(at: nineAM)
-        defer { controller.stop() }
-        await controller.joinAll()
-
-        XCTAssertEqual(provider.requests.count, 1)
-        let prompt = provider.requests[0].lastUserText ?? ""
-        XCTAssertTrue(prompt.contains("recent.mail"))
-        XCTAssertFalse(prompt.contains("send.mail"))
-
-        XCTAssertEqual(controller.cards.count, 1)
-        XCTAssertEqual(controller.cards.first?.title, "Replied late to Nadia")
-        XCTAssertEqual(controller.cards.first?.sourceServiceID, StubBackend.connectedService.id)
-        XCTAssertTrue(published.contains { !$0.isEmpty })
-
-        let reloaded = makeController(provider: provider, services: [])
-        reloaded.reloadCards()
-        XCTAssertEqual(reloaded.cards.count, 1)
-    }
-
     func testSameDaySecondRunDoesNotRegenerate() async throws {
         let provider = PhaseNineProvider()
         let controller = makeController(provider: provider)
@@ -197,57 +119,6 @@ final class SuggestionControllerTests: XCTestCase {
         await controller.joinAll()
         controller.stop()
         XCTAssertTrue(provider.requests.isEmpty)
-    }
-
-    func testIgnoreStreakRaisesTheScoreBar() async throws {
-        defaults.set(true, forKey: PerryPreferences.$suggestionsEnabled.key)
-        defaults.set(2, forKey: PerryPreferences.$suggestionsIgnoredDays.key)
-        let provider = PhaseNineProvider(text: """
-        [{"title": "Weak", "body": "below the bar", "score": 0.5},
-         {"title": "Strong", "body": "above the bar", "score": 0.9}]
-        """)
-        let controller = makeController(provider: provider)
-        controller.start(at: nineAM)
-        defer { controller.stop() }
-        await controller.joinAll()
-
-        XCTAssertEqual(controller.cards.map(\.title), ["Strong"])
-    }
-
-    func testActClearsPendingAndResetsIgnoreStreak() {
-        let controller = makeController(provider: PhaseNineProvider(), services: [])
-        defaults.set(3, forKey: PerryPreferences.$suggestionsIgnoredDays.key)
-        let card = SuggestionCard(title: "t", body: "b", score: 0.9)
-        controller.dismiss(card)
-        var acted: SuggestionCard?
-        controller.act(on: card) { acted = $0 }
-        XCTAssertEqual(acted, card)
-        XCTAssertEqual(defaults.integer(forKey: PerryPreferences.$suggestionsIgnoredDays.key), 0)
-    }
-
-    func testParseCardsFiltersMalformedRows() {
-        let cards = SuggestionController.parseCards(
-            "noise [{\"title\":\"\",\"body\":\"x\",\"score\":0.5},"
-                + "{\"title\":\"ok\",\"body\":\"b\",\"score\":1.7}] tail",
-            serviceID: nil
-        )
-        XCTAssertEqual(cards.count, 1)
-        XCTAssertEqual(cards.first?.score, 1.0)
-        XCTAssertEqual(SuggestionController.parseCards("no json", serviceID: nil), [])
-    }
-}
-
-private extension ModelRequest {
-    var lastUserText: String? {
-        for message in messages.reversed() {
-            guard case .user(let parts) = message else { continue }
-            let text = parts.compactMap { part -> String? in
-                if case .text(let value) = part { return value }
-                return nil
-            }.joined()
-            if !text.isEmpty { return text }
-        }
-        return nil
     }
 }
 

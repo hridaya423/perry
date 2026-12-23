@@ -1,9 +1,6 @@
 import AppKit
-import PerryBrain
-import PerryCore
 import PerryGuide
 import PerryOverlay
-import PerryRuntimes
 
 @MainActor
 struct GuideSpeechIdentity: Equatable {
@@ -31,7 +28,6 @@ protocol GuideSessionOutput: AnyObject {
     func guideInteractiveFrames() -> [CGRect]
     func guideShowFullPath(_ viewPlan: EverythingViewPlan)
     func guideClearPresentation()
-    func guideClearFullPath()
     func guideRequestTakeOver(_ handoff: GuideHandoff)
     func guideIsSpeaking() -> Bool
     func guideReportFailure(_ message: String, recovery: FailureRecovery?)

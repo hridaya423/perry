@@ -49,6 +49,11 @@ struct GeminiWire: WireFormat {
         return body
     }
 
+    func leastThinking(model: String) -> [[String: JSONValue]] {
+        [["thinkingBudget": .number(0)], ["thinkingLevel": .string("minimal")], ["thinkingLevel": .string("low")]]
+            .map { ["generationConfig": .object(["thinkingConfig": .object($0)])] }
+    }
+
     static func content(for message: ModelMessage) -> JSONValue {
         switch message {
         case .user(let parts):

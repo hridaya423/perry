@@ -1,0 +1,94 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  #ring { position: absolute; left: 0; top: 0; overflow: visible; will-change: opacity, transform; }
+  #ring.pulse { animation: pulse 0.82s ease-in-out infinite alternate; }
+  @keyframes pulse { from { opacity: 0.68; } to { opacity: 0.92; } }
+  #ringwrap { position: absolute; left: 0; top: 0; transition: opacity 0.18s ease-out, transform 0.18s ease-out; }
+  #ringwrap.enter { opacity: 0; transform: scale(0.98); transition: none; }
+  #ptr { position: absolute; left: 0; top: 0; width: 0; height: 0; will-change: transform; }
+  #ptr .glow { position: absolute; border-radius: 50%; background: radial-gradient(circle, rgba(156,203,182,0.35) 0%, rgba(156,203,182,0.12) 55%, rgba(156,203,182,0) 72%); }
+  #ptr svg { position: absolute; }
+</style>
+</head>
+<body>
+<div id="ringwrap"><svg id="ring" class="pulse"></svg></div>
+<div id="ptr"><div class="glow"></div><div id="ch"></div></div>
+<script type="module">
+import { characterSVG, Spring } from './character.js';
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+let pinned = null;
+const me = await invoke('whoami');
+const W = innerWidth, H = innerHeight;
+const SIZE = 30;
+const ch = document.getElementById('ch');
+ch.innerHTML = characterSVG(SIZE, 'focused');
+const svg = ch.firstElementChild;
+svg.style.left = `${0.30 * SIZE - SIZE / 2}px`;
+svg.style.top = `${0.40 * SIZE - SIZE / 2}px`;
+const glow = document.querySelector('#ptr .glow');
+const gr = 0.30 * SIZE + 10;
+Object.assign(glow.style, { width: `${gr * 2}px`, height: `${gr * 2}px`, left: `${(0.30 + 0.101) * SIZE - gr}px`, top: `${(0.40 + 0.124) * SIZE - gr}px` });
+
+let seed = 12345 + me.index;
+const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+const dpr = devicePixelRatio;
+function nextTarget() {
+  const rw = 140 + 180 * rnd(), rh = 48 + 72 * rnd();
+  const x = (W * dpr) * (0.1 + 0.7 * rnd()) / dpr, y = (H * dpr) * (0.15 + 0.65 * rnd()) / dpr;
+  return [x, y, rw, rh];
+}
+
+const ring = document.getElementById('ring'), wrap = document.getElementById('ringwrap');
+function drawRing([x, y, w, h]) {
+  const pad = 6, rw = w + 2 * pad, rh = h + 2 * pad;
+  const radius = Math.min(Math.max(Math.min(rw, rh) * 0.05, 10), 30);
+  const m = 8;
+  ring.setAttribute('width', rw + 2 * m); ring.setAttribute('height', rh + 2 * m);
+  ring.setAttribute('viewBox', `${-m} ${-m} ${rw + 2 * m} ${rh + 2 * m}`);
+  const alphas = [0.10, 0.16, 0.24, 0.34, 0.50];
+  let inset = 0, out = '';
+  for (let i = 0; i < 5; i++) {
+    const sw = 5 - i, o = inset + sw / 2; inset += sw;
+    out += `<rect x="${o}" y="${o}" width="${rw - 2 * o}" height="${rh - 2 * o}" rx="${Math.max(radius - o, 1)}" fill="none" stroke="#9CCBB6" stroke-opacity="${alphas[4 - i] * 0.55}" stroke-width="${sw}"/>`;
+  }
+  for (let i = 1; i < 4; i++) {
+    const o = -i * 1.6;
+    out += `<rect x="${o}" y="${o}" width="${rw - 2 * o}" height="${rh - 2 * o}" rx="${radius - o}" fill="none" stroke="#9CCBB6" stroke-opacity="${0.12 / i}" stroke-width="1.6"/>`;
+  }
+  out += `<rect x="0" y="0" width="${rw}" height="${rh}" rx="${radius}" fill="none" stroke="#9CCBB6" stroke-opacity="0.78" stroke-width="1.4"/>`;
+  ring.innerHTML = out;
+  ring.style.transform = `translate(${x - pad - m}px, ${y - pad - m}px)`;
+  wrap.style.transformOrigin = `${x + w / 2}px ${y + h / 2}px`;
+  wrap.classList.add('enter');
+  void wrap.offsetWidth;
+  wrap.classList.remove('enter');
+}
+
+const px = new Spring(W / 2), py = new Spring(H / 2);
+const ptr = document.getElementById('ptr');
+let target = nextTarget(), cycle = performance.now();
+drawRing(target);
+let last = 0, deltas = [];
+setInterval(() => { if (deltas.length) { invoke('frame_batch', { label: `a-${me.index}`, deltas }); deltas = []; } }, 2000);
+function frame(ts) {
+  if (last) deltas.push(ts - last);
+  const dt = last ? (ts - last) / 1000 : 1 / 60;
+  last = ts;
+  if (pinned && pinned !== target) { target = pinned; cycle = ts; drawRing(target); }
+  else if (!pinned && ts - cycle > 2000) { target = nextTarget(); cycle = ts; drawRing(target); }
+  px.to(target[0] + target[2] * 0.62, 0.16, 0.72); py.to(target[1] + target[3] * 0.7, 0.16, 0.72);
+  px.step(dt); py.step(dt);
+  ptr.style.transform = `translate3d(${px.x}px, ${py.x}px, 0)`;
+  requestAnimationFrame(frame);
+}
+listen('target', ({ payload }) => { pinned = payload.map((v) => v / dpr); });
+requestAnimationFrame(frame);
+invoke('log_js', { line: `overlay ${me.label} ${W}x${H} dpr=${dpr} hz=${me.hz}` });
+</script>
+</body>
+</html>

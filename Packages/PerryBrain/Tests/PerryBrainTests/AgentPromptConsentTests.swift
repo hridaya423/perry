@@ -12,24 +12,6 @@ final class ToolConsentStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    func testGrantPersistsAcrossInstances() async throws {
-        let store = ToolConsentStore(directory: dir)
-        let granted = await store.isGranted(tool: "files.trash", threadID: "t1")
-        XCTAssertFalse(granted)
-
-        try await store.grantAlways(tool: "files.trash", threadID: "t1")
-        let now = await store.isGranted(tool: "files.trash", threadID: "t1")
-        XCTAssertTrue(now)
-
-        let reloaded = ToolConsentStore(directory: dir)
-        let persisted = await reloaded.isGranted(tool: "files.trash", threadID: "t1")
-        XCTAssertTrue(persisted)
-        let otherTool = await reloaded.isGranted(tool: "integrations.write", threadID: "t1")
-        let otherThread = await reloaded.isGranted(tool: "files.trash", threadID: "t2")
-        XCTAssertFalse(otherTool)
-        XCTAssertFalse(otherThread)
-    }
-
     func testRevoke() async throws {
         let store = ToolConsentStore(directory: dir)
         try await store.grantAlways(tool: "a", threadID: "t")

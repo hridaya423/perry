@@ -1,4 +1,5 @@
 import AppKit
+import PerryGuide
 
 @MainActor
 final class MaintenanceCoordinator {
@@ -263,6 +264,7 @@ final class MaintenanceCoordinator {
         await host.subsystems.foreground.joinStartTask()
         await host.subsystems.backgroundTasks.joinAll()
         host.subsystems.backgroundTasks.resetTasks()
+        AppActionJournal.shared.removeAll()
     }
 }
 
@@ -285,6 +287,8 @@ extension AppController {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        PerfMark.flush()
+        subsystems.planMemory.flush()
         if GrantMonitor.reopensOnQuit { GrantMonitor.reopenAfterQuit() }
     }
 

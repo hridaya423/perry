@@ -1,5 +1,4 @@
 import Foundation
-import PerryCore
 
 public struct ProviderPreset: Sendable, Identifiable, Equatable {
     public enum Wire: Sendable, Equatable {
@@ -57,11 +56,12 @@ public struct ProviderPreset: Sendable, Identifiable, Equatable {
     public func makeProvider(
         id: ProviderID, displayName: String, baseURL: URL, key: String?,
         models: BrainModelDefaults, capabilities: ModelCapabilities,
-        transport: any HTTPLineStreaming
+        transport: any HTTPLineStreaming,
+        mark: @escaping @Sendable (String) -> Void = { _ in }
     ) -> any ModelProvider {
         HTTPModelProvider(
             wire: wire, id: id, displayName: displayName, baseURL: baseURL,
-            apiKeyProvider: { key }, models: models, capabilities: capabilities, transport: transport
+            apiKeyProvider: { key }, models: models, capabilities: capabilities, transport: transport, mark: mark
         )
     }
 

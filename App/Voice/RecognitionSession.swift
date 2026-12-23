@@ -1,9 +1,12 @@
 import AVFoundation
 import PerryBrain
 import Speech
+import os
 
-enum DictationRecognitionEvent {
+enum DictationRecognitionEvent: Sendable {
     case transcript(String, isFinal: Bool, words: [SpokenWord])
+    /// The local decoder's words so far, three times a second. Rougher than a transcript, and never the final word.
+    case streamed(String)
     case failure(Error)
 
     init?(result: SFSpeechRecognitionResult?, error: Error?) {
@@ -97,7 +100,8 @@ struct VoiceInvocationGate {
 }
 
 protocol RecognitionSession: AnyObject {
-    func append(_ buffer: AVAudioPCMBuffer)
+    /// `owned` means the caller hands the buffer over and never touches it again. A tap buffer is not owned.
+    func append(_ buffer: AVAudioPCMBuffer, owned: Bool)
     func endAudio()
     func cancel()
 }
@@ -114,7 +118,7 @@ final class SystemRecognitionSession: RecognitionSession {
         }
     }
 
-    func append(_ buffer: AVAudioPCMBuffer) {
+    func append(_ buffer: AVAudioPCMBuffer, owned: Bool) {
         request.append(buffer)
     }
 
@@ -147,53 +151,85 @@ struct AnalyzerTarget {
 
 @available(macOS 26, *)
 final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable {
+    let streaming: StreamingSpeech?
     private let analyzer: SpeechAnalyzer
     private let input: AsyncStream<AnalyzerInput>.Continuation
     private let format: AVAudioFormat
     private var converter: AVAudioConverter?
     private var results: Task<Void, Never>?
+    private let deliver: (DictationRecognitionEvent) async -> Void
+    private var reportedDroppedAudio = false
+    private let ended = OSAllocatedUnfairLock(initialState: false)
 
-    init(target: AnalyzerTarget, words: [String], onEvent: @escaping (DictationRecognitionEvent) -> Void) {
-        let transcriber = Self.transcriber(for: target.locale)
+    init(target: AnalyzerTarget, words: [String], inputFormat: AVAudioFormat? = nil, fastResults: Bool = false, onEvent: @escaping (DictationRecognitionEvent) -> Void) {
+        let transcriber = Self.transcriber(for: target.locale, fastResults: fastResults)
         let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
-        let analyzer = SpeechAnalyzer(modules: [transcriber], options: .init(priority: .userInitiated, modelRetention: .lingering))
+        let context = AnalysisContext()
+        if !words.isEmpty {
+            context.contextualStrings[.general] = words
+        }
+        let analyzer = SpeechAnalyzer(
+            inputSequence: stream,
+            modules: [transcriber],
+            options: .init(priority: .userInitiated, modelRetention: .lingering),
+            analysisContext: context
+        )
         self.analyzer = analyzer
         self.input = input
         format = target.format
-        results = Task {
+        if let inputFormat, inputFormat != target.format {
+            converter = AVAudioConverter(from: inputFormat, to: target.format)
+        }
+        let deliver: (DictationRecognitionEvent) async -> Void = { event in
+            guard !Task.isCancelled else { return }
+            await MainActor.run { onEvent(event) }
+        }
+        self.deliver = deliver
+        streaming = fastResults && words.isEmpty && target.locale.language.languageCode?.identifier == "en"
+            ? StreamingSpeech { text in Task { await deliver(.streamed(text)) } } : nil
+        results = Task(priority: .userInitiated) {
             var settled = AttributedString()
+            var settledWords: [SpokenWord] = []
             do {
                 for try await result in transcriber.results {
                     let heard: AttributedString
+                    let words: [SpokenWord]
                     if result.isFinal {
+                        PerfMark.mark("talk.stt.segment")
                         settled += result.text
+                        settledWords += Self.words(in: result.text)
                         heard = settled
+                        words = settledWords
                     } else {
                         heard = settled + result.text
+                        words = settledWords + Self.words(in: result.text)
                     }
-                    onEvent(.transcript(Self.plain(heard), isFinal: false, words: Self.words(in: heard)))
+                    await deliver(.transcript(Self.plain(heard), isFinal: false, words: words))
                 }
-                onEvent(.transcript(Self.plain(settled), isFinal: true, words: Self.words(in: settled)))
+                PerfMark.mark("talk.stt.analyzer_done")
+                await deliver(.transcript(Self.plain(settled), isFinal: true, words: settledWords))
             } catch {
-                onEvent(.failure(error))
-            }
-        }
-        Task {
-            if !words.isEmpty {
-                let context = AnalysisContext()
-                context.contextualStrings[.general] = words
-                try? await analyzer.setContext(context)
-            }
-            do {
-                try await analyzer.start(inputSequence: stream)
-            } catch {
-                onEvent(.failure(error))
+                await deliver(.failure(error))
             }
         }
     }
 
-    static func transcriber(for locale: Locale) -> SpeechTranscriber {
-        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])
+    static func transcriber(for locale: Locale, fastResults: Bool = false) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: fastResults ? [.volatileResults, .fastResults] : [.volatileResults], attributeOptions: [.audioTimeRange])
+    }
+
+    @MainActor private static var preparing: [String: Task<AnalyzerTarget?, Never>] = [:]
+
+    @MainActor static func readyTarget(for locale: Locale) async -> AnalyzerTarget? {
+        if let cached = AnalyzerTarget.cached(for: locale) { return cached }
+        let key = locale.identifier
+        if let pending = preparing[key] { return await pending.value }
+        let task = Task { await prepare(locale: locale) }
+        preparing[key] = task
+        let target = await task.value
+        preparing[key] = nil
+        if let target { AnalyzerTarget.remember(target, for: locale) }
+        return target
     }
 
     static func prepare(locale: Locale) async -> AnalyzerTarget? {
@@ -206,6 +242,8 @@ final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable 
             return nil
         }
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else { return nil }
+        let analyzer = SpeechAnalyzer(modules: modules, options: .init(priority: .userInitiated, modelRetention: .lingering))
+        try? await analyzer.prepareToAnalyze(in: format)
         return AnalyzerTarget(locale: supported, format: format)
     }
 
@@ -222,18 +260,45 @@ final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable 
         }
     }
 
-    func append(_ buffer: AVAudioPCMBuffer) {
-        guard let converted = convert(buffer) else { return }
+    func append(_ buffer: AVAudioPCMBuffer, owned: Bool) {
+        guard buffer.frameLength > 0 else { return }
+        guard let converted = convert(buffer, owned: owned) else {
+            reportDroppedAudio()
+            return
+        }
+        streaming?.append(converted)
         input.yield(AnalyzerInput(buffer: converted))
     }
 
+    /// The analyzer reads buffers after `append` returns, so a buffer the caller may reuse must be copied first.
+    static func ownedBuffer(_ buffer: AVAudioPCMBuffer, owned: Bool) -> AVAudioPCMBuffer? {
+        owned ? buffer : MicCapture.copy(buffer)
+    }
+
+    private func reportDroppedAudio() {
+        guard !reportedDroppedAudio else { return }
+        reportedDroppedAudio = true
+        let deliver = deliver
+        Task { await deliver(.failure(DictationController.DictationError.unavailable)) }
+    }
+
     func endAudio() {
+        guard ended.withLock({ end in
+            defer { end = true }
+            return !end
+        }) else { return }
+        streaming?.finish()
         input.finish()
         let analyzer = analyzer
-        Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+        let deliver = deliver
+        Task(priority: .userInitiated) {
+            do { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+            catch { await deliver(.failure(error)) }
+        }
     }
 
     func cancel() {
+        streaming?.cancel()
         input.finish()
         results?.cancel()
         results = nil
@@ -241,8 +306,8 @@ final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable 
         Task { await analyzer.cancelAndFinishNow() }
     }
 
-    private func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        if buffer.format == format { return MicCapture.copy(buffer) }
+    private func convert(_ buffer: AVAudioPCMBuffer, owned: Bool) -> AVAudioPCMBuffer? {
+        if buffer.format == format { return Self.ownedBuffer(buffer, owned: owned) }
         if converter?.inputFormat != buffer.format {
             converter = AVAudioConverter(from: buffer.format, to: format)
         }

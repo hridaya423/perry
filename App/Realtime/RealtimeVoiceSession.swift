@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PerryCore
 
 @MainActor
 final class RealtimeVoiceSession {
@@ -8,9 +7,6 @@ final class RealtimeVoiceSession {
     private let apiKey: String
     private let transport: any RealtimeVoiceTransport
     private let onEvent: (RealtimeVoiceEvent) -> Void
-    private let onPerformanceSample: (PerformanceSample) -> Void
-    private let onPerformanceMarker: (PerformanceMarker) -> Void
-    private let onTaskSnapshot: (RealtimeTaskSnapshot) -> Void
     private let operationPipeline: RealtimeVoicePipeline
     private let outputReservations = RealtimeVoiceOutputReservationLedger()
     private let transcriptBarrier = RealtimeVoiceCommitBarrier()
@@ -19,17 +15,6 @@ final class RealtimeVoiceSession {
 #if DEBUG
     var audioStartOverrideForTesting: (() throws -> Void)?
     var outputScheduleOverrideForTesting: ((Int, @escaping () -> Void) -> Void)?
-
-    var outputReservationSnapshotForTesting: (frames: Int, buffers: Int) {
-        (
-            frames: outputReservations.reservedFrames,
-            buffers: outputReservations.reservedBuffers
-        )
-    }
-
-    var outputReservationsForTesting: [RealtimeVoiceOutputReservation] {
-        outputReservations.allReservations
-    }
 #endif
     private var startTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
@@ -40,7 +25,6 @@ final class RealtimeVoiceSession {
     private var inputTapInstalled = false
     private var audioGraphInstalled = false
     private var audioEngineStarted = false
-    private var inputConverter: AVAudioConverter?
     private var audioIngress: RealtimeVoiceAudioIngress?
     private var audioIngressTask: Task<Void, Never>?
     private var inputTapGeneration: Int?
@@ -50,9 +34,6 @@ final class RealtimeVoiceSession {
     private var inputHasAudio = false
     private var inputGeneration = 0
     private var responseTracker = RealtimeVoiceResponseTracker()
-    private var firstAudioTimer = RealtimeFirstAudioTimer()
-    private var taskLedger = RealtimeTaskLedger()
-    private var pipelineWorkerTokens: [RealtimeWorkerRole: [RealtimeWorkerToken]] = [:]
     private var sessionGeneration = 0
     private(set) var state: RealtimeVoiceSessionState = .idle
     private var meteredHangUp: Task<Void, Never>?
@@ -76,9 +57,6 @@ final class RealtimeVoiceSession {
         configuration: RealtimeVoiceConfiguration,
         apiKey: String,
         transport: (any RealtimeVoiceTransport)? = nil,
-        onPerformanceSample: @escaping (PerformanceSample) -> Void = { _ in },
-        onPerformanceMarker: @escaping (PerformanceMarker) -> Void = { _ in },
-        onTaskSnapshot: @escaping (RealtimeTaskSnapshot) -> Void = { _ in },
         onEvent: @escaping (RealtimeVoiceEvent) -> Void
     ) {
         self.configuration = configuration
@@ -86,9 +64,6 @@ final class RealtimeVoiceSession {
         let resolvedTransport = transport ?? OpenAICompatibleRealtimeVoiceTransport(configuration: configuration, apiKey: apiKey)
         self.transport = resolvedTransport
         self.onEvent = onEvent
-        self.onPerformanceSample = onPerformanceSample
-        self.onPerformanceMarker = onPerformanceMarker
-        self.onTaskSnapshot = onTaskSnapshot
         self.operationPipeline = RealtimeVoicePipeline { operation in
             switch operation.kind {
             case .audio(let data):
@@ -115,19 +90,13 @@ final class RealtimeVoiceSession {
             guard let self else { return }
             self.handlePipelineFailure(operation, error: error)
         }
-        self.operationPipeline.onWorker = { [weak self] role, started, tag in
-            self?.recordPipelineWorker(role, started: started, tag: tag)
-        }
         engineConfigurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: audioEngine,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let token = self.startWorker(.routeRecovery)
-                defer { self.finishWorker(token) }
-                self.recoverAudioRoute()
+                self?.recoverAudioRoute()
             }
         }
     }
@@ -151,20 +120,16 @@ final class RealtimeVoiceSession {
         scheduleMeteredHangUp()
         sessionGeneration += 1
         let sessionID = sessionGeneration
-        let workerToken = startWorker(.connection)
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer {
-                startTask = nil
-                finishWorker(workerToken)
-            }
+            defer { startTask = nil }
             do {
                 guard !apiKey.isEmpty else { throw RealtimeVoiceError.missingAPIKey }
                 try await transport.connect()
                 guard state == .connecting, sessionGeneration == sessionID else { return }
                 guard !inputFinishRequested else { throw RealtimeVoiceError.emptyInput }
-                try startAudioGraph()
-                try startInputAudio()
+                try Task.checkCancellation()
+                try startAudio()
                 guard state == .connecting, sessionGeneration == sessionID else { return }
                 let tag = RealtimeVoicePacketTag(
                     sessionID: sessionID,
@@ -176,12 +141,8 @@ final class RealtimeVoiceSession {
                 )
                 transcriptBarrier.advance(to: tag)
                 state = .listening
-                let receiverToken = startWorker(.receiver, tag: tag)
                 receiveTask = Task { @MainActor [weak self] in
-                    defer {
-                        self?.receiveTask = nil
-                        self?.finishWorker(receiverToken)
-                    }
+                    defer { self?.receiveTask = nil }
                     await self?.receiveEvents(sessionID: sessionID)
                 }
                 onEvent(.sessionReady)
@@ -220,10 +181,9 @@ final class RealtimeVoiceSession {
         inputFinished = false
         inputHasAudio = false
         audioSendFailed = false
-        firstAudioTimer.reset()
         if state == .listening || wasResponding {
             if wasResponding {
-                onPerformanceMarker(PerformanceMarker(name: "voice.barge_in_requested", capturedAt: Date()))
+                PerfMark.mark("voice.barge_in_requested")
             }
             flushPlayer()
         }
@@ -249,17 +209,7 @@ final class RealtimeVoiceSession {
             utteranceGeneration: generation
         )
         do {
-#if DEBUG
-            if let audioStartOverrideForTesting {
-                try audioStartOverrideForTesting()
-            } else {
-                try startAudioGraph()
-                try startInputAudio()
-            }
-#else
-            try startAudioGraph()
-            try startInputAudio()
-#endif
+            try startAudio()
             state = .listening
         } catch {
             state = .failed(error.localizedDescription)
@@ -283,7 +233,6 @@ final class RealtimeVoiceSession {
         inputFinished = false
         inputHasAudio = false
         audioSendFailed = false
-        firstAudioTimer.reset()
         stopInputAudio()
         operationPipeline.advance(
             sessionID: sessionGeneration,
@@ -339,12 +288,8 @@ final class RealtimeVoiceSession {
         player.stop()
         let operationPipeline = self.operationPipeline
         let transport = self.transport
-        let shutdownToken = startWorker(.shutdown)
         shutdownTask = Task { @MainActor [weak self] in
-            defer {
-                self?.finishWorker(shutdownToken)
-                self?.shutdownTask = nil
-            }
+            defer { self?.shutdownTask = nil }
             await transport.close()
             await operationPipeline.stop()
             await receiveTask?.value
@@ -354,7 +299,6 @@ final class RealtimeVoiceSession {
         inputFinished = false
         inputHasAudio = false
         responseTracker.reset()
-        firstAudioTimer.reset()
     }
 
     func finishInput() {
@@ -370,7 +314,6 @@ final class RealtimeVoiceSession {
         guard state == .listening else { return }
         guard !inputFinished else { return }
         inputFinished = true
-        firstAudioTimer.markSpeechEnd(at: DispatchTime.now().uptimeNanoseconds)
         let generation = inputGeneration
         let sessionID = sessionGeneration
         let tag = RealtimeVoicePacketTag(
@@ -379,13 +322,9 @@ final class RealtimeVoiceSession {
         )
         let responseRequest = createsResponse ? RealtimeVoiceResponseRequest(tag: tag) : nil
         let audioDrainTask = finishInputAudio()
-        let commitToken = startWorker(.commit, tag: tag)
         commitTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer {
-                commitTask = nil
-                finishWorker(commitToken)
-            }
+            defer { commitTask = nil }
             await audioDrainTask?.value
             guard self.sessionGeneration == sessionID,
                   self.inputGeneration == generation,
@@ -530,6 +469,20 @@ final class RealtimeVoiceSession {
         player.play()
     }
 
+    private func startAudio() throws {
+#if DEBUG
+        if let audioStartOverrideForTesting {
+            try audioStartOverrideForTesting()
+            return
+        }
+#endif
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw RealtimeVoiceError.audioUnavailable
+        }
+        try startAudioGraph()
+        try startInputAudio()
+    }
+
     private func startAudioGraph() throws {
         if !audioGraphInstalled {
             let input = audioEngine.inputNode
@@ -573,7 +526,7 @@ final class RealtimeVoiceSession {
         guard let converter = AVAudioConverter(from: inputFormat, to: Self.wireFormat) else {
             throw RealtimeVoiceError.audioUnavailable
         }
-        inputConverter = converter
+        let encoder = RealtimePCM16Encoder(converter: converter)
         let sessionID = sessionGeneration
         let generation = inputGeneration
         let ingress = RealtimeVoiceAudioIngress(capacity: operationPipeline.capacityLimit)
@@ -584,7 +537,7 @@ final class RealtimeVoiceSession {
         inputTapGeneration = generation
         installAudioIngressConsumer(ingress, tag: ingressTag)
         let tapped = MicCapture.installTap(on: input, format: inputFormat) { buffer, _ in
-            let data = RealtimePCM16Encoder.encode(buffer, converter: converter)
+            let data = encoder.encode(buffer)
             guard !data.isEmpty else { return }
             ingress.yield(RealtimeVoiceAudioPacket(
                 data: data,
@@ -601,9 +554,7 @@ final class RealtimeVoiceSession {
         tag: RealtimeVoicePacketTag
     ) {
         audioIngress = ingress
-        let ingressToken = startWorker(.audioIngress, tag: tag)
         audioIngressTask = Task { @MainActor [weak self] in
-            defer { self?.finishWorker(ingressToken) }
             for await packet in ingress.stream {
                 guard let self,
                       self.sessionGeneration == tag.sessionID,
@@ -630,7 +581,6 @@ final class RealtimeVoiceSession {
         audioIngress = nil
         audioIngressTask?.cancel()
         audioIngressTask = nil
-        inputConverter = nil
     }
 
     private func finishInputAudio() -> Task<Void, Never>? {
@@ -642,7 +592,6 @@ final class RealtimeVoiceSession {
         audioIngress = nil
         let drainTask = audioIngressTask
         audioIngressTask = nil
-        inputConverter = nil
         return drainTask
     }
 
@@ -873,9 +822,6 @@ final class RealtimeVoiceSession {
             }
         }
 #endif
-        if let sample = firstAudioTimer.markFirstAudio(at: DispatchTime.now().uptimeNanoseconds) {
-            onPerformanceSample(sample)
-        }
     }
 
     private func completeOutputReservation(_ reservation: RealtimeVoiceOutputReservation) {
@@ -919,18 +865,6 @@ final class RealtimeVoiceSession {
     }
 
     #if DEBUG
-    func submitTranscript(
-        _ text: String,
-        source: RealtimeVoiceTranscriptSource
-    ) {
-        let tag = currentTag
-        guard case .committed(let commit) = transcriptBarrier.offerTranscript(
-            text,
-            source: source,
-            tag: tag
-        ) else { return }
-        publishTranscript(commit)
-    }
 
     func receiveCurrentFixtureEvents() async {
         await receiveEvents(sessionID: sessionGeneration)
@@ -952,62 +886,38 @@ final class RealtimeVoiceSession {
         )
     }
     #endif
-
-    private func startWorker(
-        _ role: RealtimeWorkerRole,
-        tag: RealtimeVoicePacketTag? = nil
-    ) -> RealtimeWorkerToken {
-        let resolvedTag = tag ?? currentTag
-        let (token, snapshot) = taskLedger.start(
-            role,
-            sessionGeneration: resolvedTag.sessionID,
-            utteranceGeneration: resolvedTag.utteranceGeneration
-        )
-        onTaskSnapshot(snapshot)
-        return token
-    }
-
-    private func finishWorker(_ token: RealtimeWorkerToken) {
-        guard let snapshot = taskLedger.finish(token) else { return }
-        onTaskSnapshot(snapshot)
-    }
-
-    private func recordPipelineWorker(
-        _ role: RealtimeWorkerRole,
-        started: Bool,
-        tag: RealtimeVoicePacketTag
-    ) {
-        if started {
-            pipelineWorkerTokens[role, default: []].append(startWorker(role, tag: tag))
-            return
-        }
-        guard var tokens = pipelineWorkerTokens[role], !tokens.isEmpty else { return }
-        let token = tokens.removeFirst()
-        pipelineWorkerTokens[role] = tokens.isEmpty ? nil : tokens
-        finishWorker(token)
-    }
 }
 
-private enum RealtimePCM16Encoder {
-    static func encode(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter) -> Data {
+final class RealtimePCM16Encoder: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private var scratch: AVAudioPCMBuffer?
+
+    init(converter: AVAudioConverter) {
+        self.converter = converter
+    }
+
+    func encode(_ buffer: AVAudioPCMBuffer) -> Data {
         guard buffer.frameLength > 0 else { return Data() }
         let ratio = converter.outputFormat.sampleRate / max(buffer.format.sampleRate, 1)
-        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 1024
-        guard let converted = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
-            return Data()
+        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 32
+        if scratch.map({ $0.frameCapacity < capacity }) ?? true {
+            scratch = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity)
         }
+        guard let converted = scratch else { return Data() }
+        converted.frameLength = 0
         var supplied = false
         var conversionError: NSError?
-        _ = converter.convert(to: converted, error: &conversionError) { _, inputStatus in
+        let status = converter.convert(to: converted, error: &conversionError) { _, inputStatus in
             guard !supplied else {
-                inputStatus.pointee = .endOfStream
+                inputStatus.pointee = .noDataNow
                 return nil
             }
             supplied = true
             inputStatus.pointee = .haveData
             return buffer
         }
-        guard conversionError == nil,
+        guard status != .error,
+              conversionError == nil,
               converted.frameLength > 0,
               let channel = converted.int16ChannelData?[0] else { return Data() }
         return Data(bytes: channel, count: Int(converted.frameLength) * MemoryLayout<Int16>.size)

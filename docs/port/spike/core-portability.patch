@@ -1,0 +1,1642 @@
+diff --git a/Packages/PerryBrain/Package.swift b/Packages/PerryBrain/Package.swift
+index 9bd700b..becf6f6 100644
+--- a/Packages/PerryBrain/Package.swift
++++ b/Packages/PerryBrain/Package.swift
+@@ -11,11 +11,15 @@ let package = Package(
+     ],
+     dependencies: [
+         .package(path: "../PerryCore"),
++        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
+     ],
+     targets: [
+         .target(
+             name: "PerryBrain",
+-            dependencies: [.product(name: "PerryCore", package: "PerryCore")],
++            dependencies: [
++                .product(name: "PerryCore", package: "PerryCore"),
++                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows])),
++            ],
+             path: "Sources/PerryBrain"
+         ),
+         .executableTarget(
+@@ -30,7 +34,7 @@ let package = Package(
+         ),
+         .testTarget(
+             name: "PerryBrainTests",
+-            dependencies: ["PerryBrain"],
++            dependencies: ["PerryBrain", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))],
+             path: "Tests/PerryBrainTests",
+             resources: [.copy("Fixtures")]
+         ),
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Codex/CodexAppServerProvider.swift b/Packages/PerryBrain/Sources/PerryBrain/Codex/CodexAppServerProvider.swift
+index 838dee8..79feb09 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Codex/CodexAppServerProvider.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Codex/CodexAppServerProvider.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(ImageIO)
+ import ImageIO
++#endif
+ 
+ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
+     public var executesTools: Bool { true }
+@@ -539,6 +541,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
+         }
+     }
+ 
++#if canImport(ImageIO)
+     static func pngWireData(_ data: Data) -> Data {
+         guard !data.starts(with: [0x89, 0x50, 0x4E, 0x47]),
+               let source = CGImageSourceCreateWithData(data as CFData, nil),
+@@ -548,6 +551,12 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
+         CGImageDestinationAddImage(destination, image, nil)
+         return CGImageDestinationFinalize(destination) ? out as Data : data
+     }
++#else
++    static func pngWireData(_ data: Data) -> Data {
++        guard !data.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return data }
++        return PlatformImageCodec.current.png(data) ?? data
++    }
++#endif
+ 
+     private func writeImage(_ data: Data) throws -> URL {
+         let file = imageDirectory.appendingPathComponent(UUID().uuidString + ".png")
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/ConversationContext.swift b/Packages/PerryBrain/Sources/PerryBrain/ConversationContext.swift
+index 6f77212..9f40512 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/ConversationContext.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/ConversationContext.swift
+@@ -181,11 +181,17 @@ public enum ConversationContext {
+     private static func originalTurns(_ turns: ArraySlice<PerryThread.Turn>, matching question: String, byteLimit: Int) throws -> String {
+         func words(_ text: String) -> Set<String> {
+             var result: Set<String> = []
++#if canImport(Darwin)
+             text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byWords) { word, _, _, _ in
+                 if let word {
+                     result.insert(word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")))
+                 }
+             }
++#else
++            for word in text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
++                result.insert(String(word).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")))
++            }
++#endif
+             return result
+         }
+         let query = words(question)
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Grounding/ClickGrounder.swift b/Packages/PerryBrain/Sources/PerryBrain/Grounding/ClickGrounder.swift
+index 6f70618..f0a7695 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Grounding/ClickGrounder.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Grounding/ClickGrounder.swift
+@@ -1,10 +1,17 @@
++#if canImport(CoreImage)
++#if canImport(CoreGraphics)
+ import CoreGraphics
++#endif
+ import CoreImage
+ import CoreImage.CIFilterBuiltins
+-import Foundation
+ import ImageIO
+-import PerryCore
+ import UniformTypeIdentifiers
++#endif
++import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
++import PerryCore
+ 
+ public struct ClickGrounder: Sendable {
+     public struct Endpoint: Sendable {
+@@ -173,6 +180,7 @@ public struct ClickGrounder: Sendable {
+         CGPoint(x: fraction.x * windowSize.width, y: fraction.y * windowSize.height)
+     }
+ 
++#if canImport(CoreImage)
+     static func decode(_ data: Data) -> CGImage? {
+         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+         return CGImageSourceCreateImageAtIndex(source, 0, nil)
+@@ -197,6 +205,15 @@ public struct ClickGrounder: Sendable {
+         guard CGImageDestinationFinalize(destination) else { return nil }
+         return encoded as Data
+     }
++#else
++    static func decode(_ data: Data) -> CGImage? {
++        PlatformImageCodec.current.decode(data)
++    }
++
++    static func jpeg(_ image: CGImage, region: CGRect, maxPixels: Int) -> Data? {
++        PlatformImageCodec.current.jpeg(image, region: region, maxPixels: maxPixels)
++    }
++#endif
+ 
+     public static let post: @Sendable (URLRequest) async throws -> Data = { request in
+         let (data, response) = try await URLSession.shared.data(for: request)
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Grounding/PlatformImageCodec.swift b/Packages/PerryBrain/Sources/PerryBrain/Grounding/PlatformImageCodec.swift
+new file mode 100644
+index 0000000..af330d9
+--- /dev/null
++++ b/Packages/PerryBrain/Sources/PerryBrain/Grounding/PlatformImageCodec.swift
+@@ -0,0 +1,35 @@
++#if !canImport(CoreImage)
++import Foundation
++
++public struct CGImage: Sendable {
++    public let width: Int
++    public let height: Int
++    public let encoded: Data
++
++    public init(width: Int, height: Int, encoded: Data) {
++        self.width = width
++        self.height = height
++        self.encoded = encoded
++    }
++}
++
++public protocol ImageCodec: Sendable {
++    func decode(_ data: Data) -> CGImage?
++    func jpeg(_ image: CGImage, region: CGRect, maxPixels: Int) -> Data?
++    func png(_ data: Data) -> Data?
++}
++
++public struct UnavailableImageCodec: ImageCodec {
++    public init() {}
++
++    public func decode(_ data: Data) -> CGImage? { nil }
++
++    public func jpeg(_ image: CGImage, region: CGRect, maxPixels: Int) -> Data? { nil }
++
++    public func png(_ data: Data) -> Data? { nil }
++}
++
++public enum PlatformImageCodec {
++    nonisolated(unsafe) public static var current: any ImageCodec = UnavailableImageCodec()
++}
++#endif
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/HTTPStreaming.swift b/Packages/PerryBrain/Sources/PerryBrain/HTTPStreaming.swift
+index 7f89ee2..ddc5f74 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/HTTPStreaming.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/HTTPStreaming.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import PerryCore
+ 
+ public protocol HTTPLineStreaming: Sendable {
+@@ -24,7 +27,15 @@ public struct URLSessionLineStreaming: HTTPLineStreaming {
+     }
+ 
+     public func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
++#if canImport(FoundationNetworking)
++        let (body, response) = try await session.data(for: request)
++        let bytes = AsyncThrowingStream<UInt8, Error> { continuation in
++            for byte in body { continuation.yield(byte) }
++            continuation.finish()
++        }
++#else
+         let (bytes, response) = try await session.bytes(for: request)
++#endif
+         guard let http = response as? HTTPURLResponse else {
+             throw ModelProviderError(kind: .network, provider: "http", message: "provider returned a non-HTTP response")
+         }
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/JSONValue.swift b/Packages/PerryBrain/Sources/PerryBrain/JSONValue.swift
+index c61a0c4..7b8868e 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/JSONValue.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/JSONValue.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import PerryCore
+ 
+ public enum JSONValue: Codable, Sendable, Equatable {
+     case null
+@@ -21,7 +22,7 @@ public enum JSONValue: Codable, Sendable, Equatable {
+         case is NSNull:
+             self = .null
+         case let n as NSNumber:
+-            if CFGetTypeID(n) == CFBooleanGetTypeID() {
++            if n.isJSONBoolean {
+                 self = .bool(n.boolValue)
+             } else {
+                 self = .number(n.doubleValue)
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPAuthorization.swift b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPAuthorization.swift
+index 5c944ce..59ffafb 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPAuthorization.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPAuthorization.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import PerryCore
+ 
+ public struct MCPAuthChallenge: Sendable, Equatable {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPConnector.swift b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPConnector.swift
+index e37a026..8cddf1d 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPConnector.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPConnector.swift
+@@ -1,5 +1,10 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
++#if canImport(OSLog)
+ import OSLog
++#endif
+ import PerryCore
+ 
+ public protocol MCPTransport: Sendable {
+@@ -343,7 +348,9 @@ public final class StdioMCPTransport: MCPTransport, @unchecked Sendable {
+     private let logger = Logger(subsystem: "ai.perry.brain", category: "mcp-stdio")
+ 
+     public init(command: String, arguments: [String] = [], environment: [String: String]? = nil, onExit: (@Sendable () -> Void)? = nil) throws {
++#if !os(Windows)
+         signal(SIGPIPE, SIG_IGN)
++#endif
+         let process = Process()
+         if command.hasPrefix("/") {
+             process.executableURL = URL(fileURLWithPath: command)
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPLoopbackAuthorizationUserAgent.swift b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPLoopbackAuthorizationUserAgent.swift
+index b36d52d..fdeec1e 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPLoopbackAuthorizationUserAgent.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPLoopbackAuthorizationUserAgent.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(Network)
+ import Network
++#endif
+ 
+ public struct LoopbackMCPAuthorizationUserAgent: MCPAuthorizationUserAgent {
+     private let open: @Sendable (URL) async -> Bool
+@@ -21,6 +23,7 @@ public struct LoopbackMCPAuthorizationUserAgent: MCPAuthorizationUserAgent {
+     }
+ }
+ 
++#if canImport(Network)
+ private final class LoopbackReceiver: @unchecked Sendable {
+     private static let page = Data("<!doctype html><meta charset=utf-8><title>Perry</title><body style=\"font:16px -apple-system;margin:4em auto;max-width:28em\"><p>You can close this tab and return to Perry.</p>".utf8)
+ 
+@@ -115,3 +118,20 @@ private final class LoopbackReceiver: @unchecked Sendable {
+         connection.send(content: Data(head.utf8) + body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+     }
+ }
++#else
++private final class LoopbackReceiver: Sendable {
++    init() throws {
++        throw MCPAuthError.browserUnavailable
++    }
++
++    func start() async throws -> UInt16 {
++        throw MCPAuthError.browserUnavailable
++    }
++
++    func callback(timeout: Duration) async throws -> URL {
++        throw MCPAuthError.browserUnavailable
++    }
++
++    func stop() {}
++}
++#endif
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPOAuthSession.swift b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPOAuthSession.swift
+index f5d47bf..3b53d58 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPOAuthSession.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/MCP/MCPOAuthSession.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import PerryCore
+ 
+ enum MCPTokenEndpoint {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/OAuth/OAuthClient.swift b/Packages/PerryBrain/Sources/PerryBrain/OAuth/OAuthClient.swift
+index 28a086f..987d30d 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/OAuth/OAuthClient.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/OAuth/OAuthClient.swift
+@@ -1,5 +1,12 @@
++#if canImport(CryptoKit)
+ import CryptoKit
++#else
++import Crypto
++#endif
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ 
+ public enum OAuthClientAuth: String, Sendable {
+     case basicSecret
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Privacy/PersonalDetails.swift b/Packages/PerryBrain/Sources/PerryBrain/Privacy/PersonalDetails.swift
+index a0cbfc6..b6132f0 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Privacy/PersonalDetails.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Privacy/PersonalDetails.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(NaturalLanguage)
+ import NaturalLanguage
++#endif
+ 
+ public enum PersonalDetailKind: String, CaseIterable, Sendable {
+     case secret = "SECRET"
+@@ -56,6 +58,7 @@ public enum PersonalDetails {
+         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text) }
+     }
+ 
++#if canImport(NaturalLanguage)
+     private static func personNames(in text: String) -> [Range<String.Index>] {
+         let tagger = NLTagger(tagSchemes: [.nameType])
+         tagger.string = text
+@@ -72,6 +75,11 @@ public enum PersonalDetails {
+         }
+         return ranges.compactMap { withoutLeadingCommand($0, in: text) }
+     }
++#else
++    private static func personNames(in text: String) -> [Range<String.Index>] {
++        []
++    }
++#endif
+ 
+     private static let commandVerbs: Set<String> = ["tell", "ask", "call", "email", "text", "message", "remind", "invite", "ping", "meet", "thank", "add", "send", "ring", "show", "write", "reply"]
+ 
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpAgentProvider.swift b/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpAgentProvider.swift
+index 97563ae..084b107 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpAgentProvider.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpAgentProvider.swift
+@@ -110,7 +110,9 @@ public final class AcpAgentProvider: ModelProvider, @unchecked Sendable {
+         process.standardInput = input
+         process.standardOutput = output
+         process.standardError = FileHandle.nullDevice
++#if canImport(Darwin)
+         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
++#endif
+         try process.run()
+         defer { if process.isRunning { process.terminate() } }
+ 
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpRegistry.swift b/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpRegistry.swift
+index e931f07..a72c5ef 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpRegistry.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Providers/AcpRegistry.swift
+@@ -1,5 +1,12 @@
++#if canImport(CryptoKit)
+ import CryptoKit
++#else
++import Crypto
++#endif
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ 
+ public struct AcpRegistryEntry: Sendable, Equatable, Identifiable {
+     public enum Distribution: Sendable, Equatable {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Providers/AnthropicWire.swift b/Packages/PerryBrain/Sources/PerryBrain/Providers/AnthropicWire.swift
+index 3776dc1..68cc378 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Providers/AnthropicWire.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Providers/AnthropicWire.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ 
+ struct AnthropicWire: WireFormat {
+     func path(model: String) -> String { "v1/messages" }
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Providers/ClaudeCodeProvider.swift b/Packages/PerryBrain/Sources/PerryBrain/Providers/ClaudeCodeProvider.swift
+index a24c5ef..745c872 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Providers/ClaudeCodeProvider.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Providers/ClaudeCodeProvider.swift
+@@ -74,7 +74,9 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
+         process.terminationHandler = { _ in exited.finish() }
+         stop.onStop = { [weak process] in process?.terminate() }
+ 
++#if canImport(Darwin)
+         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
++#endif
+         let message = try Self.inputLine(for: request.messages)
+         try process.run()
+         do {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Providers/GeminiWire.swift b/Packages/PerryBrain/Sources/PerryBrain/Providers/GeminiWire.swift
+index b564b52..d5154f3 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Providers/GeminiWire.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Providers/GeminiWire.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ 
+ struct GeminiWire: WireFormat {
+     var modelsPath: String { "v1beta/models" }
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Providers/HTTPModelProvider.swift b/Packages/PerryBrain/Sources/PerryBrain/Providers/HTTPModelProvider.swift
+index 40c1641..24aecf8 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Providers/HTTPModelProvider.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Providers/HTTPModelProvider.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import PerryCore
+ 
+ protocol WireDecoder {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Providers/ProviderPreset.swift b/Packages/PerryBrain/Sources/PerryBrain/Providers/ProviderPreset.swift
+index 5600def..1a36586 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Providers/ProviderPreset.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Providers/ProviderPreset.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import PerryCore
+ 
+ public struct ProviderPreset: Sendable, Identifiable, Equatable {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Router/LocalServerDiscovery.swift b/Packages/PerryBrain/Sources/PerryBrain/Router/LocalServerDiscovery.swift
+index 3fcaa52..5959c95 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Router/LocalServerDiscovery.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Router/LocalServerDiscovery.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ 
+ public struct LocalModel: Equatable, Sendable {
+     public enum Server: String, Sendable {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Support/OSLogShim.swift b/Packages/PerryBrain/Sources/PerryBrain/Support/OSLogShim.swift
+new file mode 100644
+index 0000000..26c3f27
+--- /dev/null
++++ b/Packages/PerryBrain/Sources/PerryBrain/Support/OSLogShim.swift
+@@ -0,0 +1,130 @@
++#if !canImport(OSLog)
++import Foundation
++
++struct OSLogPrivacy: Sendable {
++    static let `public` = OSLogPrivacy()
++    static let `private` = OSLogPrivacy()
++}
++
++struct OSLogMessage: ExpressibleByStringInterpolation {
++    struct StringInterpolation: StringInterpolationProtocol {
++        var text = ""
++
++        init(literalCapacity: Int, interpolationCount: Int) {}
++
++        mutating func appendLiteral(_ literal: String) {
++            text += literal
++        }
++
++        mutating func appendInterpolation<T>(_ value: T, privacy: OSLogPrivacy = .private) {
++            text += String(describing: value)
++        }
++    }
++
++    let text: String
++
++    init(stringLiteral value: String) {
++        text = value
++    }
++
++    init(stringInterpolation: StringInterpolation) {
++        text = stringInterpolation.text
++    }
++}
++
++struct Logger: Sendable {
++    let subsystem: String
++    let category: String
++
++    init(subsystem: String, category: String) {
++        self.subsystem = subsystem
++        self.category = category
++    }
++
++    func debug(_ message: OSLogMessage) { emit("debug", message) }
++    func info(_ message: OSLogMessage) { emit("info", message) }
++    func notice(_ message: OSLogMessage) { emit("notice", message) }
++    func warning(_ message: OSLogMessage) { emit("warning", message) }
++    func error(_ message: OSLogMessage) { emit("error", message) }
++
++    private func emit(_ level: String, _ message: OSLogMessage) {
++        FileHandle.standardError.write(Data("[\(subsystem):\(category)] \(level): \(message.text)\n".utf8))
++    }
++}
++
++final class OSAllocatedUnfairLock<State>: @unchecked Sendable {
++    private let lock = NSLock()
++    private var state: State
++
++    init(initialState: State) {
++        state = initialState
++    }
++
++    func withLock<R>(_ body: (inout State) throws -> R) rethrows -> R {
++        lock.lock()
++        defer { lock.unlock() }
++        return try body(&state)
++    }
++}
++#endif
++
++#if !canImport(CoreGraphics)
++import Foundation
++
++public struct CGVector: Equatable, Hashable, Sendable {
++    public var dx: CGFloat
++    public var dy: CGFloat
++
++    public init(dx: CGFloat, dy: CGFloat) {
++        self.dx = dx
++        self.dy = dy
++    }
++}
++#endif
++
++#if !canImport(Darwin)
++import Foundation
++
++extension ProcessInfo {
++    public enum ThermalState: Int, Sendable {
++        case nominal
++        case fair
++        case serious
++        case critical
++    }
++}
++#endif
++
++#if !canImport(Darwin)
++import Foundation
++
++extension FileHandle {
++    struct LineReader: Sendable {
++        let handle: FileHandle
++
++        var lines: AsyncThrowingStream<String, Error> {
++            let handle = handle
++            return AsyncThrowingStream { continuation in
++                Thread.detachNewThread {
++                    var buffer = Data()
++                    while true {
++                        let chunk = handle.availableData
++                        if chunk.isEmpty { break }
++                        buffer.append(chunk)
++                        while let newline = buffer.firstIndex(of: 0x0A) {
++                            var line = buffer[buffer.startIndex..<newline]
++                            if line.last == 0x0D { line = line.dropLast() }
++                            if !line.isEmpty { continuation.yield(String(decoding: line, as: UTF8.self)) }
++                            buffer.removeSubrange(buffer.startIndex...newline)
++                        }
++                    }
++                    if !buffer.isEmpty { continuation.yield(String(decoding: buffer, as: UTF8.self)) }
++                    continuation.finish()
++                }
++            }
++        }
++    }
++
++    var bytes: LineReader { LineReader(handle: self) }
++}
++#endif
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Support/ProcessShim.swift b/Packages/PerryBrain/Sources/PerryBrain/Support/ProcessShim.swift
+new file mode 100644
+index 0000000..9ac585f
+--- /dev/null
++++ b/Packages/PerryBrain/Sources/PerryBrain/Support/ProcessShim.swift
+@@ -0,0 +1,22 @@
++#if os(Windows)
++import ucrt
++import WinSDK
++
++let SIGKILL: Int32 = 9
++
++func kill(_ process: Int32, _ signal: Int32) -> Int32 {
++    guard process > 0,
++          let handle = OpenProcess(DWORD(PROCESS_TERMINATE) | DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(process)) else {
++        _set_errno(ESRCH)
++        return -1
++    }
++    defer { CloseHandle(handle) }
++    var exitCode: DWORD = 0
++    guard GetExitCodeProcess(handle, &exitCode), exitCode == 259 else {
++        _set_errno(ESRCH)
++        return -1
++    }
++    if signal == 0 { return 0 }
++    return TerminateProcess(handle, 1) ? 0 : -1
++}
++#endif
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Talk/DeixisResolver.swift b/Packages/PerryBrain/Sources/PerryBrain/Talk/DeixisResolver.swift
+index 7b72952..e380092 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Talk/DeixisResolver.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Talk/DeixisResolver.swift
+@@ -1,4 +1,6 @@
++#if canImport(CoreGraphics)
+ import CoreGraphics
++#endif
+ import Foundation
+ 
+ public struct SpokenWord: Sendable, Equatable {
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Talk/ToolSurface.swift b/Packages/PerryBrain/Sources/PerryBrain/Talk/ToolSurface.swift
+index 0ba53ba..adec58a 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Talk/ToolSurface.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Talk/ToolSurface.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(OSLog)
+ import OSLog
++#endif
+ 
+ public enum ToolSurface: String, Sendable, Hashable {
+     case talk, guide, agent, suggestions
+diff --git a/Packages/PerryBrain/Sources/PerryBrain/Tools/ToolHost.swift b/Packages/PerryBrain/Sources/PerryBrain/Tools/ToolHost.swift
+index b42f05b..81973d7 100644
+--- a/Packages/PerryBrain/Sources/PerryBrain/Tools/ToolHost.swift
++++ b/Packages/PerryBrain/Sources/PerryBrain/Tools/ToolHost.swift
+@@ -1,6 +1,10 @@
+ import Foundation
++#if canImport(OSLog)
+ import OSLog
++#endif
++#if canImport(os)
+ import os
++#endif
+ import PerryCore
+ 
+ public struct ToolResult: Sendable, Equatable {
+diff --git a/Packages/PerryBrain/Sources/perry-brain-smoke/main.swift b/Packages/PerryBrain/Sources/perry-brain-smoke/main.swift
+index 68bf9f3..9f72663 100644
+--- a/Packages/PerryBrain/Sources/perry-brain-smoke/main.swift
++++ b/Packages/PerryBrain/Sources/perry-brain-smoke/main.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import PerryBrain
+ 
+ var providerName = "codex"
+diff --git a/Packages/PerryBrain/Sources/perry-mcp/main.swift b/Packages/PerryBrain/Sources/perry-mcp/main.swift
+index e6530d6..95cc6a6 100644
+--- a/Packages/PerryBrain/Sources/perry-mcp/main.swift
++++ b/Packages/PerryBrain/Sources/perry-mcp/main.swift
+@@ -11,6 +11,9 @@ func fail(_ message: String) -> Never {
+     exit(2)
+ }
+ 
++#if os(Windows)
++fail("the Unix-socket MCP bridge is not implemented on Windows")
++#else
+ let token = ProcessInfo.processInfo.environment["PERRY_MCP_TOKEN"]
+     ?? (try? String(contentsOf: supportDir.appendingPathComponent(SocketAuth.tokenFileName),
+                     encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -18,7 +21,11 @@ guard let token, !token.isEmpty else {
+     fail("no auth token — Perry's MCP socket needs Perry running once to mint it")
+ }
+ 
++#if os(Linux)
++let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
++#else
+ let fd = socket(AF_UNIX, SOCK_STREAM, 0)
++#endif
+ guard fd >= 0 else { fail("socket() failed: \(errno)") }
+ 
+ var addr = sockaddr_un()
+@@ -29,7 +36,7 @@ guard pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
+ }
+ _ = withUnsafeMutablePointer(to: &addr.sun_path.0) { dest in
+     pathBytes.withUnsafeBufferPointer { src in
+-        memcpy(dest, src.baseAddress, src.count)
++        memcpy(dest, src.baseAddress!, src.count)
+     }
+ }
+ let connected = withUnsafePointer(to: &addr) { ptr in
+@@ -84,3 +91,4 @@ while let line = readLine() {
+ }
+ trace("stdin closed")
+ exit(0)
++#endif
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/AcpRegistryTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/AcpRegistryTests.swift
+index a1013c4..ba1d643 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/AcpRegistryTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/AcpRegistryTests.swift
+@@ -1,5 +1,12 @@
++#if canImport(CryptoKit)
+ import CryptoKit
++#else
++import Crypto
++#endif
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import XCTest
+ @testable import PerryBrain
+ 
+@@ -35,6 +42,9 @@ final class AcpRegistryTests: XCTestCase {
+     }
+ 
+     func testInstallVerifiesTheChecksumAndKeepsTheCommandInsideItsFolder() async throws {
++#if !canImport(Darwin)
++        throw XCTSkip("swift-corelibs URLSession.download(for:) traps when a URLProtocol stub completes the task")
++#endif
+         let work = FileManager.default.temporaryDirectory.appendingPathComponent("acp-install-\(UUID().uuidString)")
+         try FileManager.default.createDirectory(at: work.appendingPathComponent("src"), withIntermediateDirectories: true)
+         addTeardownBlock { try? FileManager.default.removeItem(at: work) }
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/AgentLoopTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/AgentLoopTests.swift
+index 7ecdb40..ff08919 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/AgentLoopTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/AgentLoopTests.swift
+@@ -258,7 +258,7 @@ final class AgentLoopTests: XCTestCase {
+         let host = PerryToolHost(executors: [executor])
+         let loop = AgentLoop(provider: provider, host: host)
+         let task = Task { await collect(loop.run(system: "s", messages: [], context: context)) }
+-        await fulfillment(of: [toolsRunning])
++        await fulfillment(of: [toolsRunning], timeout: .infinity)
+         await loop.pause()
+         await loop.interrupt()
+         lock.withLock {
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/ClickGrounderTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/ClickGrounderTests.swift
+index 0c343df..16efbfc 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/ClickGrounderTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/ClickGrounderTests.swift
+@@ -1,4 +1,7 @@
++#if canImport(ImageIO)
++#if canImport(CoreGraphics)
+ import CoreGraphics
++#endif
+ import ImageIO
+ import UniformTypeIdentifiers
+ import XCTest
+@@ -142,3 +145,4 @@ final class ClickGrounderTests: XCTestCase {
+         XCTAssertNil(ClickGrounder.snapTarget(CGPoint(x: 500, y: 300), elements: elements, window: window))
+     }
+ }
++#endif
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/CodexAppServerProviderTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/CodexAppServerProviderTests.swift
+index c2b8cc2..be6ed0a 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/CodexAppServerProviderTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/CodexAppServerProviderTests.swift
+@@ -625,6 +625,7 @@ final class CodexAppServerProviderTests: XCTestCase {
+         XCTAssertTrue(allowedNotifications.contains("initialized"))
+     }
+ 
++#if canImport(ImageIO)
+     func testPNGWireDataTranscodesJPEG() throws {
+         let jpeg = try makeImageData(type: "public.jpeg")
+         XCTAssertTrue(jpeg.starts(with: [0xFF, 0xD8]))
+@@ -658,6 +659,7 @@ final class CodexAppServerProviderTests: XCTestCase {
+         XCTAssertTrue(CGImageDestinationFinalize(destination))
+         return out as Data
+     }
++#endif
+ 
+     func testProviderSendsExperimentalCapabilities() async throws {
+         let log = tempDir().appendingPathComponent("fake.jsonl")
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/DeixisResolverTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/DeixisResolverTests.swift
+index b3a2c5f..78afc34 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/DeixisResolverTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/DeixisResolverTests.swift
+@@ -1,5 +1,7 @@
+ @testable import PerryBrain
++#if canImport(CoreGraphics)
+ import CoreGraphics
++#endif
+ import XCTest
+ 
+ final class DeixisResolverTests: XCTestCase {
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/HTTPStreamingTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/HTTPStreamingTests.swift
+index f96599f..ea043a6 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/HTTPStreamingTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/HTTPStreamingTests.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import XCTest
+ @testable import PerryBrain
+ 
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/LocalServerDiscoveryTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/LocalServerDiscoveryTests.swift
+index 4d4441a..366d3ce 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/LocalServerDiscoveryTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/LocalServerDiscoveryTests.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ @testable import PerryBrain
+ import XCTest
+ 
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/MCPAuthorizationTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/MCPAuthorizationTests.swift
+index 306f37a..a07aa46 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/MCPAuthorizationTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/MCPAuthorizationTests.swift
+@@ -1,6 +1,15 @@
++#if canImport(CryptoKit)
+ import CryptoKit
++#else
++import Crypto
++#endif
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
++#if canImport(Network)
+ import Network
++#endif
+ import PerryCore
+ import XCTest
+ @testable import PerryBrain
+@@ -616,6 +625,12 @@ private final class Locked<Value: Sendable>: @unchecked Sendable {
+ }
+ 
+ final class LoopbackAuthorizationUserAgentTests: XCTestCase {
++#if !canImport(Network)
++    override func setUpWithError() throws {
++        throw XCTSkip("the loopback receiver needs Network.framework; its stub throws before the browser opens")
++    }
++#endif
++
+     func testBindsToLoopbackAndReturnsTheCallbackIgnoringStrayRequests() async throws {
+         let agent = LoopbackMCPAuthorizationUserAgent(open: { url in
+             let redirect = query(url)["redirect_uri"]!
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/MCPConnectorTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/MCPConnectorTests.swift
+index fd60ef1..579631c 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/MCPConnectorTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/MCPConnectorTests.swift
+@@ -1,4 +1,7 @@
+ import XCTest
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ import PerryCore
+ @testable import PerryBrain
+ 
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/OpenAIResponsesProviderTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/OpenAIResponsesProviderTests.swift
+index 65850b6..01c8d56 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/OpenAIResponsesProviderTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/OpenAIResponsesProviderTests.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ @testable import PerryBrain
+ import XCTest
+ 
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/Support/CloudProviders.swift b/Packages/PerryBrain/Tests/PerryBrainTests/Support/CloudProviders.swift
+index e986e07..15846ec 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/Support/CloudProviders.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/Support/CloudProviders.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ @testable import PerryBrain
+ 
+ extension HTTPModelProvider {
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/Support/FixtureLineStreaming.swift b/Packages/PerryBrain/Tests/PerryBrainTests/Support/FixtureLineStreaming.swift
+index 294b207..41807c2 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/Support/FixtureLineStreaming.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/Support/FixtureLineStreaming.swift
+@@ -1,4 +1,7 @@
+ import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
+ @testable import PerryBrain
+ import XCTest
+ 
+diff --git a/Packages/PerryBrain/Tests/PerryBrainTests/TalkPromptTests.swift b/Packages/PerryBrain/Tests/PerryBrainTests/TalkPromptTests.swift
+index 5b5da5a..f3cb84c 100644
+--- a/Packages/PerryBrain/Tests/PerryBrainTests/TalkPromptTests.swift
++++ b/Packages/PerryBrain/Tests/PerryBrainTests/TalkPromptTests.swift
+@@ -1,5 +1,7 @@
+ @testable import PerryBrain
++#if canImport(CoreGraphics)
+ import CoreGraphics
++#endif
+ import XCTest
+ 
+ final class TalkPromptTests: XCTestCase {
+diff --git a/Packages/PerryCore/Sources/PerryCore/DictationLearning.swift b/Packages/PerryCore/Sources/PerryCore/DictationLearning.swift
+index e940f20..ec89dcd 100644
+--- a/Packages/PerryCore/Sources/PerryCore/DictationLearning.swift
++++ b/Packages/PerryCore/Sources/PerryCore/DictationLearning.swift
+@@ -2,8 +2,7 @@ import Foundation
+ 
+ public enum DictationWords {
+     public static func tokens(_ text: String) -> [String] {
+-        var separators = CharacterSet.alphanumerics.inverted
+-        separators.remove(charactersIn: "'’")
++        let separators = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "'’")).inverted
+         return text.lowercased()
+             .components(separatedBy: separators)
+             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'’")) }
+@@ -11,8 +10,7 @@ public enum DictationWords {
+     }
+ 
+     static func caseSensitiveTokens(_ text: String) -> [String] {
+-        var separators = CharacterSet.alphanumerics.inverted
+-        separators.remove(charactersIn: "'’")
++        let separators = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "'’")).inverted
+         return text.components(separatedBy: separators)
+             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'’")) }
+             .filter { !$0.isEmpty }
+diff --git a/Packages/PerryCore/Sources/PerryCore/JSONBoolean.swift b/Packages/PerryCore/Sources/PerryCore/JSONBoolean.swift
+new file mode 100644
+index 0000000..58a1f00
+--- /dev/null
++++ b/Packages/PerryCore/Sources/PerryCore/JSONBoolean.swift
+@@ -0,0 +1,11 @@
++import Foundation
++
++extension NSNumber {
++    public var isJSONBoolean: Bool {
++#if canImport(Darwin)
++        CFGetTypeID(self) == CFBooleanGetTypeID()
++#else
++        String(cString: objCType) == "c"
++#endif
++    }
++}
+diff --git a/Packages/PerryCore/Sources/PerryCore/KeychainStore.swift b/Packages/PerryCore/Sources/PerryCore/KeychainStore.swift
+index 1a11e9f..52ae232 100644
+--- a/Packages/PerryCore/Sources/PerryCore/KeychainStore.swift
++++ b/Packages/PerryCore/Sources/PerryCore/KeychainStore.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++#if canImport(Security)
+ import Security
+ 
+ public struct KeychainStore: Sendable {
+@@ -87,3 +88,36 @@ public struct KeychainStore: Sendable {
+         return Array(Set(accounts)).sorted()
+     }
+ }
++#else
++public typealias OSStatus = Int32
++
++public struct KeychainStore: Sendable {
++    public enum KeychainError: Error, Equatable {
++        case unhandled(OSStatus)
++    }
++
++    static let unimplemented: OSStatus = -4
++
++    private let service: String
++
++    public init(service: String = "dev.perry.keys") {
++        self.service = service
++    }
++
++    public func save(_ secret: String, account: String) throws {
++        throw KeychainError.unhandled(Self.unimplemented)
++    }
++
++    public func readChecked(account: String) throws -> String? {
++        throw KeychainError.unhandled(Self.unimplemented)
++    }
++
++    public func deleteChecked(account: String) throws {
++        throw KeychainError.unhandled(Self.unimplemented)
++    }
++
++    public func accounts() throws -> [String] {
++        throw KeychainError.unhandled(Self.unimplemented)
++    }
++}
++#endif
+diff --git a/Packages/PerryCore/Sources/PerryCore/PerryPermissionProbe.swift b/Packages/PerryCore/Sources/PerryCore/PerryPermissionProbe.swift
+index 2ba6b18..deaaecf 100644
+--- a/Packages/PerryCore/Sources/PerryCore/PerryPermissionProbe.swift
++++ b/Packages/PerryCore/Sources/PerryCore/PerryPermissionProbe.swift
+@@ -1,6 +1,8 @@
++#if canImport(AppKit)
+ import AppKit
+ import AVFoundation
+-import PerryCore
++#endif
++import Foundation
+ 
+ public enum PerryPermissionStatus: String, Equatable, Sendable {
+     case granted
+@@ -10,6 +12,7 @@ public enum PerryPermissionStatus: String, Equatable, Sendable {
+     public var isUsable: Bool { self == .granted }
+ }
+ 
++#if canImport(AppKit)
+ public enum PerryPermissionProbe {
+     public static func checkAccessibility() -> Bool {
+         AXIsProcessTrusted()
+@@ -36,6 +39,19 @@ public enum PerryPermissionProbe {
+         await AVCaptureDevice.requestAccess(for: .audio)
+     }
+ }
++#else
++public enum PerryPermissionProbe {
++    public static func checkAccessibility() -> Bool { false }
++
++    public static func checkScreenRecording() -> PerryPermissionStatus { .notDetermined }
++
++    public static func checkInputMonitoring() -> Bool { false }
++
++    public static func checkMicrophone() -> PerryPermissionStatus { .notDetermined }
++
++    public static func requestMicrophone() async -> Bool { false }
++}
++#endif
+ 
+ public struct PerryPermissionSnapshot: Equatable, Sendable {
+     public let accessibility: Bool
+diff --git a/Packages/PerryGuide/Package.swift b/Packages/PerryGuide/Package.swift
+index c68ce15..46453f5 100644
+--- a/Packages/PerryGuide/Package.swift
++++ b/Packages/PerryGuide/Package.swift
+@@ -11,18 +11,20 @@ let package = Package(
+         .package(path: "../PerryCore"),
+         .package(path: "../PerryOverlay"),
+         .package(path: "../PerryRuntimes"),
++        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
+     ],
+     targets: [
+         .target(
+             name: "PerryGuide",
+             dependencies: [
+                 .product(name: "PerryCore", package: "PerryCore"),
+-                .product(name: "PerryOverlay", package: "PerryOverlay"),
++                .product(name: "PerryOverlay", package: "PerryOverlay", condition: .when(platforms: [.macOS])),
+                 .product(name: "PerryRuntimes", package: "PerryRuntimes"),
++                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows])),
+             ],
+             path: "Sources/PerryGuide",
+             resources: [.process("Resources")]
+         ),
+-        .testTarget(name: "PerryGuideTests", dependencies: ["PerryGuide"], path: "Tests/PerryGuideTests"),
++        .testTarget(name: "PerryGuideTests", dependencies: ["PerryGuide", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))], path: "Tests/PerryGuideTests"),
+     ]
+ )
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/AXModels.swift b/Packages/PerryGuide/Sources/PerryGuide/AXModels.swift
+index 329e259..1cde0cc 100644
+--- a/Packages/PerryGuide/Sources/PerryGuide/AXModels.swift
++++ b/Packages/PerryGuide/Sources/PerryGuide/AXModels.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(CoreGraphics)
+ import CoreGraphics
++#endif
+ 
+ public struct AXElementFrame: Codable, Equatable, Sendable {
+     public let x: Double
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/ClickAdvanceMatcher.swift b/Packages/PerryGuide/Sources/PerryGuide/ClickAdvanceMatcher.swift
+index ca6da32..c45e9ae 100644
+--- a/Packages/PerryGuide/Sources/PerryGuide/ClickAdvanceMatcher.swift
++++ b/Packages/PerryGuide/Sources/PerryGuide/ClickAdvanceMatcher.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(CoreGraphics)
+ import CoreGraphics
++#endif
+ 
+ public struct ClickAdvanceMatcher: Sendable {
+     public let tolerance: Double
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/GuidePlan.swift b/Packages/PerryGuide/Sources/PerryGuide/GuidePlan.swift
+index be88195..115a2ab 100644
+--- a/Packages/PerryGuide/Sources/PerryGuide/GuidePlan.swift
++++ b/Packages/PerryGuide/Sources/PerryGuide/GuidePlan.swift
+@@ -1,6 +1,8 @@
+ import Foundation
+ import PerryCore
++#if canImport(PerryOverlay)
+ import PerryOverlay
++#endif
+ 
+ extension AXSnapshot {
+     func counterpartID(of id: String, from earlier: AXSnapshot, relabeled: Bool = false) -> String {
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/MemoryStore.swift b/Packages/PerryGuide/Sources/PerryGuide/MemoryStore.swift
+index e61f443..e08bae0 100644
+--- a/Packages/PerryGuide/Sources/PerryGuide/MemoryStore.swift
++++ b/Packages/PerryGuide/Sources/PerryGuide/MemoryStore.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(NaturalLanguage)
+ import NaturalLanguage
++#endif
+ import PerryCore
+ 
+ public struct MemoryRecord: Codable, Equatable, Sendable, Identifiable {
+@@ -153,6 +155,7 @@ public actor MemoryStore {
+         }.joined(separator: "\n")
+     }
+ 
++#if canImport(NaturalLanguage)
+     static func ranked(_ records: [MemoryRecord], query: String?) -> [MemoryRecord] {
+         let recent = records.sorted { $0.createdAt > $1.createdAt }
+         guard let query, !query.isEmpty, let embedding = NLEmbedding.sentenceEmbedding(for: .english) else { return recent }
+@@ -162,6 +165,11 @@ public actor MemoryStore {
+             return leftDistance == rightDistance ? left.offset < right.offset : leftDistance < rightDistance
+         }.map(\.element)
+     }
++#else
++    static func ranked(_ records: [MemoryRecord], query: String?) -> [MemoryRecord] {
++        records.sorted { $0.createdAt > $1.createdAt }
++    }
++#endif
+ 
+     @discardableResult
+     public func wipe() -> Bool {
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/PosixShim.swift b/Packages/PerryGuide/Sources/PerryGuide/PosixShim.swift
+new file mode 100644
+index 0000000..7ac2ac8
+--- /dev/null
++++ b/Packages/PerryGuide/Sources/PerryGuide/PosixShim.swift
+@@ -0,0 +1,45 @@
++#if canImport(Glibc)
++import Glibc
++
++enum Darwin {
++    typealias stat = Glibc.stat
++
++    static func lstat(_ path: UnsafePointer<CChar>, _ info: UnsafeMutablePointer<Glibc.stat>) -> Int32 {
++        Glibc.lstat(path, info)
++    }
++}
++#elseif os(Windows)
++import Foundation
++
++typealias off_t = Int64
++
++struct stat {
++    var st_dev: UInt64 = 0
++    var st_ino: UInt64 = 0
++    var st_mode: UInt32 = 0
++    var st_size: off_t = 0
++}
++
++let S_IFMT: UInt32 = 0o170000
++let S_IFDIR: UInt32 = 0o040000
++let S_IFREG: UInt32 = 0o100000
++let S_IFLNK: UInt32 = 0o120000
++
++enum Darwin {
++    typealias stat = PerryGuide.stat
++
++    static func lstat(_ path: String, _ info: inout PerryGuide.stat) -> Int32 {
++        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return -1 }
++        switch attributes[.type] as? FileAttributeType {
++        case .typeDirectory: info.st_mode = S_IFDIR
++        case .typeSymbolicLink: info.st_mode = S_IFLNK
++        case .typeRegular: info.st_mode = S_IFREG
++        default: info.st_mode = 0
++        }
++        info.st_dev = (attributes[.systemNumber] as? NSNumber)?.uint64Value ?? 0
++        info.st_ino = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
++        info.st_size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
++        return 0
++    }
++}
++#endif
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/RoutineReplay.swift b/Packages/PerryGuide/Sources/PerryGuide/RoutineReplay.swift
+index c48c257..045fce8 100644
+--- a/Packages/PerryGuide/Sources/PerryGuide/RoutineReplay.swift
++++ b/Packages/PerryGuide/Sources/PerryGuide/RoutineReplay.swift
+@@ -1,4 +1,8 @@
++#if canImport(CryptoKit)
+ import CryptoKit
++#else
++import Crypto
++#endif
+ import Foundation
+ import PerryCore
+ import PerryRuntimes
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/RuntimeLadder.swift b/Packages/PerryGuide/Sources/PerryGuide/RuntimeLadder.swift
+index 514b294..3fadd9b 100644
+--- a/Packages/PerryGuide/Sources/PerryGuide/RuntimeLadder.swift
++++ b/Packages/PerryGuide/Sources/PerryGuide/RuntimeLadder.swift
+@@ -1,4 +1,6 @@
++#if canImport(CoreFoundation)
+ import CoreFoundation
++#endif
+ import Foundation
+ import PerryCore
+ 
+@@ -51,7 +53,7 @@ public struct RuntimeGuidePlanner: GuidePlanner {
+         let payload = try strictJSONObject(text)
+         guard payload.count == 1 else { throw GuidePlannerError.malformedResponse("expected exactly one outcome") }
+         if let done = payload["done"] {
+-            guard let number = done as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID(), number.boolValue else {
++            guard let number = done as? NSNumber, number.isJSONBoolean, number.boolValue else {
+                 throw GuidePlannerError.malformedResponse("done must be true")
+             }
+             return .complete(evidence: .explanationOnly)
+@@ -90,14 +92,14 @@ public struct RuntimeGuidePlanner: GuidePlanner {
+         }
+         let wait: Bool
+         if let value = raw["wait"] {
+-            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
++            guard let number = value as? NSNumber, number.isJSONBoolean else {
+                 throw GuidePlannerError.malformedResponse("wait must be a boolean")
+             }
+             wait = number.boolValue
+         } else { wait = true }
+         let opensWindow: Bool
+         if let value = raw["opens_window"] {
+-            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
++            guard let number = value as? NSNumber, number.isJSONBoolean else {
+                 throw GuidePlannerError.malformedResponse("opens_window must be a boolean")
+             }
+             opensWindow = number.boolValue
+@@ -157,7 +159,7 @@ public struct RuntimeGuidePlanner: GuidePlanner {
+     }
+ 
+     private static func coordinate(_ value: Any?) throws -> Double {
+-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else {
++        guard let number = value as? NSNumber, !number.isJSONBoolean, number.doubleValue.isFinite else {
+             throw GuidePlannerError.malformedResponse("coordinate must be a finite number")
+         }
+         return number.doubleValue
+diff --git a/Packages/PerryGuide/Sources/PerryGuide/WorkspaceUndo.swift b/Packages/PerryGuide/Sources/PerryGuide/WorkspaceUndo.swift
+index a3cb38c..935a88c 100644
+--- a/Packages/PerryGuide/Sources/PerryGuide/WorkspaceUndo.swift
++++ b/Packages/PerryGuide/Sources/PerryGuide/WorkspaceUndo.swift
+@@ -1,4 +1,10 @@
++#if canImport(Darwin)
+ import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#elseif canImport(ucrt)
++import ucrt
++#endif
+ import Foundation
+ import PerryCore
+ import PerryRuntimes
+diff --git a/Packages/PerryGuide/Tests/PerryGuideTests/GuideSupportTests.swift b/Packages/PerryGuide/Tests/PerryGuideTests/GuideSupportTests.swift
+index 2f49f0c..49d573e 100644
+--- a/Packages/PerryGuide/Tests/PerryGuideTests/GuideSupportTests.swift
++++ b/Packages/PerryGuide/Tests/PerryGuideTests/GuideSupportTests.swift
+@@ -1,6 +1,8 @@
+ import XCTest
+ @testable import PerryGuide
++#if canImport(PerryOverlay)
+ import PerryOverlay
++#endif
+ import PerryCore
+ 
+ final class GuideSupportTests: XCTestCase {
+diff --git a/Packages/PerryGuide/Tests/PerryGuideTests/LearnedRoutineTests.swift b/Packages/PerryGuide/Tests/PerryGuideTests/LearnedRoutineTests.swift
+index d52188f..ab31c4b 100644
+--- a/Packages/PerryGuide/Tests/PerryGuideTests/LearnedRoutineTests.swift
++++ b/Packages/PerryGuide/Tests/PerryGuideTests/LearnedRoutineTests.swift
+@@ -1,5 +1,9 @@
+ import XCTest
++#if canImport(CryptoKit)
+ import CryptoKit
++#else
++import Crypto
++#endif
+ import PerryCore
+ import PerryRuntimes
+ @testable import PerryGuide
+diff --git a/Packages/PerryGuide/Tests/PerryGuideTests/TaskCoordinatorWorkspaceJournalTests.swift b/Packages/PerryGuide/Tests/PerryGuideTests/TaskCoordinatorWorkspaceJournalTests.swift
+index a0b81c0..71ab66a 100644
+--- a/Packages/PerryGuide/Tests/PerryGuideTests/TaskCoordinatorWorkspaceJournalTests.swift
++++ b/Packages/PerryGuide/Tests/PerryGuideTests/TaskCoordinatorWorkspaceJournalTests.swift
+@@ -1,10 +1,23 @@
++#if canImport(Darwin)
+ import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#elseif canImport(ucrt)
++import ucrt
++#endif
+ import Foundation
+ import XCTest
+ import PerryCore
+ import PerryRuntimes
+ @testable import PerryGuide
+ 
++#if os(Linux)
++private typealias Darwin = PerryGuide.Darwin
++#elseif os(Windows)
++private typealias Darwin = PerryGuide.Darwin
++private func stat() -> PerryGuide.stat { PerryGuide.stat() }
++#endif
++
+ final class TaskCoordinatorWorkspaceJournalTests: XCTestCase {
+     private var directory: URL!
+ 
+diff --git a/Packages/PerryGuide/Tests/PerryGuideTests/WorkspaceUndoTests.swift b/Packages/PerryGuide/Tests/PerryGuideTests/WorkspaceUndoTests.swift
+index 412d928..a679a67 100644
+--- a/Packages/PerryGuide/Tests/PerryGuideTests/WorkspaceUndoTests.swift
++++ b/Packages/PerryGuide/Tests/PerryGuideTests/WorkspaceUndoTests.swift
+@@ -3,6 +3,13 @@ import PerryCore
+ @testable import PerryGuide
+ @testable import PerryRuntimes
+ 
++#if os(Linux)
++private typealias Darwin = PerryGuide.Darwin
++#elseif os(Windows)
++private typealias Darwin = PerryGuide.Darwin
++private func stat() -> PerryGuide.stat { PerryGuide.stat() }
++#endif
++
+ final class WorkspaceUndoTests: XCTestCase {
+     private var workspace: URL!
+     private var trash: URL!
+diff --git a/Packages/PerryRuntimes/Package.swift b/Packages/PerryRuntimes/Package.swift
+index c32f413..220e573 100644
+--- a/Packages/PerryRuntimes/Package.swift
++++ b/Packages/PerryRuntimes/Package.swift
+@@ -9,12 +9,14 @@ let package = Package(
+     ],
+     dependencies: [
+         .package(path: "../PerryCore"),
++        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
+     ],
+     targets: [
+         .target(
+             name: "PerryRuntimes",
+             dependencies: [
+                 .product(name: "PerryCore", package: "PerryCore"),
++                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows])),
+             ],
+             path: "Sources/PerryRuntimes"
+         ),
+diff --git a/Packages/PerryRuntimes/Sources/PerryRuntimes/BYOKAgentEndpoint.swift b/Packages/PerryRuntimes/Sources/PerryRuntimes/BYOKAgentEndpoint.swift
+index 37ec123..bfd3a8d 100644
+--- a/Packages/PerryRuntimes/Sources/PerryRuntimes/BYOKAgentEndpoint.swift
++++ b/Packages/PerryRuntimes/Sources/PerryRuntimes/BYOKAgentEndpoint.swift
+@@ -1,5 +1,7 @@
+ import Foundation
++#if canImport(CoreFoundation)
+ import CoreFoundation
++#endif
+ import PerryCore
+ 
+ public struct BYOKAgentEndpoint: Equatable, Sendable {
+diff --git a/Packages/PerryRuntimes/Sources/PerryRuntimes/CLIRuntime.swift b/Packages/PerryRuntimes/Sources/PerryRuntimes/CLIRuntime.swift
+index 58cbd2d..af1303e 100644
+--- a/Packages/PerryRuntimes/Sources/PerryRuntimes/CLIRuntime.swift
++++ b/Packages/PerryRuntimes/Sources/PerryRuntimes/CLIRuntime.swift
+@@ -1,5 +1,11 @@
+ import Foundation
++#if canImport(Darwin)
+ import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#elseif canImport(ucrt)
++import ucrt
++#endif
+ import PerryCore
+ 
+ final class PipeBuffer: @unchecked Sendable {
+diff --git a/Packages/PerryRuntimes/Sources/PerryRuntimes/ExecutionPlan.swift b/Packages/PerryRuntimes/Sources/PerryRuntimes/ExecutionPlan.swift
+index 6d19a70..57c7d28 100644
+--- a/Packages/PerryRuntimes/Sources/PerryRuntimes/ExecutionPlan.swift
++++ b/Packages/PerryRuntimes/Sources/PerryRuntimes/ExecutionPlan.swift
+@@ -1,4 +1,8 @@
++#if canImport(CryptoKit)
+ import CryptoKit
++#else
++import Crypto
++#endif
+ import Foundation
+ import PerryCore
+ 
+@@ -425,7 +429,12 @@ public struct ExecutableAction: Codable, Sendable, Identifiable {
+     }
+ 
+     private static func requireWorkspace(_ url: URL) throws {
+-        guard url.isFileURL, url.baseURL == nil, url.path.hasPrefix("/"),
++#if os(Windows)
++        let absolute = url.path.hasPrefix("/") || url.path.range(of: #"^[A-Za-z]:/"#, options: .regularExpression) != nil
++#else
++        let absolute = url.path.hasPrefix("/")
++#endif
++        guard url.isFileURL, url.baseURL == nil, absolute,
+               url.host == nil || url.host == "" || url.host == "localhost",
+               !url.path.contains("\0") else {
+             throw ExecutablePlanError.invalid("workspace or executable URL must be an absolute local file URL")
+diff --git a/Packages/PerryRuntimes/Sources/PerryRuntimes/PosixShim.swift b/Packages/PerryRuntimes/Sources/PerryRuntimes/PosixShim.swift
+new file mode 100644
+index 0000000..b567607
+--- /dev/null
++++ b/Packages/PerryRuntimes/Sources/PerryRuntimes/PosixShim.swift
+@@ -0,0 +1,155 @@
++#if canImport(Glibc)
++import Glibc
++
++@_silgen_name("renameat2")
++private func glibcRenameat2(
++    _ sourceDirectory: Int32,
++    _ source: UnsafePointer<CChar>,
++    _ destinationDirectory: Int32,
++    _ destination: UnsafePointer<CChar>,
++    _ flags: UInt32
++) -> Int32
++
++let RENAME_EXCL: Int32 = 1
++
++enum Darwin {
++    typealias stat = Glibc.stat
++
++    static func realpath(_ path: UnsafePointer<CChar>, _ resolved: UnsafeMutablePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
++        Glibc.realpath(path, resolved)
++    }
++
++    static func lstat(_ path: UnsafePointer<CChar>, _ info: UnsafeMutablePointer<Glibc.stat>) -> Int32 {
++        Glibc.lstat(path, info)
++    }
++
++    static func fstat(_ descriptor: Int32, _ info: UnsafeMutablePointer<Glibc.stat>) -> Int32 {
++        Glibc.fstat(descriptor, info)
++    }
++
++    static func fstatat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ info: UnsafeMutablePointer<Glibc.stat>, _ flags: Int32) -> Int32 {
++        Glibc.fstatat(directory, path, info, flags)
++    }
++
++    static func openat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ flags: Int32, _ mode: mode_t) -> Int32 {
++        Glibc.openat(directory, path, flags, mode)
++    }
++
++    static func openat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ flags: Int32) -> Int32 {
++        Glibc.openat(directory, path, flags)
++    }
++
++    static func open(_ path: UnsafePointer<CChar>, _ flags: Int32) -> Int32 {
++        Glibc.open(path, flags)
++    }
++
++    static func mkdirat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ mode: mode_t) -> Int32 {
++        Glibc.mkdirat(directory, path, mode)
++    }
++
++    static func fsync(_ descriptor: Int32) -> Int32 {
++        Glibc.fsync(descriptor)
++    }
++
++    static func lseek(_ descriptor: Int32, _ offset: off_t, _ whence: Int32) -> off_t {
++        Glibc.lseek(descriptor, offset, whence)
++    }
++
++    static func read(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
++        Glibc.read(descriptor, buffer, count)
++    }
++
++    static func write(_ descriptor: Int32, _ buffer: UnsafeRawPointer?, _ count: Int) -> Int {
++        Glibc.write(descriptor, buffer, count)
++    }
++
++    static func kill(_ process: pid_t, _ signal: Int32) -> Int32 {
++        Glibc.kill(process, signal)
++    }
++
++    static func renameatx_np(
++        _ sourceDirectory: Int32,
++        _ source: UnsafePointer<CChar>,
++        _ destinationDirectory: Int32,
++        _ destination: UnsafePointer<CChar>,
++        _ flags: UInt32
++    ) -> Int32 {
++        glibcRenameat2(sourceDirectory, source, destinationDirectory, destination, flags)
++    }
++}
++#elseif os(Windows)
++import ucrt
++import WinSDK
++
++typealias pid_t = Int32
++typealias dev_t = UInt64
++typealias ino_t = UInt64
++typealias mode_t = UInt32
++typealias off_t = Int64
++
++struct stat {
++    var st_dev: dev_t = 0
++    var st_ino: ino_t = 0
++    var st_mode: mode_t = 0
++    var st_size: off_t = 0
++}
++
++let S_IFMT: mode_t = 0o170000
++let S_IFDIR: mode_t = 0o040000
++let S_IFREG: mode_t = 0o100000
++let S_IFLNK: mode_t = 0o120000
++let S_IRUSR: mode_t = 0o400
++let S_IWUSR: mode_t = 0o200
++let S_IRWXU: mode_t = 0o700
++let O_NOFOLLOW: Int32 = 0
++let O_CLOEXEC: Int32 = 0
++let O_DIRECTORY: Int32 = 0
++let AT_SYMLINK_NOFOLLOW: Int32 = 0
++let RENAME_EXCL: Int32 = 1
++let SIGKILL: Int32 = 9
++
++func getpgid(_ process: pid_t) -> pid_t { -1 }
++
++func kill(_ process: pid_t, _ signal: Int32) -> Int32 { Darwin.kill(process, signal) }
++
++func lstat(_ path: UnsafePointer<CChar>, _ info: UnsafeMutablePointer<PerryRuntimes.stat>) -> Int32 { Darwin.lstat(path, info) }
++
++enum Darwin {
++    typealias stat = PerryRuntimes.stat
++
++    private static func unsupported<T: BinaryInteger>() -> T {
++        _set_errno(ENOSYS)
++        return -1
++    }
++
++    static func realpath(_ path: UnsafePointer<CChar>, _ resolved: UnsafeMutablePointer<CChar>?) -> UnsafeMutablePointer<CChar>? { nil }
++    static func lstat(_ path: UnsafePointer<CChar>, _ info: UnsafeMutablePointer<PerryRuntimes.stat>) -> Int32 { unsupported() }
++    static func fstat(_ descriptor: Int32, _ info: UnsafeMutablePointer<PerryRuntimes.stat>) -> Int32 { unsupported() }
++    static func fstatat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ info: UnsafeMutablePointer<PerryRuntimes.stat>, _ flags: Int32) -> Int32 { unsupported() }
++    static func openat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ flags: Int32, _ mode: mode_t) -> Int32 { unsupported() }
++    static func openat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ flags: Int32) -> Int32 { unsupported() }
++    static func open(_ path: UnsafePointer<CChar>, _ flags: Int32) -> Int32 { unsupported() }
++    static func mkdirat(_ directory: Int32, _ path: UnsafePointer<CChar>, _ mode: mode_t) -> Int32 { unsupported() }
++    static func fsync(_ descriptor: Int32) -> Int32 { unsupported() }
++    static func lseek(_ descriptor: Int32, _ offset: off_t, _ whence: Int32) -> off_t { unsupported() }
++    static func read(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int { unsupported() }
++    static func write(_ descriptor: Int32, _ buffer: UnsafeRawPointer?, _ count: Int) -> Int { unsupported() }
++    static func renameatx_np(_ sourceDirectory: Int32, _ source: UnsafePointer<CChar>, _ destinationDirectory: Int32, _ destination: UnsafePointer<CChar>, _ flags: UInt32) -> Int32 { unsupported() }
++
++    static func kill(_ process: pid_t, _ signal: Int32) -> Int32 {
++        guard process > 0,
++              let handle = OpenProcess(DWORD(PROCESS_TERMINATE) | DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(process)) else {
++            _set_errno(ESRCH)
++            return -1
++        }
++        defer { CloseHandle(handle) }
++        var exitCode: DWORD = 0
++        guard GetExitCodeProcess(handle, &exitCode), exitCode == 259 else {
++            _set_errno(ESRCH)
++            return -1
++        }
++        if signal == 0 { return 0 }
++        return TerminateProcess(handle, 1) ? 0 : -1
++    }
++}
++#endif
+diff --git a/Packages/PerryRuntimes/Sources/PerryRuntimes/WorkspaceFileRuntime.swift b/Packages/PerryRuntimes/Sources/PerryRuntimes/WorkspaceFileRuntime.swift
+index f100b32..6b0bce2 100644
+--- a/Packages/PerryRuntimes/Sources/PerryRuntimes/WorkspaceFileRuntime.swift
++++ b/Packages/PerryRuntimes/Sources/PerryRuntimes/WorkspaceFileRuntime.swift
+@@ -1,4 +1,10 @@
++#if canImport(Darwin)
+ import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#elseif canImport(ucrt)
++import ucrt
++#endif
+ import Foundation
+ import PerryCore
+ 
+diff --git a/Packages/PerryRuntimes/Tests/PerryRuntimesTests/CLIProcessLifetimeTests.swift b/Packages/PerryRuntimes/Tests/PerryRuntimesTests/CLIProcessLifetimeTests.swift
+index dc6eaec..8210002 100644
+--- a/Packages/PerryRuntimes/Tests/PerryRuntimesTests/CLIProcessLifetimeTests.swift
++++ b/Packages/PerryRuntimes/Tests/PerryRuntimesTests/CLIProcessLifetimeTests.swift
+@@ -1,5 +1,12 @@
++#if !os(Windows)
+ import XCTest
++#if canImport(Darwin)
+ import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#elseif canImport(ucrt)
++import ucrt
++#endif
+ @testable import PerryRuntimes
+ 
+ final class CLIProcessLifetimeTests: XCTestCase {
+@@ -251,3 +258,4 @@ final class CLIProcessLifetimeTests: XCTestCase {
+         XCTAssertFalse(process.isRunning)
+     }
+ }
++#endif
+diff --git a/Packages/PerryRuntimes/Tests/PerryRuntimesTests/TypedWorkspaceFileRuntimeTests.swift b/Packages/PerryRuntimes/Tests/PerryRuntimesTests/TypedWorkspaceFileRuntimeTests.swift
+index bc9d205..7701afc 100644
+--- a/Packages/PerryRuntimes/Tests/PerryRuntimesTests/TypedWorkspaceFileRuntimeTests.swift
++++ b/Packages/PerryRuntimes/Tests/PerryRuntimesTests/TypedWorkspaceFileRuntimeTests.swift
+@@ -1,4 +1,11 @@
++#if !os(Windows)
++#if canImport(Darwin)
+ import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#elseif canImport(ucrt)
++import ucrt
++#endif
+ import Foundation
+ import XCTest
+ import PerryCore
+@@ -733,3 +740,4 @@ final class TypedWorkspaceFileRuntimeTests: XCTestCase {
+         )
+     }
+ }
++#endif

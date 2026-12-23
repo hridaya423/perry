@@ -13,6 +13,8 @@ struct BrainSettingsPage: View {
     var body: some View {
         SettingsScroll {
             BrainChoiceSection(brain: controller.subsystems.brain, local: controller.subsystems.localBrain, catalog: controller.subsystems.runtimes)
+            QuickClicksSection(brain: controller.subsystems.brain)
+            PlanMemorySection(memory: controller.subsystems.planMemory)
             SettingsCard(title: "Coding agents", footer: setup.records.contains(where: { $0.status == setup.summary }) ? nil : setup.summary) {
                 ForEach(setup.records) { runtime in
                     HStack(alignment: .firstTextBaseline, spacing: PerryTheme.Spacing.inline) {
@@ -72,11 +74,11 @@ struct BrainSettingsPage: View {
         }
         .task(id: refreshCount) {
             async let latestSetup = controller.subsystems.runtimes.currentSetup()
-            async let latestScreenStatus = controller.subsystems.probe.screenHealth().summary
-            let (newSetup, newScreenStatus) = await (latestSetup, latestScreenStatus)
+            async let permissions = controller.subsystems.probe.permissionSnapshot()
+            let (newSetup, canUseScreen) = await (latestSetup, permissions.requiredPermissionsGranted)
             guard !Task.isCancelled else { return }
             setup = newSetup
-            screenStatus = newScreenStatus
+            screenStatus = canUseScreen ? "Ready" : "Allow Accessibility and Screen Recording for Perry in System Settings."
         }
         .settingsErrorDialog($error)
     }

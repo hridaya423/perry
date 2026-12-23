@@ -1,11 +1,10 @@
 import Foundation
-import PerryCore
 
 public struct CodexRuntime: Sendable {
     public let id = "cli.codex"
 
-    public static let pinnedVersion = "0.158.0"
-    public static let pinnedBinarySHA256 = "788a818fbb9596869c7a487554507cb8bdca17584b8671112b23f9e225ba35c8"
+    /// The first version whose isolated threads give the model Perry's tools and nothing else.
+    public static let minimumVersion = "0.179.0"
 
     public static func authenticationStatus(executable: URL, runtimeHome: URL?) async throws -> RuntimeAuthenticationStatus {
         try Task.checkCancellation()
@@ -52,7 +51,7 @@ public struct CodexRuntime: Sendable {
     private let workingDirectory: URL?
 
     public init(
-        executableLocator: @escaping @Sendable () throws -> URL = { try CodexRuntime.bundledLocator() },
+        executableLocator: @escaping @Sendable () throws -> URL = { try CodexRuntime.locateExecutable() },
         commandRunner: (@Sendable (URL, [String]) async throws -> String)? = nil,
         timeout: TimeInterval = 300,
         workingDirectory: URL? = nil,
@@ -114,7 +113,6 @@ struct CodexJSONLEvent: Decodable {
     private enum TopKeys: String, CodingKey { case msg }
     private enum MsgKeys: String, CodingKey { case type, payload }
     private enum PayloadKeys: String, CodingKey { case itemType = "type", text, content }
-    private enum ContentKeys: String, CodingKey { case text }
 
     init(from decoder: Decoder) throws {
         agentMessage = nil
@@ -140,18 +138,66 @@ struct CodexJSONLEvent: Decodable {
 }
 
 extension CodexRuntime {
-    public static func bundledLocator(
-        bundle: Bundle = .main,
-        fileManager: FileManager = .default,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+    /// The newest Codex on this Mac that OpenAI signed. The link itself is returned, so an update is picked up in place.
+    public static func locateExecutable(
+        searching paths: [String] = CLIRuntime.searchPaths().map { "\($0)/codex" } + [
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        ],
+        isTrusted: (URL) -> Bool = CodeSignature.isOpenAI
     ) throws -> URL {
-        let bundledPath = "\(bundle.bundlePath)/Contents/Resources/CodexRuntime/bin/codex"
-        let searched = [bundledPath]
-        if let bundled = bundle.url(forResource: "codex", withExtension: nil, subdirectory: "CodexRuntime/bin") {
-            if fileManager.isExecutableFile(atPath: bundled.path) {
-                return bundled
+        let found = paths
+            .compactMap { path in native(URL(fileURLWithPath: path)) }
+            .compactMap { url in version(of: url).map { (url, $0) } }
+            .filter { $0.1.compare(minimumVersion, options: .numeric) != .orderedAscending }
+            .sorted { $0.1.compare($1.1, options: .numeric) == .orderedDescending }
+        guard let newest = found.first(where: { isTrusted($0.0) }) else { throw CLIUnavailableError(searchedPaths: paths) }
+        return newest.0
+    }
+
+    /// Runs OpenAI's own installer, which checks what it downloads and puts `codex` in `~/.local/bin`.
+    public static func install() async throws {
+        let result = try await CLIRuntime.runProcess(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", """
+            script=$(/usr/bin/curl --proto '=https' -fsSL https://chatgpt.com/codex/install.sh) || exit 1
+            printf '%s\\n' "$script" | CODEX_NON_INTERACTIVE=1 /bin/sh
+            """],
+            timeout: 600
+        )
+        guard result.exitCode == 0 else {
+            throw ExecutionError(message: "codex installer exited \(result.exitCode): \(result.stderr)")
+        }
+    }
+
+    /// npm's `codex` is a Node script, and an app started from the Dock often has no Node to run it with.
+    private static func native(_ url: URL) -> URL? {
+        let files = FileManager.default
+        guard files.isExecutableFile(atPath: url.path) else { return nil }
+        let script = url.resolvingSymlinksInPath()
+        guard script.lastPathComponent == "codex.js" else { return url }
+        let package = script.deletingLastPathComponent().deletingLastPathComponent()
+        return [package.appendingPathComponent("node_modules/@openai"), package.deletingLastPathComponent()]
+            .map { $0.appendingPathComponent("codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex") }
+            .first { files.isExecutableFile(atPath: $0.path) }
+    }
+
+    /// Homebrew and OpenAI's installer name the folder after the version. npm and the ChatGPT app keep it in a file.
+    static func version(of executable: URL) -> String? {
+        let resolved = executable.resolvingSymlinksInPath()
+        if let match = resolved.path.range(of: #"(?<=/)\d+\.\d+\.\d+"#, options: .regularExpression) {
+            return String(resolved.path[match])
+        }
+        struct Package: Decodable { let version: String }
+        var folder = resolved.deletingLastPathComponent()
+        for _ in 0..<4 {
+            folder.deleteLastPathComponent()
+            for name in ["codex-package.json", "package.json"] {
+                guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+                      let package = try? JSONDecoder().decode(Package.self, from: data),
+                      let match = package.version.range(of: #"^\d+\.\d+\.\d+"#, options: .regularExpression) else { continue }
+                return String(package.version[match])
             }
         }
-        throw CLIUnavailableError(searchedPaths: searched)
+        return nil
     }
 }

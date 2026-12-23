@@ -9,6 +9,7 @@ struct PrivacySettingsPage: View {
     @State private var showReportProblem = false
     @AppStorage(PerryPreferences.$workspaceRoot.key) private var workspaceRoot: String?
     @AppStorage(PerryPreferences.$hidePersonalDetails.key) private var hidePersonalDetails = false
+    @AppStorage(PerryPreferences.$historyDays.key) private var historyDays = 30
 
     var body: some View {
         SettingsScroll {
@@ -31,6 +32,15 @@ struct PrivacySettingsPage: View {
             SettingsCard(title: "Work folder", footer: "File tasks stay inside this folder.") {
                 SettingsRow(title: WorkspaceScope.root.lastPathComponent, detail: (WorkspaceScope.root.path as NSString).abbreviatingWithTildeInPath) {
                     Button("Choose…", action: chooseWorkspace)
+                }
+            }
+            SettingsCard(title: "History", footer: "Conversations you came back to stay until you delete them. History from before this setting existed stays too.") {
+                SettingsPicker(title: "Keep one-time requests", detail: "After this, Perry deletes the request, its answer and its list of steps.", selection: $historyDays) {
+                    Text("7 days").tag(7)
+                    Text("30 days").tag(30)
+                    Text("90 days").tag(90)
+                    Text("1 year").tag(365)
+                    Text("Forever").tag(0)
                 }
             }
             SettingsCard(title: "Always blocked", footer: "Perry never looks at or acts in these apps. Banking, sign-in, payment and checkout windows are refused the same way, in any app.") {

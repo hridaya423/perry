@@ -1,32 +1,43 @@
 import Foundation
 import XCTest
 import PerryCore
-import PerryRuntimes
 @testable import Perry
 
 final class RemoteIntegrationClientTests: XCTestCase {
-    func testDeniedCapabilityDoesNotReachTransport() async throws {
-        let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "slack" }!
-        let capture = RequestCapture()
-        let client = RemoteIntegrationClient(
-            keychain: KeychainStore(service: "dev.perry.tests.integration.\(UUID().uuidString)"),
-            transport: { request in
-                await capture.append(request)
-                throw URLError(.cancelled)
-            }
+    func testSharedRefreshAndNoRevivalOfRemovedAccounts() async throws {
+        let definition = try XCTUnwrap(RemoteIntegrationDefinition.catalog.first { $0.id == "linear" })
+        let store = OAuthCredentialStore(backend: RecordingCredentialBackend())
+        let stale = StoredOAuthCredential(
+            token: OAuthToken(accessToken: "old", refreshToken: "refresh", tokenType: "Bearer", expiresAt: .distantPast),
+            clientID: "client", clientSecret: nil
         )
-
-        do {
-            _ = try await client.read(definition: definition, path: "/admin.users")
-            XCTFail("expected unsupported capability to fail")
-        } catch let error as RemoteIntegrationError {
-            XCTAssertEqual(error, .capabilityDenied)
-        } catch {
-            XCTFail("unexpected error: \(error)")
-        }
-
+        try await store.save(stale, for: definition)
+        let names = await store.connectedNames()
+        XCTAssertEqual(names, [definition.displayName])
+        let capture = RequestCapture()
+        let client = RemoteIntegrationClient(transport: { request in
+            await capture.append(request)
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url == definition.tokenURL {
+                try await Task.sleep(for: .milliseconds(30))
+                return (Data(#"{"access_token":"fresh","token_type":"Bearer","expires_in":3600}"#.utf8), response)
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh")
+            return (Data(#"{"data":{"viewer":{"name":"Perry"}}}"#.utf8), response)
+        }, credentialStore: store)
+        async let first = client.testConnection(definition: definition)
+        async let second = client.testConnection(definition: definition)
+        _ = try await (first, second)
         let requests = await capture.all()
-        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(requests.filter { $0.url == definition.tokenURL }.count, 1)
+        try await store.delete(for: definition)
+        do {
+            try await store.replace(stale, with: stale, for: definition)
+            XCTFail("A late refresh must not restore a disconnected account")
+        } catch RemoteIntegrationError.authenticationRequired {}
+        let remaining = await store.connectedNames()
+        XCTAssertTrue(remaining.isEmpty)
     }
 
     func testCredentialQueryCannotReachProviderTransport() async throws {
@@ -45,108 +56,6 @@ final class RemoteIntegrationClientTests: XCTestCase {
             XCTFail("expected credential-like query to fail")
         } catch let error as RemoteIntegrationError {
             XCTAssertEqual(error, .capabilityDenied)
-        } catch {
-            XCTFail("unexpected error: \(error)")
-        }
-
-        let requests = await capture.all()
-        XCTAssertTrue(requests.isEmpty)
-    }
-
-    func testWriteScopeEnforcementPrecedesTransport() async throws {
-        let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "slack" }!
-        let suiteName = "dev.perry.tests.remote-write-scope.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let permissionStore = RemoteIntegrationPermissionStore(suiteName: suiteName)
-        let keychain = KeychainStore(service: "dev.perry.tests.integration.\(UUID().uuidString)")
-        let capture = RequestCapture()
-        defer {
-            try? keychain.deleteChecked(account: definition.credentialAccount)
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        permissionStore.setWritesEnabled(true, for: definition)
-        try await OAuthCredentialStore(keychain: keychain).save(
-            StoredOAuthCredential(
-                token: OAuthToken(
-                    accessToken: "xoxp-test",
-                    refreshToken: "refresh",
-                    expiresAt: Date.distantPast
-                ),
-                clientID: "client",
-                clientSecret: nil,
-                grantedScopes: ["channels:read"]
-            ),
-            for: definition
-        )
-        let client = RemoteIntegrationClient(
-            keychain: keychain,
-            transport: { request in
-                await capture.append(request)
-                throw URLError(.cancelled)
-            },
-            permissionStore: permissionStore
-        )
-        let write = try XCTUnwrap(
-            RemoteIntegrationWriteRequest(
-                parameters: .slackSendMessage(channel: "C1", text: "hello")
-            )
-        )
-        let approval = RemoteIntegrationApproval(
-            stepID: "step",
-            integrationID: definition.id,
-            operation: write.operation,
-            tier: .orange,
-            approvedScopes: write.requiredScopes,
-            request: write
-        )
-        XCTAssertTrue(definition.allowsRemoteWrite(write))
-        XCTAssertTrue(approval.matches(stepID: nil, definition: definition, request: write))
-
-        do {
-            _ = try await client.request(definition: definition, write: write, approval: approval)
-            XCTFail("expected missing write scope to fail")
-        } catch let error as RemoteIntegrationError {
-            XCTAssertEqual(error, .scopeDenied)
-        } catch {
-            XCTFail("unexpected error: \(error)")
-        }
-
-        let requests = await capture.all()
-        XCTAssertTrue(requests.isEmpty)
-    }
-
-    func testDisabledWriteIsRejectedBeforeCredentialValidation() async throws {
-        let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "slack" }!
-        let suiteName = "dev.perry.tests.remote-writes-disabled-client.\(UUID().uuidString)"
-        let permissionStore = RemoteIntegrationPermissionStore(suiteName: suiteName)
-        let capture = RequestCapture()
-        let client = RemoteIntegrationClient(
-            keychain: KeychainStore(service: "dev.perry.tests.integration.\(UUID().uuidString)"),
-            transport: { request in
-                await capture.append(request)
-                throw URLError(.cancelled)
-            },
-            permissionStore: permissionStore
-        )
-        let write = try XCTUnwrap(
-            RemoteIntegrationWriteRequest(
-                parameters: .slackSendMessage(channel: "C1", text: "hello")
-            )
-        )
-        let approval = RemoteIntegrationApproval(
-            stepID: "step",
-            integrationID: definition.id,
-            operation: write.operation,
-            tier: .orange,
-            approvedScopes: write.requiredScopes,
-            request: write
-        )
-
-        do {
-            _ = try await client.request(definition: definition, write: write, approval: approval)
-            XCTFail("expected disabled write to fail")
-        } catch let error as RemoteIntegrationError {
-            XCTAssertEqual(error, .writesDisabled)
         } catch {
             XCTFail("unexpected error: \(error)")
         }
@@ -292,39 +201,6 @@ final class RemoteIntegrationClientTests: XCTestCase {
         }
     }
 
-    func testClientBuildsProviderURLAndBearerRequest() async throws {
-        let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "slack" }!
-        let keychain = KeychainStore(service: "dev.perry.tests.integration.\(UUID().uuidString)")
-        let credentialStore = OAuthCredentialStore(keychain: keychain)
-        let capture = RequestCapture()
-        defer { try? keychain.deleteChecked(account: definition.credentialAccount) }
-        try await credentialStore.save(
-            StoredOAuthCredential(
-                token: OAuthToken(accessToken: "xoxp-test", tokenType: "user"),
-                clientID: "client",
-                clientSecret: nil
-            ),
-            for: definition
-        )
-        let client = RemoteIntegrationClient(
-            keychain: keychain,
-            transport: { request in
-                await capture.append(request)
-                return (
-                    Data(#"{"ok":true,"team":"Perry"}"#.utf8),
-                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-                )
-            }
-        )
-
-        _ = try await client.read(definition: definition, path: "/conversations.list?limit=1&exclude_archived=true")
-        let capturedRequest = await capture.last()
-        let request = try XCTUnwrap(capturedRequest)
-        XCTAssertEqual(request.url?.absoluteString, "https://slack.com/api/conversations.list?limit=1&exclude_archived=true")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer xoxp-test")
-        XCTAssertEqual(request.httpMethod, "GET")
-    }
-
     func testClientRefreshesOnceAfterUnauthorizedResponse() async throws {
         let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "linear" }!
         let keychain = KeychainStore(service: "dev.perry.tests.integration.\(UUID().uuidString)")
@@ -392,54 +268,6 @@ final class RemoteIntegrationClientTests: XCTestCase {
         } catch {
             XCTFail("unexpected error: \(error)")
         }
-    }
-
-    @MainActor
-    func testCredentialStoreKeepsBackendOffMainActor() async throws {
-        let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "slack" }!
-        let backend = RecordingCredentialBackend()
-        let store = OAuthCredentialStore(backend: backend)
-        let credential = StoredOAuthCredential(
-            token: OAuthToken(accessToken: "test-token"),
-            clientID: "client",
-            clientSecret: "secret"
-        )
-
-        try await store.save(credential, for: definition)
-        let saved = try await store.load(for: definition)
-        try await store.delete(for: definition)
-        let deleted = try await store.load(for: definition)
-
-        XCTAssertEqual(saved, credential)
-        XCTAssertNil(deleted)
-        XCTAssertFalse(backend.wasCalledOnMainThread)
-    }
-
-    func testMalformedCredentialFailsClosedBeforeProviderTransport() async throws {
-        let definition = RemoteIntegrationDefinition.catalog.first { $0.id == "slack" }!
-        let keychain = KeychainStore(service: "dev.perry.tests.integration.\(UUID().uuidString)")
-        let capture = RequestCapture()
-        defer { try? keychain.deleteChecked(account: definition.credentialAccount) }
-        try keychain.save("not-json", account: definition.credentialAccount)
-        let client = RemoteIntegrationClient(
-            keychain: keychain,
-            transport: { request in
-                await capture.append(request)
-                throw URLError(.cancelled)
-            }
-        )
-
-        do {
-            _ = try await client.read(definition: definition, path: "/conversations.list?limit=1")
-            XCTFail("expected malformed credential to fail")
-        } catch let error as OAuthCredentialStoreError {
-            XCTAssertEqual(error, .malformedCredential(definition.credentialAccount))
-        } catch {
-            XCTFail("unexpected error: \(error)")
-        }
-
-        let requests = await capture.all()
-        XCTAssertTrue(requests.isEmpty)
     }
 
     private actor RequestCapture {

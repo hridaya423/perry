@@ -50,9 +50,13 @@ public enum GuideIntentParser {
         case notAGuideRequest
     }
 
-    private static let guideTriggers = ["show me", "teach me", "guide me", "how do i"]
+    private static let guideTriggers = ["teach me", "guide me", "how do i"]
     private static let everythingTriggers = ["show me everything", "paint it all", "show all steps"]
     private static let doTriggers = ["perry, do", "do this for me", "take over"]
+
+    private static func describesView(_ rest: Substring) -> Bool {
+        rest.firstMatch(of: #/^\s*(?:as|in|on|at|from|under|inside|by|which|that(?:'s|’s)?|with|like|here|there|sorted|bigger|smaller|i(?:'ve|’ve| have| own| saved)(?! to\b))\b/#) != nil
+    }
 
     public static func parse(_ input: String) -> Intent {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,11 +67,16 @@ public enum GuideIntentParser {
             return .dismiss
         }
 
-        for trigger in everythingTriggers where lowered.hasPrefix(trigger) {
+        // "Show me everything as a list" wants a list, and "show me everything in Downloads" wants to see it.
+        for trigger in everythingTriggers where lowered.hasPrefix(trigger) && !describesView(lowered.dropFirst(trigger.count)) {
             return .showEverything(goal: extractGoal(text, prefix: trigger))
         }
         for trigger in doTriggers where lowered.hasPrefix(trigger) {
             return .doTask(goal: extractGoal(text, prefix: trigger))
+        }
+        // "Show me my downloads" wants them on screen. "Show me how to…" wants to learn.
+        if lowered.contains(#/^show me (?:how\b|(?:the )?(?:steps|way)\b|what to\b|where (?:to|do|can|should|i(?! am\b))\b)/#) {
+            return .guide(goal: extractGoal(text, prefix: "show me"))
         }
         for trigger in guideTriggers where lowered.hasPrefix(trigger) {
             return .guide(goal: extractGoal(text, prefix: trigger))

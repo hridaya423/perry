@@ -1,0 +1,444 @@
+import CoreGraphics
+import Foundation
+import PerryBrain
+
+/// One element from the latest read. `id` is opaque and only valid for the read that produced it.
+struct VerifiedControl: Sendable, Equatable {
+    let id: String
+    let role: String
+    let label: String
+    let value: String?
+    let enabled: Bool
+    let frame: CGRect
+
+    func matches(_ target: String, spoken: Bool) -> Bool {
+        label == target || (spoken && label.caseInsensitiveCompare(target) == .orderedSame)
+    }
+
+    fileprivate func looksLike(_ other: Self) -> Bool {
+        role == other.role && label == other.label && value == other.value && enabled == other.enabled && frame == other.frame
+    }
+
+    fileprivate var isVisible: Bool {
+        !frame.isNull && !frame.isInfinite
+            && frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite && frame.size.height.isFinite
+            && frame.size.width > 0 && frame.size.height > 0
+    }
+}
+
+enum VerifiedAction: Sendable, Equatable {
+    case setValue(String)
+    case click
+}
+
+/// The step failed before it reached the app, so it can be tried again.
+struct NothingSent: Error {}
+
+/// Describes the failing step only: `verified` steps before it are done, and `possibleSideEffect` says whether the
+/// failing step may already have changed the app. Never carries labels or values from the screen or the plan.
+struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
+    enum Reason: String, Sendable {
+        case invalidPlan, sensitiveTarget
+        case labelMissing, labelAmbiguous, wrongRole, disabled
+        case valueMismatch, readbackMismatch, alreadyHoldsValue
+        case expectationAlreadyPresent, expectationNotReached, nothingChanged
+        case planTimedOut, readFailed, actionFailed
+    }
+
+    let reason: Reason
+    /// Zero-based. Nil only when the plan has no addressable step.
+    let step: Int?
+    let verified: Int
+    let possibleSideEffect: Bool
+    let detail: String?
+
+    var description: String {
+        let place = step.map { "Plan step index \($0)" } ?? "Plan"
+        let effect = possibleSideEffect ? "The failing step may have changed the app." : "The failing step changed nothing."
+        return "\(place) stopped: \(Self.text(reason))\(detail.map { " (\($0))" } ?? ""). \(verified) step(s) verified. \(effect)"
+    }
+
+    var errorDescription: String? { description }
+
+    private static func text(_ reason: Reason) -> String {
+        switch reason {
+        case .invalidPlan: "the plan is invalid"
+        case .sensitiveTarget: "the target is too sensitive to act on"
+        case .labelMissing: "no visible control has the exact label"
+        case .labelAmbiguous: "more than one visible control has the exact label"
+        case .wrongRole: "the control is not the required kind"
+        case .disabled: "the control is disabled"
+        case .valueMismatch: "the field did not hold the expected value"
+        case .readbackMismatch: "the field did not read back the new value"
+        case .alreadyHoldsValue: "the field already holds the requested value"
+        case .expectationAlreadyPresent: "the expected label was already visible before the click"
+        case .expectationNotReached: "the expected label did not appear after the click"
+        case .nothingChanged: "nothing visible changed after the press"
+        case .planTimedOut: "the plan ran out of time"
+        case .readFailed: "the screen could not be read"
+        case .actionFailed: "the action failed"
+        }
+    }
+}
+
+/// A small interpreter for steps that are each checked against a fresh read before and after they act.
+/// Labels must match one visible control exactly. There is no coordinate fallback and no retry of an action.
+struct VerifiedPlan: Sendable {
+    struct Timing: Sendable {
+        var now: @Sendable () -> Duration
+        var sleep: @Sendable (Duration) async throws -> Void
+        var evidenceTimeout: Duration = .seconds(4)
+        var pressTimeout: Duration = .milliseconds(1000)
+        var clearTimeout: Duration = .milliseconds(80)
+        var searchTimeout: Duration = .milliseconds(600)
+        var totalTimeout: Duration = .seconds(45)
+        var initialPoll: Duration = .milliseconds(25)
+        var maxPoll: Duration = .milliseconds(200)
+
+        static var live: Timing {
+            let epoch = ContinuousClock.now
+            return Timing(now: { epoch.duration(to: .now) }, sleep: { try await Task.sleep(for: $0) })
+        }
+    }
+
+    static let maxSteps = 12
+    static let pressableRoles: Set<String> = [
+        "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXRow", "AXMenuItem", "AXImage",
+    ]
+    static let maxLabelBytes = 400
+
+    static func isField(_ role: String) -> Bool { role == "AXTextField" || role == "AXTextField.AXSearchField" }
+
+    /// Search boxes, and the browser bars that open whatever is put in them.
+    static func runsWhenFilled(_ control: VerifiedControl) -> Bool { control.role == "AXTextField.AXSearchField" || isAddressBar(control) }
+
+    /// "30" in a field that shows "100%", or "12" in one that shows "11 pt": the app puts the unit back.
+    static func isSameAmount(_ typed: String, _ shown: String?) -> Bool {
+        guard let shown, let typed = amount(typed), let shown = amount(shown) else { return false }
+        return typed == shown
+    }
+
+    static func amount(_ text: String) -> Double? {
+        let parts = text.split { !($0.isASCII && $0.isNumber) && !"+-.".contains($0) }
+        guard parts.count == 1, text.count(where: \.isLetter) <= 3 else { return nil }
+        return Double(parts[0])
+    }
+
+    static func isAddressBar(_ control: VerifiedControl) -> Bool {
+        control.role == "AXTextField" && ["smart search field", "address and search bar"].contains(control.label.lowercased())
+    }
+
+    /// Calculator's two keys. Only `OnePlan`, which checks that this is a calculator, may ask for them.
+    static func isHarmlessClear(_ label: String) -> Bool { label == "All Clear" || label == "Clear" }
+
+    static let maxValueBytes = 4000
+
+    private enum Step: Sendable, Equatable {
+        /// A nil `expectedValue` writes over whatever the fresh read shows, which must be readable and different.
+        case setValue(label: String, value: String, expectedValue: String?)
+        case click(label: String, expectLabel: String)
+        case wait(label: String)
+        /// Only Perry's own quick pick may use this. The proof is any visible change, not a named one.
+        case press(label: String, role: String)
+    }
+
+    private struct Abort: Error {
+        let reason: VerifiedPlanError.Reason
+        var leftWindow = false
+        /// The window was mid-change, so another look can succeed.
+        var midChange = false
+        init(_ reason: VerifiedPlanError.Reason, leftWindow: Bool = false, midChange: Bool = false) {
+            self.reason = reason
+            self.midChange = midChange
+            self.leftWindow = leftWindow
+        }
+    }
+
+    private enum Poll<T> {
+        case done(T)
+        case pending(VerifiedPlanError.Reason)
+    }
+
+    private var steps: [Step]
+    private let timing: Timing
+
+    init(wire: JSONValue, timing: Timing = .live) throws {
+        guard case .object(let root) = wire, root.count == 1, case .array(let rows)? = root["steps"],
+              (1...Self.maxSteps).contains(rows.count) else { throw Self.invalid(nil, "expected 1 to 12 steps") }
+        steps = try rows.enumerated().map { try Self.parse($1, index: $0) }
+        self.timing = timing
+    }
+
+    var count: Int { steps.count }
+
+    /// Tabs, rows and checkboxes say themselves whether they were pressed.
+    var endsWithPlainPress: Bool {
+        if case .press(_, let role) = steps.last { !["AXCheckBox", "AXRadioButton", "AXRow"].contains(role) } else { false }
+    }
+
+    var isQuickPress: Bool {
+        steps.contains { if case .press = $0 { true } else { false } }
+    }
+
+    /// Only Perry's local compiler may omit an old value. Keep the actual values out of the tool transcript.
+    func boundForExecution(to initial: [String: String]) throws -> Self {
+        var plan = self
+        plan.steps = try steps.enumerated().map { index, step in
+            guard case .setValue(let label, let value, nil) = step else { return step }
+            guard let old = initial[label], old != value else { throw Self.invalid(index, "missing local field observation") }
+            return .setValue(label: label, value: value, expectedValue: old)
+        }
+        return plan
+    }
+
+    func receipt(matching goal: String) -> String? {
+        guard let intent = VerifiedPlanCompiler.parse(goal),
+              steps.count == intent.edits.count + (intent.click == nil ? 0 : 1) else { return nil }
+        for (step, edit) in zip(steps, intent.edits) {
+            guard case .setValue(let label, let value, let expected) = step, label == edit.label, value == edit.value,
+                  edit.old == nil || expected == edit.old else { return nil }
+        }
+        if let click = intent.click {
+            guard case .click(let button, let expectLabel)? = steps.last,
+                  button == click.button, expectLabel == click.expected else { return nil }
+        }
+        return intent.receipt
+    }
+
+    private static func invalid(_ step: Int?, _ detail: String) -> VerifiedPlanError {
+        VerifiedPlanError(reason: .invalidPlan, step: step, verified: 0, possibleSideEffect: false, detail: detail)
+    }
+
+    private static func parse(_ value: JSONValue, index: Int) throws -> Step {
+        guard case .array(let row) = value, (2...4).contains(row.count),
+              case .string(let action) = row[0] else { throw invalid(index, "expected a step array") }
+        func text(_ position: Int, label: Bool = false) throws -> String {
+            guard case .string(let string) = row[position],
+                  string.utf8.count <= (label ? maxLabelBytes : maxValueBytes),
+                  !label || !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw invalid(index, "invalid label or field value")
+            }
+            return string
+        }
+        let label = try text(1, label: true)
+        if action == "wait", row.count == 2 { return .wait(label: label) }
+        guard ["set", "fill"].contains(action) ? !PreparedText.isSecret(label) : !PreparedText.isSensitive(label) || (action == "press" && isHarmlessClear(label)) else {
+            throw VerifiedPlanError(reason: .sensitiveTarget, step: index, verified: 0, possibleSideEffect: false, detail: nil)
+        }
+        switch (action, row.count) {
+        case ("set", 4):
+            let expected = try text(2)
+            let newValue = try text(3)
+            guard newValue.utf16.count <= 2000, newValue.rangeOfCharacter(from: .controlCharacters) == nil,
+                  newValue != expected else { throw invalid(index, "expected a different single-line value") }
+            return .setValue(label: label, value: newValue, expectedValue: expected)
+        case ("fill", 3):
+            let newValue = try text(2)
+            guard !newValue.isEmpty, newValue.utf16.count <= 2000, newValue.rangeOfCharacter(from: .controlCharacters) == nil
+            else { throw invalid(index, "expected a non-empty single-line value") }
+            return .setValue(label: label, value: newValue, expectedValue: nil)
+        case ("click", 3):
+            let expect = try text(2, label: true)
+            guard expect != label else { throw invalid(index, "expected a new label") }
+            return .click(label: label, expectLabel: expect)
+        case ("press", 3):
+            let role = try text(2, label: true)
+            guard pressableRoles.contains(role) else { throw invalid(index, "unknown control kind") }
+            return .press(label: label, role: role)
+        default:
+            throw invalid(index, "unknown action or wrong argument count")
+        }
+    }
+
+    /// Returns the number of verified steps, which is every step on success. Both closures must honor cancellation.
+    func run(
+        spokenLabels: Bool = false,
+        read: @Sendable (_ valueLabels: Set<String>) async throws -> [VerifiedControl],
+        perform: @Sendable (VerifiedAction, VerifiedControl) async throws -> Void,
+        wake: (@Sendable (Duration) async throws -> Void)? = nil
+    ) async throws -> Int {
+        let planDeadline = timing.now() + timing.totalTimeout
+        var verified = 0
+        var index = 0
+        var acted = false
+        // A successful readback is the next step's preflight. perform revalidates the live control.
+        var evidence: [VerifiedControl]?
+
+        func visible(_ label: String, in controls: [VerifiedControl]) -> [VerifiedControl] {
+            controls.filter { $0.isVisible && $0.matches(label, spoken: spokenLabels) }
+        }
+
+        func snapshot() async throws -> [VerifiedControl] {
+            try Task.checkCancellation()
+            // Waits share the same evidence. Only the last write and the next mutation can need field values.
+            var valueLabels = Set<String>()
+            if acted, case .setValue(let label, _, _) = steps[index] { valueLabels.insert(label) }
+            if case .press(let label, _) = steps[index] { valueLabels.insert(label) }
+            let start = acted ? index + 1 : index
+            for step in steps[start...] {
+                if case .wait = step { continue }
+                if case .setValue(let label, _, _) = step { valueLabels.insert(label) }
+                break
+            }
+            do { return try await read(valueLabels) } catch let error as CancellationError {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+                let failure = error as? VerifiedAXSession.Failure
+                throw Abort(.readFailed, leftWindow: VerifiedAXSession.Failure.leftWindow.contains { $0 == failure }, midChange: failure == .staleControl)
+            }
+        }
+
+        func act(_ action: VerifiedAction, _ control: VerifiedControl) async throws {
+            try Task.checkCancellation()
+            guard timing.now() < planDeadline else { throw Abort(.planTimedOut) }
+            evidence = nil
+            acted = true
+            do { try await perform(action, control) } catch let error as CancellationError {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+                if error is NothingSent { acted = false }
+                throw Abort(.actionFailed)
+            }
+        }
+
+        func poll<T>(afterPress: Bool = false, within limit: Duration? = nil, rereads: Bool = false, _ evaluate: ([VerifiedControl]) throws -> Poll<T>) async throws -> T {
+            let deadline = min(timing.now() + (limit ?? timing.evidenceTimeout), planDeadline)
+            var delay = afterPress ? min(.milliseconds(1), timing.initialPoll) : timing.initialPoll
+            while true {
+                try Task.checkCancellation()
+                let controls: [VerifiedControl]
+                if let evidence { controls = evidence } else {
+                    do { controls = try await snapshot() } catch let abort as Abort where rereads && abort.midChange && timing.now() < deadline {
+                        try await timing.sleep(delay)
+                        continue
+                    }
+                }
+                evidence = nil
+                try Task.checkCancellation()
+                guard timing.now() < planDeadline else { throw Abort(.planTimedOut) }
+                switch try evaluate(controls) {
+                case .done(let value):
+                    evidence = controls
+                    return value
+                case .pending(let reason):
+                    let remaining = deadline - timing.now()
+                    guard remaining > .zero else {
+                        throw Abort(timing.now() >= planDeadline ? .planTimedOut : reason)
+                    }
+                    try await (wake ?? timing.sleep)(min(delay, remaining))
+                    delay = min(delay * 2, timing.maxPoll)
+                }
+            }
+        }
+
+        do {
+            for (position, step) in steps.enumerated() {
+                index = position
+                acted = false
+                switch step {
+                case .setValue(let label, let value, let expected):
+                    var before: [VerifiedControl] = []
+                    func fields(in controls: [VerifiedControl]) -> [VerifiedControl] {
+                        // A search box and its magnifier button often share a name.
+                        // So do a box and the words beside it, which can't be filled.
+                        let named = visible(label, in: controls), matches = named.contains { Self.isField($0.role) } ? named.filter { $0.role != "AXStaticText" } : named
+                        let boxes = matches.filter(Self.runsWhenFilled)
+                        return boxes.count == 1 && matches.count(where: { Self.isField($0.role) }) == 1 ? boxes : matches
+                    }
+                    let field = try await poll { controls -> Poll<VerifiedControl> in
+                        let matches = fields(in: controls)
+                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                        guard let control = matches.first else { return .pending(.labelMissing) }
+                        guard Self.isField(control.role) else { throw Abort(.wrongRole) }
+                        guard control.enabled else { return .pending(.disabled) }
+                        if let expected {
+                            guard control.value?.utf8.elementsEqual(expected.utf8) == true else { throw Abort(.valueMismatch) }
+                        } else {
+                            guard let current = control.value else { throw Abort(.readFailed) }
+                            guard current != value else { throw Abort(.alreadyHoldsValue) }
+                        }
+                        before = controls.filter { $0.label != label }
+                        return .done(control)
+                    }
+                    try await act(.setValue(value), field)
+                    let runs = Self.runsWhenFilled(field), opensPage = Self.isAddressBar(field)
+                    var changed = false
+                    do {
+                        try await poll(within: opensPage ? timing.pressTimeout : runs ? timing.searchTimeout : nil) { controls -> Poll<Void> in
+                            let matches = fields(in: controls)
+                            guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                            guard let control = matches.first, Self.isField(control.role),
+                                  opensPage || control.value?.utf8.elementsEqual(value.utf8) == true
+                                    || (Self.amount(field.value ?? "") != nil && Self.isSameAmount(value, control.value)) else { return .pending(.readbackMismatch) }
+                            guard runs else { return .done(()) }
+                            // The next step needs the results, not just the words in the box. Suggestions under an address
+                            // bar are not a page, so that one waits for the window to change its title.
+                            changed = !controls.filter { $0.label != label }.elementsEqual(before) { $0.looksLike($1) }
+                            return changed && !opensPage ? .done(()) : .pending(.nothingChanged)
+                        }
+                    } catch let abort as Abort where runs && abort.reason == .nothingChanged && (changed || !opensPage) {
+                        // Two searches can both find nothing, and two pages can share a title.
+                        evidence = nil
+                    } catch let abort as Abort where runs && abort.leftWindow && position == steps.count - 1 {
+                        evidence = nil
+                    }
+                case .click(let label, let expectLabel):
+                    let button = try await poll { controls -> Poll<VerifiedControl> in
+                        guard visible(expectLabel, in: controls).isEmpty else { throw Abort(.expectationAlreadyPresent) }
+                        let matches = visible(label, in: controls)
+                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                        guard let control = matches.first else { return .pending(.labelMissing) }
+                        guard control.role == "AXButton" else { throw Abort(.wrongRole) }
+                        guard control.enabled else { return .pending(.disabled) }
+                        return .done(control)
+                    }
+                    try await act(.click, button)
+                    try await poll(afterPress: true) { controls -> Poll<Void> in
+                        let matches = visible(expectLabel, in: controls)
+                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                        return matches.isEmpty ? .pending(.expectationNotReached) : .done(())
+                    }
+                case .press(let label, let role):
+                    var before: [VerifiedControl] = []
+                    let control = try await poll { controls -> Poll<VerifiedControl> in
+                        let matches = controls.filter { $0.isVisible && $0.label == label && $0.role == role }
+                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                        guard let control = matches.first else { throw Abort(.labelMissing) }
+                        guard control.enabled else { throw Abort(.disabled) }
+                        before = controls
+                        return .done(control)
+                    }
+                    try await act(.click, control)
+                    do {
+                        try await poll(afterPress: true, within: Self.isHarmlessClear(label) ? timing.clearTimeout : timing.pressTimeout, rereads: true) { controls -> Poll<Void> in
+                            // A selectable control proves itself: it must end up selected, or a checkbox must flip.
+                            if let was = control.value, let now = controls.first(where: { $0.label == label && $0.role == role })?.value {
+                                let landed = role == "AXCheckBox" ? now != was : now == "1"
+                                return landed ? .done(()) : .pending(.nothingChanged)
+                            }
+                            return controls.elementsEqual(before) { $0.looksLike($1) } ? .pending(.nothingChanged) : .done(())
+                        }
+                    } catch let abort as Abort where abort.leftWindow {
+                        // A dialog, menu, new window or app switch is the change.
+                        evidence = nil
+                    } catch let abort as Abort where abort.reason == .nothingChanged && Self.isHarmlessClear(label) {
+                        // It was already clear.
+                        evidence = nil
+                    }
+                case .wait(let label):
+                    try await poll { controls -> Poll<Void> in
+                        let matches = visible(label, in: controls)
+                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
+                        return matches.isEmpty ? .pending(.labelMissing) : .done(())
+                    }
+                }
+                verified += 1
+            }
+            return verified
+        } catch let abort as Abort {
+            throw VerifiedPlanError(reason: abort.reason, step: index, verified: verified, possibleSideEffect: acted, detail: nil)
+        }
+    }
+}

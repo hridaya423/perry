@@ -74,10 +74,6 @@ final class GuideSessionBridge: GuideSessionOutput, GuideSessionContext {
         #endif
     }
 
-    func guideClearFullPath() {
-        host?.subsystems.overlayState.clearGuideFullPath()
-    }
-
     func guideRequestTakeOver(_ handoff: GuideHandoff) {
         host?.subsystems.foreground.start(
             goal: "Continue the guided task: \(handoff.goal). Check the current window and finish the remaining work without repeating completed changes.",

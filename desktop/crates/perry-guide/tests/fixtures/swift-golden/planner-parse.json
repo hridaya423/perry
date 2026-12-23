@@ -1,0 +1,1267 @@
+[
+  {
+    "input" : "Here is your step: {\"step\":{\"instruction\":\"x\",\"target\":\"b1\"}}",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\"}} hope that helps",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "```json\n{\"step\":{\"instruction\":\"x\",\"target\":\"b1\"}}\n```",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "{\"done\":true} {\"step\":{\"instruction\":\"x\",\"target\":\"b1\"}}",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "{\"done\":false}",
+    "nextError" : "malformedResponse:done must be true",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"done\":false,\"done\":true}",
+    "nextError" : "malformedResponse:duplicate JSON key",
+    "pathError" : "malformedResponse:duplicate JSON key",
+    "strict" : "malformedResponse:duplicate JSON key"
+  },
+  {
+    "input" : "{\"done\":true,}",
+    "nextError" : "malformedResponse:trailing JSON comma",
+    "pathError" : "malformedResponse:trailing JSON comma",
+    "strict" : "malformedResponse:trailing JSON comma"
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"Which?\",\"choices\":[\"a\",]}}",
+    "nextError" : "malformedResponse:trailing JSON comma",
+    "pathError" : "malformedResponse:trailing JSON comma",
+    "strict" : "malformedResponse:trailing JSON comma"
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"target\":\"s1\"}}",
+    "nextError" : "malformedResponse:duplicate JSON key",
+    "pathError" : "malformedResponse:duplicate JSON key",
+    "strict" : "malformedResponse:duplicate JSON key"
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"target\":\"s1\"}}",
+    "nextError" : "malformedResponse:duplicate JSON key",
+    "pathError" : "malformedResponse:duplicate JSON key",
+    "strict" : "malformedResponse:duplicate JSON key"
+  },
+  {
+    "input" : "{\"done\":1}",
+    "nextError" : "malformedResponse:done must be true",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"done\":true,\"step\":{\"instruction\":\"x\",\"target\":\"b1\"}}",
+    "nextError" : "malformedResponse:expected exactly one outcome",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\"},\"extra\":1}",
+    "nextError" : "malformedResponse:expected exactly one outcome",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\"}}",
+    "nextError" : "malformedResponse:step requires instruction and target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":true}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"\"}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"null\"}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":{}}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":{\"x\":1}}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":[1]}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":{\"x\":true,\"y\":2}}}",
+    "nextError" : "malformedResponse:coordinate must be a finite number",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":[true,2]}}",
+    "nextError" : "malformedResponse:coordinate must be a finite number",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"wait\":1}}",
+    "nextError" : "malformedResponse:wait must be a boolean",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"wait\":\"yes\"}}",
+    "nextError" : "malformedResponse:wait must be a boolean",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"wait\":null}}",
+    "nextError" : "malformedResponse:wait must be a boolean",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"bogus\":1}}",
+    "nextError" : "malformedResponse:step requires instruction and target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"blocked\":\"\"}",
+    "nextError" : "malformedResponse:expected step, done, or blocked",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"blocked\":\"   \"}",
+    "nextError" : "malformedResponse:expected step, done, or blocked",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"blocked\":null}",
+    "nextError" : "malformedResponse:expected step, done, or blocked",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":null}",
+    "nextError" : "malformedResponse:expected step, done, or blocked",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"\",\"choices\":[]}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"  \",\"choices\":[\"a\"]}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"x\"}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"x\",\"choices\":null}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"x\",\"choices\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"x\",\"choices\":[\"a\",\"\"]}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"x\",\"choices\":[],\"extra\":1}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "  \n {\"done\":true} \n",
+    "next" : {
+      "complete" : "explanationOnly"
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"look at the toolbar\",\"target\":null,\"wait\":false}}",
+    "next" : {
+      "step" : {
+        "instruction" : "look at the toolbar",
+        "opensWindow" : false,
+        "target" : {
+          "verbalOnly" : {
+
+          }
+        },
+        "waitForUserAction" : false
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click Tags\",\"target\":\"b1\"}}",
+    "next" : {
+      "step" : {
+        "instruction" : "click Tags",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click there\",\"target\":[10,20]}}",
+    "next" : {
+      "step" : {
+        "instruction" : "click there",
+        "opensWindow" : false,
+        "target" : {
+          "screenPoint" : {
+            "_0" : {
+              "x" : 10,
+              "y" : 20
+            }
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click there\",\"target\":{\"x\":10.5,\"y\":20.25}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "click there",
+        "opensWindow" : false,
+        "target" : {
+          "screenPoint" : {
+            "_0" : {
+              "x" : 10.5,
+              "y" : 20.25
+            }
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"open preferences\",\"target\":\"b1\",\"opens_window\":true}}",
+    "next" : {
+      "step" : {
+        "instruction" : "open preferences",
+        "opensWindow" : true,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"open preferences\",\"target\":\"b1\",\"opens_window\":\"yes\"}}",
+    "nextError" : "malformedResponse:opens_window must be a boolean",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click Open\",\"target\":\"b1\",\"post\":{\"exists\":\"b2\"}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "click Open",
+        "opensWindow" : false,
+        "postcondition" : {
+          "elementExists" : {
+            "stableID" : "b2"
+          }
+        },
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"save\",\"target\":\"b1\",\"post\":{\"label\":\"b1\",\"equals\":\"Saved\"}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "save",
+        "opensWindow" : false,
+        "postcondition" : {
+          "elementLabelEquals" : {
+            "label" : "Saved",
+            "stableID" : "b1"
+          }
+        },
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"open prefs\",\"target\":\"b1\",\"post\":{\"window_title\":\"Preferences\"}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "open prefs",
+        "opensWindow" : false,
+        "postcondition" : {
+          "windowTitleEquals" : {
+            "_0" : "Preferences"
+          }
+        },
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click\",\"target\":\"b1\",\"post\":{\"absent\":\"nope\"}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "click",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click\",\"target\":\"b1\",\"post\":{\"label\":\"nope\",\"equals\":\"X\"}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "click",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click\",\"target\":\"b1\",\"post\":{\"exists\":123}}}",
+    "nextError" : "malformedResponse:post.exists requires a nonempty element id",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"click\",\"target\":\"[b1]\",\"post\":{\"label\":\"[b1]\",\"equals\":\"Saved\"}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "click",
+        "opensWindow" : false,
+        "postcondition" : {
+          "elementLabelEquals" : {
+            "label" : "Saved",
+            "stableID" : "b1"
+          }
+        },
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"blocked\":\"no matching control is visible\"}",
+    "next" : {
+      "blocked" : "no matching control is visible"
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"Which file should I rename?\",\"choices\":[\"a.txt\",\"b.txt\"]}}",
+    "next" : {
+      "needsInput" : {
+        "choices" : [
+          "a.txt",
+          "b.txt"
+        ],
+        "prompt" : "Which file should I rename?"
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"invented\",\"target\":\"ghost\"}}",
+    "nextError" : "invalidTarget:no element with id ghost in the live window",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"far\",\"target\":[5000,5000]}}",
+    "nextError" : "invalidTarget:point (5000.0, 5000.0) is outside the target window",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"edge\",\"target\":[800,600]}}",
+    "next" : {
+      "step" : {
+        "instruction" : "edge",
+        "opensWindow" : false,
+        "target" : {
+          "screenPoint" : {
+            "_0" : {
+              "x" : 800,
+              "y" : 600
+            }
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"neg\",\"target\":[-0.0,0]}}",
+    "next" : {
+      "step" : {
+        "instruction" : "neg",
+        "opensWindow" : false,
+        "target" : {
+          "screenPoint" : {
+            "_0" : {
+              "x" : 0,
+              "y" : 0
+            }
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"exp\",\"target\":[1e2,2E1]}}",
+    "next" : {
+      "step" : {
+        "instruction" : "exp",
+        "opensWindow" : false,
+        "target" : {
+          "screenPoint" : {
+            "_0" : {
+              "x" : 100,
+              "y" : 20
+            }
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"huge\",\"target\":[1e400,1]}}",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"  \",\"target\":\"b1\"}}",
+    "nextError" : "malformedResponse:step requires instruction and target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":7,\"target\":\"b1\"}}",
+    "nextError" : "malformedResponse:step requires instruction and target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"  [b1]  \"}}",
+    "next" : {
+      "step" : {
+        "instruction" : "x",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"[[s1]]\"}}",
+    "next" : {
+      "step" : {
+        "instruction" : "x",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "s1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\" \"}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{}}}",
+    "nextError" : "malformedResponse:post must be an object",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":null}}",
+    "nextError" : "malformedResponse:post must be an object",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":\"exists\"}}",
+    "nextError" : "malformedResponse:post must be an object",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{\"exists\":\"b1\",\"absent\":\"s1\"}}}",
+    "nextError" : "malformedResponse:unknown postcondition shape",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{\"label\":\"b1\",\"equals\":5}}}",
+    "nextError" : "malformedResponse:unknown postcondition shape",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{\"label\":\"b1\"}}}",
+    "nextError" : "malformedResponse:unknown postcondition shape",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{\"window_title\":\"  \"}}}",
+    "nextError" : "malformedResponse:unknown postcondition shape",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{\"exists\":\"  \"}}}",
+    "nextError" : "malformedResponse:post.exists requires a nonempty element id",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{\"absent\":\"[s1]\"}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "x",
+        "opensWindow" : false,
+        "postcondition" : {
+          "elementAbsent" : {
+            "stableID" : "s1"
+          }
+        },
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":[]}",
+    "nextError" : "malformedResponse:expected step, done, or blocked",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "[]",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "{}",
+    "nextError" : "malformedResponse:expected exactly one outcome",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "null",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "\"\"",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "{\"done\":true",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "﻿{\"done\":true}",
+    "next" : {
+      "complete" : "explanationOnly"
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"done\" : true}",
+    "next" : {
+      "complete" : "explanationOnly"
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"choices\":[\"a\"],\"prompt\":\"Pick\"}}",
+    "next" : {
+      "needsInput" : {
+        "choices" : [
+          "a"
+        ],
+        "prompt" : "Pick"
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"Pick\",\"choices\":[\" a \"]}}",
+    "next" : {
+      "needsInput" : {
+        "choices" : [
+          " a "
+        ],
+        "prompt" : "Pick"
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"Pick\",\"choices\":[1]}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"blocked\":\"why\",\"blocked\":\"twice\"}",
+    "nextError" : "malformedResponse:duplicate JSON key",
+    "pathError" : "malformedResponse:duplicate JSON key",
+    "strict" : "malformedResponse:duplicate JSON key"
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\"},\"step\":{\"instruction\":\"y\",\"target\":\"s1\"}}",
+    "nextError" : "malformedResponse:duplicate JSON key",
+    "pathError" : "malformedResponse:duplicate JSON key",
+    "strict" : "malformedResponse:duplicate JSON key"
+  },
+  {
+    "input" : "{\"a\":{\"k\":1},\"b\":{\"k\":2}}",
+    "nextError" : "malformedResponse:expected exactly one outcome",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x \\\" , } ] { [ : \\\\\",\"target\":\"b1\"}}",
+    "next" : {
+      "step" : {
+        "instruction" : "x \" , } ] { [ : \\",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",  }}",
+    "nextError" : "malformedResponse:trailing JSON comma",
+    "pathError" : "malformedResponse:trailing JSON comma",
+    "strict" : "malformedResponse:trailing JSON comma"
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":\"b1\",\n\t}}",
+    "nextError" : "malformedResponse:trailing JSON comma",
+    "pathError" : "malformedResponse:trailing JSON comma",
+    "strict" : "malformedResponse:trailing JSON comma"
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":[10,20,]}}",
+    "nextError" : "malformedResponse:trailing JSON comma",
+    "pathError" : "malformedResponse:trailing JSON comma",
+    "strict" : "malformedResponse:trailing JSON comma"
+  },
+  {
+    "input" : "{\"blocked\":\"😀\"}",
+    "next" : {
+      "blocked" : "😀"
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"blocked\":\"\\ud800\"}",
+    "nextError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "pathError" : "malformedResponse:response must be a JSON object of at most 64 KiB",
+    "strict" : "malformedResponse:response must be a JSON object of at most 64 KiB"
+  },
+  {
+    "input" : "{\"blocked\":\"a\\u0000b\"}",
+    "next" : {
+      "blocked" : "a\u0000b"
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":{\"y\":2,\"x\":1}}}",
+    "next" : {
+      "step" : {
+        "instruction" : "x",
+        "opensWindow" : false,
+        "target" : {
+          "screenPoint" : {
+            "_0" : {
+              "x" : 1,
+              "y" : 2
+            }
+          }
+        },
+        "waitForUserAction" : true
+      }
+    },
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":{\"x\":1,\"y\":2,\"z\":3}}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":[1,2,3]}}",
+    "nextError" : "malformedResponse:invalid target",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":[\"1\",2]}}",
+    "nextError" : "malformedResponse:coordinate must be a finite number",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"step\":{\"instruction\":\"x\",\"target\":[null,2]}}",
+    "nextError" : "malformedResponse:coordinate must be a finite number",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"done\":true,\"done\":true}",
+    "nextError" : "malformedResponse:duplicate JSON key",
+    "pathError" : "malformedResponse:duplicate JSON key",
+    "strict" : "malformedResponse:duplicate JSON key"
+  },
+  {
+    "input" : "{\"done\":\"true\"}",
+    "nextError" : "malformedResponse:done must be true",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":[]}",
+    "nextError" : "malformedResponse:expected step, done, or blocked",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"needs_input\":{\"prompt\":\"x\",\"choices\":\"a\"}}",
+    "nextError" : "malformedResponse:needs_input requires a prompt and up to four nonempty choices",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"blocked\":5}",
+    "nextError" : "malformedResponse:expected step, done, or blocked",
+    "pathError" : "malformedResponse:expected at most twenty-five steps",
+    "strict" : true
+  },
+  {
+    "input" : "{\"steps\":[{\"instruction\":\"click Tags\",\"target\":\"b1\"},{\"instruction\":\"click Share\",\"target\":\"s1\"}]}",
+    "path" : [
+      {
+        "instruction" : "click Tags",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click Share",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "s1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    ]
+  },
+  {
+    "input" : "{\"steps\":[]}",
+    "path" : [
+
+    ]
+  },
+  {
+    "input" : "{\"steps\":[{\"instruction\":\"click Tags\",\"target\":\"b1\"},{\"instruction\":\"ghost\",\"target\":\"invented\"}]}",
+    "pathError" : "invalidTarget:no element with id invented in the live window"
+  },
+  {
+    "input" : "{\"steps\":[{\"instruction\":\"click 0\",\"target\":\"b1\"},{\"instruction\":\"click 1\",\"target\":\"b1\"},{\"instruction\":\"click 2\",\"target\":\"b1\"},{\"instruction\":\"click 3\",\"target\":\"b1\"},{\"instruction\":\"click 4\",\"target\":\"b1\"},{\"instruction\":\"click 5\",\"target\":\"b1\"},{\"instruction\":\"click 6\",\"target\":\"b1\"},{\"instruction\":\"click 7\",\"target\":\"b1\"},{\"instruction\":\"click 8\",\"target\":\"b1\"},{\"instruction\":\"click 9\",\"target\":\"b1\"},{\"instruction\":\"click 10\",\"target\":\"b1\"},{\"instruction\":\"click 11\",\"target\":\"b1\"},{\"instruction\":\"click 12\",\"target\":\"b1\"},{\"instruction\":\"click 13\",\"target\":\"b1\"},{\"instruction\":\"click 14\",\"target\":\"b1\"},{\"instruction\":\"click 15\",\"target\":\"b1\"},{\"instruction\":\"click 16\",\"target\":\"b1\"},{\"instruction\":\"click 17\",\"target\":\"b1\"},{\"instruction\":\"click 18\",\"target\":\"b1\"},{\"instruction\":\"click 19\",\"target\":\"b1\"},{\"instruction\":\"click 20\",\"target\":\"b1\"},{\"instruction\":\"click 21\",\"target\":\"b1\"},{\"instruction\":\"click 22\",\"target\":\"b1\"},{\"instruction\":\"click 23\",\"target\":\"b1\"},{\"instruction\":\"click 24\",\"target\":\"b1\"},{\"instruction\":\"click 25\",\"target\":\"b1\"}]}",
+    "pathError" : "malformedResponse:expected at most twenty-five steps"
+  },
+  {
+    "input" : "{\"steps\":[{\"instruction\":\"click 0\",\"target\":\"b1\"},{\"instruction\":\"click 1\",\"target\":\"b1\"},{\"instruction\":\"click 2\",\"target\":\"b1\"},{\"instruction\":\"click 3\",\"target\":\"b1\"},{\"instruction\":\"click 4\",\"target\":\"b1\"},{\"instruction\":\"click 5\",\"target\":\"b1\"},{\"instruction\":\"click 6\",\"target\":\"b1\"},{\"instruction\":\"click 7\",\"target\":\"b1\"},{\"instruction\":\"click 8\",\"target\":\"b1\"},{\"instruction\":\"click 9\",\"target\":\"b1\"},{\"instruction\":\"click 10\",\"target\":\"b1\"},{\"instruction\":\"click 11\",\"target\":\"b1\"},{\"instruction\":\"click 12\",\"target\":\"b1\"},{\"instruction\":\"click 13\",\"target\":\"b1\"},{\"instruction\":\"click 14\",\"target\":\"b1\"},{\"instruction\":\"click 15\",\"target\":\"b1\"},{\"instruction\":\"click 16\",\"target\":\"b1\"},{\"instruction\":\"click 17\",\"target\":\"b1\"},{\"instruction\":\"click 18\",\"target\":\"b1\"},{\"instruction\":\"click 19\",\"target\":\"b1\"},{\"instruction\":\"click 20\",\"target\":\"b1\"},{\"instruction\":\"click 21\",\"target\":\"b1\"},{\"instruction\":\"click 22\",\"target\":\"b1\"},{\"instruction\":\"click 23\",\"target\":\"b1\"},{\"instruction\":\"click 24\",\"target\":\"b1\"}]}",
+    "path" : [
+      {
+        "instruction" : "click 0",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 1",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 2",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 3",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 4",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 5",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 6",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 7",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 8",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 9",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 10",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 11",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 12",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 13",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 14",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 15",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 16",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 17",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 18",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 19",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 20",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 21",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 22",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 23",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      },
+      {
+        "instruction" : "click 24",
+        "opensWindow" : false,
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    ]
+  },
+  {
+    "input" : "{\"steps\":[{\"instruction\":\"x\",\"target\":\"b1\",\"post\":{\"exists\":\"s1\"},\"wait\":true,\"opens_window\":false}]}",
+    "path" : [
+      {
+        "instruction" : "x",
+        "opensWindow" : false,
+        "postcondition" : {
+          "elementExists" : {
+            "stableID" : "s1"
+          }
+        },
+        "target" : {
+          "axElement" : {
+            "stableID" : "b1"
+          }
+        },
+        "waitForUserAction" : true
+      }
+    ]
+  },
+  {
+    "input" : "{\"steps\":[{\"instruction\":\"x\",\"target\":null}]}",
+    "path" : [
+      {
+        "instruction" : "x",
+        "opensWindow" : false,
+        "target" : {
+          "verbalOnly" : {
+
+          }
+        },
+        "waitForUserAction" : true
+      }
+    ]
+  },
+  {
+    "input" : "{\"steps\":[{\"instruction\":\"x\",\"target\":\"b1\"}],\"done\":true}",
+    "pathError" : "malformedResponse:expected at most twenty-five steps"
+  },
+  {
+    "input" : "{\"steps\":{\"instruction\":\"x\",\"target\":\"b1\"}}",
+    "pathError" : "malformedResponse:expected at most twenty-five steps"
+  },
+  {
+    "input" : "{\"steps\":[1]}",
+    "pathError" : "malformedResponse:expected at most twenty-five steps"
+  },
+  {
+    "input" : "{\"steps\":null}",
+    "pathError" : "malformedResponse:expected at most twenty-five steps"
+  },
+  {
+    "input" : "65537 spaces then done",
+    "strict" : "malformed"
+  },
+  {
+    "input" : "65536 bytes",
+    "strict" : "ok"
+  }
+]

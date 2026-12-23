@@ -1,0 +1,55 @@
+# Sentences from public-domain novels (Project Gutenberg). Person names are in {braces}.
+# Austen, Pride and Prejudice (1813)
+{Mr. Bennet} was so odd a mixture of quick parts, sarcastic humour, reserve, and caprice.
+{Elizabeth} could not help smiling at such a picture of {Mr. Collins}.
+{Mr. Darcy} soon drew the attention of the room by his fine, tall person.
+{Jane} and {Elizabeth} tried to explain to her the nature of an entail.
+{Lady Catherine} was a tall, large woman, with strongly-marked features.
+{Wickham} was the happy man towards whom almost every female eye was turned.
+# Doyle, The Adventures of Sherlock Holmes (1892)
+To {Sherlock Holmes} she is always the woman.
+{Holmes} and I sat on either side of the fire in our lodgings.
+{Watson}, I think that you had better come with me.
+{Irene Adler} was the daintiest thing under a bonnet on this planet.
+{Jabez Wilson} laughed heavily at the story of the league.
+{Inspector Lestrade} was waiting for us at the station.
+# Melville, Moby-Dick (1851)
+Call me {Ishmael}.
+{Queequeg} was a native of Kokovoko, an island far away to the West and South.
+{Starbuck} was the chief mate of the Pequod.
+{Tashtego} and {Daggoo} stood at the mast-head.
+{Captain Ahab} stood erect, looking straight out beyond the ship's ever-pitching prow.
+{Stubb} was the second mate.
+# Alcott, Little Women (1868)
+{Jo} was the first to wake in the gray dawn of Christmas morning.
+{Meg} was a pretty girl, and {Amy} thought herself the most beautiful of the four.
+{Beth} played softly on the old piano while {Marmee} sang.
+{Laurie} came over the hedge with a message from {Mr. Laurence}.
+# Twain, The Adventures of Tom Sawyer (1876)
+{Aunt Polly} looked over her spectacles about the room.
+{Tom} said he would whitewash the fence for {Ben Rogers}.
+{Huckleberry Finn} was the juvenile pariah of the village.
+{Injun Joe} sprang up and said nothing.
+{Becky Thatcher} smiled at {Tom} across the schoolroom.
+# Stoker, Dracula (1897)
+{Jonathan Harker} kept a journal of his journey to the Carpathians.
+{Mina} wrote to {Lucy} every week from Exeter.
+{Van Helsing} arrived from Amsterdam that very night.
+{Renfield} was a patient in {Dr. Seward}'s asylum.
+# Dickens, Great Expectations (1861)
+My father's family name being {Pirrip}, and my Christian name {Philip}, I called myself {Pip}.
+{Joe Gargery} was a fair man, with curls of flaxen hair.
+{Mr. Jaggers} was a burly man of an exceedingly dark complexion.
+{Miss Havisham} sat in an arm-chair, with her elbow resting on the table.
+{Magwitch} had come back from New South Wales.
+{Uncle Pumblechook} was a large hard-breathing middle-aged slow man.
+# Brontë, Wuthering Heights (1847)
+{Heathcliff} gave a sardonic smile.
+{Catherine Earnshaw} ran across the moor with {Hareton} behind her.
+{Nelly Dean} told the story to {Mr. Lockwood} by the fire.
+# Sentences with no person names
+The ship sailed from Nantucket on a cold Christmas morning.
+London lay under a heavy fog that afternoon.
+The Pequod was a ship of the old school.
+Every Monday the post arrived from Meryton and Brighton.
+The house stood on a hill above the moor, facing the north wind.

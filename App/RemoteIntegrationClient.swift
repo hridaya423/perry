@@ -37,13 +37,15 @@ actor RemoteIntegrationClient {
     private let credentialStore: OAuthCredentialStore
     private let transport: Transport
     private let permissionStore: RemoteIntegrationPermissionStore
+    private var refreshes: [String: (RemoteIntegrationDefinition, StoredOAuthCredential, Task<StoredOAuthCredential, Error>)] = [:]
 
     init(
         keychain: KeychainStore = KeychainStore(service: "dev.perry.integrations"),
         transport: Transport? = nil,
-        permissionStore: RemoteIntegrationPermissionStore = RemoteIntegrationPermissionStore()
+        permissionStore: RemoteIntegrationPermissionStore = RemoteIntegrationPermissionStore(),
+        credentialStore: OAuthCredentialStore? = nil
     ) {
-        credentialStore = OAuthCredentialStore(keychain: keychain)
+        self.credentialStore = credentialStore ?? OAuthCredentialStore(keychain: keychain)
         self.permissionStore = permissionStore
         self.transport = transport ?? { request in
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -145,6 +147,22 @@ actor RemoteIntegrationClient {
         _ credential: StoredOAuthCredential,
         for definition: RemoteIntegrationDefinition
     ) async throws -> StoredOAuthCredential {
+        try Task.checkCancellation()
+        let account = definition.credentialAccount
+        if let (source, original, task) = refreshes[account] {
+            guard source == definition, original == credential else { throw RemoteIntegrationError.authenticationRequired }
+            return try await task.value
+        }
+        let task = Task { try await exchange(credential, for: definition) }
+        refreshes[account] = (definition, credential, task)
+        defer { refreshes.removeValue(forKey: account) }
+        return try await task.value
+    }
+
+    private func exchange(
+        _ credential: StoredOAuthCredential,
+        for definition: RemoteIntegrationDefinition
+    ) async throws -> StoredOAuthCredential {
         try definition.requireSafeEndpoints()
         guard let refreshToken = credential.token.refreshToken,
               !refreshToken.isEmpty,
@@ -168,7 +186,7 @@ actor RemoteIntegrationClient {
             clientSecret: credential.clientSecret,
             grantedScopes: refreshedToken.scopes.isEmpty ? credential.grantedScopes : refreshedToken.scopes
         )
-        try await credentialStore.save(refreshed, for: definition)
+        try await credentialStore.replace(credential, with: refreshed, for: definition)
         return refreshed
     }
 
@@ -215,6 +233,7 @@ actor RemoteIntegrationClient {
         if body != nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        try Task.checkCancellation()
         if isWrite && !permissionStore.writesEnabled(for: definition) {
             throw RemoteIntegrationError.writesDisabled
         }

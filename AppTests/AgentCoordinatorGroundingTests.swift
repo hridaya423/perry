@@ -1,0 +1,245 @@
+import Foundation
+import XCTest
+import PerryBrain
+import PerryCore
+import PerryGuide
+@testable import Perry
+
+@MainActor
+final class AgentCoordinatorGroundingTests: XCTestCase {
+    private let finder = ScreenTargetHint(bundleID: "com.apple.finder", processID: nil, windowID: nil, windowTitle: "Docs")
+
+    private func collect(_ events: AsyncStream<AgentLoopEvent>) async -> [AgentLoopEvent] {
+        var result: [AgentLoopEvent] = []
+        for await event in events { result.append(event) }
+        return result
+    }
+
+    private func observeTool(_ counter: CallCounter) -> any ToolExecutor {
+        FakeTool(
+            spec: ToolSpec(
+                name: FirstEvidence.toolName, description: "observe",
+                inputSchema: .object(["type": .string("object"), "properties": .object([:])]),
+                surfaces: [.agent], readOnly: true, requiredCapabilities: [.tools, .vision]
+            ),
+            counter: counter,
+            result: { call in
+                ToolResult(callID: call.id, content: [.text("{\"app\":\"com.apple.finder\"}"), .image(data: Data([1, 2, 3]), mimeType: "image/jpeg")])
+            }
+        )
+    }
+
+    private func selectTool(_ counter: CallCounter, isError: Bool) -> any ToolExecutor {
+        FakeTool(
+            spec: ToolSpec(
+                name: "files.select", description: "select",
+                inputSchema: .object([
+                    "type": .string("object"),
+                    "properties": .object(["query": .object(["type": .string("string")])]),
+                    "required": .array([.string("query")]),
+                ]),
+                tier: .yellow, surfaces: [.agent], requiredCapabilities: [.tools, .vision]
+            ),
+            counter: counter,
+            result: { call in .text(call.id, isError ? "unconfirmed" : "Finder confirmed the exact file is selected.", isError: isError) }
+        )
+    }
+
+    private func spoken(_ allowsSpeechPlan: Bool, prepared: VerifiedPlanCompiler.Compiled? = nil) -> AgentCoordinator.SpatialContext {
+        var spatial = AgentCoordinator.SpatialContext(
+            observation: GuideObservation(
+                snapshot: AXSnapshot(appBundleID: "com.example.Editor", windowTitle: "Editor", elements: [])
+            ),
+            bindings: [], skill: nil
+        )
+        spatial.allowsSpeechPlan = allowsSpeechPlan
+        spatial.preparedSpeech = prepared
+        return spatial
+    }
+
+    private func coordinator(
+        provider: any ModelProvider, tools: [any ToolExecutor] = [], root: URL,
+        memory: @escaping (String?) async -> (enabled: Bool, text: String?) = { _ in (false, nil) }
+    ) -> AgentCoordinator {
+        AgentCoordinator(
+            provider: { _ in provider }, host: PerryToolHost(executors: tools),
+            threads: ThreadStore(directory: root), consent: ToolConsentStore(directory: nil),
+            memoryContext: memory
+        )
+    }
+
+    func testPreparedPressNeverRetriesAnUncertainResultOrIgnoresSteering() async throws {
+        let counter = CallCounter()
+        let tool = selectTool(counter, isError: true)
+        let call = ToolCall(id: "one", name: tool.spec.name, arguments: .object(["query": .string("report.pdf")]))
+        let provider = GroundingTestProvider()
+        let host = PerryToolHost(executors: [tool])
+        for steered in [false, true] {
+            let loop = AgentLoop(provider: provider, host: host)
+            if steered { await loop.steer("Do nothing instead") }
+            let events = await collect(loop.run(system: "", messages: [.user([.text("select report.pdf")])],
+                context: ToolContext(surface: .agent), prepared: (call, "Selected report.pdf.")))
+            if !steered {
+                guard case .finished(.failed) = events.last else { return XCTFail("Expected verification failure") }
+                XCTAssertTrue(provider.requests.isEmpty)
+            } else {
+                XCTAssertEqual(provider.requests.count, 1)
+            }
+            XCTAssertEqual(counter.value, 1)
+        }
+    }
+
+    func testTaskWithNoScreenCueGetsNoScreenshotAheadOfTheModel() async throws {
+        let observed = CallCounter()
+        let provider = GroundingTestProvider()
+        let coordinator = coordinator(provider: provider, tools: [observeTool(observed)], root: try directory())
+        let events = await collect(coordinator.run(threadID: UUID(), goal: "Tell me a joke about cats", kind: .doTask, target: finder))
+        XCTAssertEqual(events.last, .finished(.completed))
+        XCTAssertEqual(observed.value, 0)
+        let messages = try XCTUnwrap(provider.requests.first?.messages)
+        XCTAssertFalse(messages.contains { if case .assistant = $0 { true } else { false } })
+    }
+
+    func testPlanReceiptCoversEveryFieldAndTheExactTransition() throws {
+        let args = try JSONValue(parsing: Data(#"{"steps":[["set","City","","Oslo"],["set","Region","West","East"],["click","Overview","Details"]]}"#.utf8))
+        let call = ToolCall(id: "plan", name: VerifiedPlanTool.name, arguments: args)
+        let ok = ToolResult.text(call.id, "Verified all 3 steps in order.")
+        let goal = "Set City to Oslo, Region to East, then click Overview and wait for Details"
+        XCTAssertEqual(GoalReceipt.verifiedPlan(goal: goal, call: call, result: ok), "Set 2 fields. Clicked Overview. Details appeared.")
+        for other in [goal + " and send it", goal + " unless offline", "Click Overview and wait for Details",
+                      "Set City to Oslo, Region to East", goal.replacingOccurrences(of: "East", with: "West"),
+                      goal.replacingOccurrences(of: "Details", with: "Settings"),
+                      goal.replacingOccurrences(of: "Oslo", with: "oslo")] {
+            XCTAssertNil(GoalReceipt.verifiedPlan(goal: other, call: call, result: ok), other)
+        }
+        XCTAssertNil(GoalReceipt.verifiedPlan(goal: goal, call: call, result: .text("other", "Verified")))
+        XCTAssertNil(GoalReceipt.verifiedPlan(goal: goal, call: call, result: .text(call.id, "Partial", isError: true)))
+    }
+
+    func testThreadIsReleasedBeforeSlowSummaryMaintenanceAndNextCommandIsAccepted() async throws {
+        let root = try directory()
+        let store = ThreadStore(directory: root)
+        let original = PerryThread(turns: (0..<100).map { index in
+            .init(question: "Question \(index)", answer: String(repeating: "a", count: 600))
+        })
+        _ = try await store.upsert(original)
+        let provider = SlowSummaryProvider(capacity: 8192)
+        let coordinator = AgentCoordinator(
+            provider: { _ in provider }, host: PerryToolHost(executors: []),
+            threads: store, consent: ToolConsentStore(directory: nil)
+        )
+        let first = await collect(coordinator.run(threadID: original.id, goal: "First follow-up"))
+        XCTAssertEqual(first.last, .finished(.completed))
+        XCTAssertTrue(coordinator.runningThreads.isEmpty)
+        let second = await collect(coordinator.run(threadID: original.id, goal: "Second follow-up"))
+        XCTAssertEqual(second.last, .finished(.completed))
+        XCTAssertFalse(second.contains(.finished(.failed("This conversation already has a task running."))))
+        coordinator.closeAdmission()
+        await coordinator.joinAll()
+        let saved = await store.thread(id: original.id)
+        XCTAssertEqual(saved?.turns.count, 102)
+        XCTAssertEqual(saved?.turns.suffix(2).map(\.question), ["First follow-up", "Second follow-up"])
+        XCTAssertNil(saved?.pendingTurn)
+        if let summary = saved?.contextSummary { XCTAssertLessThanOrEqual(summary.sourceTurnCount, 102) }
+    }
+
+    func testSpokenPlanNeedsAllowedProvenanceAndExactWording() {
+        let goal = "Click Open and wait for Details"
+        XCTAssertNil(AgentCoordinator.speechPlan(spoken(false), goal: goal))
+        let allowed = spoken(true)
+        XCTAssertEqual(
+            AgentCoordinator.speechPlan(allowed, goal: goal)?.call.arguments,
+            .object(["steps": .array([.array([.string("click"), .string("Open"), .string("Details")])])])
+        )
+        for words in ["Open the file in the editor", "Click Open and wait for Details unless offline",
+                      "Don't click Open and wait for Details", "Click Open and wait for Details, then send", "Click Open and wait for Details?",
+                      "Click Delete and wait for Password"] {
+            XCTAssertNil(AgentCoordinator.speechPlan(allowed, goal: words), words)
+        }
+    }
+
+    func testPreparedSpeechIsUsedOnlyWhileItStillDescribesTheFinalTranscript() throws {
+        let goal = "Click Open and wait for Details"
+        let prepared = try XCTUnwrap(VerifiedPlanCompiler.compile(goal))
+        let exact = try XCTUnwrap(AgentCoordinator.speechPlan(spoken(true, prepared: prepared), goal: goal))
+        XCTAssertEqual(exact.call.id, prepared.call.id)
+
+        let moved = "Click Save and wait for Saved"
+        let rebuilt = try XCTUnwrap(AgentCoordinator.speechPlan(spoken(true, prepared: prepared), goal: moved))
+        XCTAssertEqual(rebuilt.call.arguments, VerifiedPlanCompiler.compile(moved)?.call.arguments)
+        XCTAssertNil(AgentCoordinator.speechPlan(spoken(true, prepared: prepared), goal: "Open the file in the editor"))
+    }
+}
+
+final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
+}
+
+private struct FakeTool: ToolExecutor {
+    let spec: ToolSpec
+    let counter: CallCounter
+    let result: @Sendable (ToolCall) -> ToolResult
+
+    func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+        counter.increment()
+        return result(call)
+    }
+}
+
+final class GroundingTestProvider: ModelProvider, @unchecked Sendable {
+    let id: ProviderID = .codex
+    let displayName = "Scripted"
+    let capabilities: ModelCapabilities = [.vision, .tools, .streaming]
+    private let script: [[ModelEvent]]
+    private let lock = NSLock()
+    private var recorded: [ModelRequest] = []
+    var requests: [ModelRequest] { lock.withLock { recorded } }
+
+    init(script: [[ModelEvent]] = []) { self.script = script }
+
+    func warm() async {}
+
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+        let index = lock.withLock { () -> Int in
+            recorded.append(request)
+            return recorded.count - 1
+        }
+        let events: [ModelEvent] = index < script.count ? script[index] : [.textDelta("Done"), .done(.endTurn)]
+        return AsyncThrowingStream { continuation in
+            for event in events { continuation.yield(event) }
+            continuation.finish()
+        }
+    }
+}
+
+private final class SlowSummaryProvider: ModelProvider, @unchecked Sendable {
+    let id: ProviderID = .codex
+    let displayName = "Slow summary"
+    let capabilities: ModelCapabilities = [.streaming]
+    private let capacity: Int
+
+    init(capacity: Int) { self.capacity = capacity }
+
+    func warm() async {}
+    func contextWindow(for tier: ModelTier) async throws -> Int? { capacity }
+
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+        let summarizing = request.system.contains("Condense earlier conversation")
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    if summarizing { try await Task.sleep(for: .seconds(30)) }
+                    continuation.yield(.textDelta(summarizing ? "Summary" : "Understood"))
+                    continuation.yield(.done(.endTurn))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}

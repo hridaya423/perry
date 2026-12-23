@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PerryCore
 
 struct RealtimeVoiceAudioPacket: Equatable, Sendable {
     let data: Data

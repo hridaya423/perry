@@ -50,19 +50,4 @@ final class SettingsControlsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: memory.appendingPathComponent("CONTEXT.md").path))
         XCTAssertEqual(PerryPreferences.speechRate, 1.3)
     }
-
-    func testTheNotchEyesSwitchSavesTheChoice() {
-        let previous = PerryPreferences.notchStatusEnabled
-        defer { controller.setNotchEyes(previous) }
-        controller.setNotchEyes(false)
-        XCTAssertFalse(PerryPreferences.notchStatusEnabled)
-        controller.setNotchEyes(true)
-        XCTAssertTrue(PerryPreferences.notchStatusEnabled)
-    }
-
-    func testTheMeterMapsQuietAndLoudToTheEnds() {
-        XCTAssertEqual(MicrophoneLevelMeter.normalized(0), 0)
-        XCTAssertEqual(MicrophoneLevelMeter.normalized(1), 1, accuracy: 0.0001)
-        XCTAssertEqual(MicrophoneLevelMeter.normalized(0.01), 0.4, accuracy: 0.0001)
-    }
 }

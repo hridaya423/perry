@@ -1,6 +1,5 @@
 import Foundation
 import Darwin
-import PerryCore
 
 final class PipeBuffer: @unchecked Sendable {
     private let lock = NSLock()
@@ -123,24 +122,16 @@ public struct CLIRuntime: Sendable {
     ) throws -> URL {
         let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
 
-        var searched: [String] = []
-        func candidate(_ path: String) -> URL {
-            searched.append(path)
-            return URL(fileURLWithPath: path)
+        let candidates = (["\(home)/.claude/local"] + searchPaths(home: home)).map { "\($0)/claude" }
+        guard let found = candidates.first(where: fileManager.isExecutableFile) else {
+            throw CLIUnavailableError(searchedPaths: candidates)
         }
+        return URL(fileURLWithPath: found)
+    }
 
-        var candidates: [URL] = []
-        candidates.append(contentsOf: [
-            candidate("\(home)/.claude/local/claude"),
-            candidate("/opt/homebrew/bin/claude"),
-            candidate("/usr/local/bin/claude"),
-            candidate("\(home)/.local/bin/claude"),
-        ])
-
-        for url in candidates where fileManager.isExecutableFile(atPath: url.path) {
-            return url
-        }
-        throw CLIUnavailableError(searchedPaths: searched)
+    /// An app started from the Dock doesn't get the shell's `PATH`, so these are the folders installers use.
+    public static func searchPaths(home: String = NSHomeDirectory()) -> [String] {
+        ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.npm-global/bin", "\(home)/.bun/bin"]
     }
 
     public static func runProcess(

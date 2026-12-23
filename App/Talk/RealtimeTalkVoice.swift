@@ -237,6 +237,18 @@ final class RealtimeTalkOutput: TalkSpeechOutput {
     private var queued: [String] = []
     private var awaitingResponse = false
 
+    func waitUntilFinished(limit: Duration) async {
+        guard isRealtimeActive() else {
+            await fallback.waitUntilFinished(limit: limit)
+            return
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now + limit
+        while isSpeaking, !Task.isCancelled, clock.now < deadline {
+            await SpeechCompletionSignal.shared.wait(limit: min(.milliseconds(250), max(deadline - clock.now, .zero))) { !self.isSpeaking }
+        }
+    }
+
     var isSpeaking: Bool {
         guard isRealtimeActive() else { return fallback.isSpeaking }
         guard let session = voice?.session else { return false }
@@ -266,9 +278,11 @@ final class RealtimeTalkOutput: TalkSpeechOutput {
             while !awaitingResponse, !queued.isEmpty {
                 send(queued.removeFirst())
             }
+            SpeechCompletionSignal.shared.fire()
         case .responseInterrupted, .error:
             awaitingResponse = false
             queued.removeAll()
+            SpeechCompletionSignal.shared.fire()
         default:
             break
         }
@@ -283,6 +297,7 @@ final class RealtimeTalkOutput: TalkSpeechOutput {
         awaitingResponse = false
         voice?.session.cancelCurrentResponse()
         fallback.shutUp()
+        SpeechCompletionSignal.shared.fire()
     }
 }
 
@@ -318,5 +333,16 @@ final class TalkSpeechOutputRouter: TalkSpeechOutput {
     func shutUp() {
         realtime()?.shutUp()
         fallback.shutUp()
+    }
+
+    func prewarm() {
+        if realtime()?.isRealtimeActive() != true { fallback.prewarm() }
+    }
+
+    func waitUntilFinished(limit: Duration) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + limit
+        if let realtime = realtime(), realtime.isSpeaking { await realtime.waitUntilFinished(limit: limit) }
+        await fallback.waitUntilFinished(limit: max(deadline - clock.now, .zero))
     }
 }

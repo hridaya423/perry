@@ -1,0 +1,57 @@
+[package]
+name = "perry-brain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "perry-mcp"
+path = "src/bin/perry-mcp.rs"
+test = false
+
+[[bin]]
+name = "perry-brain-smoke"
+path = "src/bin/perry-brain-smoke.rs"
+test = false
+
+[[bin]]
+name = "perry-brain-fake"
+path = "src/bin/perry-brain-fake.rs"
+test = false
+doc = false
+
+[dependencies]
+perry-core.workspace = true
+perry-platform.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "net", "fs"] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2"] }
+url = "2"
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.9"
+regex = "1"
+fancy-regex = "0.14"
+unicode-segmentation = "1"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+unicode-normalization = "0.1"
+caseless = "0.2"
+
+[dev-dependencies]
+perry-platform = { workspace = true, features = ["testing"] }
+proptest = "1"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+flate2 = "1"
+tar = "0.4"
+
+[lints]
+workspace = true

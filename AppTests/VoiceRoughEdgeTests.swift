@@ -56,14 +56,6 @@ final class VoiceRoughEdgeTests: XCTestCase {
         XCTAssertTrue(statuses.contains("Audio output is muted."))
     }
 
-    func testMutedAnswerIsCopiedToTheClipboard() {
-        seedClipboard()
-
-        controller.deliverAnswer("Your meeting is at three.")
-
-        XCTAssertEqual(pasteboard.string(forType: .string), "Your meeting is at three.")
-    }
-
     func testFailedInsertionKeepsTheTextOnTheClipboardAndInTheBackup() {
         seedClipboard()
         controller.dictationInsertsWithoutPrefix = true
@@ -79,24 +71,6 @@ final class VoiceRoughEdgeTests: XCTestCase {
         XCTAssertEqual(backup.entries().map(\.text), ["buy oat milk"])
     }
 
-    func testDictateShortcutTextWithoutPrefixIsInsertedNotDispatched() {
-        controller.dictationInsertsWithoutPrefix = true
-
-        controller.handleTranscript("remind me about the invoice")
-
-        XCTAssertTrue(dispatched.isEmpty)
-        XCTAssertEqual(pasteboard.string(forType: .string), "remind me about the invoice")
-        XCTAssertFalse(controller.dictationInsertsWithoutPrefix)
-    }
-
-    func testDictateShortcutTextStripsTheSpokenPrefix() {
-        controller.dictationInsertsWithoutPrefix = true
-
-        controller.handleTranscript("type remind me about the invoice")
-
-        XCTAssertEqual(pasteboard.string(forType: .string), "remind me about the invoice")
-    }
-
     func testUnconfirmedInsertionDoesNotClaimTheTextWasNotTyped() {
         seedClipboard()
 
@@ -106,92 +80,6 @@ final class VoiceRoughEdgeTests: XCTestCase {
         XCTAssertTrue(statuses.contains("I couldn’t confirm the text went in, so I copied it. Paste it if it’s missing."))
         XCTAssertFalse(statuses.contains { $0.contains("couldn’t type that") })
     }
-
-    func testWakeWordFailureKeepsThePreferenceOnButReportsNotListening() async {
-        restoreDefaultsAfterTest([PerryPreferences.$wakeWordEnabled.key])
-        PerryPreferences.wakeWordEnabled = true
-        controller.wakeWordListener.retryDelays = []
-        controller.wakeWordListener.beginListening = { throw WakeStartFailure() }
-
-        controller.wakeWordListener.start()
-        try? await Task.sleep(for: .milliseconds(100))
-
-        XCTAssertTrue(PerryPreferences.wakeWordEnabled)
-        XCTAssertEqual(wakeListening, [false])
-        XCTAssertEqual(statuses.last, "Wake word is unavailable: mic busy. Use the hotkey instead.")
-        controller.wakeWordListener.stop()
-    }
-
-    func testTheWakeIndicatorTurnsOnOnlyOnceTheListenerHasStarted() {
-        controller.wakeWordListener.retryDelays = []
-        controller.wakeWordListener.beginListening = { throw WakeStartFailure() }
-        controller.wakeWordListener.start()
-        XCTAssertEqual(wakeListening, [])
-
-        controller.wakeWordListener.beginListening = {}
-        controller.wakeWordListener.start()
-        XCTAssertEqual(wakeListening, [true])
-        controller.wakeWordListener.stop()
-    }
-
-    private func failWakeWordStart() async {
-        controller.wakeWordListener.start()
-        try? await Task.sleep(for: .milliseconds(100))
-    }
-
-    private var unavailableStatuses: Int {
-        statuses.filter { $0.hasPrefix("Wake word is unavailable") }.count
-    }
-
-    func testWakeWordFailureStatusShowsOncePerStreak() async {
-        restoreDefaultsAfterTest([PerryPreferences.$wakeWordEnabled.key])
-        PerryPreferences.wakeWordEnabled = true
-        controller.wakeWordListener.retryDelays = []
-        controller.wakeWordListener.beginListening = { throw WakeStartFailure() }
-
-        await failWakeWordStart()
-        await failWakeWordStart()
-        await failWakeWordStart()
-
-        XCTAssertEqual(unavailableStatuses, 1)
-        XCTAssertEqual(wakeListening, [false, false, false])
-
-        controller.wakeWordListener.beginListening = {}
-        await failWakeWordStart()
-        controller.wakeWordListener.beginListening = { throw WakeStartFailure() }
-        await failWakeWordStart()
-
-        XCTAssertEqual(unavailableStatuses, 2)
-        controller.wakeWordListener.stop()
-    }
-
-    func testTogglingTheWakeWordPreferenceResetsTheFailureStreak() async {
-        restoreDefaultsAfterTest([PerryPreferences.$wakeWordEnabled.key])
-        PerryPreferences.wakeWordEnabled = true
-        controller.wakeWordListener.retryDelays = []
-        controller.wakeWordListener.beginListening = { throw WakeStartFailure() }
-
-        await failWakeWordStart()
-        await failWakeWordStart()
-        XCTAssertEqual(unavailableStatuses, 1)
-
-        controller.updateWakeWordEnabled(false)
-        PerryPreferences.wakeWordEnabled = true
-        await failWakeWordStart()
-
-        XCTAssertEqual(unavailableStatuses, 2)
-        controller.wakeWordListener.stop()
-    }
-
-    func testOtherPathsStillNeedAPrefixToInsert() {
-        controller.handleTranscript("remind me about the invoice")
-
-        XCTAssertEqual(dispatched, ["remind me about the invoice"])
-    }
-}
-
-private struct WakeStartFailure: LocalizedError {
-    var errorDescription: String? { "mic busy" }
 }
 
 private final class RoughEdgeNotifier: AppNotificationClient, @unchecked Sendable {

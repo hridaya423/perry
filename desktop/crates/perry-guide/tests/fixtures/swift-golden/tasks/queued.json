@@ -1,0 +1,48 @@
+{
+  "tasks" : [
+    {
+      "executionPlan" : {
+        "actions" : [
+          {
+            "approvalRequirement" : "action",
+            "id" : "write",
+            "idempotency" : "nonIdempotent",
+            "operation" : {
+              "transform" : {
+                "command" : {
+                  "createUTF8File" : {
+                    "contents" : "  é\r\n\t🍐\n  ",
+                    "path" : "one.txt"
+                  }
+                },
+                "workspace" : "file:\/\/\/var\/folders\/w9\/p_fpb3_x05n45_bt9_3wp5hw0000gn\/T\/perry-golden-guide-A76057F9-47BB-4967-83B0-5BEAF0E89FAE\/workspace\/"
+              }
+            },
+            "postcondition" : {
+              "fileContents" : {
+                "_0" : "  é\r\n\t🍐\n  "
+              }
+            },
+            "summary" : "Create one.txt",
+            "timeout" : 30
+          }
+        ],
+        "goal" : "Write \"one\"",
+        "planID" : "00000000-0000-4000-8000-000000000040",
+        "requestedScopes" : [
+          "workspaceWrite"
+        ],
+        "schemaVersion" : 1,
+        "taskID" : "task-one"
+      },
+      "id" : "task-one",
+      "intent" : "none",
+      "nextStepIndex" : 0,
+      "planKind" : "executable",
+      "recoveryDisposition" : "current",
+      "revision" : "16A9D4F8-C993-4356-9A98-9814DF26079D",
+      "state" : "queued"
+    }
+  ],
+  "version" : 5
+}

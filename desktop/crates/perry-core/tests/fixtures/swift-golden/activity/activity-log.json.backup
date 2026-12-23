@@ -1,0 +1,13 @@
+{
+  "entries" : [
+    {
+      "actionSummary" : "renamed 3 files in Finder",
+      "outcome" : "allowed",
+      "reversible" : true,
+      "targetAppBundleID" : "com.apple.finder",
+      "tier" : "yellow",
+      "timestamp" : "2024-08-26T19:20:00Z"
+    }
+  ],
+  "version" : 1
+}

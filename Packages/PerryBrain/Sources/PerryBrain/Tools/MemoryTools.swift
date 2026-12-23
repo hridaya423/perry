@@ -32,10 +32,12 @@ public enum MemoryToolExecutors {
     }
 
     private struct WriteTool: ToolExecutor {
+        /// Both files go into every request in full, so their length costs time as well as space.
+        static let maxBytes = 4000
         let files: MemoryFiles
         let spec = ToolSpec(
             name: "memory.write",
-            description: "Update Perry's memory files (profile = stable preferences, context = current project).",
+            description: "Update Perry's memory files (profile = stable preferences, context = current project). Only for what the user will need again, never for a single task. Each holds \(WriteTool.maxBytes) bytes.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -55,15 +57,13 @@ public enum MemoryToolExecutors {
                   let text = call.arguments["text"]?.stringValue else {
                 throw WorkspaceFileError("missing section or text")
             }
-            let append = call.arguments["mode"]?.stringValue == "append"
-            switch section {
-            case "profile":
-                try files.writeProfile(append ? files.profile() + text : text)
-            case "context":
-                try files.writeContext(append ? files.context() + text : text)
-            default:
-                throw WorkspaceFileError("unknown section: \(section)")
+            guard ["profile", "context"].contains(section) else { throw WorkspaceFileError("unknown section: \(section)") }
+            let old = section == "profile" ? files.profile() : files.context()
+            let new = call.arguments["mode"]?.stringValue == "append" ? old + text : text
+            guard new.utf8.count <= max(Self.maxBytes, old.utf8.count - 1) else {
+                throw WorkspaceFileError("nothing was saved: that makes the \(section) \(new.utf8.count) bytes, and it holds \(Self.maxBytes). Read it, then replace it with a shorter one that keeps only what still matters.")
             }
+            try section == "profile" ? files.writeProfile(new) : files.writeContext(new)
             return .text(call.id, "{\"updated\":\"\(section)\"}")
         }
     }

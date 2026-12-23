@@ -1,0 +1,18 @@
+[
+  {
+    "actionSummary" : "renamed 3 files in Finder",
+    "outcome" : "allowed",
+    "reversible" : true,
+    "targetAppBundleID" : "com.apple.finder",
+    "tier" : "yellow",
+    "timestamp" : "2024-08-26T19:20:00Z"
+  },
+  {
+    "actionSummary" : "a\/b \"q\" \\ tab\t nl\n cr\r bs\b ff\f c1\u0001 us\u001f del ls  ps  é 😀 \u0000",
+    "outcome" : "denied",
+    "reversible" : false,
+    "tier" : "red",
+    "timestamp" : "1969-12-31T23:43:19Z",
+    "verified" : true
+  }
+]

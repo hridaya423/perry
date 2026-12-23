@@ -14,10 +14,6 @@ final class AcpRegistryTests: XCTestCase {
     ]}
     """#.utf8)
 
-    func testParsesOnlyAgentsThisMacCanRunOverHTTPS() {
-        XCTAssertEqual(AcpRegistry.parse(registry).map(\.id), ["pkg", "bin", "nosum"])
-    }
-
     func testPackageAgentsNeedTheirLauncherAndBinariesNeedAChecksum() throws {
         let entries = AcpRegistry.parse(registry)
         let npx = URL(fileURLWithPath: "/opt/homebrew/bin/npx")
@@ -99,21 +95,4 @@ private final class StubArchive: URLProtocol {
     }
 
     override func stopLoading() {}
-}
-
-final class AcpRegistryLiveTests: XCTestCase {
-    func testFetchesTheRealRegistryAndInstallsAChecksummedAgent() async throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["PERRY_LIVE_ACP_REGISTRY"] == "1", "Set PERRY_LIVE_ACP_REGISTRY=1 to contact the ACP registry.")
-        let entries = try await AcpRegistry.fetch()
-        XCTAssertGreaterThan(entries.count, 30)
-        let goose = try XCTUnwrap(entries.first { $0.id == "goose" })
-        guard case .download(let archive, let sha256, let command, let arguments, let environment) = goose.availability(launcher: { _ in nil }) else {
-            return XCTFail("expected a checksummed download")
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("acp-live-\(UUID().uuidString)")
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        let agent = try await AcpRegistry.install(goose, archive: archive, sha256: sha256, command: command, arguments: arguments, environment: environment, into: root)
-        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: agent.command))
-        XCTAssertEqual(agent.arguments, ["acp"])
-    }
 }

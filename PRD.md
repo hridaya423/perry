@@ -45,7 +45,7 @@ The global hotkey wakes Perry near your cursor. Optional ambient wake is off by 
 
 - Step-follows-you teaching: point at control 1, wait while you act, detect the screen changed, point at control 2.
 - "Show me everything" paints the full annotated path at once (numbered markers + arrows on a transparent overlay).
-- Uses exact-window images, accessibility data, and local OCR obtained through the embedded Cua boundary. Optional direct providers can reason over an image when the user starts a grounded task.
+- Uses exact-window images, accessibility data, and local OCR that Perry reads itself. Optional direct providers can reason over an image when the user starts a grounded task.
 - Screen reading happens only while a session runs.
 
 ### Do mode (hands-off autonomy)
@@ -100,19 +100,19 @@ Notch-only features, cloud accounts, billing, hosted inference, Windows/Linux, p
 flowchart TD
     HK[Hotkey / wake word] --> Sess[Session Orchestrator]
     Sess --> Voice[Realtime voice\nApple fallback]
-    Sess --> Guide[Guide engine\nCua + OCR]
+    Sess --> Guide[Guide engine\nscreen reading + OCR]
     Sess --> Doer[Do supervisor]
     Guide --> OV[Overlay + companion]
     Doer --> Guard[Trust guard\nblocked lists + tiers]
     Guard --> RT{Runtime router}
     RT --> CLI[Codex/Claude/OpenCode]
     RT --> BYOK[Direct providers]
-    Guide --> CUA[Embedded Cua host]
+    Guide --> Screen[Window reading and control]
     Sess --> Mem[(Memory JSON\nlocal)]
     Sess --> Log[(Activity log\nlocal)]
 ```
 
-`SessionController` owns the typed application session state. Application lifecycle code composes voice, guide, execution, integration, persistence, Cua, and overlay workers without owning their policy.
+`SessionController` owns the typed application session state. Application lifecycle code composes voice, guide, execution, integration, persistence, screen control, and overlay workers without owning their policy.
 
 ```mermaid
 stateDiagram-v2
@@ -128,7 +128,7 @@ stateDiagram-v2
     Reporting --> Idle
 ```
 
-The embedded Cua host is the sole production computer-control and operating-system capture boundary. Perry retains OCR, geometry, guide reasoning, overlays, and in-memory image transforms. It does not ship a competing ScreenCaptureKit control stack or an internal HTTP control bridge.
+Perry reads and controls windows in its own process: macOS accessibility for controls, ScreenCaptureKit for pictures. `WindowReader` and `WindowHands` do that for windows behind others, and `NamedStepsTool` for the window in front. Nothing outside the app takes part, and no control bridge listens on the network.
 
 Runtime boundaries:
 
@@ -173,14 +173,13 @@ Transparent ink-on-glass aesthetic inherited from the overlay engine: high-contr
 
 ## 10. Release evidence
 
-Capabilities progress through `absent → wired → unit-tested → live-tested → release-proven`. A signed build is not generally available until clean-machine onboarding, live Cua and provider suites, privacy capture, notarization, update rollback, and the six Perry acceptance journeys all pass.
+Capabilities progress through `absent → wired → unit-tested → live-tested → release-proven`. A signed build is not generally available until clean-machine onboarding, live screen control and provider suites, privacy capture, notarization, update rollback, and the six Perry acceptance journeys all pass.
 
 ## 11. Risks
 
 - **God-object gravity:** lifecycle code cannot absorb guide, runtime, voice, integration, or persistence policy.
 - **Local-model disappointment:** mitigated by the honest hardware gate rather than marketing promises.
-- **macOS API churn** (AX and the upstream Cua Driver across OS updates): pin the driver contract, maintain an OS-compat test matrix, and fail closed when the driver is unavailable.
-- **Upstream divergence:** Cua is pinned to a tested revision, artifact hash, protocol version, and capability manifest.
+- **macOS API churn** (accessibility and window capture across OS updates): maintain an OS-compat test matrix, and stop with an explanation when a window can’t be read.
 - **Name/legal:** run product-name and original-character clearance before launch.
 
 ## 12. Open decisions deferred deliberately

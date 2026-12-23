@@ -72,11 +72,6 @@ final class ModifierHoldMonitor {
         source.start()
     }
 
-    func stop() {
-        source.stop()
-        resetCaptureState()
-    }
-
     func handle(timestamp: TimeInterval, modifiers: ModifierSet, isFlagsChanged: Bool, tapDisabled: Bool) {
         let typeSet = typeTap()
         let typeHeld = modifiers.isSuperset(of: typeSet)

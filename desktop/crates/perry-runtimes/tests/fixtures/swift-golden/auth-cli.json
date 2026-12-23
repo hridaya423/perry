@@ -1,0 +1,106 @@
+[
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stdout" : "{\"loggedIn\":true}"
+  },
+  {
+    "exitCode" : 1,
+    "status" : {
+      "explanation" : "authentication is missing",
+      "isUsable" : false
+    },
+    "stdout" : "{\"loggedIn\":false}"
+  },
+  {
+    "exitCode" : 1,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an inconsistent login status",
+      "isUsable" : false
+    },
+    "stdout" : "{\"loggedIn\":true}"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an inconsistent login status",
+      "isUsable" : false
+    },
+    "stdout" : "{\"loggedIn\":false}"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stdout" : "{\"loggedIn\":1}"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stdout" : "{\"loggedIn\":\"true\"}"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stdout" : "{}"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stdout" : "not json"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stdout" : "{\"loggedIn\":null}"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stdout" : "  {\"loggedIn\":true}  "
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authenticated",
+      "isUsable" : true
+    },
+    "stdout" : "{\"loggedIn\":true,\"extra\":1}"
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stdout" : ""
+  },
+  {
+    "exitCode" : 0,
+    "status" : {
+      "explanation" : "authentication status is unknown: Claude Code returned an unrecognized login status",
+      "isUsable" : false
+    },
+    "stdout" : "[{\"loggedIn\":true}]"
+  }
+]

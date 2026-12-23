@@ -1,6 +1,5 @@
 import Foundation
 import CoreFoundation
-import PerryCore
 
 public struct BYOKAgentEndpoint: Equatable, Sendable {
     public let baseURL: URL

@@ -43,6 +43,10 @@ final class ForegroundTaskController: ObservableObject {
     private var doStartTask: Task<Void, Never>?
     private var foregroundActivityGeneration = UUID()
     private var observedForegroundTaskID: UUID?
+    private var places = SteerPlaces()
+    private var corrections = PendingCorrections()
+    private var ended: (goal: String, state: SteerRouter.State, at: Date)?
+    private static let endedTaskMemory: TimeInterval = 600
 
     let activityStripState = AgentActivityStripState()
     let activityStripID = UUID()
@@ -98,6 +102,8 @@ final class ForegroundTaskController: ObservableObject {
             if observedForegroundTaskID != execution.taskID {
                 foregroundActivityGeneration = UUID()
                 observedForegroundTaskID = execution.taskID
+                places = SteerPlaces()
+                ended = nil
             }
         case .invoking:
             break
@@ -214,6 +220,7 @@ final class ForegroundTaskController: ObservableObject {
 
     private func preflight(attemptID: UUID) async -> Bool {
         PerfMark.mark("task.preflight.begin")
+        AXQuery.warm()
         defer { PerfMark.mark("task.preflight.end") }
         guard taskStartIsCurrent(attemptID) else { return false }
         let permissions = await probe.permissionSnapshot()
@@ -223,14 +230,6 @@ final class ForegroundTaskController: ObservableObject {
             hooks.setStatus("Accessibility and Screen Recording are required for a grounded task.")
             voice.speak("I need Accessibility and Screen Recording permission before I can safely take that on.")
             hooks.requestOnboarding()
-            return false
-        }
-        let screenHealth = await probe.screenHealth()
-        guard taskStartIsCurrent(attemptID) else { return false }
-        guard screenHealth.ready else {
-            guard taskStartIsCurrent(attemptID) else { return false }
-            hooks.setStatus(screenHealth.summary)
-            voice.speak(screenHealth.summary)
             return false
         }
         return true
@@ -309,10 +308,13 @@ final class ForegroundTaskController: ObservableObject {
         )
         guard presentRunStart(execution, attemptID: attemptID, bubble: "Working on \(goal)…"),
               sessionController.transition({ try sessionController.setExecutionPhase(.running) }) else { return nil }
+        PerfMark.mark("task.run.start")
         hooks.setStatus("Working…")
 
         let threadID = conversationID ?? UUID()
         activeRun = AgentRunHandle(coordinator: coordinator, threadID: threadID)
+        places.add(target)
+        corrections = PendingCorrections()
         let runID = UUID()
         workerLease.set(worker, for: runID)
         defer {
@@ -322,10 +324,14 @@ final class ForegroundTaskController: ObservableObject {
 
         var answer = ""
         var stepIndex = 0
-        var actionCalls: [String: String] = [:]
+        var actionCalls: [String: (summary: String, tier: TrustTier, index: Int)] = [:]
         var actionsDone = 0
         var lastActionFailure: String?
         var usedGUI = false
+        let preview = AnswerPreview { [weak self] text in
+            guard let self, self.executionIsCurrent(taskUUID) else { return }
+            self.hooks.setTranscriptPreview(text)
+        }
         let result = await coordinator.runToEnd(threadID: threadID, goal: goal, kind: .doTask, runID: runID, target: target) { event in
             guard executionIsCurrent(taskUUID), !Task.isCancelled else {
                 coordinator.stop(threadID: threadID)
@@ -334,54 +340,69 @@ final class ForegroundTaskController: ObservableObject {
             switch event {
             case .textDelta(let delta):
                 answer += delta
-                hooks.setTranscriptPreview(answer)
+                preview.submit(answer)
             case .toolCallStarted(let call):
                 usedGUI = usedGUI || Self.isGUITool(call.name)
-                let summary = Self.toolStepSummary(call)
+                let summary = ToolWords.doing(call)
                 overlayState.agentTaskBubbleText = summary
                 hooks.setStatus(summary)
                 guard !coordinator.toolIsReadOnly(named: call.name) else { break }
-                actionCalls[call.id] = summary
+                let step = (summary: summary, tier: coordinator.toolTier(named: call.name) ?? .yellow, index: stepIndex)
+                actionCalls[call.id] = step
                 sessionController.transition {
                     try sessionController.recordExecutionStep(
-                        id: call.id,
-                        summary: summary,
-                        tier: coordinator.toolTier(named: call.name) ?? .yellow,
-                        reversible: false,
-                        index: stepIndex
+                        id: call.id, summary: step.summary, tier: step.tier, reversible: false, index: step.index
                     )
                 }
                 stepIndex += 1
             case .toolCallFinished(let result):
+                places.add(coordinator.observedTarget(runID: runID))
                 let first = result.content.compactMap({ part -> String? in
                     if case .text(let text) = part { return text.components(separatedBy: .newlines).first }
                     return nil
                 }).first
                 if let first { hooks.setStatus(first) }
-                if let summary = actionCalls[result.callID] {
+                if let step = actionCalls[result.callID] {
                     if result.isError {
-                        lastActionFailure = "\(summary) failed" + (first.map { ": \($0)" } ?? "")
+                        lastActionFailure = "\(step.summary) failed" + (first.map { ": \($0)" } ?? "")
                     } else {
+                        sessionController.transition {
+                            try sessionController.recordExecutionStep(
+                                id: result.callID, summary: step.summary, tier: step.tier, reversible: false,
+                                index: step.index, finished: true
+                            )
+                        }
                         actionsDone += 1
                         lastActionFailure = nil
                     }
                 }
             case .note(let note):
-                hooks.setStatus(note)
+                hooks.setStatus(corrections.applied(note: note) ? "Applied your correction." : note)
             case .draw(let command):
                 overlayState.apply(command)
             case .finished:
                 break
             }
         }
+        preview.flush()
         let finish: AgentFinish = Task.isCancelled ? .interrupted : result.finish
         if Task.isCancelled { coordinator.stop(threadID: threadID) }
+        ended = (goal, finish == .completed ? .finished : .stopped, Date())
+        defer {
+            if let unread = corrections.unread {
+                corrections = PendingCorrections()
+                hooks.setStatus("The task ended before it read \(unread).")
+                voice.speak("The task ended before it read your correction.")
+            }
+        }
         guard executionIsCurrent(taskUUID) else {
             return .blocked(reason: "the execution session changed")
         }
         let outcome = await finalizeTask(
             with: finish.doOutcome(stepsRun: actionsDone),
-            headline: finish == .completed ? Self.doHeadline(actionsDone: actionsDone, lastActionFailure: lastActionFailure, answer: answer) : nil
+            headline: finish == .completed
+                ? (result.receipt ?? Self.doHeadline(actionsDone: actionsDone, lastActionFailure: lastActionFailure, answer: answer))
+                : nil
         )
         if usedGUI, outcome.isCompleted { hooks.guiTaskCompleted() }
         return outcome
@@ -394,14 +415,6 @@ final class ForegroundTaskController: ObservableObject {
 
     static func isGUITool(_ name: String) -> Bool {
         name.hasPrefix("ui.")
-    }
-
-    private static func toolStepSummary(_ call: ToolCall) -> String {
-        let label = call.arguments["label"]?.stringValue
-            ?? call.arguments["path"]?.stringValue
-            ?? call.arguments["bundleID"]?.stringValue
-            ?? call.arguments["elementID"]?.stringValue
-        return label.map { "\(call.name) \($0)" } ?? call.name
     }
 
     static func doHeadline(actionsDone: Int, lastActionFailure: String?, answer: String) -> String? {
@@ -425,6 +438,7 @@ final class ForegroundTaskController: ObservableObject {
 
     func pause() {
         guard let activeRun, sessionController.transition({ try sessionController.setExecutionPhase(.paused) }) else { return }
+        PerfMark.mark("task.paused")
         hooks.setStatus("Pausing before the next step.")
         activeRun.pause()
     }
@@ -490,20 +504,45 @@ final class ForegroundTaskController: ObservableObject {
         await activeRun?.stop().value
     }
 
-    func steer(_ instruction: String) {
-        guard !handoffToHuman else { return }
+    var steerCandidate: SteerRouter.Candidate? {
+        if case .executing(let execution) = sessionController.state {
+            var places = places
+            if let bundleID = execution.appBundleID { places.bundleIDs.insert(bundleID) }
+            let state: SteerRouter.State = execution.lifecycle == .stopping ? .stopped : .running
+            return places.candidate(id: Self.steerID, goal: execution.goal, state: state)
+        }
+        guard let ended, Date().timeIntervalSince(ended.at) < Self.endedTaskMemory else { return nil }
+        return places.candidate(id: Self.steerID, goal: ended.goal, state: ended.state)
+    }
+
+    static let steerID = "foreground"
+
+    func steer(_ instruction: String, context: String = "") {
         let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard case .executing(let execution) = sessionController.state,
-              execution.lifecycle == .running || execution.lifecycle == .paused,
-              let activeRun else { return }
-        activeRun.steer(trimmed)
+        func refuse(_ reason: String) {
+            let message = "\(reason), so I didn’t send “\(trimmed)”."
+            hooks.setStatus(message)
+            voice.speak(message)
+        }
+        guard !handoffToHuman else { return refuse("You’re doing this step. Choose Resume first") }
+        guard case .executing(let execution) = sessionController.state, let activeRun else {
+            return refuse("That task has ended")
+        }
+        guard execution.lifecycle == .running || execution.lifecycle == .paused else {
+            return refuse("I can’t take direction right now")
+        }
+        let paused = execution.lifecycle == .paused
+        guard !paused || activeRun.continuesInPlace else { return refuse("That task is paused. Resume it first") }
+        let sent = PendingCorrections.message(trimmed, context: context)
+        activeRun.steer(sent)
         if activeRun.continuesInPlace {
-            hooks.setStatus("Steering: \(trimmed)")
+            corrections.add(sent: sent, said: trimmed)
+            hooks.setStatus("Steering: \(trimmed)" + (paused ? ". I’ll use it when you resume." : ""))
             return
         }
         guard sessionController.transition({ try sessionController.setExecutionPhase(.paused) }) else { return }
-        handoffGoal = "\(execution.goal) — user steered: \(trimmed)"
+        handoffGoal = "\(execution.goal) — user steered: \(sent)"
         handoffToHuman = true
         hooks.setStatus("Replanning with your instruction…")
         activeRun.pause()
@@ -627,14 +666,6 @@ final class ForegroundTaskController: ObservableObject {
 
 #if DEBUG
     var debugActivityState: AgentActivityStripState { activityStripState }
-
-    var debugForegroundActivityGeneration: UUID {
-        foregroundActivityGeneration
-    }
-
-    func debugScheduleActivityRetirement(taskID: UUID, generation: UUID, after delay: TimeInterval) {
-        scheduleActivityRetirement(taskID: taskID, generation: generation, after: delay)
-    }
 
     func debugInvokeActivityStop() {
         if NotchPresentation.shared.contains(activityStripID) { cancel() }

@@ -1,0 +1,14 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "peeking": true,
+   "layout_mode": {
+    "kind": "peek",
+    "content": null
+   },
+   "content_shown": true
+  }
+ }
+}

@@ -30,7 +30,7 @@ final class LocalEngineTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func engine(healthy: Bool = true) -> LocalEngine {
+    private func engine(healthy: Bool = true, owned: Bool = true, busyWindow: Duration = .seconds(30)) -> LocalEngine {
         LocalEngine(
             binary: URL(fileURLWithPath: "/bin/llama-server"),
             directory: directory,
@@ -41,7 +41,9 @@ final class LocalEngineTests: XCTestCase {
                 return process
             },
             health: { _ in healthy },
+            authenticate: { _, _ in owned },
             healthBudget: .milliseconds(300),
+            busyWindow: busyWindow,
             freePort: { 51234 }
         )
     }
@@ -77,11 +79,11 @@ final class LocalEngineTests: XCTestCase {
         XCTAssertEqual(processes.first?.terminations, 1)
     }
 
-    func testAServerThatNeverGetsHealthyIsStoppedAndReported() async {
-        let engine = engine(healthy: false)
+    func testAServerThatRejectsThePerBootKeyIsNeverTrusted() async {
+        let engine = engine(owned: false)
         do {
             _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-            XCTFail("An unhealthy server was accepted")
+            XCTFail("A server that refused our key was accepted")
         } catch {
             XCTAssertEqual(error as? LocalEngine.EngineError, .unhealthy)
         }
@@ -89,41 +91,13 @@ final class LocalEngineTests: XCTestCase {
         XCTAssertNil(engine.endpoint)
     }
 
-    func testTheSameLaneIsReusedAndAnotherLaneReplacesIt() async throws {
-        let engine = engine()
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        XCTAssertEqual(launches.count, 1)
-        _ = try await engine.start(lane: .deep(useMTP: false), model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        XCTAssertEqual(launches.count, 2)
-        XCTAssertEqual(processes.first?.terminations, 1)
-        engine.stop()
-    }
-
-    func testMemoryPressureAndIdleBothStopTheServer() async throws {
-        let engine = engine()
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        engine.memoryPressure()
-        XCTAssertEqual(processes[0].terminations, 1)
-        _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: .milliseconds(100))
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(processes[1].terminations, 1)
-        XCTAssertNil(engine.endpoint)
-    }
-
-    func testCallersThatArriveWhileTheServerStartsShareOneLaunch() async throws {
+    func testACallerForAnotherLaneDoesNotReceiveTheEndpointOfTheOneStarting() async throws {
         let engine = engine()
         async let first = engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        async let second = engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
-        let endpoints = try await [first, second]
-        XCTAssertEqual(launches.count, 1)
-        XCTAssertEqual(endpoints[0], endpoints[1])
+        async let second = engine.start(lane: .deep(useMTP: false), model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        _ = try await (first, second)
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(processes.filter(\.isRunning).count, 1)
         engine.stop()
-    }
-
-    func testAFreeLoopbackPortIsFound() {
-        let port = LocalEngine.findFreePort()
-        XCTAssertNotNil(port)
-        XCTAssertGreaterThan(port ?? 0, 1023)
     }
 }

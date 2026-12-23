@@ -101,18 +101,52 @@ public actor MemoryStore {
 
     @discardableResult
     public func remember(_ record: MemoryRecord) -> Bool {
-        guard configuration.enabled,
-              configuration.categoryToggles[record.category] == true else {
-            return false
-        }
+        rememberAll([record])
+    }
+
+    public func rememberAll(_ additions: [MemoryRecord]) -> Bool {
+        guard configuration.enabled, !additions.isEmpty,
+              additions.allSatisfy({ configuration.categoryToggles[$0.category] == true }) else { return false }
         var nextRecords = records
-        if let subject = record.subject {
-            nextRecords.removeAll { $0.category == record.category && $0.subject == subject }
+        for record in additions {
+            if let subject = record.subject {
+                nextRecords.removeAll { $0.category == record.category && $0.subject == subject }
+            }
+            // Doing the same thing again is not another thing to remember.
+            nextRecords.removeAll { $0.category == record.category && $0.appBundleID == record.appBundleID && $0.summary == record.summary }
+            nextRecords.append(record)
         }
-        nextRecords.append(record)
+        nextRecords = Self.tidied(nextRecords, at: Date())
         guard persist(configuration: configuration, records: nextRecords, includeMarkdown: true) else {
             return false
         }
+        records = nextRecords
+        return true
+    }
+
+    private static func limit(_ category: MemoryRecord.Category) -> Int {
+        switch category {
+        case .pastSession: 50
+        case .appWorkflow: 100
+        case .aboutYou, .preference: 200
+        }
+    }
+
+    /// Drops what has expired and, in a category that is full, what is oldest.
+    static func tidied(_ records: [MemoryRecord], at now: Date) -> [MemoryRecord] {
+        var room = Dictionary(uniqueKeysWithValues: MemoryRecord.Category.allCases.map { ($0, limit($0)) })
+        return records.reversed().filter { record in
+            guard record.isLive(at: now), let left = room[record.category], left > 0 else { return false }
+            room[record.category] = left - 1
+            return true
+        }.reversed()
+    }
+
+    @discardableResult
+    public func tidy(at now: Date = Date()) -> Bool {
+        let nextRecords = Self.tidied(records, at: now)
+        guard nextRecords.count < records.count else { return true }
+        guard persist(configuration: configuration, records: nextRecords, includeMarkdown: true) else { return false }
         records = nextRecords
         return true
     }
@@ -139,12 +173,27 @@ public actor MemoryStore {
     }
 
     public func promptContext(appBundleID: String?, query: String? = nil, limit: Int = 12) -> String? {
-        let recalled = recall(category: nil, appBundleID: nil).filter { record in
-            record.appBundleID == nil || record.appBundleID == appBundleID
+        guard configuration.enabled else { return nil }
+        let now = Date()
+        let toggles = configuration.categoryToggles
+        var standing: [MemoryRecord] = []
+        var eligible: [MemoryRecord] = []
+        for record in records {
+            guard toggles[record.category] == true, record.isLive(at: now) else { continue }
+            if let app = record.appBundleID, app != appBundleID { continue }
+            if record.category == .aboutYou, record.expiresAt == nil {
+                standing.append(record)
+            } else {
+                eligible.append(record)
+            }
         }
-        let standing = recalled.filter { $0.category == .aboutYou && $0.expiresAt == nil }
-        let rest = Self.ranked(recalled.filter { !($0.category == .aboutYou && $0.expiresAt == nil) }, query: query)
-        let chosen = Array(standing.suffix(limit)) + rest.prefix(max(0, min(8, limit - standing.count)))
+        let slots = max(0, limit)
+        // Newer facts used to push out older ones, however much more the older ones had to do with the request.
+        var chosen = standing.count > slots ? Self.topScored(standing, query: query, limit: slots) : standing
+        let remaining = slots - standing.count
+        if remaining > 0 {
+            chosen += Self.topScored(eligible, query: query, limit: min(8, remaining))
+        }
         guard !chosen.isEmpty else { return nil }
         let ordered = query?.isEmpty == false ? chosen : chosen.sorted { $0.createdAt < $1.createdAt }
         return ordered.map { record in
@@ -154,13 +203,43 @@ public actor MemoryStore {
     }
 
     static func ranked(_ records: [MemoryRecord], query: String?) -> [MemoryRecord] {
-        let recent = records.sorted { $0.createdAt > $1.createdAt }
-        guard let query, !query.isEmpty, let embedding = NLEmbedding.sentenceEmbedding(for: .english) else { return recent }
-        return recent.enumerated().sorted { left, right in
-            let leftDistance = embedding.distance(between: query, and: left.element.summary)
-            let rightDistance = embedding.distance(between: query, and: right.element.summary)
-            return leftDistance == rightDistance ? left.offset < right.offset : leftDistance < rightDistance
-        }.map(\.element)
+        topScored(records, query: query, limit: records.count)
+    }
+
+    private struct Scored {
+        let record: MemoryRecord
+        let distance: Double
+        let offset: Int
+    }
+
+    private static func topScored(_ records: [MemoryRecord], query: String?, limit: Int) -> [MemoryRecord] {
+        guard limit > 0, !records.isEmpty else { return [] }
+        let recent = records.enumerated().sorted { left, right in
+            left.element.createdAt == right.element.createdAt
+                ? left.offset < right.offset
+                : left.element.createdAt > right.element.createdAt
+        }
+        guard let query, !query.isEmpty, let embedding = NLEmbedding.sentenceEmbedding(for: .english) else {
+            return recent.prefix(limit).map(\.element)
+        }
+        var best: [Scored] = []
+        best.reserveCapacity(min(limit, recent.count))
+        for (offset, entry) in recent.enumerated() {
+            let candidate = Scored(
+                record: entry.element,
+                distance: embedding.distance(between: query, and: entry.element.summary),
+                offset: offset
+            )
+            if best.count == limit, let worst = best.last, !isBetter(candidate, than: worst) { continue }
+            let index = best.firstIndex { isBetter(candidate, than: $0) } ?? best.count
+            best.insert(candidate, at: index)
+            if best.count > limit { best.removeLast() }
+        }
+        return best.map(\.record)
+    }
+
+    private static func isBetter(_ left: Scored, than right: Scored) -> Bool {
+        left.distance == right.distance ? left.offset < right.offset : left.distance < right.distance
     }
 
     @discardableResult

@@ -1,0 +1,204 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "layout_mode": {
+    "kind": "workspace"
+   }
+  },
+  "onboarding": {
+   "interview": {
+    "step": {
+     "kind": "done"
+    },
+    "reaction": null,
+    "extracting": false,
+    "thinking": false,
+    "draft": "",
+    "facts": {
+     "name": "Sam",
+     "work": "Designer",
+     "apps": "Figma, Slack",
+     "goal": "",
+     "spoken": "Sam",
+     "style": ""
+    },
+    "notes": [],
+    "import_failed": false,
+    "summary_lines": [],
+    "question_count": 0
+   }
+  },
+  "home": {
+   "sidebar_selection": {
+    "kind": "settings"
+   }
+  },
+  "settings": {
+   "preferences": {
+    "settings_tab": "brain"
+   },
+   "screen_status": "Screen control is ready."
+  },
+  "brain": {
+   "selected_model": "acp",
+   "profiles": [
+    {
+     "id": "A1111111-1111-1111-1111-111111111111",
+     "preset_id": "openai",
+     "base_url": "https://api.openai.com",
+     "model": "gpt-5",
+     "fast_model": "gpt-5-mini",
+     "key_account": "brain.profile.A1111111-1111-1111-1111-111111111111",
+     "has_key": true
+    },
+    {
+     "id": "B2222222-2222-2222-2222-222222222222",
+     "preset_id": "openai",
+     "base_url": "https://api.openai.com",
+     "model": "gpt-4.1",
+     "fast_model": null,
+     "key_account": "brain.profile.B2222222-2222-2222-2222-222222222222",
+     "has_key": false
+    }
+   ],
+   "active_profile_id": "A1111111-1111-1111-1111-111111111111",
+   "profile_checks": [
+    {
+     "id": "A1111111-1111-1111-1111-111111111111",
+     "check": {
+      "kind": "checked",
+      "model": "gpt-5",
+      "result": {
+       "text": {
+        "kind": "passed"
+       },
+       "vision": {
+        "kind": "passed"
+       },
+       "tools": {
+        "kind": "failed",
+        "message": "No tool calls came back."
+       }
+      }
+     }
+    }
+   ],
+   "profile_models": {
+    "preset_id": "openai",
+    "base_url": "https://api.openai.com",
+    "loading": false,
+    "models": [
+     "gpt-5",
+     "gpt-5-mini",
+     "gpt-4.1"
+    ],
+    "error": null
+   },
+   "setup_states": [
+    {
+     "choice": "chatGPT",
+     "state": {
+      "kind": "needs_sign_in"
+     }
+    },
+    {
+     "choice": "claudeCode",
+     "state": {
+      "kind": "ready",
+      "detail": "Claude Code 2.1"
+     }
+    },
+    {
+     "choice": "acp",
+     "state": {
+      "kind": "ready",
+      "detail": "Cursor 1.4"
+     }
+    }
+   ],
+   "installed_agents": [
+    {
+     "id": "cursor",
+     "name": "Cursor",
+     "command": "cursor-agent",
+     "arguments": [
+      "acp"
+     ],
+     "environment": {}
+    }
+   ],
+   "runtime_commands": [
+    {
+     "name": "ChatGPT",
+     "status": "Installed, not signed in",
+     "ready": false,
+     "sign_in_here": true,
+     "sign_in": null,
+     "sign_out": null
+    },
+    {
+     "name": "Claude Code",
+     "status": "Installed, not signed in",
+     "ready": false,
+     "sign_in_here": false,
+     "sign_in": "claude login",
+     "sign_out": "claude logout"
+    }
+   ],
+   "acp_agent": {
+    "id": "cursor",
+    "name": "Cursor",
+    "command": "cursor-agent",
+    "arguments": [
+     "acp"
+    ],
+    "environment": {}
+   },
+   "acp_registry": {
+    "entries": [
+     {
+      "id": "gemini-cli",
+      "name": "Gemini CLI",
+      "summary": "Google’s coding agent for the terminal.",
+      "availability": {
+       "kind": "ready",
+       "agent": {
+        "id": "gemini",
+        "name": "Gemini CLI",
+        "command": "gemini",
+        "arguments": [
+         "--acp"
+        ],
+        "environment": {}
+       }
+      }
+     },
+     {
+      "id": "opencode-dl",
+      "name": "OpenCode",
+      "summary": "An open-source coding agent for the terminal.",
+      "availability": {
+       "kind": "download"
+      }
+     },
+     {
+      "id": "kimi",
+      "name": "Kimi CLI",
+      "summary": "Needs a program that isn’t on this PC.",
+      "availability": {
+       "kind": "unavailable",
+       "reason": "Install uv first."
+      }
+     }
+    ],
+    "loading": false,
+    "installing": null,
+    "error": null
+   },
+   "runtime_summary": "I found 2 coding agents."
+  }
+ }
+}

@@ -1,0 +1,186 @@
+{
+  "tasks" : [
+    {
+      "agentThreadID" : "00000000-0000-4000-8000-000000000042",
+      "goal" : "Reconcile é",
+      "id" : "task-agent",
+      "intent" : "none",
+      "nextStepIndex" : 0,
+      "planKind" : "agent",
+      "recoveryDisposition" : "current",
+      "revision" : "E9EA78A9-4E68-449F-B188-A64576238F85",
+      "state" : "running"
+    },
+    {
+      "executionPlan" : {
+        "actions" : [
+          {
+            "approvalRequirement" : "action",
+            "id" : "write",
+            "idempotency" : "nonIdempotent",
+            "operation" : {
+              "transform" : {
+                "command" : {
+                  "createUTF8File" : {
+                    "contents" : "  é\r\n\t🍐\n  ",
+                    "path" : "one.txt"
+                  }
+                },
+                "workspace" : "file:\/\/\/var\/folders\/w9\/p_fpb3_x05n45_bt9_3wp5hw0000gn\/T\/perry-golden-guide-A76057F9-47BB-4967-83B0-5BEAF0E89FAE\/workspace\/"
+              }
+            },
+            "postcondition" : {
+              "fileContents" : {
+                "_0" : "  é\r\n\t🍐\n  "
+              }
+            },
+            "summary" : "Create one.txt",
+            "timeout" : 30
+          }
+        ],
+        "goal" : "Write \"one\"",
+        "planID" : "00000000-0000-4000-8000-000000000040",
+        "requestedScopes" : [
+          "workspaceWrite"
+        ],
+        "schemaVersion" : 1,
+        "taskID" : "task-one"
+      },
+      "id" : "task-one",
+      "inFlightStepID" : "write",
+      "intent" : "cancel",
+      "nextStepIndex" : 0,
+      "planKind" : "executable",
+      "recoveryDisposition" : "current",
+      "revision" : "C746F264-A0BF-4E68-8F7D-AB8A49381177",
+      "state" : "running",
+      "workspaceJournal" : {
+        "completed" : [
+
+        ],
+        "current" : {
+          "dispatched" : {
+            "_0" : {
+              "actionIndex" : 0,
+              "grant" : {
+                "expiresAt" : 816083246.97355,
+                "id" : "969F13C6-2886-40F5-AFE1-88697FE85A04",
+                "issuedAt" : 816082946.97355,
+                "planDigest" : "f8daefcc0a3c42e007d50774445f1af401e70e9416844b2c4bad200da349090b",
+                "planID" : "00000000-0000-4000-8000-000000000040",
+                "scope" : {
+                  "action" : {
+                    "_0" : "write"
+                  }
+                },
+                "taskID" : "task-one"
+              },
+              "id" : "BF67A8FD-478C-4E04-AAA3-24FCC7FF9BBD"
+            }
+          }
+        }
+      }
+    },
+    {
+      "executionPlan" : {
+        "actions" : [
+          {
+            "approvalRequirement" : "action",
+            "id" : "write-a",
+            "idempotency" : "nonIdempotent",
+            "operation" : {
+              "transform" : {
+                "command" : {
+                  "createUTF8File" : {
+                    "contents" : "a",
+                    "path" : "a.txt"
+                  }
+                },
+                "workspace" : "file:\/\/\/var\/folders\/w9\/p_fpb3_x05n45_bt9_3wp5hw0000gn\/T\/perry-golden-guide-A76057F9-47BB-4967-83B0-5BEAF0E89FAE\/workspace\/"
+              }
+            },
+            "postcondition" : {
+              "fileContents" : {
+                "_0" : "a"
+              }
+            },
+            "summary" : "Create a.txt",
+            "timeout" : 30
+          },
+          {
+            "approvalRequirement" : "action",
+            "id" : "write-b",
+            "idempotency" : "nonIdempotent",
+            "operation" : {
+              "transform" : {
+                "command" : {
+                  "createUTF8File" : {
+                    "contents" : "b",
+                    "path" : "b.txt"
+                  }
+                },
+                "workspace" : "file:\/\/\/var\/folders\/w9\/p_fpb3_x05n45_bt9_3wp5hw0000gn\/T\/perry-golden-guide-A76057F9-47BB-4967-83B0-5BEAF0E89FAE\/workspace\/"
+              }
+            },
+            "postcondition" : {
+              "fileContents" : {
+                "_0" : "b"
+              }
+            },
+            "summary" : "Create b.txt",
+            "timeout" : 30
+          }
+        ],
+        "goal" : "Write two",
+        "planID" : "00000000-0000-4000-8000-000000000041",
+        "requestedScopes" : [
+          "workspaceWrite"
+        ],
+        "schemaVersion" : 1,
+        "taskID" : "task-two"
+      },
+      "id" : "task-two",
+      "intent" : "pause",
+      "nextStepIndex" : 1,
+      "planKind" : "executable",
+      "recoveryDisposition" : "current",
+      "revision" : "8E4375AB-38B2-47EA-9018-4D615FF36EF8",
+      "state" : "paused",
+      "workspaceJournal" : {
+        "completed" : [
+          {
+            "attempt" : {
+              "actionIndex" : 0,
+              "grant" : {
+                "expiresAt" : 816083246.979502,
+                "id" : "8BCD7480-BE22-409F-8026-1850CC80E671",
+                "issuedAt" : 816082946.979502,
+                "planDigest" : "eb7cd347ff9b6f41a20b4ed94a712acafc43eafea125dbd495029f0bc6cf5563",
+                "planID" : "00000000-0000-4000-8000-000000000041",
+                "scope" : {
+                  "action" : {
+                    "_0" : "write-a"
+                  }
+                },
+                "taskID" : "task-two"
+              },
+              "id" : "126C2FA7-4591-439D-941D-8AFD332DA8EA"
+            },
+            "receipt" : {
+              "actionID" : "write-a",
+              "effect" : {
+                "createdFile" : {
+                  "byteCount" : 1,
+                  "path" : "a.txt"
+                }
+              },
+              "planDigest" : "eb7cd347ff9b6f41a20b4ed94a712acafc43eafea125dbd495029f0bc6cf5563",
+              "planID" : "00000000-0000-4000-8000-000000000041"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "version" : 5
+}

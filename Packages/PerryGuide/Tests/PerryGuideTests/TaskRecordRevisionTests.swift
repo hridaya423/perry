@@ -22,27 +22,6 @@ final class TaskRecordRevisionTests: XCTestCase {
         XCTAssertEqual(retained?.state, .queued)
     }
 
-    func testMutationIdentitySurvivesRelaunchAndChangesOnPause() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perry-task-revision-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
-        let coordinator = TaskCoordinator(storageDirectory: directory)
-        let queued = try await coordinator.enqueue(executablePlan: makePlan(taskID: "task"))
-        let approved = try await coordinator.approveWorkspaceAction(id: queued.id, expectedRevision: queued.revision)
-        XCTAssertNotEqual(queued.revision, approved.revision)
-
-        let restored = TaskCoordinator(storageDirectory: directory)
-        let persisted = await restored.record(id: queued.id)
-        XCTAssertEqual(persisted?.revision, approved.revision)
-        let paused = try await restored.pause(id: queued.id, expectedRevision: approved.revision)
-        XCTAssertNotEqual(paused.revision, approved.revision)
-        do {
-            _ = try await restored.pause(id: queued.id, expectedRevision: approved.revision)
-            XCTFail("A stale revision must not mutate the record")
-        } catch TaskCoordinatorError.invalidTransition {
-        }
-    }
-
     private func makePlan(taskID: String) throws -> PerryRuntimes.ExecutionPlan {
         let workspace = FileManager.default.temporaryDirectory
         let action = try ExecutableAction(

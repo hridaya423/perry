@@ -1,0 +1,42 @@
+{
+ "state": "empty",
+ "patch": {
+  "notch": {
+   "open": true,
+   "content_shown": true,
+   "shows_interaction": true,
+   "layout_mode": {
+    "kind": "focused",
+    "content": null
+   },
+   "current": "00000000-0000-0000-0000-0000000000c1",
+   "entries": [
+    {
+     "id": "00000000-0000-0000-0000-0000000000c1",
+     "priority": "guide",
+     "title": null,
+     "card": {
+      "kind": "guide_controls"
+     },
+     "preserves_workspace": false,
+     "content_height": null
+    }
+   ]
+  },
+  "guide_controls": {
+   "step_position": 2,
+   "target_label": "Choose the project folder in the sidebar.",
+   "marker_captions": [
+    "Open Finder",
+    "Choose the project folder in the sidebar.",
+    "Open the README"
+   ],
+   "pending_prompt": null,
+   "pending_choices": [],
+   "has_postcondition": false,
+   "can_go_back": true,
+   "map_is_presented": false,
+   "input_is_pending": false
+  }
+ }
+}

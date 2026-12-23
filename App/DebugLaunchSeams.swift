@@ -240,7 +240,7 @@ extension AppController {
             guard let data = try? JSONSerialization.data(withJSONObject: row),
                   let handle = FileHandle(forWritingAtPath: path) else { return }
             handle.seekToEndOfFile()
-            handle.write(data + Data([0x0a]))
+            try? handle.write(contentsOf: data + Data([0x0a]))
             try? handle.close()
         }
     }
@@ -253,6 +253,19 @@ extension AppController {
         ) { [weak self] note in
             guard let self, let goal = note.userInfo?["goal"] as? String, !goal.isEmpty else { return }
             self.debugDispatch(goal)
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("app.perry.task-drill-control"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let foreground = self?.subsystems.foreground else { return }
+            switch note.userInfo?["action"] as? String {
+            case "pause": foreground.pause()
+            case "resume": foreground.resume()
+            case "stop": foreground.cancel()
+            default: break
+            }
         }
     }
 
@@ -288,7 +301,7 @@ enum AgentTrace {
         line.append(0x0A)
         if let handle = try? FileHandle(forWritingTo: file) {
             handle.seekToEndOfFile()
-            handle.write(line)
+            try? handle.write(contentsOf: line)
             try? handle.close()
         } else {
             try? line.write(to: file)

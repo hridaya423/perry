@@ -73,7 +73,7 @@ final class AgentActivityStripState: ObservableObject {
             detail = ask.question
         case .talking(let talk):
             phase = .working
-            title = talk.isListening ? "Listening" : "Answering"
+            title = talk.isListening ? talk.earlyReceipt ?? "Listening" : "Answering"
             detail = talk.transcript.isEmpty ? "Point and speak" : talk.transcript
         case .executing(let execution):
             startedAt = execution.startedAt

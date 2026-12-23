@@ -51,6 +51,7 @@ struct SetupBeat: View {
     @State private var voiceOverride: SpeechEngineChoice?
     @State private var hideOverride: Bool?
     @ObservedObject private var installer = KokoroInstaller.shared
+    @ObservedObject private var speech = StreamingSpeechInstaller.shared
     @State private var voiceError: String?
     @State private var refresh = 0
     @State private var chooserTab = SetupRecommendation.Brain.cloud
@@ -143,7 +144,7 @@ struct SetupBeat: View {
             freeGB = Double(local.freeDiskBytes) / 1e9
             offers = local.offers(profile: profile)
             SetupFactsProbe.forget()
-            keyCapture.onSaved = { service in
+            keyCapture.onSaved = { service, _ in
                 voiceOverride = .cloud(service)
                 SetupFactsProbe.forget()
                 refresh += 1
@@ -264,7 +265,7 @@ struct SetupBeat: View {
     }
 
     private var primaryTitle: String {
-        if brain.isSigningIn { return "Waiting for sign-in…" }
+        if brain.isSigningIn { return brain.signInProgress }
         return needsChatGPT ? "Connect ChatGPT" : "Looks good"
     }
 
@@ -324,10 +325,18 @@ struct SetupBeat: View {
     }
 
     private var hearingRow: some View {
-        SetupRow(systemImage: "mic.fill", tint: TileTint.teal, title: "Hearing",
-                 detail: advice.hearing == .speechAnalyzer ? "On this Mac. Fast and private." : "On this Mac. Works offline.") {
-            EmptyView()
+        SetupRow(systemImage: "mic.fill", tint: TileTint.teal, title: "Hearing", detail: hearingDetail) {
+            if speech.progress == nil, StreamingSpeechInstaller.isOffered() {
+                Button("Download") { speech.start() }
+            }
         }
+    }
+
+    private var hearingDetail: String {
+        if let progress = speech.progress { return "Downloading, \(Int(progress * 100))%." }
+        if let failure = speech.failure { return failure }
+        if StreamingSpeechInstaller.isOffered() { return "On this Mac. 225\u{00A0}MB makes it quicker." }
+        return advice.hearing == .speechAnalyzer ? "On this Mac. Fast and private." : "On this Mac. Works offline."
     }
 
     private var privacyRow: some View {
@@ -382,7 +391,7 @@ struct SetupBeat: View {
 
     private func accept() {
         if brainPick == .local || cloudReady { keepPick() }
-        if brainPick == .local, local.phase == .notSetUp, local.hasEngine, let localOffer {
+        if brainPick == .local, local.phase == .notSetUp, let localOffer {
             local.choose(localOffer)
             Task { await local.setUp(localOffer.rung) }
         }

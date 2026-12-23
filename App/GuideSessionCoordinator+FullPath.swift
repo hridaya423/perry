@@ -1,7 +1,6 @@
 import Foundation
 import PerryCore
 import PerryGuide
-import PerryRuntimes
 
 struct EverythingGuideSession {
     let id: UUID
@@ -13,7 +12,7 @@ struct EverythingGuideSession {
 }
 
 extension GuideSessionCoordinator {
-    func runFullGuide(guide: GuideSessionState, capture: ScreenCapturedWindow) async throws {
+    func runFullGuide(guide: GuideSessionState, capture: ScreenCapturedWindow, prefetch: GuideContextPrefetch? = nil) async throws {
         guard let snapshot = capture.accessibilitySnapshotModel else {
             finishGuide(guideID: guide.id, outcome: .failed, summary: "I couldn’t read that window. Try again.")
             return
@@ -25,7 +24,6 @@ extension GuideSessionCoordinator {
             snapshot: snapshot,
             processID: target.processID,
             windowID: target.windowID,
-            connectionGeneration: target.connectionGeneration,
             windowBounds: AXElementFrame(x: target.x, y: target.y, width: target.width, height: target.height),
             screenshotData: capture.screenshotData.isEmpty ? nil : capture.screenshotData,
             screenshotMIMEType: capture.screenshotMIMEType,
@@ -37,7 +35,7 @@ extension GuideSessionCoordinator {
             finishGuide(guideID: guide.id, outcome: .failed, summary: "That window is protected, so I can’t guide inside it.")
             return
         }
-        let guideContext = await planningContext(appBundleID: snapshot.appBundleID)
+        let guideContext = await planningContext(appBundleID: snapshot.appBundleID, prefetch: prefetch)
         guard guideIsCurrent(guide.id) else { return }
         let steps = try await makeGuidePlanner(for: guide).visiblePath(goal: guide.goal, observation: observation, context: guideContext)
         if let barrier = fullGuideContinuationBarrier {

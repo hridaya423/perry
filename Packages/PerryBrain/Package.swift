@@ -25,7 +25,6 @@ let package = Package(
         ),
         .executableTarget(
             name: "perry-mcp",
-            dependencies: ["PerryBrain"],
             path: "Sources/perry-mcp"
         ),
         .testTarget(

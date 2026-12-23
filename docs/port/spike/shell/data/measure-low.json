@@ -1,0 +1,73 @@
+{
+    "label":  "low",
+    "seconds":  60,
+    "cores":  32,
+    "avg_cpu_pct_core":  0.711,
+    "avg_cpu_pct_machine":  0.0222,
+    "max_cpu_pct_core":  8.843,
+    "max_ws_mb":  312.5,
+    "max_private_mb":  163.6,
+    "max_private_ws_mb":  74.3,
+    "last_private_ws_mb":  42.8,
+    "last_ws_mb":  136,
+    "last_private_mb":  160.4,
+    "procs":  7,
+    "per_process":  [
+                        {
+                            "pid":  35620,
+                            "name":  "perry-shell-spike.exe",
+                            "type":  "app",
+                            "cpu_pct_core":  0.071,
+                            "ws_mb":  29.1,
+                            "private_mb":  8.4
+                        },
+                        {
+                            "pid":  31644,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "browser",
+                            "cpu_pct_core":  0.124,
+                            "ws_mb":  29.8,
+                            "private_mb":  31.1
+                        },
+                        {
+                            "pid":  35704,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "crashpad-handler",
+                            "cpu_pct_core":  0.018,
+                            "ws_mb":  12.6,
+                            "private_mb":  3.2
+                        },
+                        {
+                            "pid":  17940,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "gpu-process",
+                            "cpu_pct_core":  0.249,
+                            "ws_mb":  20.6,
+                            "private_mb":  73.2
+                        },
+                        {
+                            "pid":  49544,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0.018,
+                            "ws_mb":  14.1,
+                            "private_mb":  11
+                        },
+                        {
+                            "pid":  44284,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "utility",
+                            "cpu_pct_core":  0,
+                            "ws_mb":  2.1,
+                            "private_mb":  7.3
+                        },
+                        {
+                            "pid":  37200,
+                            "name":  "msedgewebview2.exe",
+                            "type":  "renderer",
+                            "cpu_pct_core":  0.231,
+                            "ws_mb":  27.7,
+                            "private_mb":  26.2
+                        }
+                    ]
+}

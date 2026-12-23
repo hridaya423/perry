@@ -1,0 +1,405 @@
+{
+  "session": {
+    "state": {
+      "kind": "invoking",
+      "id": "00000000-0000-0000-0000-0000000010ad",
+      "started_at": 1700000000.0
+    },
+    "status_line": "Reading the screen before I answer…",
+    "transcript_preview": ""
+  },
+  "notch": {
+    "entries": [],
+    "shows_interaction": true,
+    "current": null,
+    "open": false,
+    "content_shown": false,
+    "peeking": false,
+    "onboarding_height": null,
+    "peek_height": null,
+    "peek_thread": null,
+    "layout_mode": {
+      "kind": "workspace"
+    },
+    "panel_frame": {
+      "x": 0.0,
+      "y": 0.0,
+      "width": 0.0,
+      "height": 0.0
+    },
+    "status_pill": null,
+    "peek_rows": [],
+    "resting_eyes": false
+  },
+  "activity": {
+    "phase": "starting",
+    "title": "Starting",
+    "detail": "Getting ready",
+    "progress": null,
+    "tier": null,
+    "verification": null,
+    "steps": [],
+    "started_at": null,
+    "is_expanded": false,
+    "can_retry": false,
+    "handed_to_human": false,
+    "steering_available": false,
+    "take_over_available": false,
+    "stop_available": true,
+    "retry_available": false
+  },
+  "guide_controls": {
+    "step_position": 1,
+    "target_label": null,
+    "marker_captions": [],
+    "pending_prompt": null,
+    "pending_choices": [],
+    "has_postcondition": false,
+    "can_go_back": false,
+    "map_is_presented": false,
+    "input_is_pending": false
+  },
+  "routine_review": {
+    "phase": "recording",
+    "event_count": 0,
+    "name": "",
+    "steps": [],
+    "parameterized_steps": [],
+    "parameter_prompts": [],
+    "parameter_values": {}
+  },
+  "talk": {
+    "click_state": "idle",
+    "transcript": "",
+    "answer": "",
+    "error": null,
+    "level": 0.0,
+    "end_progress": 0.0
+  },
+  "overlay": {
+    "buddy_state": "idle",
+    "task_bubble_text": null,
+    "voice_state": "idle",
+    "audio_power_level": 0.0,
+    "detected_element_location": null,
+    "detected_element_frame": null,
+    "agent_task_bubble_text": null,
+    "external_cursors": [],
+    "guidance_overlays": [],
+    "circle_live_points": [],
+    "circle_snapped_rect": null,
+    "circle_snap_label": null,
+    "control_glow_rect": null,
+    "control_glow_label": null,
+    "overlay_visible": false,
+    "panel_screen_frame": null,
+    "pointer_position": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "pointer_on_screen": false,
+    "eyes": {
+      "mood": "resting",
+      "lid": 1.0,
+      "look": {
+        "width": 0.0,
+        "height": 0.0
+      },
+      "swollen": false
+    }
+  },
+  "home": {
+    "new_conversation_target": null,
+    "conversation_targets": {},
+    "target_choices": [],
+    "conversation_positions": {},
+    "onboarding_active": false,
+    "new_conversation_draft": "",
+    "is_creating_conversation": false,
+    "search": "",
+    "unsaved_inputs": [],
+    "saving_inputs": [],
+    "storage_error": null,
+    "drafts": {},
+    "pending_questions": {},
+    "queued_follow_ups": {},
+    "paused_queues": [],
+    "thread_errors": {},
+    "threads": [],
+    "filtered_threads": [],
+    "perrys": [],
+    "sidebar_selection": null,
+    "composer_mode": "ask",
+    "composer_notice": null,
+    "working_threads": [],
+    "stopping_threads": [],
+    "running_threads": [],
+    "streaming_answers": {},
+    "suggestions": [],
+    "routines": [],
+    "remembered": {},
+    "file_piles": []
+  },
+  "background_tasks": {
+    "records": [],
+    "persistence_error": null,
+    "running_count": 0,
+    "undoing_ids": []
+  },
+  "brain": {
+    "selected_model": "chatGPT",
+    "is_signing_in": false,
+    "sign_in_error": null,
+    "account": {
+      "kind": "unknown"
+    },
+    "local_models": [],
+    "local_checks": [],
+    "active_explanation": "",
+    "profiles": [],
+    "active_profile_id": null,
+    "profile_checks": [],
+    "acp_agent": null,
+    "setup_states": [],
+    "local_phase": {
+      "kind": "not_set_up"
+    },
+    "kokoro": {
+      "downloading": false,
+      "failure": null
+    },
+    "machine_line": "",
+    "local_offers": [],
+    "local_chosen": null,
+    "profile_error": null,
+    "installed_agents": [],
+    "profile_models": {
+      "preset_id": "",
+      "base_url": "",
+      "loading": false,
+      "models": [],
+      "error": null
+    },
+    "acp_registry": {
+      "entries": null,
+      "loading": false,
+      "installing": null,
+      "error": null
+    },
+    "runtime_commands": [],
+    "runtime_summary": "",
+    "codex_download": null
+  },
+  "onboarding": {
+    "beat": null,
+    "direction": "forward",
+    "permissions": null,
+    "choosing_brain": false,
+    "interview": null,
+    "listening": false,
+    "heard": ""
+  },
+  "permission_guide": {
+    "phase": null
+  },
+  "connectors": {
+    "connectors": [],
+    "status": {},
+    "sign_in_not_saved": [],
+    "integrations": []
+  },
+  "settings": {
+    "preferences": {
+      "settings_tab": "general",
+      "onboarding_completed": false,
+      "onboarding_beat": null,
+      "onboarding_dismissed": false,
+      "open_at_login": true,
+      "pause_hint_uses": 0,
+      "notch_status_enabled": true,
+      "notch_hover_peek": true,
+      "sounds_enabled": true,
+      "last_seen_version": null,
+      "routine_offered": false,
+      "wake_word_enabled": false,
+      "type_gesture": "doubleTap:control",
+      "dictate_gesture": "hold:fn",
+      "wake_gesture": "chord:option+command:31",
+      "talk_gesture": "hold:control+option",
+      "model_choice": "chatGPT",
+      "model_profiles": null,
+      "active_model_profile": null,
+      "acp_agent": null,
+      "claude_code_model": null,
+      "chat_gpt_model": null,
+      "byok_vision_endpoint": null,
+      "byok_vision_model": null,
+      "local_memory_budget": "nothing",
+      "local_cloud_fallback": "ask",
+      "local_model": null,
+      "speech_output_enabled": true,
+      "speech_rate": 1.0,
+      "speech_voice_identifier": null,
+      "speech_engine": "",
+      "setup_priority": "recommended",
+      "hide_personal_details": false,
+      "dictation_language": "automatic",
+      "dictation_input_device_id": null,
+      "realtime_voice_provider": null,
+      "realtime_voice_endpoint": null,
+      "realtime_voice_model": null,
+      "realtime_voice_voice": "marin",
+      "realtime_voice_speed": 1.0,
+      "realtime_voice_instructions": "You are Perry, a concise and helpful desktop voice assistant. Speak naturally and keep replies short unless the user asks for detail.",
+      "realtime_voice_protocol": "automatic",
+      "workspace_root": null,
+      "suggestions_enabled": false,
+      "suggestions_last_run_day": 0.0,
+      "suggestions_ignored_days": 0,
+      "suggestions_pending": null,
+      "voice_response_caption_opacity": 0.9
+    },
+    "mic_meter": {
+      "level": 0.0,
+      "is_running": false,
+      "problem": null
+    },
+    "shortcut_check": "idle",
+    "voice_key_capture": {
+      "kind": "idle"
+    },
+    "shortcuts": [
+      {
+        "role": "talk",
+        "title": "Talk to Perry",
+        "pill_text": "⌃⌥",
+        "recording": false,
+        "notice": null,
+        "conflict": false,
+        "presets": [
+          {
+            "gesture": "hold:rightOption+option",
+            "label": "Hold right ⌥",
+            "selected": false
+          },
+          {
+            "gesture": "hold:control+option",
+            "label": "Hold ⌃⌥",
+            "selected": true
+          }
+        ],
+        "custom_selected": false
+      },
+      {
+        "role": "type",
+        "title": "Type to Perry",
+        "pill_text": "2× ⌃",
+        "recording": false,
+        "notice": null,
+        "conflict": false,
+        "presets": [
+          {
+            "gesture": "doubleTap:control",
+            "label": "Double-tap ⌃",
+            "selected": true
+          },
+          {
+            "gesture": "doubleTap:option",
+            "label": "Double-tap ⌥",
+            "selected": false
+          },
+          {
+            "gesture": "doubleTap:command",
+            "label": "Double-tap ⌘",
+            "selected": false
+          }
+        ],
+        "custom_selected": false
+      },
+      {
+        "role": "dictate",
+        "title": "Dictate anywhere",
+        "pill_text": "fn",
+        "recording": false,
+        "notice": null,
+        "conflict": false,
+        "presets": [
+          {
+            "gesture": "chord:option+command:49",
+            "label": "Hold ⌥⌘Space",
+            "selected": false
+          },
+          {
+            "gesture": "doubleTap:capsLock",
+            "label": "Double-tap Caps Lock",
+            "selected": false
+          },
+          {
+            "gesture": "hold:control+option+command",
+            "label": "Hold ⌃⌥⌘",
+            "selected": false
+          }
+        ],
+        "custom_selected": true
+      },
+      {
+        "role": "wake",
+        "title": "Open Perry",
+        "pill_text": "⌥⌘O",
+        "recording": false,
+        "notice": null,
+        "conflict": false,
+        "presets": [
+          {
+            "gesture": "chord:option+command:35",
+            "label": "Press ⌥⌘P",
+            "selected": false
+          },
+          {
+            "gesture": "chord:option+command:31",
+            "label": "Press ⌥⌘O",
+            "selected": true
+          },
+          {
+            "gesture": "chord:control+command:35",
+            "label": "Press ⌃⌘P",
+            "selected": false
+          },
+          {
+            "gesture": "chord:control+command:31",
+            "label": "Press ⌃⌘O",
+            "selected": false
+          }
+        ],
+        "custom_selected": false
+      }
+    ],
+    "shortcut_error": null,
+    "memory": {
+      "enabled": false,
+      "categories": [],
+      "records": [],
+      "record_notes": [],
+      "profile": [],
+      "import_request": "",
+      "can_import": false,
+      "importing": false,
+      "import_result": null,
+      "error": null
+    },
+    "permissions": null,
+    "wayland": false,
+    "skills": [],
+    "replacements": [],
+    "pronunciations": [],
+    "calendar": {
+      "access": "unavailable",
+      "asking": false,
+      "failure": null
+    },
+    "voice_keys": [],
+    "voices": [],
+    "realtime_key_saved": false,
+    "screen_status": null
+  }
+}
