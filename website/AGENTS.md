@@ -16,6 +16,7 @@ node scripts/verify.cjs dist   # Mac mini only; set PW to a Playwright install, 
 - The canonical origin is `SITE` in `app/release.js`. Changing the domain is that one line.
 - `app/release.js` reads the version and DMG from the latest GitHub release at build time. Do not hardcode them. Rebuild after each release. The license is the `LICENSE` constant there and must match the root `LICENSE` on `main`.
 - Comparison pages pass `rounds` and `show` to `GuidePage`. Their full-screen parts are in `app/versus.jsx`. Every fact about a competitor needs a link in that page's `Sources`.
+- `vercel.json` sets `cleanUrls`. Without it the exported pages only open with `.html` and every guide link is a 404. After a deploy, open one guide on the live site.
 - Guide pages: add an entry to `app/guides.js` and a folder with `page.jsx`. The footer, sitemap and `llms.txt` read that list.
 - Change `updated` (in `guides.js`, or `release.js` for the homepage) only when the content changes.
 - Competitor facts carry a source link on the page. Recheck them before changing `updated`.
