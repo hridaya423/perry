@@ -54,4 +54,12 @@ final class EarlyTurnTests: XCTestCase {
             XCTAssertEqual(said, "Asked again.")
         }
     }
+
+    func testPerryNeverReadsItsOwnWindowsOffTheMainThread() async {
+        let read = await Task.detached {
+            let app = AXUIElementCreateApplication(getpid())
+            return AXQuery.string(app, kAXRoleAttribute) != nil || AXQuery.batch(app, [kAXRoleAttribute]) != nil
+        }.value
+        XCTAssertFalse(read, "SwiftUI can lock up for good, and the request with it")
+    }
 }

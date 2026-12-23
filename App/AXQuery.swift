@@ -21,7 +21,14 @@ enum AXQuery {
         element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
     }
 
+    /// macOS answers for Perry's own windows on the thread that asks, and there SwiftUI can lock up for good on any thread but the main one.
+    private static func maySafelyAsk(_ element: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        return Thread.isMainThread || AXUIElementGetPid(element, &pid) != .success || pid != getpid()
+    }
+
     static func batch(_ element: AXUIElement, _ names: [String]) -> [Any]? {
+        guard maySafelyAsk(element) else { return nil }
         var result: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &result) == .success,
               let values = result as? [Any], values.count == names.count else { return nil }
@@ -35,6 +42,7 @@ enum AXQuery {
     }
 
     static func raw(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        guard maySafelyAsk(element) else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
         return value
