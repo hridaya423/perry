@@ -12,11 +12,11 @@ struct LocalTalkObserver: GuideObserving {
     enum Failure: Error, Sendable {
         case accessibilityNotTrusted
         case noTargetWindow
-        case timeout
     }
 
-    private static let overallTimeout: TimeInterval = 4
-    private static let messagingTimeout: Float = 2
+    /// The request waits for this. What is near the pointer only helps with "this one", and a busy app gives it up.
+    private static let nearbyLimit: Duration = .milliseconds(400)
+    private static let pictureLimit: Duration = .milliseconds(1200)
     private static let maxSiblingDescribes = 30
     private static let maxHitChildDescribes = 10
     private static let screenshotMaxPoints: CGFloat = 1600
@@ -39,29 +39,35 @@ struct LocalTalkObserver: GuideObserving {
         guard AXIsProcessTrusted() else { throw Failure.accessibilityNotTrusted }
         let hint = self.hint
         let anchor = pointerAXPoint
-        let store = targetStore
-        return try await Self.withTimeout(seconds: Self.overallTimeout) {
-            guard let window = Self.resolveWindow(hint: hint, anchor: anchor) else {
-                throw Failure.noTargetWindow
-            }
-            async let shot = includeScreenshot ? Self.captureJPEG(windowID: window.windowID, bounds: window.bounds) : nil
-            let elements = Self.elementIndex(pid: window.pid, bounds: window.bounds, anchor: anchor)
-                + MenuBarReader.elements(pid: window.pid)
-            await store.set(window.hint)
-            return GuideObservation(
-                snapshot: AXSnapshot(appBundleID: window.bundleID, windowTitle: window.title, elements: elements),
-                processID: window.pid,
-                windowID: window.windowID,
-                connectionGeneration: nil,
-                windowBounds: AXElementFrame(
-                    x: Double(window.bounds.minX), y: Double(window.bounds.minY),
-                    width: Double(window.bounds.width), height: Double(window.bounds.height)
-                ),
-                screenshotData: await shot,
-                screenshotMIMEType: "image/jpeg",
-                observationID: "local-\(window.windowID)-\(Int(Date().timeIntervalSince1970 * 1000))"
-            )
-        }
+        guard let window = await Self.resolve(hint, anchor) else { throw Failure.noTargetWindow }
+        async let shot = includeScreenshot
+            ? AgentCoordinator.within(Self.pictureLimit) { await Self.captureJPEG(windowID: window.windowID, bounds: window.bounds) } : nil
+        let elements = await AgentCoordinator.within(Self.nearbyLimit) { await Self.nearby(window, anchor) }
+        if elements == nil { PerfMark.mark("talk.capture_app_busy") }
+        await targetStore.set(window.hint)
+        return GuideObservation(
+            snapshot: AXSnapshot(appBundleID: window.bundleID, windowTitle: window.title, elements: elements ?? []),
+            processID: window.pid,
+            windowID: window.windowID,
+            connectionGeneration: nil,
+            windowBounds: AXElementFrame(
+                x: Double(window.bounds.minX), y: Double(window.bounds.minY),
+                width: Double(window.bounds.width), height: Double(window.bounds.height)
+            ),
+            screenshotData: await shot,
+            screenshotMIMEType: "image/jpeg",
+            observationID: "local-\(window.windowID)-\(Int(Date().timeIntervalSince1970 * 1000))"
+        )
+    }
+
+    @concurrent private static func resolve(_ hint: ScreenTargetHint, _ anchor: CGPoint) async -> ResolvedWindow? {
+        resolveWindow(hint: hint, anchor: anchor)
+    }
+
+    /// Nil when the app doesn't answer.
+    @concurrent private static func nearby(_ window: ResolvedWindow, _ anchor: CGPoint) async -> [AXElement]? {
+        guard Keys.isAnswering(window.pid) else { return nil }
+        return elementIndex(pid: window.pid, bounds: window.bounds, anchor: anchor) + MenuBarReader.elements(pid: window.pid)
     }
 
     struct ResolvedWindow: Sendable {
@@ -122,7 +128,6 @@ struct LocalTalkObserver: GuideObserving {
 
     private static func elementIndex(pid: pid_t, bounds: CGRect, anchor: CGPoint) -> [AXElement] {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, messagingTimeout)
 
         var hitRef: AXUIElement?
         _ = AXUIElementCopyElementAtPosition(app, Float(anchor.x), Float(anchor.y), &hitRef)
@@ -251,18 +256,6 @@ struct LocalTalkObserver: GuideObserving {
             configuration: configuration
         ) else { return nil }
         return ModelImage.jpeg(image, quality: jpegQuality)
-    }
-
-    private static func withTimeout<T: Sendable>(seconds: TimeInterval, work: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw Failure.timeout
-            }
-            defer { group.cancelAll() }
-            return try await group.next()!
-        }
     }
 }
 

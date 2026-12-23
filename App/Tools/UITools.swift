@@ -977,9 +977,14 @@ struct UIStepsExecutor: ToolExecutor {
         let observations = worker.observations
         let before = observations.snapshot(runID: context.runID)
         guard before?.live == nil, before?.index.entries.isEmpty != false else { return .steps(steps) }
+        let usesPixels = steps.contains { ($0["x"] ?? .null) != .null }, usesNumbers = steps.contains { $0["elementID"]?.stringValue.map { LiveRows.number($0) != nil } == true }
+        if usesPixels, !usesNumbers, observations.errand(runID: context.runID).seesPictures, let front = await EnvironmentProbe.frontmostTarget().windowID,
+           before?.screenshotData == nil || before?.window.map({ $0.windowID != front }) == true {
+            PerfMark.write("steps.stale.picture", runID: context.runID)
+            return .stale(await NamedStepsTool(worker: worker).show("I sent nothing: those places are from a picture of another window. Take them from this one.\n\n", isError: true, call: call, context: context))
+        }
         guard let seen = try? await observeFront(worker: worker, context: context), let now = observations.snapshot(runID: context.runID), now.live != nil else { return .steps(steps) }
         PerfMark.write("steps.refreshed", runID: context.runID)
-        let usesPixels = steps.contains { ($0["x"] ?? .null) != .null }, usesNumbers = steps.contains { $0["elementID"]?.stringValue.map { LiveRows.number($0) != nil } == true }
         let isSame = before?.window?.windowID == now.window?.windowID && before?.imageSize == now.imageSize
         guard usesNumbers || (usesPixels && !isSame) else { return .steps(steps) }
         // The first picture is made for looking at, so the same window can be a different number of pixels across in it.

@@ -79,6 +79,7 @@ final class QuickPickTests: XCTestCase {
 
     func testOpeningAnInstalledAppLaunchesIt() {
         let apps = ["Safari", "Google Chrome", "Notes", "Final Cut Pro", "Logic Pro"].map { URL(filePath: "/Applications/\($0).app") }
+        XCTAssertEqual(QuickPick.appToLaunch("open finder", installed: QuickPick.installedApps())?.lastPathComponent, "Finder.app", "it lives outside every Applications folder")
         XCTAssertEqual(QuickPick.appToLaunch("Open Safari, please", installed: apps), apps[0])
         XCTAssertEqual(QuickPick.appToLaunch("launch chrome", installed: apps), apps[1])
         XCTAssertEqual(QuickPick.appToLaunch("switch to the Notes app", installed: apps), apps[2])

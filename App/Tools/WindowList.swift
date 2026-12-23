@@ -17,8 +17,20 @@ enum WindowList {
         return answer.wait() ?? read(options, window)
     }
 
+    private struct Taken: @unchecked Sendable {
+        let windows: [[String: Any]]?, options: CGWindowListOption, window: CGWindowID, at: ContinuousClock.Instant
+    }
+
+    private static let recent = OSAllocatedUnfairLock<[Taken]>(initialState: [])
+    /// One step asks some 40 times, often several at once, and each answer takes about 2 ms. No window opens and draws in less than this.
+    private static let life: Duration = .milliseconds(4)
+
     private static func read(_ options: CGWindowListOption, _ window: CGWindowID) -> [[String: Any]]? {
-        CGWindowListCopyWindowInfo(options, window) as? [[String: Any]]
+        let asked = ContinuousClock.now
+        if let taken = recent.withLock({ $0.first { $0.options == options && $0.window == window && $0.at.duration(to: asked) < life } }) { return taken.windows }
+        let windows = CGWindowListCopyWindowInfo(options, window) as? [[String: Any]]
+        recent.withLock { $0 = $0.filter { $0.at.duration(to: asked) < life } + [Taken(windows: windows, options: options, window: window, at: asked)] }
+        return windows
     }
 
     private enum MainThread {

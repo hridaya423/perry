@@ -640,7 +640,6 @@ enum WindowEyes {
         /// On the main thread, because Perry itself answers for a point under its own notch.
         @MainActor static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
             func element(in root: AXUIElement) -> (element: AXUIElement, owner: pid_t)? {
-                AXUIElementSetMessagingTimeout(root, 0.05)
                 var hit: AXUIElement?
                 var owner: pid_t = 0
                 guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let hit,

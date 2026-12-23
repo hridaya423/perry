@@ -1,1 +1,2 @@
+DEAD_CODE_STRIPPING = YES
 #include? "OAuthClients.local.xcconfig"

@@ -543,7 +543,10 @@ final class AgentCoordinator: ObservableObject {
         var rest = goal, mayPlan = spatial != nil
         /// What to say when a plan finds its words already in the box.
         var nothingLeft: String?
-        if command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
+        // Every way of finding a control would wait for the app in turn. The model needs no answer from it to begin.
+        let isBusy = await target?.processID.map { pid in Task.detached { !Keys.isAnswering(pid) } }?.value == true
+        if isBusy { PerfMark.write("quick.skipped_busy", runID: runID) }
+        if !isBusy, command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            let spatial, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID) {
             let spoken = SpokenSteps(goal), left = spoken.remaining(after: spatial.early.map(\.step))
             if left.isEmpty, !earlyReceipts.isEmpty {
@@ -573,7 +576,7 @@ final class AgentCoordinator: ObservableObject {
                 if queue.askedForPlan { mayPlan = false }
             }
         }
-        if quick == nil, nothingLeft == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
+        if !isBusy || QuickPick.launch(rest) != nil, quick == nil, nothingLeft == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            QuickPick.eligible(rest) || QuickPick.namesAControl(rest) || (mayPlan && OnePlan.eligible(rest)),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
             || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
@@ -714,12 +717,12 @@ final class AgentCoordinator: ObservableObject {
                 }
                 if let quick, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
                     if let preparation = quick.preparation {
-                        self.observations.store(.init(index: ElementIndex(elements: []), window: preparation.window, localPlan: preparation), runID: runID)
+                        self.observations.prepare(preparation, runID: runID)
                     }
                     if steps == nil { preparedCall = (quick.call, (earlyReceipts + [quick.receipt]).joined(separator: " ")) }
                     observed = true
                 } else if let command, let local, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
-                    self.observations.store(.init(index: ElementIndex(elements: []), window: local.window, localPlan: local), runID: runID)
+                    self.observations.prepare(local, runID: runID)
                     preparedCall = (command.call, command.receipt)
                     observed = true
                 } else if foregroundDoTask {
@@ -1340,7 +1343,7 @@ final class AgentCoordinator: ObservableObject {
     private func ready(_ choice: QuickPick.Choice, runID: UUID) -> QuickPick.Choice {
         SharedLook.forget()
         if let preparation = choice.preparation {
-            observations.store(.init(index: ElementIndex(elements: []), window: preparation.window, localPlan: preparation), runID: runID)
+            observations.prepare(preparation, runID: runID)
         }
         return choice
     }

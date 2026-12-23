@@ -630,7 +630,6 @@ final class PerryReactionSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private func hitTestProvesTarget(at point: CGPoint, targetBounds: CGRect) -> Bool {
         let timeout: Float = 0.05
         let systemWide = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(systemWide, timeout)
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success, let hit else { return false }
         AXUIElementSetMessagingTimeout(hit, timeout)

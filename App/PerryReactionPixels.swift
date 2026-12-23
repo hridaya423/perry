@@ -2,13 +2,6 @@ import Accelerate
 import CoreGraphics
 import Foundation
 
-struct PerryReactionTemplate: Sendable {
-    let width: Int
-    let height: Int
-    /// 32BGRA, tightly packed.
-    let bgra: [UInt8]
-}
-
 enum PerryPixelPatterns {
     /// Exactly one connected region of near-`color` pixels with area in `minArea...maxArea` (pixels) whose centroid
     /// lies on a matching pixel. More than one qualifying region yields `unique: false`. Scans the frame (or `mask`,
@@ -22,23 +15,6 @@ enum PerryPixelPatterns {
         else { return { _ in nil } }
         let scanner = BlobScanner(color: color, tolerance: tolerance, minArea: minArea, maxArea: maxArea, mask: mask)
         return { scanner.scan($0) }
-    }
-
-    /// One location inside `region` (window points) whose sum of absolute differences with `template` is at most `maxSAD`
-    /// per sampled channel total, and no other location at least half a template away within `margin` of the best.
-    /// A malformed template, region or limits never match.
-    static func uniqueTemplate(
-        _ template: PerryReactionTemplate, in region: CGRect, maxSAD: Int, margin: Int
-    ) -> PerryPixelMatcher {
-        let (size, overflow) = template.width.multipliedReportingOverflow(by: template.height)
-        let (bytes, overflow4) = size.multipliedReportingOverflow(by: 4)
-        guard template.width >= 4, template.height >= 4, !overflow, !overflow4, template.bgra.count == bytes,
-              maxSAD >= 0, margin >= 0
-        else { return { _ in nil } }
-        let limits = (maxSAD: min(maxSAD, 1 << 40), margin: min(margin, 1 << 40))
-        return { frame in
-            TemplateScanner.scan(frame, template: template, region: region, maxSAD: limits.maxSAD, margin: limits.margin)
-        }
     }
 }
 
@@ -239,67 +215,6 @@ private final class BlobScanner: @unchecked Sendable {
                       abs(Int(p[i]) - color.b) <= tolerance else { return nil }
             }
             return PerryReactionDecision(point: CGPoint(x: cx / frame.scale, y: cy / frame.scale), unique: unique)
-        }
-    }
-}
-
-private enum TemplateScanner {
-    static func scan(
-        _ frame: PerryReactionFrame, template t: PerryReactionTemplate, region: CGRect, maxSAD: Int, margin: Int
-    ) -> PerryReactionDecision? {
-        guard frame.hasValidGeometry,
-              let xs = frame.pixelSpan(region.minX, region.maxX, limit: frame.pixelWidth),
-              let ys = frame.pixelSpan(region.minY, region.maxY, limit: frame.pixelHeight) else { return nil }
-        let rx0 = xs.lowerBound, ry0 = ys.lowerBound
-        let rx1 = xs.upperBound - t.width, ry1 = ys.upperBound - t.height
-        guard rx1 >= rx0, ry1 >= ry0 else { return nil }
-        let s = frame.scale
-        return frame.withBGRA { p -> PerryReactionDecision? in
-            guard frame.isCovered(by: p) else { return nil }
-            return t.bgra.withUnsafeBufferPointer { tp -> PerryReactionDecision? in
-                let stride = frame.bytesPerRow
-                var scores: [(x: Int, y: Int, sad: Int)] = []
-                var compactAt = 4096
-                var best = maxSAD
-                var y = ry0
-                while y <= ry1 {
-                    var x = rx0
-                    while x <= rx1 {
-                        var sad = 0
-                        var ty = 0
-                        let limit = min(maxSAD, best + margin)
-                        sampling: while ty < t.height {
-                            var tx = 0
-                            while tx < t.width {
-                                let i = (y + ty) * stride + (x + tx) * 4
-                                let j = (ty * t.width + tx) * 4
-                                sad += abs(Int(p[i]) - Int(tp[j])) + abs(Int(p[i + 1]) - Int(tp[j + 1])) + abs(Int(p[i + 2]) - Int(tp[j + 2]))
-                                tx += 2
-                            }
-                            if sad > limit { sad = Int.max; break sampling }
-                            ty += 2
-                        }
-                        if sad <= maxSAD {
-                            scores.append((x, y, sad))
-                            best = min(best, sad)
-                            if scores.count >= compactAt {
-                                scores.removeAll { $0.sad > best + margin }
-                                compactAt = max(compactAt, scores.count * 2)
-                            }
-                        }
-                        x += 2
-                    }
-                    y += 2
-                }
-                guard let top = scores.min(by: { $0.sad < $1.sad }) else { return nil }
-                let separation = max(t.width, t.height) / 2
-                let rival = scores.contains {
-                    ($0.x - top.x) * ($0.x - top.x) + ($0.y - top.y) * ($0.y - top.y) >= separation * separation
-                        && $0.sad <= top.sad + margin
-                }
-                let point = CGPoint(x: (Double(top.x) + Double(t.width) / 2) / s, y: (Double(top.y) + Double(t.height) / 2) / s)
-                return PerryReactionDecision(point: point, unique: !rival)
-            }
         }
     }
 }

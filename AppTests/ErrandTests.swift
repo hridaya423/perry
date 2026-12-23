@@ -103,6 +103,24 @@ final class ErrandTests: XCTestCase {
         XCTAssertNil(store.snapshot(runID: run), "another window")
     }
 
+    func testPressingByNameKeepsThePictureTheModelWasGiven() {
+        let store = AgentObservationStore(), run = UUID()
+        func window(_ id: Int64, width: Double = 800) -> ScreenWindowTarget {
+            .init(bundleID: "com.apple.finder", processID: 1, windowID: id, connectionGeneration: 0, sessionID: "s", title: "Files", x: 0, y: 0, width: width, height: 600, zIndex: nil, isOnScreen: true, isOnCurrentSpace: true)
+        }
+        func press(in window: ScreenWindowTarget) {
+            store.prepare(.init(window: window, session: VerifiedAXSession(target: window), callID: "c", values: [:]), runID: run)
+            XCTAssertNotNil(store.snapshot(runID: run)?.localPlan)
+            XCTAssertTrue(store.consumeWindow(window, runID: run))
+            XCTAssertFalse(store.consumeWindow(window, runID: run), "a prepared press is used once")
+        }
+        store.store(.init(index: ElementIndex(elements: []), window: window(7), screenshotData: Data([1]), windowBoundsAX: CGRect(x: 0, y: 0, width: 800, height: 600), imageSize: CGSize(width: 1600, height: 1200)), runID: run)
+        press(in: window(7))
+        XCTAssertEqual(store.snapshot(runID: run)?.imageSize?.width, 1600, "the next click takes its pixels from it")
+        press(in: window(7, width: 900))
+        XCTAssertNil(store.snapshot(runID: run)?.imageSize, "in a window of another size they are somewhere else")
+    }
+
     func testPerryDoesSpotsAndKeysItself() {
         func step(_ fields: [String: JSONValue]) -> JSONValue { .object(fields) }
         let spot = step(["action": .string("click"), "x": .number(420), "y": .number(300)])

@@ -279,12 +279,7 @@ final class BackgroundTaskLifecycleOrderingTests: XCTestCase {
         let directory = try makeTemporaryDirectory()
         let workspace = directory.appendingPathComponent("workspace", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)
-        let proposed = try await WorkspaceFilePlanFabricator().workspaceExecutionPlan(
-            goal: #"create file "report.txt" with "saved report""#,
-            workspace: workspace,
-            taskID: "cancelled-report"
-        )
-        let executionPlan = try XCTUnwrap(proposed)
+        let executionPlan = try workspaceFilePlan(goal: #"create file "report.txt" with "saved report""#, workspace: workspace, taskID: "cancelled-report")
         let coordinator = TaskCoordinator(storageDirectory: directory)
         let queued = try await coordinator.enqueue(executablePlan: executionPlan)
         let approved = try await coordinator.approveWorkspaceAction(id: queued.id, expectedRevision: queued.revision)

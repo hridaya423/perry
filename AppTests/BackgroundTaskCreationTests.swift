@@ -64,10 +64,7 @@ final class BackgroundTaskCreationTests: XCTestCase {
             .appendingPathComponent("BackgroundWorkspaces", isDirectory: true)
             .appendingPathComponent(taskID.rawValue, isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let proposed = try await WorkspaceFilePlanFabricator().workspaceExecutionPlan(
-            goal: goal, workspace: workspace, taskID: taskID
-        )
-        let plan = try XCTUnwrap(proposed)
+        let plan = try workspaceFilePlan(goal: goal, workspace: workspace, taskID: taskID)
         let queued = try await controller.subsystems.backgroundTaskCoordinator.enqueue(executablePlan: plan)
         await controller.subsystems.backgroundTasks.reloadRecords()
 
@@ -262,10 +259,7 @@ final class BackgroundTaskCreationTests: XCTestCase {
             .appendingPathComponent("BackgroundWorkspaces", isDirectory: true)
             .appendingPathComponent(taskID.rawValue, isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let proposed = try await WorkspaceFilePlanFabricator().workspaceExecutionPlan(
-            goal: goal, workspace: workspace, taskID: taskID
-        )
-        let plan = try XCTUnwrap(proposed)
+        let plan = try workspaceFilePlan(goal: goal, workspace: workspace, taskID: taskID)
         let queued = try await controller.subsystems.backgroundTaskCoordinator.enqueue(executablePlan: plan)
         await controller.subsystems.backgroundTasks.reloadRecords()
         XCTAssertNotNil(queued.workspaceActionToApprove)

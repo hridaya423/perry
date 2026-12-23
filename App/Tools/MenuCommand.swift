@@ -93,7 +93,7 @@ enum MenuCommand {
     static func forget() { last.withLock { $0 = nil } }
 
     @concurrent private static func read(_ pid: pid_t) async -> Menus {
-        guard let bar = bar(pid) else { return Menus() }
+        guard Keys.isAnswering(pid), let bar = bar(pid) else { return Menus() }
         var menus = Menus()
         func add(_ path: String, _ item: Item) {
             menus.entries.append(Entry(path: path, isEnabled: item.isEnabled, isChecked: item.isChecked))

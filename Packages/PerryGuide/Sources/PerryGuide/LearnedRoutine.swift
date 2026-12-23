@@ -372,21 +372,6 @@ public struct RoutineStore: @unchecked Sendable {
         try data.write(to: directory.appendingPathComponent("\(routine.id.uuidString).md"), options: .atomic)
     }
 
-    public func importRoutine(from url: URL) throws -> LearnedRoutine {
-        let data = try Data(contentsOf: url)
-        guard data.count <= LearnedRoutine.maximumEncodedBytes else { throw RoutineError.routineTooLarge }
-        var routine: LearnedRoutine
-        if url.pathExtension == "json" {
-            routine = try JSONDecoder().decode(LearnedRoutine.self, from: data)
-        } else {
-            routine = try RoutineDocument.decode(data)
-        }
-        if routine.provenance == .tested { routine.provenance = .reviewed }
-        routine.verifiedRuns = 0
-        try save(routine)
-        return routine
-    }
-
     public func recordVerifiedRun(id: UUID) throws {
         guard var routine = routine(id: id) else { return }
         routine.verifiedRuns += 1

@@ -56,6 +56,16 @@ final class AgentObservationStore: @unchecked Sendable {
             }
         }
 
+        /// Only the picture, once what it shows may have changed.
+        func withoutControls() -> Snapshot {
+            var snapshot = self
+            snapshot.live = nil
+            snapshot.liveDropped = true
+            snapshot.index = ElementIndex(elements: [])
+            snapshot.localPlan = nil
+            return snapshot
+        }
+
         func screenPoint(fromImage point: CGPoint) -> CGPoint {
             guard let bounds = windowBoundsAX, let imageSize, imageSize.width > 0 else { return point }
             let scale = imageSize.width / bounds.width
@@ -89,13 +99,9 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         // The last picture of this window still says where things are, though what it shows may have changed.
-        if let context = contexts[runID], var snapshot = context.snapshot, snapshot.live != nil || snapshot.liveDropped || snapshot.screenshotData != nil,
+        if let context = contexts[runID], let snapshot = context.snapshot, snapshot.live != nil || snapshot.liveDropped || snapshot.screenshotData != nil,
            let window = snapshot.window?.windowID ?? context.target?.windowID, window == target.windowID {
-            snapshot.live = nil
-            snapshot.liveDropped = true
-            snapshot.index = ElementIndex(elements: [])
-            snapshot.localPlan = nil
-            contexts[runID] = Context(target: target, snapshot: snapshot)
+            contexts[runID] = Context(target: target, snapshot: snapshot.withoutControls())
         } else {
             contexts[runID] = Context(target: target)
         }
@@ -182,6 +188,22 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Pressing by name needs no picture, and the model may still go on from the last one it was given.
+    func prepare(_ plan: VerifiedAXSession.LocalPreparation, runID: UUID) {
+        lock.withLock {
+            let window = plan.window, context = contexts[runID]
+            var snapshot = Snapshot(index: ElementIndex(elements: []), window: window)
+            if let last = context?.snapshot, last.screenshotData != nil, (last.window?.windowID ?? context?.target?.windowID) == window.windowID,
+               let bounds = last.windowBoundsAX, abs(bounds.width - window.width) <= WindowCamera.sizeTolerance, abs(bounds.height - window.height) <= WindowCamera.sizeTolerance {
+                snapshot = last.withoutControls()
+                snapshot.liveDropped = false
+                snapshot.window = window
+            }
+            snapshot.localPlan = plan
+            contexts[runID] = Context(target: window.hint, snapshot: snapshot)
+        }
+    }
+
     /// A number from an earlier view of the same window still means the control it named then, if exactly one is called that now.
     func renumbered(_ id: String, runID: UUID) -> (row: Int, name: String)? {
         lock.withLock {
@@ -208,7 +230,7 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let snapshot = contexts[runID]?.snapshot, !snapshot.liveDropped, snapshot.window == window else { return false }
-        contexts[runID] = Context(target: window.hint)
+        contexts[runID] = Context(target: window.hint, snapshot: snapshot.screenshotData == nil ? nil : snapshot.withoutControls())
         return true
     }
 

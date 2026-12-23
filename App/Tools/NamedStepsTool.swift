@@ -873,7 +873,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                     let call = ToolCall(id: UUID().uuidString, name: VerifiedPlanTool.name, arguments: .object(["steps": .array(batch.wire)]))
                     let preparation = VerifiedAXSession.LocalPreparation(window: window, session: session, callID: call.id, values: values)
                     SharedLook.forget()
-                    worker.observations.store(.init(index: ElementIndex(elements: []), window: window, localPlan: preparation), runID: runID)
+                    worker.observations.prepare(preparation, runID: runID)
                     let result: ToolResult
                     do { result = try await VerifiedPlanTool(worker: worker, trustsPicture: batch.count == steps.count).run(call, context: context) } catch let error as VerifiedPlanError {
                         // An app that is opening something can miss a question or move a box about, and nothing was sent.
@@ -1051,7 +1051,7 @@ struct NamedStepsTool: DraftedToolExecutor {
 
     /// What the window holds, once it has stopped changing. `first` is told what it held to begin with.
     static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false, first: (@Sendable (View) -> Void)? = nil) async -> View {
-        let clock = ContinuousClock(), listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .seconds(1))
+        let clock = ContinuousClock(), listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .milliseconds(300))
         var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
         var last: [String]?, steadySince = clock.now, still = Stillness(), first = first
         while true {
@@ -1064,6 +1064,11 @@ struct NamedStepsTool: DraftedToolExecutor {
                 if clock.now < busyUntil, (try? await Task.sleep(for: .milliseconds(40))) != nil {
                     if screenIsChanging { deadline = clock.now + .milliseconds(900) }
                     continue
+                }
+                guard screenIsChanging else {
+                    PerfMark.mark("do.busy_at_first")
+                    return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It is busy for the moment, so what it holds can't be read yet. Steps wait for it.",
+                                isReadable: false, isFrozen: true)
                 }
                 PerfMark.mark("do.frozen")
                 Keys.gaveUp(on: pid)
@@ -1137,7 +1142,7 @@ struct NamedStepsTool: DraftedToolExecutor {
               !TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundleID, title: "")) else { return View(text: "No window Perry may read is in front.", isReadable: false) }
         PerfMark.mark("do.no_window")
         let commands = MenuCommand.listing(await MenuCommand.entries(pid), maxBytes: 2500)
-        return View(text: "In front: \(QuickPick.appName(bundleID)), with no window open\(Keys.isAnswering(pid) ? "" : " yet, because it is busy. Look once more").\(commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")", hasWindow: false)
+        return View(text: "In front: \(QuickPick.appName(bundleID)), with no window open\(Keys.isAnswering(pid) ? ". If the user means something they have open, like “this page”, it isn't: ask which one instead of searching for it" : " yet, because it is busy. Look once more").\(commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")", hasWindow: false)
     }
 
     /// macOS sends a frame whenever a window draws anything, so none for a while after the last step means that it is done.

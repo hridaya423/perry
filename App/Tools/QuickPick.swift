@@ -181,7 +181,7 @@ enum QuickPick {
         ["/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"].flatMap { folder in
             ((try? FileManager.default.contentsOfDirectory(at: URL(filePath: folder), includingPropertiesForKeys: nil)) ?? [])
                 .filter { $0.pathExtension == "app" }
-        }
+        } + [URL(filePath: "/System/Library/CoreServices/Finder.app")]
     }
 
     static func prompt(_ goal: String, controls: [VerifiedControl]) -> String {

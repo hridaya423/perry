@@ -1,6 +1,10 @@
 import ApplicationServices
 
 enum AXQuery {
+    /// macOS waits 6 seconds for each answer unless told otherwise, and every element but the one a limit was set on counts as
+    /// "otherwise". Only the system-wide element sets the limit for all of them, so nothing else may set one on it.
+    static func limitWaiting() { AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25) }
+
     // Stage Manager may report thumbnail geometry. Match WindowServer identity, never a guessed rectangle.
     private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
     private static let getWindow = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")

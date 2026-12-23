@@ -428,6 +428,7 @@ actor VerifiedAXSession {
             // One holding an amount keeps the old one until the new one is entered.
             let runs = VerifiedPlan.runsWhenFilled(control) || (!embedded && VerifiedPlan.amount(control.value ?? "") != nil && VerifiedPlan.amount(text) != nil)
             if runs { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
+            AXUIElementSetMessagingTimeout(element, 1)
             result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
             if result == .success, runs { AXUIElementPerformAction(element, kAXConfirmAction as CFString) }
         }
@@ -672,6 +673,10 @@ actor VerifiedAXSession {
     @concurrent static func open(
         _ hint: ScreenTargetHint, runID: UUID, budget: Duration, mayClick: Bool = false
     ) async -> QuickView {
+        if let pid = hint.processID, !Keys.isAnswering(pid) {
+            PerfMark.write("quick.app_busy", runID: runID)
+            return .unavailable
+        }
         guard let session = foregroundSession(hint, id: runID, spokenLabels: false, quick: true) else {
             PerfMark.write("quick.window_unavailable", runID: runID)
             return .unavailable
