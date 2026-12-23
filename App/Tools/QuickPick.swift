@@ -198,6 +198,7 @@ enum QuickPick {
         case "AXRow": "list row"
         case "AXImage": "item"
         case "AXMenuItem": "menu choice"
+        case _ where VerifiedAXSession.sliderRoles.contains(role): "slider"
         case _ where VerifiedPlan.isField(role): "text field"
         default: "button"
         }

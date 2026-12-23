@@ -23,7 +23,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         press <name of a button, tab, checkbox, link or list row, or of a column to sort by it; for a menu button or pop-up, press it, then press the choice, in the same call>
         write <text> (goes where the cursor is, which in a new document, note, sheet or graph is already the right place, so don't click first; it may have several lines, and in a spreadsheet each \
         line goes in the next cell down)
-        type <text> into <field name> (replaces what is there; a search or address field also runs it)
+        type <text> into <field name> (replaces what is there; a search or address field also runs it; into a slider, type a number)
         menu <menu> > <command>
         key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands; key down 3 times repeats it>
         click <x>,<y> (a place in the latest picture, only for what has no name; also doubleclick, rightclick, and shift click or cmd click to select more)
@@ -804,6 +804,7 @@ struct NamedStepsTool: DraftedToolExecutor {
             let isNewCanvas = if !isAtCursor, screenIsChanging, case .type = steps[0], front.windowID != window, let pid = front.processID { Keys.isInCanvas(pid) } else { false }
             if !isAtCursor, !isNewCanvas, case .controls(let controls, let session, let window, _) = await SharedLook.open(front, runID: runID) {
                 readableSince = readableSince ?? clock.now
+                if case .press(let name) = steps[0], let slid = try await slide(name, steps.dropFirst().first, among: controls, session: session, window: window, context: context) { return slid }
                 isMisplaced = OnePlan.isMisplaced(steps, in: controls)
                 if case .press(let name) = steps[0] {
                     let called = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, isOnlyText = called.count == 1 && called[0].role == "AXStaticText"
@@ -872,6 +873,29 @@ struct NamedStepsTool: DraftedToolExecutor {
             SharedLook.forget()
             try await Task.sleep(for: .milliseconds(30))
         }
+    }
+
+    /// Nil when the name isn't a slider's.
+    private func slide(_ name: String, _ next: OnePlan.Step?, among controls: [VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, context: ToolContext) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?)? {
+        let called = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, sliders = called.filter { VerifiedAXSession.sliderRoles.contains($0.role) }
+        guard let slider = sliders.first, called.allSatisfy({ $0.role == "AXStaticText" || $0.id == slider.id }), let range = await session.range(of: slider.id) else { return nil }
+        guard case .type(let text)? = next, let wanted = Double(text.trimmingCharacters(in: .whitespaces.union(["%"]))) else {
+            throw Stopped(reason: "\(name) is a slider at \(range). To move it: type <number> into \(name).")
+        }
+        guard slider.enabled, !PreparedText.isSensitive(slider.label) else { throw Stopped(reason: "\(name) can't be moved right now.") }
+        guard wanted >= range.least ?? wanted, wanted <= range.most ?? wanted else { throw Stopped(reason: "\(name) is at \(range), so \(text) is out of its reach.") }
+        let runID = context.runID
+        let now = try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+            try await context.checkContinuation()
+            onActuation?(CGPoint(x: slider.frame.midX, y: slider.frame.midY), slider.label)
+            return try await session.slide(slider.id, to: wanted) { worker.observations.acted(runID: runID) }
+        }
+        SharedLook.forget()
+        PerfMark.write("do.slid", runID: runID)
+        guard let now else { throw Stopped(reason: "\(name) went away.") }
+        AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(window.bundleID), summary: "set \(slider.label)", change: .irreversible), run: runID)
+        guard now.value != range.value || now.value == wanted else { throw Stopped(reason: "\(name) did not move. It is still at \(range).", needsPicture: true, hasActed: true) }
+        return ("Set \(name) to \(VerifiedAXSession.Range.told(now.value))\(now.value == wanted ? "" : ", the nearest it takes").", 2, true, nil)
     }
 
     private static let nameLimit: Duration = .milliseconds(400), cursorLimit: Duration = .milliseconds(700), canvasLimit: Duration = .milliseconds(150), busyLimit: Duration = .seconds(12)
@@ -1077,7 +1101,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     private static func hasState(_ control: VerifiedControl) -> Bool {
-        (VerifiedPlan.isField(control.role) || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(control.role)) && !PreparedText.isSecret(control.label)
+        (VerifiedPlan.isField(control.role) || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(control.role) || VerifiedAXSession.sliderRoles.contains(control.role)) && !PreparedText.isSecret(control.label)
     }
 
     private static let maxControls = 120, maxTexts = 60, maxShownBytes = 4000, maxRows = 30, maxCellBytes = 3000
@@ -1097,6 +1121,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
         let inTable = Set(cells.rows.filter { rows.contains($0.key) }.values.flatMap(\.self))
         usable.removeAll { rows.contains($0.id) }
+        usable += everything.filter { VerifiedAXSession.sliderRoles.contains($0.role) && $0.enabled }
         var groups: [(kind: String, names: [String])] = []
         for control in usable.prefix(maxControls) {
             let kind = QuickPick.kind(control.role)

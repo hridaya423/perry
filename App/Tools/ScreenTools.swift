@@ -245,23 +245,26 @@ private struct ClipboardReadExecutor: ToolExecutor {
     }
 }
 
-/// Follows the app being worked in to the window it has in front now: the one an earlier look found may have closed since.
 /// The window in front, read and photographed by Perry itself. Starting the driver to do it takes up to a second, and each look through it
 /// several times as long. Nil for any other window.
 private func lookNatively(
     _ call: ToolCall, bundleID: String? = nil, windowTitle: String? = nil, worker: ToolWorkerContext, skills: AppSkillLibrary? = nil, context: ToolContext
 ) async -> ToolResult? {
-    guard context.surface == .agent, !context.unattended, worker.observations.errand(runID: context.runID).seesPictures,
+    let errand = worker.observations.errand(runID: context.runID)
+    guard context.surface != .guide, !context.unattended, errand.seesPictures,
           call != FirstEvidence.call(runID: context.runID), call != FirstEvidence.call(runID: context.runID, inspection: true) else { return nil }
     let front = await EnvironmentProbe.frontmostTarget(), aimed = worker.observations.target(runID: context.runID)?.bundleID
     guard (bundleID ?? aimed).map({ $0.isEmpty || $0.caseInsensitiveCompare(front.bundleID ?? "") == .orderedSame }) ?? true,
-          windowTitle.map({ $0.isEmpty || $0.caseInsensitiveCompare(front.windowTitle ?? "") == .orderedSame }) ?? true else { return nil }
+          windowTitle.map({ $0.isEmpty || $0.caseInsensitiveCompare(front.windowTitle ?? "") == .orderedSame }) ?? true || front.windowID == nil,
+          // Pointing at things in a conversation goes by the numbers the other way of looking gives them.
+          context.surface == .agent || errand.actedAt != nil || front.windowID == nil else { return nil }
     PerfMark.write("observe.native", runID: context.runID)
     var result = await NamedStepsTool(worker: worker).show("", isError: false, wantsNames: true, isLooking: true, call: call, context: context)
     if let skill = skills?.promptContext(for: front.bundleID) { result = ToolResult(callID: call.id, content: result.content + [.text(skill)], isError: result.isError) }
     return result
 }
 
+/// Follows the app being worked in to the window it has in front now: the one an earlier look found may have closed since.
 private func followFront(_ bundleID: String?, observations: AgentObservationStore, context: ToolContext, within limit: Duration = .milliseconds(1500)) async {
     guard !context.unattended else { return }
     let target = observations.target(runID: context.runID)

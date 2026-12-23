@@ -201,8 +201,29 @@ final class VerifiedPlanTests: XCTestCase {
         XCTAssertEqual(app.performed.count, 0)
     }
 
-    func testALabelOnADifferentRoleCountsAsAmbiguous() async throws {
-        let app = FakeApp([ctl("City", role: "AXStaticText"), field("City", value: "")])
+    func testTheWordsBesideAFieldAreNotAnotherField() async throws {
+        let app = FakeApp([ctl("City", role: "AXStaticText"), field("City", value: "")]) { action, _, screen in
+            if case .setValue(let text) = action { screen = [self.ctl("City", role: "AXStaticText"), self.field("City", value: text)] }
+        }
+        _ = try await run(try plan(step(#"["set","City","","Paris"]"#)), app)
+        XCTAssertEqual(app.performed.count, 1)
+    }
+
+    func testAnAmountKeepsItsUnit() {
+        for (typed, shown) in [("30", "30%"), ("12", "12 pt"), ("1.5", "1.50"), ("-4", "-4°")] { XCTAssertTrue(VerifiedPlan.isSameAmount(typed, shown), shown) }
+        for (typed, shown) in [("30", "300%"), ("30", ""), ("3", "3 of 12"), ("2026", "2026-12-23"), ("7", "Room 7 upstairs"), ("Paris", "Paris ")] { XCTAssertFalse(VerifiedPlan.isSameAmount(typed, shown), shown) }
+    }
+
+    func testAnAmountIsReadBackWithItsUnit() async throws {
+        for (old, isProof) in [("100%", true), ("", false)] {
+            let app = FakeApp([field("Opacity", value: old)]) { _, _, screen in screen = [self.field("Opacity", value: "30%")] }
+            let subject = try plan(step(#"["set","Opacity","\#(old)","30"]"#))
+            if isProof { _ = try await run(subject, app) } else { await expectFailure(.readbackMismatch, step: 0, sideEffect: true, subject, app) }
+        }
+    }
+
+    func testAButtonNamedLikeAFieldCountsAsAmbiguous() async throws {
+        let app = FakeApp([ctl("City"), field("City", value: "")])
         let subject = try plan(step(#"["set","City","","Paris"]"#))
         await expectFailure(.labelAmbiguous, step: 0, subject, app)
         XCTAssertEqual(app.performed.count, 0)
@@ -414,6 +435,17 @@ final class VerifiedPlanTests: XCTestCase {
         XCTAssertNil(caption(200), "too far away to be about this one")
         XCTAssertNil(caption(10), "the words come after it")
         XCTAssertNil(caption(534), "a sign is no name")
+    }
+
+    func testASliderTakesTheWordsOverOrUnderIt() {
+        func text(_ label: String, _ x: Double, y: Double) -> VerifiedControl {
+            VerifiedControl(id: label, role: "AXStaticText", label: label, value: nil, enabled: true, frame: CGRect(x: x, y: y, width: 80, height: 16))
+        }
+        let slider = CGRect(x: 100, y: 100, width: 80, height: 20)
+        XCTAssertEqual(VerifiedAXSession.captionAbove(or: slider, among: [text("Aperture Size:", 100, y: 80)]), "Aperture Size")
+        XCTAssertEqual(VerifiedAXSession.captionAbove(or: slider, among: [text("Speed", 100, y: 124)]), "Speed")
+        XCTAssertNil(VerifiedAXSession.captionAbove(or: slider, among: [text("Aperture Size", 100, y: 80), text("Speed", 100, y: 124)]), "either could be its name")
+        XCTAssertNil(VerifiedAXSession.captionAbove(or: slider, among: [text("Elsewhere", 300, y: 80), text("100", 100, y: 80)]))
     }
 
     func testAStepThatWasNeverSentCanBeTriedAgain() async throws {

@@ -156,6 +156,13 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual((1...5).map { errand.progress("Done: Searched for “word \($0)”.", isError: false, isUnchanged: false) }, Array(repeating: .fine, count: 5))
         XCTAssertEqual((1...6).map { _ in errand.progress("Done: Clicked Next.", isError: false, isUnchanged: false) }, Array(repeating: .fine, count: 6))
         XCTAssertEqual((1...5).map { _ in errand.progress("Nothing was done.", isError: true, isUnchanged: false) }, [.fine, .fine, .stuck, .stuck, .hopeless])
+
+        errand = Errand(request: "make a shortcut")
+        func type(_ words: String) -> Errand.Progress { errand.progress("Done: Clicked at 8, \(Int.random(in: 1...900)). Typed “\(words)”.", isError: false, isUnchanged: false) }
+        XCTAssertEqual((1...6).map { _ in type("Yes") }, Array(repeating: .fine, count: 6))
+        XCTAssertEqual((1...5).map { _ in type("Ask for a distance and divide it by three") }, [.fine, .fine, .stuck, .stuck, .hopeless])
+        errand = Errand(request: "put the same line under each heading")
+        XCTAssertEqual((1...5).map { _ in type("Ask for a distance and divide it by three") }, Array(repeating: .fine, count: 5))
     }
 
     func testAWindowThatNeverChangesIsNoticed() {

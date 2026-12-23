@@ -722,8 +722,18 @@ enum WindowEyes {
             let lines = Self.lines(text)
             guard !lines.isEmpty else { return false }
             let deadline = ContinuousClock.now.advanced(by: limit)
+            var last: (pixels: Pixels, since: ContinuousClock.Instant, hasChanged: Bool)?
             repeat {
-                if let after = await camera.shot(), Self.isNew(lines, from: before, to: after) { return true }
+                if let after = await camera.shot(), let pixels = Pixels(after) {
+                    if let still = last, pixels.changes(from: still.pixels).isEmpty {
+                        // The same picture reads the same, so once the words are drawn and still there is nothing to wait for.
+                        if still.hasChanged, ContinuousClock.now - still.since > .milliseconds(150) { return false }
+                    } else {
+                        let now = ContinuousClock.now
+                        if Self.isNew(lines, from: before, to: after) { return true }
+                        last = (pixels, now, Self.changed(from: before, to: after) != nil)
+                    }
+                }
                 try? await Task.sleep(for: .milliseconds(30))
             } while ContinuousClock.now < deadline && !Task.isCancelled
             return false

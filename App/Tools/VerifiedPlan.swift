@@ -112,6 +112,18 @@ struct VerifiedPlan: Sendable {
     /// Search boxes, and the browser bars that open whatever is put in them.
     static func runsWhenFilled(_ control: VerifiedControl) -> Bool { control.role == "AXTextField.AXSearchField" || isAddressBar(control) }
 
+    /// "30" in a field that shows "100%", or "12" in one that shows "11 pt": the app puts the unit back.
+    static func isSameAmount(_ typed: String, _ shown: String?) -> Bool {
+        guard let shown, let typed = amount(typed), let shown = amount(shown) else { return false }
+        return typed == shown
+    }
+
+    static func amount(_ text: String) -> Double? {
+        let parts = text.split { !($0.isASCII && $0.isNumber) && !"+-.".contains($0) }
+        guard parts.count == 1, text.count(where: \.isLetter) <= 3 else { return nil }
+        return Double(parts[0])
+    }
+
     static func isAddressBar(_ control: VerifiedControl) -> Bool {
         control.role == "AXTextField" && ["smart search field", "address and search bar"].contains(control.label.lowercased())
     }
@@ -330,7 +342,9 @@ struct VerifiedPlan: Sendable {
                     var before: [VerifiedControl] = []
                     func fields(in controls: [VerifiedControl]) -> [VerifiedControl] {
                         // A search box and its magnifier button often share a name.
-                        let matches = visible(label, in: controls), boxes = matches.filter(Self.runsWhenFilled)
+                        // So do a box and the words beside it, which can't be filled.
+                        let named = visible(label, in: controls), matches = named.contains { Self.isField($0.role) } ? named.filter { $0.role != "AXStaticText" } : named
+                        let boxes = matches.filter(Self.runsWhenFilled)
                         return boxes.count == 1 && matches.count(where: { Self.isField($0.role) }) == 1 ? boxes : matches
                     }
                     let field = try await poll { controls -> Poll<VerifiedControl> in
@@ -356,7 +370,8 @@ struct VerifiedPlan: Sendable {
                             let matches = fields(in: controls)
                             guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
                             guard let control = matches.first, Self.isField(control.role),
-                                  opensPage || control.value?.utf8.elementsEqual(value.utf8) == true else { return .pending(.readbackMismatch) }
+                                  opensPage || control.value?.utf8.elementsEqual(value.utf8) == true
+                                    || (Self.amount(field.value ?? "") != nil && Self.isSameAmount(value, control.value)) else { return .pending(.readbackMismatch) }
                             guard runs else { return .done(()) }
                             // The next step needs the results, not just the words in the box. Suggestions under an address
                             // bar are not a page, so that one waits for the window to change its title.

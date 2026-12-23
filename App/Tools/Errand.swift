@@ -88,10 +88,12 @@ struct Errand: Sendable {
     /// Nothing more is done for this task, and all that is left is to tell the user.
     private(set) var isOver = false
 
-    /// The same search, or the same steps with the same outcome, for a third time. Told so and still at it, a model never stops by itself.
+    /// The same search, sentence, or steps with the same outcome, for a third time. Told so and still at it, a model never stops by itself.
     mutating func progress(_ told: String, isError: Bool, isUnchanged: Bool) -> Progress {
         let searches = told.matches(of: #/Searched for “[^”]*”/#).map { String($0.output) }
-        let keys = isError ? searches + [told] : searches
+        // A short value may belong in many places. A whole sentence going in again and again isn't landing.
+        let sentences = request.contains(#/(?i)\b(?:times|copies|each|every)\b/#) ? [] : told.matches(of: #/Typed “[^”]{25,}”/#).map { String($0.output) }
+        let keys = searches + sentences + (isError ? [told] : [])
         for key in Set(keys) { results[key, default: 0] += 1 }
         guard isUnchanged || keys.contains(where: { results[$0, default: 0] > 2 }) else { return .fine }
         timesStuck += 1

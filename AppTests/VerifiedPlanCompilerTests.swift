@@ -211,7 +211,7 @@ final class VerifiedPlanCompilerTests: XCTestCase {
         try await expectFailure(.disabled, plan, writable([field("City", "Lyon", enabled: false)]))
         try await expectFailure(.labelMissing, plan, writable([field("Town", "Lyon")]))
         try await expectFailure(.labelAmbiguous, plan, writable([field("City", "Lyon"), field("City", "Rome")]))
-        try await expectFailure(.labelAmbiguous, plan, writable([field("City", "Lyon"), ctl("City", role: "AXStaticText")]))
+        try await expectFailure(.labelAmbiguous, plan, writable([field("City", "Lyon"), ctl("City")]))
     }
 
     func testFillThatTheAppIgnoresFailsOnceAndIsNeverReplayed() async throws {

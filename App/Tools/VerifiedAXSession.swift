@@ -32,6 +32,14 @@ actor VerifiedAXSession {
         let element: AXUIElement
         let control: VerifiedControl
         var beside: String?
+        /// The part of the screen it can be seen in.
+        let clip: CGRect
+        var palette: Palette?
+    }
+
+    /// What floats above the window and leaves it the focus: Colours, Fonts, an inspector.
+    private struct Palette {
+        let element: AXUIElement, id: CGWindowID, frame: CGRect
     }
 
     private struct FrontWindow {
@@ -50,8 +58,9 @@ actor VerifiedAXSession {
     private static let tolerance: CGFloat = 2
     private static let collectedRoles: Set<String> = [
         "AXButton", "AXTextField", "AXTextArea", "AXStaticText", "AXCheckBox", "AXRadioButton",
-        "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXLink", "AXSlider",
+        "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXLink", "AXSlider", "AXIncrementor",
     ]
+    static let sliderRoles: Set<String> = [kAXSliderRole, kAXIncrementorRole]
     private static let virtualizedRoles: Set<String> = ["AXList", "AXTable", "AXOutline"]
     private static let rowSubroles: Set<String> = ["AXOutlineRow", "AXTableRow"]
     private static let menuRoles: Set<String> = ["AXMenu", "AXMenuItem", "AXMenuBarItem", "AXMenuBar"]
@@ -118,14 +127,15 @@ actor VerifiedAXSession {
         generation += 1
         let (window, frame, root) = try focusedRoot()
 
-        var found: [Held] = [], unnamed: [Node] = []
+        var found: [Held] = [], unnamed: [(node: Node, clip: CGRect, palette: Palette?)] = []
         var nextSmall = Set<AXUIElement>()
-        var queue: [(element: AXUIElement, depth: Int, clip: CGRect, isItem: Bool)] = [(window, 0, frame, false)]
+        var queue: [(element: AXUIElement, depth: Int, clip: CGRect, isItem: Bool, palette: Palette?)] = [(window, 0, frame, false, nil)]
+        if quick { queue += palettes().map { ($0.element, 1, $0.frame, false, $0) } }
         var seen: [CFHashCode: [AXUIElement]] = [:]
         var index = 0
         while index < queue.count {
             try Self.check(deadline)
-            let (element, depth, clip, isItem) = queue[index]
+            let (element, depth, clip, isItem, palette) = queue[index]
             index += 1
             var owner: pid_t = 0
             guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID || PanelItem.isTrusted(owner) else { continue }
@@ -133,9 +143,9 @@ actor VerifiedAXSession {
             if node.hidden { continue }
             let role = node.role
             if role != kAXImageRole || isItem, let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: quick, isItem: isItem) {
-                found.append(Held(element: element, control: control))
+                found.append(Held(element: element, control: control, clip: clip, palette: palette))
             } else if quick, Self.captionedRoles.contains(role), node.values[1] as? String != kAXSecureTextFieldSubrole {
-                unnamed.append(node)
+                unnamed.append((node, clip, palette))
             }
             if Self.childlessRoles.contains(role) { continue }
             var children = quick && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
@@ -157,17 +167,28 @@ actor VerifiedAXSession {
                 if seen[key]?.contains(where: { CFEqual($0, child) }) == true { continue }
                 seen[key, default: []].append(child)
                 guard queue.count < Self.maxNodes else { throw Failure.truncated }
-                queue.append((child, depth + 1, childClip, holdsItems))
+                queue.append((child, depth + 1, childClip, holdsItems, palette))
             }
         }
         guard CFEqual(try verifiedWindow().window, window) else { throw Failure.windowChanged }
         if !unnamed.isEmpty {
             let texts = found.map(\.control).filter { $0.role == "AXStaticText" }
-            for node in unnamed {
-                guard let beside = node.frame.flatMap({ Self.caption(of: $0, among: texts) }),
-                      let control = node.reading(id: "g\(generation).\(found.count)", clip: frame, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside) else { continue }
-                found.append(Held(element: node.element, control: control, beside: beside))
+            for (node, clip, palette) in unnamed {
+                let isSlider = Self.sliderRoles.contains(node.role)
+                guard let beside = node.frame.flatMap({ Self.caption(of: $0, among: texts) ?? (isSlider ? Self.captionAbove(or: $0, among: texts) ?? "slider" : nil) }),
+                      let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside) else { continue }
+                found.append(Held(element: node.element, control: control, beside: beside, clip: clip, palette: palette))
             }
+        }
+        if found.contains(where: { $0.palette != nil }) {
+            // A name means what it did before the palette opened.
+            let names = Set(found.filter { $0.palette == nil && $0.control.role != "AXStaticText" }.map { PreparedText.key($0.control.label) })
+            found.removeAll { $0.palette != nil && names.contains(PreparedText.key($0.control.label)) }
+        }
+        if found.contains(where: { Self.sliderRoles.contains($0.control.role) }) {
+            // The box beside a slider takes the same number, and says it the way people do.
+            let boxes = Set(found.filter { VerifiedPlan.isField($0.control.role) }.map(\.control.label))
+            found.removeAll { Self.sliderRoles.contains($0.control.role) && boxes.contains($0.control.label) }
         }
         held = Dictionary(uniqueKeysWithValues: found.map { ($0.control.id, $0) })
         smallContainers = nextSmall
@@ -182,6 +203,9 @@ actor VerifiedAXSession {
     /// The controls from the last read, with what the given ones hold now.
     func withValues(_ controls: [VerifiedControl], for wanted: (VerifiedControl) -> Bool) -> [VerifiedControl] {
         controls.map { control in
+            if Self.sliderRoles.contains(control.role), let range = range(of: control.id) {
+                return VerifiedControl(id: control.id, role: control.role, label: control.label, value: "\(range)", enabled: control.enabled, frame: control.frame)
+            }
             guard wanted(control), let element = held[control.id]?.element,
                   let value = VerifiedPlan.isField(control.role) ? AXQuery.string(element, kAXValueAttribute)
                     : (AXQuery.raw(element, kAXValueAttribute) as? NSNumber)?.stringValue ?? AXQuery.string(element, kAXValueAttribute), value != control.label else { return control }
@@ -189,7 +213,7 @@ actor VerifiedAXSession {
         }
     }
 
-    private static let captionedRoles: Set<String> = ["AXPopUpButton", "AXTextField", "AXCheckBox"]
+    private static let captionedRoles: Set<String> = ["AXPopUpButton", "AXTextField", "AXCheckBox", kAXSliderRole, kAXIncrementorRole]
 
     /// Many apps leave a control without a name when the words right before it say what it is, as in "Size: [12]".
     static func caption(of frame: CGRect, among texts: [VerifiedControl]) -> String? {
@@ -197,6 +221,66 @@ actor VerifiedAXSession {
         guard let nearest = row.max(by: { $0.frame.maxX < $1.frame.maxX }) else { return nil }
         let words = nearest.label.trimmingCharacters(in: .whitespaces.union([":"]))
         return (2...60).contains(words.count) && words.contains(where: \.isLetter) ? words : nil
+    }
+
+    /// A slider often has its name over or under the middle of it.
+    static func captionAbove(or frame: CGRect, among texts: [VerifiedControl]) -> String? {
+        let near = texts.filter { abs($0.frame.midX - frame.midX) <= 30 && min(abs($0.frame.minY - frame.maxY), abs(frame.minY - $0.frame.maxY)) <= 14 && $0.label.contains { $0.isLetter } }
+        return near.count == 1 ? near[0].label.trimmingCharacters(in: .whitespaces.union([":"])) : nil
+    }
+
+    /// Where a slider or a stepper stands.
+    struct Range: Sendable, CustomStringConvertible {
+        let value: Double, least: Double?, most: Double?
+
+        init?(_ element: AXUIElement) {
+            func number(_ name: String) -> Double? { (AXQuery.raw(element, name) as? NSNumber)?.doubleValue }
+            guard let value = number(kAXValueAttribute) else { return nil }
+            (self.value, least, most) = (value, number(kAXMinValueAttribute), number(kAXMaxValueAttribute))
+        }
+
+        static func told(_ number: Double) -> String { number.formatted(.number.precision(.fractionLength(0...3)).grouping(.never).locale(Locale(identifier: "en_US_POSIX"))) }
+
+        var description: String {
+            guard let least, let most, least < most, most < 1e9 else { return Self.told(value) }
+            return "\(Self.told(value)), from \(Self.told(least)) to \(Self.told(most))"
+        }
+    }
+
+    func range(of id: String) -> Range? { held[id].flatMap { Range($0.element) } }
+
+    /// Puts a slider or a stepper at a value, in one go where the app allows it and step by step where it doesn't. Returns where it then stands.
+    func slide(_ id: String, to wanted: Double, didSend: () -> Void) async throws -> Range? {
+        guard let element = held[id]?.element, var now = Range(element) else { return nil }
+        _ = try verifiedWindow()
+        func isThere(_ range: Range) -> Bool { abs(range.value - wanted) <= max(1e-6, ((range.most ?? 0) - (range.least ?? 0)) / 1000) }
+        if isThere(now) { return now }
+        var isSettable: DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &isSettable) == .success, isSettable.boolValue {
+            didSend()
+            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, NSNumber(value: wanted))
+            for _ in 0..<12 {
+                guard let read = Range(element) else { break }
+                let hasMoved = read.value != now.value
+                now = read
+                if isThere(read) || hasMoved { return read }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+        }
+        for _ in 0..<100 {
+            try Task.checkCancellation()
+            let before = now.value
+            didSend()
+            guard AXUIElementPerformAction(element, (before < wanted ? kAXIncrementAction : kAXDecrementAction) as CFString) == .success else { break }
+            for _ in 0..<12 {
+                if let read = Range(element) { now = read }
+                if now.value != before { break }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            // Past it counts too: the steps the app takes don't include every number.
+            if now.value == before || isThere(now) || (before < wanted) != (now.value < wanted) { break }
+        }
+        return now
     }
 
     struct Cells: Sendable {
@@ -252,6 +336,18 @@ actor VerifiedAXSession {
         return found
     }
 
+    private func palettes() -> [Palette] {
+        let ids = (WindowList.copy([.optionOnScreenOnly, .excludeDesktopElements]) ?? []).filter { row in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == target.processID, let layer = row[kCGWindowLayer as String] as? Int, layer > 0, EnvironmentProbe.layers.contains(layer) else { return false }
+            return row[kCGWindowNumber as String] as? Int64 != target.windowID && !EnvironmentProbe.isAdornment(row)
+        }.compactMap { $0[kCGWindowNumber as String] as? Int64 }
+        guard !ids.isEmpty else { return [] }
+        return AXQuery.elements(app, kAXWindowsAttribute).compactMap { element in
+            guard let id = AXQuery.windowID(element), ids.contains(id), let frame = AXQuery.frame(of: element) else { return nil }
+            return Palette(element: element, id: CGWindowID(id), frame: frame)
+        }
+    }
+
     private func focusedRoot() throws -> (window: AXUIElement, frame: CGRect, node: Node) {
         guard let appValues = AXQuery.batch(app, [kAXFrontmostAttribute, kAXFocusedWindowAttribute]),
               appValues[0] as? Bool == true, let window = AXQuery.element(appValues[1]) ?? AXQuery.frontWindow(app) else { throw Failure.notFrontmost }
@@ -286,9 +382,9 @@ actor VerifiedAXSession {
         let element = entry.element
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID || PanelItem.isTrusted(owner) else { throw Failure.controlChanged }
-        let node = try Node(element, extra: .window(window))
+        let node = try Node(element, extra: .window(entry.palette?.element ?? window))
         let embedded = node.embedded
-        guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : frame, rows: quick, beside: entry.beside, isItem: control.role == kAXImageRole),
+        guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : entry.clip, rows: quick, beside: entry.beside, isItem: control.role == kAXImageRole),
               current == control, current.enabled else { throw Failure.controlChanged }
 
         var takesPress = true
@@ -319,7 +415,7 @@ actor VerifiedAXSession {
             // Embedded panes and sheets can swallow a posted click, so they get the accessibility press.
             // One that takes no accessibility press can only be clicked.
             if !takesPress || (!isDialog && !embedded && control.role != kAXMenuItemRole),
-               try postClick(element, frame: control.frame, window: last.frame, deadline: deadline) { return }
+               try postClick(element, frame: control.frame, window: last.frame, palette: entry.palette, deadline: deadline) { return }
             if !takesPress, control.role == kAXImageRole, PanelItem(element).press() { return }
             guard takesPress else { throw Failure.unsupported }
             result = control.role == "AXRow"
@@ -327,7 +423,8 @@ actor VerifiedAXSession {
                 : AXUIElementPerformAction(element, kAXPressAction as CFString)
         case .setValue(let text):
             // A search box that isn't focused can take the words and never run the search.
-            let runs = VerifiedPlan.runsWhenFilled(control)
+            // One holding an amount keeps the old one until the new one is entered.
+            let runs = VerifiedPlan.runsWhenFilled(control) || (!embedded && VerifiedPlan.amount(control.value ?? "") != nil && VerifiedPlan.amount(text) != nil)
             if runs { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
             result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
             if result == .success, runs { AXUIElementPerformAction(element, kAXConfirmAction as CFString) }
@@ -340,9 +437,9 @@ actor VerifiedAXSession {
 
     // AXPress can hold its caller for 100 ms after AppKit has invoked the button handler.
     // Returning false is permitted only before posting. Never retry an unconfirmed click.
-    private func postClick(_ element: AXUIElement, frame: CGRect, window: CGRect, deadline: ContinuousClock.Instant) throws -> Bool {
+    private func postClick(_ element: AXUIElement, frame: CGRect, window: CGRect, palette: Palette?, deadline: ContinuousClock.Instant) throws -> Bool {
         let point = CGPoint(x: frame.midX, y: frame.midY)
-        guard Self.useWindowEvents, let events = Self.clickEvents(at: point, in: target, window: window) else { return false }
+        guard Self.useWindowEvents, let events = Self.clickEvents(at: point, in: target, window: window, palette: palette.map { ($0.id, $0.frame) }) else { return false }
         // Ask this app, never the whole screen: a system-wide question about a point under Perry's own notch is answered by
         // Perry, on this background thread, and SwiftUI locks up. The click goes to this window whatever floats above it.
         AXUIElementSetMessagingTimeout(app, 0.05)
@@ -363,10 +460,10 @@ actor VerifiedAXSession {
     }
 
     /// One click, a double one, or turns of the wheel, addressed to a window, so the user's pointer never moves.
-    static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, hoverFirst: Bool = false, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil) -> [CGEvent]? {
+    static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, palette: (id: CGWindowID, frame: CGRect)? = nil, hoverFirst: Bool = false, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil) -> [CGEvent]? {
         guard PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
               CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else { return nil }
-        let there = FloatingPiece.at(point, over: target) ?? (id, window)
+        let there = palette ?? FloatingPiece.at(point, over: target) ?? (id, window)
         let local = CGPoint(x: point.x - there.frame.minX, y: point.y - there.frame.minY)
         let address = PerryReactionWindow(processID: target.processID, windowID: there.id)
         let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
