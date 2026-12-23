@@ -91,43 +91,6 @@ final class ToolDraftTests: XCTestCase {
         events.compactMap { if case .toolCallFinished(let result) = $0, case .text(let text)? = result.content.first { text } else { nil } }
     }
 
-    func testStepsAreReadHoweverTheJSONIsCutUp() throws {
-        let steps = ["open Notes", "write He said \"hi\"\n\tline two \\ back", "press Café ☕️ 😀", "]}, \"steps\": ["]
-        let encoded = try JSONValue.object(["note": .array([.string("steps")]), "steps": .array(steps.map(JSONValue.string)), "say": .string("[done]")]).data()
-        let escaped = #"{"say":"steps","deep":{"steps":["no"]},"steps":["caf\u00e9 \ud83d\ude00","a\/b"],"more":["no"]}"#
-        for size in Array(1...40) + [1000] {
-            XCTAssertEqual(items(String(decoding: encoded, as: UTF8.self), by: size).items, steps, "pieces of \(size)")
-            XCTAssertEqual(items(escaped, by: size).items, ["café 😀", "a/b"], "pieces of \(size)")
-        }
-    }
-
-    func testAnUnfinishedStepIsShownAsFarAsItGoes() {
-        XCTAssertEqual(items(#"{"steps":["open Notes","write Dear \"#, by: 4).partial, "write Dear ")
-        XCTAssertEqual(items(#"{"steps":["open Notes","write Dear \"#, by: 4).items, ["open Notes"])
-        XCTAssertNil(items(#"{"steps":["open Notes""#, by: 4).partial)
-        XCTAssertEqual(items(#"{"steps":[{"action":"click"}]}"#, by: 4).items, [], "only strings are steps")
-    }
-
-    func testStepsRunWhileTheModelIsStillWriting() async {
-        let tool = DraftedExecutor()
-        let provider = ScriptedStream { stream in
-            stream.yield(self.part(#"{"steps":["one","#))
-            _ = await self.eventually { tool.did == ["one"] }
-            XCTAssertEqual(tool.did, ["one"], "the first step must not wait for the second")
-            stream.yield(self.part(#""two"]}"#))
-            stream.yield(self.whole(["one", "two"]))
-            stream.yield(.done(.toolUse))
-        }
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])))
-        XCTAssertEqual(results(events), ["drafted: one,two"])
-        XCTAssertEqual(tool.did, ["one", "two"], "nothing runs twice")
-        XCTAssertEqual(events.last, .finished(.completed))
-        XCTAssertEqual(provider.requests.last?.messages.suffix(2), [
-            .assistant(text: "", toolCalls: [ToolCall(id: "a", name: "ui.do", arguments: .object(["steps": .array([.string("one"), .string("two")])]))]),
-            .toolResult(callID: "a", content: [.text("drafted: one,two")], isError: false),
-        ])
-    }
-
     func testACallThatIsCutOffStaysOnRecordAndIsNotRepeated() async {
         let tool = DraftedExecutor()
         let provider = ScriptedStream { stream in

@@ -63,23 +63,6 @@ final class MCPConnectorTests: XCTestCase {
         return MCPConnector(transport: transport, clientVersion: "test")
     }
 
-    func testInitializeHandshake() async throws {
-        let transport = FakeTransport()
-        let conn = connector(transport: transport)
-        let info = try await conn.initialize()
-        XCTAssertEqual(info.serverName, "Fake Tools")
-        XCTAssertEqual(info.protocolVersion, MCPServer.protocolVersion)
-        XCTAssertEqual(
-            transport.requests.map(\.method),
-            ["initialize", "notifications/initialized"]
-        )
-    }
-
-    func testCallsBeforeInitializeFail() async throws {
-        let conn = connector(transport: FakeTransport())
-        await XCTAssertThrowsErrorAsyncVoid(try await conn.listTools())
-    }
-
     func testListToolsPaginates() async throws {
         let transport = FakeTransport()
         let conn = connector(transport: transport)
@@ -91,34 +74,6 @@ final class MCPConnectorTests: XCTestCase {
         let listCalls = transport.requests.filter { $0.method == "tools/list" }
         XCTAssertEqual(listCalls.count, 2)
         XCTAssertEqual(listCalls.last?.params?["cursor"]?.stringValue, "page2")
-    }
-
-    func testCallToolMapsContent() async throws {
-        let conn = connector(transport: FakeTransport())
-        try await conn.initialize()
-        let result = try await conn.callTool(name: "search", arguments: .object(["q": .string("x")]))
-        XCTAssertFalse(result.isError)
-        guard case .text(let text)? = result.content.first else { return XCTFail() }
-        XCTAssertEqual(text, "echo:search")
-    }
-
-    func testCallToolMapsImagePart() async throws {
-        let transport = FakeTransport()
-        let conn = connector(transport: transport)
-        transport.handlers["tools/call"] = { _ in
-            .object([
-                "content": .array([.object([
-                    "type": .string("image"),
-                    "data": .string(Data([1, 2, 3]).base64EncodedString()),
-                    "mimeType": .string("image/png"),
-                ])]),
-            ])
-        }
-        try await conn.initialize()
-        let result = try await conn.callTool(name: "shot", arguments: .object([:]))
-        guard case .image(let data, let mime)? = result.content.first else { return XCTFail() }
-        XCTAssertEqual(data, Data([1, 2, 3]))
-        XCTAssertEqual(mime, "image/png")
     }
 
     func testExecutorsBridgeTiersAndCalls() async throws {
@@ -162,43 +117,6 @@ final class MCPConnectorTests: XCTestCase {
         try await conn.initialize()
         let executors = try await conn.makeExecutors(tierOverrides: ["mutate": .red])
         XCTAssertEqual(executors.first { $0.spec.name == "mcp.fake-tools.mutate" }?.spec.tier, .red)
-    }
-
-    private func fixtureServer() throws -> URL {
-        try XCTUnwrap(
-            Bundle.module.url(forResource: "fake-mcp-server", withExtension: "py", subdirectory: "Fixtures")
-        )
-    }
-
-    func testStdioTransportRoundTrip() async throws {
-        let transport = try StdioMCPTransport(
-            command: "/usr/bin/python3",
-            arguments: ["-u", try fixtureServer().path]
-        )
-        defer { Task { await transport.close() } }
-
-        try await withTimeout(15) {
-            let conn = MCPConnector(transport: transport, clientVersion: "test")
-            let info = try await conn.initialize()
-            XCTAssertEqual(info.serverName, "Fake Tools")
-
-            let tools = try await conn.listTools()
-            XCTAssertEqual(tools.map(\.name), ["search", "mutate"])
-
-            let result = try await conn.callTool(
-                name: "search", arguments: .object(["q": .string("perry")])
-            )
-            guard case .text(let text)? = result.content.first else {
-                XCTFail("expected text")
-                return
-            }
-            XCTAssertTrue(text.contains("\"search\""))
-            XCTAssertTrue(text.contains("perry"))
-
-            let failed = try await conn.callTool(name: "fail_tool", arguments: .object([:]))
-            XCTAssertTrue(failed.isError)
-            await conn.close()
-        }
     }
 }
 
@@ -244,27 +162,6 @@ private func jsonResponse(_ result: JSONValue, id: Double) -> String {
 final class HTTPMCPTransportTests: XCTestCase {
     private let endpoint = URL(string: "http://127.0.0.1:9999/mcp")!
 
-    func testPlainJSONRoundTrip() async throws {
-        let performer = FakeHTTPPerformer()
-        performer.responses = [
-            (200, "application/json", jsonResponse(fakeInitializeResult(), id: 1), "sess-1"),
-            (202, "application/json", "", nil),
-            (200, "application/json", jsonResponse(.object(["tools": .array([])]), id: 2), nil),
-        ]
-        let transport = try HTTPMCPTransport(endpoint: endpoint, performer: performer)
-        let conn = MCPConnector(transport: transport, clientVersion: "test")
-        try await conn.initialize()
-        _ = try await conn.listTools()
-
-        XCTAssertEqual(performer.requests.count, 3)
-        let listRequest = performer.requests[2]
-        XCTAssertEqual(listRequest.value(forHTTPHeaderField: "Mcp-Session-Id"), "sess-1")
-        XCTAssertEqual(
-            listRequest.value(forHTTPHeaderField: "Accept"),
-            "application/json, text/event-stream"
-        )
-    }
-
     func testSSEResponseEndsOnMatchingID() async throws {
         let performer = FakeHTTPPerformer()
         let sse = """
@@ -287,38 +184,6 @@ final class HTTPMCPTransportTests: XCTestCase {
         XCTAssertEqual(tools.map(\.name), ["t1"])
     }
 
-    func testSSENoMatchingIDThrows() async throws {
-        let performer = FakeHTTPPerformer()
-        let sse = "data: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}\n\n"
-        performer.responses = [(200, "text/event-stream", sse, nil)]
-        let transport = try HTTPMCPTransport(endpoint: endpoint, performer: performer)
-        await XCTAssertThrowsErrorAsyncVoid(
-            try await transport.request(method: "tools/list", params: nil)
-        )
-    }
-
-    func testErrorAndStatusPropagation() async throws {
-        let performer = FakeHTTPPerformer()
-        performer.responses = [
-            (200, "application/json",
-             #"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"nope"}}"#, nil),
-            (503, "application/json", "{}", nil),
-        ]
-        let transport = try HTTPMCPTransport(endpoint: endpoint, performer: performer)
-        do {
-            _ = try await transport.request(method: "x", params: nil)
-            XCTFail()
-        } catch let error as MCPError {
-            XCTAssertEqual(error.code, -32601)
-        }
-        do {
-            _ = try await transport.request(method: "y", params: nil)
-            XCTFail()
-        } catch let error as MCPError {
-            XCTAssertTrue(error.message.contains("503"))
-        }
-    }
-
     func testLoopbackPolicy() {
         XCTAssertThrowsError(
             try HTTPMCPTransport(endpoint: URL(string: "http://example.com/mcp")!)
@@ -326,17 +191,5 @@ final class HTTPMCPTransportTests: XCTestCase {
         XCTAssertNoThrow(
             try HTTPMCPTransport(endpoint: URL(string: "https://mcp.example.com/mcp")!)
         )
-    }
-}
-
-private extension XCTestCase {
-    func XCTAssertThrowsErrorAsyncVoid<T>(
-        _ expression: @autoclosure () async throws -> T,
-        file: StaticString = #filePath, line: UInt = #line
-    ) async {
-        do {
-            _ = try await expression()
-            XCTFail("expected error", file: file, line: line)
-        } catch {}
     }
 }

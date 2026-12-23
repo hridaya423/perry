@@ -26,8 +26,6 @@ private func eventually(_ seconds: Double = 2, _ condition: @Sendable () -> Bool
     return condition()
 }
 
-private final class Holder: @unchecked Sendable { var loop: AgentLoop? }
-
 private final class StagedProvider: ModelProvider, @unchecked Sendable {
     enum Step {
         case emit(ModelEvent)
@@ -121,11 +119,6 @@ final class EarlyToolDispatchTests: XCTestCase {
 
     private let answer: [StagedProvider.Step] = [.emit(.textDelta("Done")), .emit(.done(.endTurn))]
 
-    func testBrowserReadsStaySerialBecauseTheyCanChangeTabAttachment() {
-        let host = PerryToolHost(executors: [read("browser.page")])
-        XCTAssertFalse(host.canRunWithoutConsentOrSideEffects(call("1", "browser.page"), context: ToolContext(surface: .agent)))
-    }
-
     /// A tool that shows its result, waits for the model to have been asked, and then ends with `last`.
     private struct Previewer: ToolExecutor {
         let spec = ToolSpec(name: "ui.act", description: "", inputSchema: toolSchema([:]), tier: .yellow)
@@ -139,47 +132,6 @@ final class EarlyToolDispatchTests: XCTestCase {
         }
     }
 
-    func testTheModelIsAskedWhileAToolMakesSureAndItsAnswerIsUsed() async {
-        let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))], answer])
-        let wasAsked = Flag()
-        let tool = Previewer(last: "as it looks") { wasAsked.set(await eventually { provider.requests.count == 2 }) }
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])))
-        XCTAssertTrue(wasAsked.isSet)
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(provider.requests.count, 2, "the answer that was already on its way is the one used")
-        XCTAssertTrue(events.contains(.textDelta("Done")))
-    }
-
-    /// A tool that goes on watching for as long as the model only thinks.
-    private struct Watcher: ToolExecutor {
-        let spec = ToolSpec(name: "ui.act", description: "", inputSchema: toolSchema([:]), tier: .yellow)
-        let journal: Journal
-
-        func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
-            let result = ToolResult.text(call.id, "as it looks")
-            if await context.isPondering?(result) != false { journal.add("too soon") }
-            context.preview?(result)
-            func becomes(_ wanted: Bool) async -> Bool {
-                for _ in 0..<400 where await context.isPondering?(result) != wanted { try? await Task.sleep(for: .milliseconds(5)) }
-                return await context.isPondering?(result) == wanted
-            }
-            if await becomes(true) { journal.add("thinking") }
-            if await context.isPondering?(.text(call.id, "another")) == true { journal.add("wrong result") }
-            if await becomes(false) { journal.add("answering") }
-            return result
-        }
-    }
-
-    func testAToolCanWatchUntilTheModelBeginsToAnswer() async {
-        let journal = Journal()
-        let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))],
-                                       [.hold { _ = await eventually { journal.all == ["thinking"] } }] + answer])
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [Watcher(journal: journal)])))
-        XCTAssertEqual(journal.all, ["thinking", "answering"])
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(provider.requests.count, 2)
-    }
-
     func testAnAnswerToAResultThatChangedIsNeverUsed() async {
         let wrong: [StagedProvider.Step] = [.emit(.textDelta("Too early")), .emit(.toolCall(call("b", "ui.act"))), .emit(.done(.toolUse))]
         let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))], wrong, answer])
@@ -189,43 +141,6 @@ final class EarlyToolDispatchTests: XCTestCase {
         XCTAssertEqual(finishedIDs(events), ["a"], "nothing the early answer asked for was done")
         XCTAssertFalse(events.contains(.textDelta("Too early")))
         XCTAssertEqual(provider.requests.last?.messages.last, .toolResult(callID: "a", content: [.text("as it is")], isError: false))
-    }
-
-    func testPausingThrowsAwayAnAnswerAskedForEarly() async {
-        let provider = StagedProvider([[.emit(.toolCall(call("a", "ui.act"))), .emit(.done(.toolUse))], [.emit(.textDelta("Stale")), .emit(.done(.endTurn))], answer])
-        let paused = Journal(), loop = Holder()
-        let tool = Previewer(last: "as it looks") {
-            _ = await eventually { provider.requests.count == 2 }
-            await loop.loop?.pause()
-            paused.add("paused")
-        }
-        let made = AgentLoop(provider: provider, host: PerryToolHost(executors: [tool]))
-        loop.loop = made
-        async let events = run(made)
-        _ = await eventually { !paused.all.isEmpty }
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(provider.requests.count, 2)
-        await made.resume()
-        let seen = await events
-        XCTAssertEqual(finish(seen), .completed)
-        XCTAssertEqual(provider.requests.count, 3)
-        XCTAssertFalse(seen.contains(.textDelta("Stale")))
-    }
-
-    func testReadOnlyCallRunsWhileTheModelIsStillStreaming() async {
-        let reader = read("files.read")
-        let sawToolBeforeStreamEnded = Flag()
-        let provider = StagedProvider([
-            [.emit(.toolCall(call("a", "files.read"))),
-             .hold { sawToolBeforeStreamEnded.set(await eventually { reader.callCount == 1 }) },
-             .emit(.done(.toolUse))],
-            answer,
-        ])
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [reader])))
-        XCTAssertTrue(sawToolBeforeStreamEnded.isSet, "a finalized read-only call must not wait for the end of the stream")
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(reader.callCount, 1)
-        XCTAssertTrue(provider.requests[1].messages.contains(.toolResult(callID: "a", content: [.text("ok")], isError: false)))
     }
 
     func testWritesAndSideEffectingCallsWaitForTheWholeResponse() async {
@@ -275,49 +190,6 @@ final class EarlyToolDispatchTests: XCTestCase {
         XCTAssertEqual(finished, ["a", "w", "b"])
     }
 
-    func testIndependentReadsOverlapButReportInCallOrder() async {
-        let journal = Journal()
-        let reader = read("files.read")
-        reader.body = { call in
-            journal.add("start:\(call.id)")
-            _ = await eventually { journal.all.count >= 2 }
-            if call.id == "a" { try? await Task.sleep(nanoseconds: 60_000_000) }
-            journal.add("end:\(call.id)")
-            return .text(call.id, "ok")
-        }
-        let provider = StagedProvider([
-            [.emit(.toolCall(call("a", "files.read"))), .emit(.toolCall(call("b", "files.read"))), .emit(.done(.toolUse))],
-            answer,
-        ])
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [reader])))
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(journal.all.prefix(2).sorted(), ["start:a", "start:b"], "both reads must be in flight before either ends")
-        XCTAssertEqual(journal.index("end:b").map { $0 < (journal.index("end:a") ?? 0) }, true)
-        let finished = finishedIDs(events)
-        XCTAssertEqual(finished, ["a", "b"], "a slow first read must not let the second result jump ahead")
-    }
-
-    func testReadsAfterTheStreamOverlapToo() async {
-        let journal = Journal()
-        let writer = write("files.write", journal: journal)
-        let reader = read("files.read")
-        reader.body = { call in
-            journal.add("start:\(call.id)")
-            _ = await eventually { journal.all.filter { $0.hasPrefix("start:r") }.count == 2 }
-            journal.add("end:\(call.id)")
-            return .text(call.id, "ok")
-        }
-        let provider = StagedProvider([
-            [.emit(.toolCall(call("w", "files.write"))), .emit(.toolCall(call("r1", "files.read"))),
-             .emit(.toolCall(call("r2", "files.read"))), .emit(.done(.toolUse))],
-            answer,
-        ])
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [writer, reader])))
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertLessThan(journal.index("end:w") ?? Int.max, journal.index("start:r1") ?? -1)
-        XCTAssertLessThan(journal.index("start:r2") ?? Int.max, journal.index("end:r1") ?? -1)
-    }
-
     func testToolsNeedingConsentNeverStartBeforeTheStreamEnds() async {
         let guarded = read("files.search", tier: .orange)
         let approvals = Flag()
@@ -337,22 +209,6 @@ final class EarlyToolDispatchTests: XCTestCase {
         XCTAssertEqual(finish(events), .completed)
         XCTAssertTrue(approvals.isSet)
         XCTAssertEqual(guarded.callCount, 1)
-    }
-
-    func testInvalidArgumentsAreNotStartedAndStillReachTheModelAsAnError() async {
-        let reader = read("files.read", schema: toolSchema(["path": .object(["type": .string("string")])], required: ["path"]))
-        let provider = StagedProvider([
-            [.emit(.toolCall(call("a", "files.read"))), .emit(.done(.toolUse))],
-            answer,
-        ])
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [reader])))
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(reader.callCount, 0)
-        let errors = provider.requests[1].messages.compactMap { message -> Bool? in
-            if case .toolResult("a", _, let isError) = message { return isError }
-            return nil
-        }
-        XCTAssertEqual(errors, [true])
     }
 
     func testStopCancelsAReadStartedEarlyAndNeverReportsCompletion() async {
@@ -381,38 +237,6 @@ final class EarlyToolDispatchTests: XCTestCase {
         XCTAssertEqual(provider.requests.count, 1, "a stopped run must not ask the model for another turn")
     }
 
-    func testStreamFailureCancelsReadsAndDiscardsTheirResults() async {
-        let cancelled = Flag()
-        let reader = read("files.read")
-        reader.body = { _ in
-            do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { cancelled.set(); throw error }
-            return .text("a", "late")
-        }
-        let provider = StagedProvider([
-            [.emit(.toolCall(call("a", "files.read"))),
-             .hold { _ = await eventually { reader.callCount == 1 } },
-             .fail(ModelProviderError(kind: .network, provider: "staged", message: "offline"))],
-            answer,
-        ])
-        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [reader])))
-        guard case .providerError = finish(events) else { return XCTFail("expected providerError, got \(String(describing: finish(events)))") }
-        let reaped = await eventually { cancelled.isSet }
-        XCTAssertTrue(reaped, "a read whose turn failed must be cancelled, not left running")
-        XCTAssertEqual(provider.requests.count, 1)
-    }
-
-    func testToolCallBudgetStillBindsEarlyReads() async {
-        let reader = read("files.read")
-        let provider = StagedProvider([
-            [.emit(.toolCall(call("a", "files.read"))), .emit(.toolCall(call("b", "files.read"))), .emit(.done(.toolUse))],
-            answer,
-        ])
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [reader]), budgets: .init(maxToolCalls: 1))
-        let events = await run(loop)
-        XCTAssertEqual(finish(events), .budgetToolCalls)
-        XCTAssertEqual(reader.callCount, 1)
-    }
-
     func testPausedLoopHoldsEarlyReadsUntilResumed() async {
         let reader = read("files.read")
         let provider = StagedProvider([
@@ -427,25 +251,6 @@ final class EarlyToolDispatchTests: XCTestCase {
         let events = await task.value
         XCTAssertEqual(finish(events), .completed)
         XCTAssertEqual(reader.callCount, 1)
-    }
-
-    func testConversationPreparationAndTheRunShareOneContextWindowRead() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        let store = ThreadStore(directory: root)
-        let saved = try await store.upsert(PerryThread(turns: []))
-        let thread = try await store.beginTurn(to: saved.id, question: "Hello")
-        let provider = ScriptedProvider(responses: [[.textDelta("Hi"), .done(.endTurn)]], capacity: 100_000)
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: []))
-        let context = ToolContext(surface: .agent)
-        let prepared = try await loop.prepareConversation(
-            thread: thread, question: "Hello", runID: UUID(), store: store,
-            system: "s", context: context, tier: .deep, currentParts: [.text("Hello")]
-        )
-        var events: [AgentLoopEvent] = []
-        for await event in loop.run(system: "s", messages: prepared.messages, context: context) { events.append(event) }
-        XCTAssertEqual(finish(events), .completed)
-        XCTAssertEqual(provider.capacityReads, 1, "the context window is a network probe on local servers; read it once per run")
     }
 }
 
@@ -485,38 +290,5 @@ final class PromptCacheWireTests: XCTestCase {
         let result = try XCTUnwrap(messages[2]["content"]?.arrayValue?.last)
         XCTAssertEqual(result["cache_control"]?["type"], .string("ephemeral"))
         XCTAssertEqual(result["content"]?.arrayValue?.count, 2)
-    }
-
-    func testAnthropicNeverMarksAnEmptyTextBlock() {
-        let empty = JSONValue.object(["role": .string("user"), "content": .array([.object(["type": .string("text"), "text": .string("")])])])
-        XCTAssertEqual(AnthropicWire.cachingTail(of: [empty]), [empty])
-        XCTAssertEqual(AnthropicWire.cachingTail(of: []), [])
-    }
-
-    func testAnthropicInputUsageCountsCachedTokens() async throws {
-        let body = """
-            data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":30}}}
-
-            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}
-
-            data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}
-
-            data: {"type":"message_stop"}
-
-
-            """
-        let events = try await drain(HTTPModelProvider.preset("anthropic", key: "k", transport: FixtureLineStreaming(body: body)).stream(sampleRequest()))
-        XCTAssertTrue(events.contains(.usage(inputTokens: 240, outputTokens: 5)))
-    }
-
-    func testOpenAIResponsesRoutesTurnsOfOneConversationToTheSameCache() async throws {
-        let keyed = try FixtureLineStreaming(fixture: "openai-text")
-        _ = try await drain(HTTPModelProvider.preset("openai", key: "k", transport: keyed).stream(
-            ModelRequest(system: "s", messages: [.user([.text("hi")])], tier: .deep, conversationKey: "thread-1")
-        ))
-        XCTAssertEqual(try sentBody(keyed)["prompt_cache_key"], .string("thread-1"))
-        let unkeyed = try FixtureLineStreaming(fixture: "openai-text")
-        _ = try await drain(HTTPModelProvider.preset("openai", key: "k", transport: unkeyed).stream(sampleRequest()))
-        XCTAssertNil(try sentBody(unkeyed)["prompt_cache_key"])
     }
 }

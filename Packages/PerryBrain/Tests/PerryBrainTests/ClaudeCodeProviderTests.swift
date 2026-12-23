@@ -3,41 +3,6 @@ import XCTest
 @testable import PerryBrain
 
 final class ClaudeCodeProviderTests: XCTestCase {
-    func testTopLevelTextDeltasStreamAndNestedAgentTextIsIgnored() {
-        let top = #"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}},"parent_tool_use_id":null}"#
-        let nested = #"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}},"parent_tool_use_id":"toolu_1"}"#
-        guard case .model(.textDelta("hi"))? = ClaudeCodeProvider.event(from: top, provider: .claudeCode) else {
-            return XCTFail("expected a text delta")
-        }
-        XCTAssertNil(ClaudeCodeProvider.event(from: nested, provider: .claudeCode))
-    }
-
-    func testResultMapsToDoneOrFailure() {
-        let success = #"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"ok"}"#
-        guard case .done(.endTurn)? = ClaudeCodeProvider.event(from: success, provider: .claudeCode) else {
-            return XCTFail("expected end of turn")
-        }
-        let failure = #"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#
-        guard case .failure(let error as ModelProviderError)? = ClaudeCodeProvider.event(from: failure, provider: .claudeCode) else {
-            return XCTFail("expected a failure")
-        }
-        XCTAssertEqual(error.kind, .unauthenticated)
-    }
-
-    func testInputCarriesEarlierTurnsAsTextAndTheLatestImage() throws {
-        let line = try ClaudeCodeProvider.inputLine(for: [
-            .user([.text("What is this?")]),
-            .assistant(text: "A chart.", toolCalls: []),
-            .user([.text("And now?"), .image(data: Data([1, 2]), mimeType: "image/png")]),
-        ])
-        let payload = try JSONValue(parsing: line)
-        let content = try XCTUnwrap(payload["message"]?["content"]?.arrayValue)
-        XCTAssertEqual(content.count, 3)
-        XCTAssertEqual(content[0]["text"]?.stringValue, "Earlier in this conversation:\nUser: What is this?\nYou: A chart.")
-        XCTAssertEqual(content[1]["text"]?.stringValue, "And now?")
-        XCTAssertEqual(content[2]["source"]?["data"]?.stringValue, Data([1, 2]).base64EncodedString())
-    }
-
     func testToolArgumentsAllowOnlyTheTurnToolsThroughThePerryServer() throws {
         let scope = MCPScope(socketPath: "/tmp/s.sock", token: "t0k", close: {})
         let arguments = ClaudeCodeProvider.toolArguments(

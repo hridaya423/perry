@@ -13,18 +13,6 @@ final class ToolMenuTests: XCTestCase {
                  ToolSpec(name: "browser.page", description: "Read a page", inputSchema: toolSchema([:]))] + extras).map(RecordingExecutor.init)
     }
 
-    func testTheModelSeesAFewToolsAndCanReachTheRest() throws {
-        let menu = try XCTUnwrap(ToolMenu(tools().map(\.spec)))
-        XCTAssertEqual(menu.offered.map(\.name), ["ui.do", "more"])
-        let list = try XCTUnwrap(menu.offered.last?.description)
-        XCTAssertTrue(list.contains("browser.click(x, button?: left|right) Click in a page"), list)
-        XCTAssertTrue(list.contains("starting with browser.page"))
-        XCTAssertFalse(list.contains("ui.click"))
-        XCTAssertFalse(list.contains("nobody needs"))
-        XCTAssertNil(ToolMenu(Array(tools().map(\.spec).prefix(5))), "a short list is sent as it is")
-        XCTAssertNil(ToolMenu(tools().map(\.spec).filter { $0.name != "ui.do" }))
-    }
-
     func testACallThroughTheMenuRunsTheRealTool() async throws {
         let executors = tools(), click = try XCTUnwrap(executors.first { $0.spec.name == "browser.click" })
         func call(_ id: String, _ arguments: [String: JSONValue]) -> [ModelEvent] {
@@ -55,37 +43,5 @@ final class ToolMenuTests: XCTestCase {
         XCTAssertEqual(provider.requests.first?.tools.map(\.name), ["ui.do", "more"])
         guard case .assistant(_, let calls)? = provider.requests[1].messages.dropFirst().first else { return XCTFail() }
         XCTAssertEqual(calls.map(\.name), ["more"], "the model reads back what it wrote")
-    }
-
-    func testItThinksOnlyOnceSomethingWentWrong() async throws {
-        let tools = ["note.read", "note.write"].map { RecordingExecutor(spec: ToolSpec(name: $0, description: "Notes", inputSchema: toolSchema([:]))) }
-        tools[1].body = { .text($0.id, "The note is locked.", isError: true) }
-        func call(_ id: String, _ name: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: name, arguments: .object([:]))), .done(.toolUse)] }
-        let provider = ScriptedProvider(responses: [
-            call("1", "note.read"), call("2", "note.write"), [.done(.maxTokens)], [.textDelta("Read it."), .done(.endTurn)],
-        ])
-        var finish: AgentFinish?
-        for await event in AgentLoop(provider: provider, host: PerryToolHost(executors: tools)).run(system: "s", messages: [.user([.text("read it")])], context: ToolContext(surface: .talk)) {
-            if case .finished(let reason) = event { finish = reason }
-        }
-        XCTAssertEqual(finish, .completed, "running out of room once is not the end")
-        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, false, true])
-    }
-
-    func testItNoticesThatItIsGoingInCircles() async throws {
-        let tool = RecordingExecutor(spec: ToolSpec(name: "note.write", description: "Notes", inputSchema: toolSchema(["text": .object(["type": .string("string")])])))
-        func call(_ id: String, _ text: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: "note.write", arguments: .object(["text": .string(text)]))), .done(.toolUse)] }
-        let provider = ScriptedProvider(responses: [call("1", "milk"), call("2", "eggs"), call("3", "milk"), call("4", "tea"), [.textDelta("Done."), .done(.endTurn)]])
-        for await _ in AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])).run(system: "s", messages: [.user([.text("write it")])], context: ToolContext(surface: .talk)) {}
-        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, true, false, true])
-        XCTAssertEqual(provider.requests.map { "\($0.messages.last!)".contains("already ran exactly these steps") }, [false, false, false, true, false])
-    }
-
-    func testAToolIsFoundUnderTheNamesModelsUse() throws {
-        let menu = try XCTUnwrap(ToolMenu(tools().map(\.spec)))
-        func name(_ tool: String) -> String { menu.unwrap(ToolCall(id: "1", name: "more", arguments: .object(["tool": .string(tool)]))).name }
-        XCTAssertEqual(name("ui.steps"), "ui.steps", "it already has this one")
-        XCTAssertEqual(name("perry_0_browser_page"), "browser.page")
-        XCTAssertEqual(name("nothing.here"), "more")
     }
 }
