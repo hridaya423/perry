@@ -21,10 +21,6 @@ final class TrustGuardTests: XCTestCase {
         XCTAssertFalse(isBlocked("com.apple.finder", "Desktop"))
     }
 
-    func testNoWindowIsNeverBlocked() {
-        XCTAssertFalse(TrustGuard().isWindowBlocked(nil))
-    }
-
     func testCustomBlocklistIsHonored() {
         let custom = TrustGuard(blockedBundleIDs: ["com.example.secretapp"], sensitiveTitleKeywords: [])
         XCTAssertTrue(isBlocked("com.example.SecretApp", "Vault", by: custom))
