@@ -99,7 +99,7 @@ final class NotchPeekTests: XCTestCase {
         for entry in presentation.entries { presentation.remove(entry.id) }
         presentation.showsInteraction = true
         controller.showPeek()
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(20))
         XCTAssertTrue(controller.sessionPanel.isVisible)
         return (controller, {
             for entry in presentation.entries { presentation.remove(entry.id) }
@@ -136,8 +136,14 @@ final class NotchPeekTests: XCTestCase {
     func testPeekBecomesVisibleWithin80msOfTheDwell() async throws {
         let (controller, cleanup) = try await peekingController()
         defer { cleanup() }
-        controller.endPeek()
-        try await Task.sleep(for: .milliseconds(600))
+        func close() async throws {
+            controller.endPeek()
+            let ordered = { NSApp.windows.contains { $0.identifier == SessionPanelPresenter.panelIdentifier && $0.isVisible } }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ordered(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(ordered())
+        }
+        try await close()
         var samples: [Double] = []
         for _ in 0..<20 {
             let start = ContinuousClock.now
@@ -145,8 +151,7 @@ final class NotchPeekTests: XCTestCase {
             let elapsed = ContinuousClock.now - start
             samples.append(Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000)
             XCTAssertTrue(controller.sessionPanel.isVisible)
-            controller.endPeek()
-            try await Task.sleep(for: .milliseconds(600))
+            try await close()
         }
         let sorted = samples.sorted()
         let p95 = sorted[Int(Double(sorted.count - 1) * 0.95)]

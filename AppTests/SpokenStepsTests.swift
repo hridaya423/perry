@@ -111,10 +111,10 @@ final class SpokenStepsTests: XCTestCase {
     /// Whatever order words, corrections and results arrive in, each step runs at most once and in order, the last one
     /// waits for the key, and what is left at the end is exactly what the final sentence still needs.
     func testNoStepIsLostOrRepeatedHoweverTheWordsArrive() {
-        var random = SystemRandomNumberGenerator()
         let parts = ["open clock", "go to the stopwatch", "click timers", "open calendar", "go to today", "select downloads", "start it", "type hello"]
         let joins = [", ", " and ", " then ", ", and then "]
-        for _ in 0..<250 {
+        DispatchQueue.concurrentPerform(iterations: 250) { _ in
+            var random = SystemRandomNumberGenerator()
             func sentence() -> String {
                 let steps = (0..<Int.random(in: 1...5, using: &random)).map { _ in parts.randomElement(using: &random)! }
                 return steps.dropFirst().reduce(steps[0]) { $0 + joins.randomElement(using: &random)! + $1 }
@@ -124,13 +124,14 @@ final class SpokenStepsTests: XCTestCase {
             let isOnlyText = Bool.random(using: &random)
             for text in isOnlyText ? [final] : [sentence(), final] {
                 let words = text.split(separator: " ")
+                let prefixSteps = isOnlyText ? (1...words.count).map { SpokenSteps(words.prefix($0).joined(separator: " ")).steps } : []
                 for count in 1...words.count {
                     let source = EarlySteps.Source.allCases.randomElement(using: &random)!
                     early.hear(words.prefix(count).joined(separator: " "), from: source)
                     while let step = early.next, Int.random(in: 0..<3, using: &random) > 0 {
                         XCTAssertFalse(failed)
-                        let past = (1...count).map { SpokenSteps(words.prefix($0).joined(separator: " ")).steps }
                         if isOnlyText {
+                            let past = prefixSteps.prefix(count)
                             XCTAssertTrue(past.contains { early.done.count < $0.count - 1 && $0[early.done.count] == step }, "The last step never runs early")
                         }
                         let outcome = [EarlySteps.Outcome.unsure, .notFound].randomElement(using: &random)!

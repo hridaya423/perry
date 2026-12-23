@@ -48,12 +48,14 @@ final class CustomConnectorsTests: XCTestCase {
     func testServerThatStopsDropsItsToolsAndCanReconnect() async throws {
         let host = PerryToolHost(executors: [])
         let connectors = CustomConnectors(directory: directory, host: host, keychain: keychain)
-        let dying = CustomConnector.Endpoint.command("{ sleep 2; kill $$; } & exec /usr/bin/python3 -u '\(fakeServerPath)'")
+        let stop = directory.appendingPathComponent("stop-server")
+        let dying = CustomConnector.Endpoint.command("{ while [ ! -e '\(stop.path)' ]; do sleep 0.02; done; kill $$; } & exec /usr/bin/python3 -u '\(fakeServerPath)'")
 
         let status = await connectors.add(CustomConnector(name: "Dying", endpoint: dying))
         XCTAssertEqual(status, .ready(toolCount: 2))
         let id = try XCTUnwrap(connectors.connectors.first?.id)
 
+        try Data().write(to: stop)
         for _ in 0..<100 where connectors.status[id] == .ready(toolCount: 2) {
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -61,6 +63,7 @@ final class CustomConnectorsTests: XCTestCase {
         XCTAssertTrue(host.specs(for: .agent).isEmpty)
         XCTAssertEqual(connectors.connectors.map(\.name), ["Dying"])
 
+        try FileManager.default.removeItem(at: stop)
         connectors.reconnect(id)
         for _ in 0..<100 where connectors.status[id] != .ready(toolCount: 2) {
             try await Task.sleep(for: .milliseconds(20))

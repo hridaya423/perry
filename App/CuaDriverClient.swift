@@ -258,6 +258,7 @@ actor CuaDriverClient {
     private let allowsRestart: Bool
     private let allowsForegroundInput: Bool
     private let windowImageCapture: NativeWindowCapture?
+    private let requestTimeout: Duration
     private var configurationSource: CuaConfigurationSource
     private var connection: CuaConnection?
     private var nextConnectionGeneration: UInt64 = 0
@@ -273,6 +274,7 @@ actor CuaDriverClient {
         self.allowsRestart = allowsRestart
         self.allowsForegroundInput = allowsForegroundInput
         self.windowImageCapture = windowImageCapture
+        requestTimeout = Self.requestTimeout
         configurationSource = .discover
     }
 
@@ -280,8 +282,10 @@ actor CuaDriverClient {
         configuration: CuaDriverConfiguration?,
         allowsRestart: Bool = true,
         allowsForegroundInput: Bool = false,
-        windowImageCapture: NativeWindowCapture? = nil
+        windowImageCapture: NativeWindowCapture? = nil,
+        requestTimeout: Duration? = nil
     ) {
+        self.requestTimeout = requestTimeout ?? Self.requestTimeout
         self.allowsRestart = allowsRestart
         self.allowsForegroundInput = allowsForegroundInput
         self.windowImageCapture = windowImageCapture
@@ -744,7 +748,7 @@ actor CuaDriverClient {
             generation: generation,
             method: "tools/call",
             params: .object(["name": .string(tool), "arguments": encoded]),
-            timeout: timeout ?? Self.requestTimeout
+            timeout: timeout ?? requestTimeout
         )
         let output = CuaToolOutput(result)
         if output.isError {

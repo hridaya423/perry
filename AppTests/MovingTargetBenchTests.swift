@@ -1711,12 +1711,11 @@ final class MovingTargetBenchSupportTests: XCTestCase {
     }
 
     func testFrameStripRoundTripsAtBothScalesAndRejectsDamage() {
-        for scale in [1, 2] {
-            for id in [0, 1, 7, 77, 1234, 4095] {
-                var canvas = Canvas(scale: scale)
-                canvas.stripe(id: id)
-                XCTAssertEqual(canvas.decode(), id, "id \(id) scale \(scale)")
-            }
+        DispatchQueue.concurrentPerform(iterations: 12) { index in
+            let scale = 1 + index / 6, id = [0, 1, 7, 77, 1234, 4095][index % 6]
+            var canvas = Canvas(scale: scale)
+            canvas.stripe(id: id)
+            XCTAssertEqual(canvas.decode(), id, "id \(id) scale \(scale)")
         }
         var wrapped = Canvas(scale: 2)
         wrapped.stripe(id: 4096 + 5)

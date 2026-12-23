@@ -8,6 +8,7 @@ public struct CodexAppServerConfiguration: Sendable {
     public var extraEnvironment: [String: String]
     public var clientName: String
     public var stderrLogURL: URL?
+    var initializeTimeout: Duration = .seconds(10)
 
     public init(
         binaryURL: URL,
@@ -161,8 +162,8 @@ public actor CodexAppServerProcess {
         self.process = process
         self.connection = connection
         await connection.start()
-        let deadline = Task {
-            do { try await Task.sleep(for: .seconds(10)) }
+        let deadline = Task { [timeout = configuration.initializeTimeout] in
+            do { try await Task.sleep(for: timeout) }
             catch { return }
             await connection.close()
         }

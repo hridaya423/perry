@@ -110,6 +110,7 @@ final class DictationControllerTests: XCTestCase {
             onFailure: { _ in failure.fulfill() }
         )
         _ = try controller.beginRecognitionFixture()
+        controller.finalizationTimeout = 0.1
         controller.finish()
 
         wait(for: [failure], timeout: 4)

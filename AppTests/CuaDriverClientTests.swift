@@ -1626,7 +1626,7 @@ final class CuaDriverClientTests: XCTestCase {
     }
 
     func testNoRestartTimeoutRetiresClientAndRejectsLaterActions() async throws {
-        let client = makeClient(allowsRestart: false)
+        let client = makeClient(allowsRestart: false, requestTimeout: .milliseconds(700))
         let directory = try XCTUnwrap(testDirectory)
         let sessionID = "timeout-retirement"
         _ = try await client.capture(
@@ -1684,7 +1684,7 @@ final class CuaDriverClientTests: XCTestCase {
     }
 
     func testRestartableTimeoutRetiresWedgedDriverAndRespawns() async throws {
-        let client = makeClient()
+        let client = makeClient(requestTimeout: .milliseconds(700))
         let directory = try XCTUnwrap(testDirectory)
         let sessionID = "timeout-respawn"
         _ = try await client.capture(
@@ -2012,7 +2012,8 @@ final class CuaDriverClientTests: XCTestCase {
     private func makeClient(
         allowsRestart: Bool = true,
         hostBundleID: String = "dev.perry.PerryTests",
-        windowImageCapture: NativeWindowCapture? = nil
+        windowImageCapture: NativeWindowCapture? = nil,
+        requestTimeout: Duration? = nil
     ) -> CuaDriverClient {
         CuaDriverClient(
             configuration: CuaDriverConfiguration(
@@ -2021,7 +2022,8 @@ final class CuaDriverClientTests: XCTestCase {
                 hostBundleID: hostBundleID
             ),
             allowsRestart: allowsRestart,
-            windowImageCapture: windowImageCapture
+            windowImageCapture: windowImageCapture,
+            requestTimeout: requestTimeout
         )
     }
 

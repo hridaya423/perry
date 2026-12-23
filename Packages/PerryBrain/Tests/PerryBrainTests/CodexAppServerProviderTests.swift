@@ -41,7 +41,7 @@ final class CodexAppServerProviderTests: XCTestCase {
         ))
     }
 
-    private func makeProcess(scenario: String, log: URL? = nil, state: URL? = nil) throws -> CodexAppServerProcess {
+    private func makeProcess(scenario: String, log: URL? = nil, state: URL? = nil, initializeTimeout: Duration? = nil) throws -> CodexAppServerProcess {
         let root = tempDir()
         var extra = [
             "SCENARIO": scenario,
@@ -49,16 +49,15 @@ final class CodexAppServerProviderTests: XCTestCase {
             "FAKE_LOG": (log ?? URL(fileURLWithPath: "/tmp/fake-\(scenario)-\(UUID().uuidString).jsonl")).path,
         ]
         if let state { extra["FAKE_STATE"] = state.path }
-        return CodexAppServerProcess(
-            configuration: CodexAppServerConfiguration(
-                binaryURL: URL(fileURLWithPath: "/usr/bin/python3"),
-                codexHome: root.appendingPathComponent("codex-home", isDirectory: true),
-                workingDirectory: root.appendingPathComponent("work", isDirectory: true),
-                processArguments: ["-u", try fixtureServer().path],
-                extraEnvironment: extra
-            ),
-            sleeps: { _ in }
+        var configuration = CodexAppServerConfiguration(
+            binaryURL: URL(fileURLWithPath: "/usr/bin/python3"),
+            codexHome: root.appendingPathComponent("codex-home", isDirectory: true),
+            workingDirectory: root.appendingPathComponent("work", isDirectory: true),
+            processArguments: ["-u", try fixtureServer().path],
+            extraEnvironment: extra
         )
+        if let initializeTimeout { configuration.initializeTimeout = initializeTimeout }
+        return CodexAppServerProcess(configuration: configuration, sleeps: { _ in })
     }
 
     func testTurnFailuresBecomePlainErrorKinds() {
@@ -222,7 +221,7 @@ final class CodexAppServerProviderTests: XCTestCase {
 
     func testUnresponsiveInitializationExpiresAndReapsItsChild() async throws {
         let log = tempDir().appendingPathComponent("deadline.jsonl")
-        let process = try makeProcess(scenario: "blocked-initialize", log: log)
+        let process = try makeProcess(scenario: "blocked-initialize", log: log, initializeTimeout: .milliseconds(600))
         do {
             _ = try await withTimeout(15) { try await process.connection() }
             XCTFail("An unresponsive handshake must expire")
