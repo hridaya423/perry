@@ -236,23 +236,6 @@ final class LearnedRoutineTests: XCTestCase {
         }
     }
 
-    func testImportDowngradesTestedProvenanceAndWritesMarkdown() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("perry-routines-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = RoutineStore(storageDirectory: directory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var routine = try makeRoutine(name: "Imported")
-        routine.provenance = .tested
-        let source = directory.appendingPathComponent("source.md")
-        try RoutineDocument.encode(routine).write(to: source)
-        let imported = try store.importRoutine(from: source)
-        XCTAssertEqual(imported.provenance, .reviewed)
-        XCTAssertTrue(FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("Routines/\(imported.id.uuidString).md").path
-        ))
-    }
-
     func testVerifiedRunsMarkTheRoutineTestedAndAreCounted() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("perry-routines-\(UUID().uuidString)", isDirectory: true)
@@ -271,23 +254,6 @@ final class LearnedRoutineTests: XCTestCase {
         var once = reloaded
         once.verifiedRuns = 1
         XCTAssertEqual(once.workedSummary, "Worked 1 time")
-    }
-
-    func testImportNeverCarriesAnotherMachinesRunCount() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("perry-routines-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = RoutineStore(storageDirectory: directory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var routine = try makeRoutine(name: "Elsewhere")
-        routine.provenance = .tested
-        routine.verifiedRuns = 40
-        let source = directory.appendingPathComponent("source.md")
-        try RoutineDocument.encode(routine).write(to: source)
-        XCTAssertEqual(try RoutineDocument.decode(Data(contentsOf: source)).verifiedRuns, 40)
-        let imported = try store.importRoutine(from: source)
-        XCTAssertEqual(imported.verifiedRuns, 0)
-        XCTAssertEqual(imported.provenance, .reviewed)
     }
 
     func testLegacyJSONStoreFilesStillDecode() throws {

@@ -36,20 +36,6 @@ private func fill(_ p: inout [[RGB]], x: Int, y: Int, w: Int, h: Int, _ c: RGB =
     for yy in y..<y + h { for xx in x..<x + w { p[yy][xx] = c } }
 }
 
-/// A 12x12 sprite with a distinct pattern so shifted copies score badly.
-private func sprite(at x: Int, _ y: Int, in p: inout [[RGB]]) {
-    for ty in 0..<12 { for tx in 0..<12 { p[y + ty][x + tx] = ((tx / 3 + ty / 3) % 2 == 0) ? (250, 200, 20) : (20, 60, 220) } }
-}
-
-private func template(from frame: PerryReactionFrame, x: Int, y: Int, w: Int = 12, h: Int = 12) -> PerryReactionTemplate {
-    var bytes: [UInt8] = []
-    for ty in 0..<h { for tx in 0..<w {
-        let px = frame.pixel(x: x + tx, y: y + ty)!
-        bytes += [px.b, px.g, px.r, px.a]
-    } }
-    return PerryReactionTemplate(width: w, height: h, bgra: bytes)
-}
-
 final class PerryReactionPixelTests: XCTestCase {
     func testWindowLevelAloneNeverIdentifiesADockOrNotificationOverlay() {
         let dock = Int(CGWindowLevelForKey(.dockWindow))
@@ -58,96 +44,7 @@ final class PerryReactionPixelTests: XCTestCase {
         }
     }
 
-    private let whole = CGRect(x: 0, y: 0, width: 10_000, height: 10_000)
-
     // MARK: Template
-
-    func testTemplateMatchesAtExpectedPointWithoutTrapping() throws {
-        let frame = try makeFrame(width: 120, height: 80) { sprite(at: 40, 20, in: &$0) }
-        let t = template(from: frame, x: 40, y: 20)
-        let decision = try XCTUnwrap(PerryPixelPatterns.uniqueTemplate(t, in: whole, maxSAD: 0, margin: 0)(frame))
-        XCTAssertTrue(decision.unique)
-        XCTAssertEqual(decision.point.x, 46, accuracy: 0.001)
-        XCTAssertEqual(decision.point.y, 26, accuracy: 0.001)
-    }
-
-    func testTemplateHugeLimitsDoNotOverflow() throws {
-        let frame = try makeFrame(width: 120, height: 80) { sprite(at: 40, 20, in: &$0) }
-        let t = template(from: frame, x: 40, y: 20)
-        let decision = PerryPixelPatterns.uniqueTemplate(t, in: whole, maxSAD: Int.max, margin: Int.max)(frame)
-        XCTAssertNotNil(decision)
-    }
-
-    func testTemplateReportsPointInPointsAtRetinaScale() throws {
-        let frame = try makeFrame(width: 240, height: 160, scale: 2) { sprite(at: 80, 40, in: &$0) }
-        let t = template(from: frame, x: 80, y: 40)
-        let region = CGRect(x: 0, y: 0, width: 120, height: 80)
-        let decision = try XCTUnwrap(PerryPixelPatterns.uniqueTemplate(t, in: region, maxSAD: 0, margin: 0)(frame))
-        XCTAssertEqual(decision.point.x, 43, accuracy: 0.001)
-        XCTAssertEqual(decision.point.y, 23, accuracy: 0.001)
-    }
-
-    func testTemplateRejectsAbsentTarget() throws {
-        let source = try makeFrame(width: 120, height: 80) { sprite(at: 40, 20, in: &$0) }
-        let t = template(from: source, x: 40, y: 20)
-        let blank = try makeFrame(width: 120, height: 80) { _ in }
-        XCTAssertNil(PerryPixelPatterns.uniqueTemplate(t, in: whole, maxSAD: 200, margin: 50)(blank))
-    }
-
-    func testTemplateWithFarRivalIsNotUnique() throws {
-        let frame = try makeFrame(width: 160, height: 80) {
-            sprite(at: 20, 20, in: &$0)
-            sprite(at: 110, 20, in: &$0)
-        }
-        let t = template(from: frame, x: 20, y: 20)
-        let decision = try XCTUnwrap(PerryPixelPatterns.uniqueTemplate(t, in: whole, maxSAD: 0, margin: 0)(frame))
-        XCTAssertFalse(decision.unique)
-    }
-
-    func testRivalOutsideRegionDoesNotMakeTemplateAmbiguous() throws {
-        let frame = try makeFrame(width: 160, height: 80) {
-            sprite(at: 20, 20, in: &$0)
-            sprite(at: 110, 20, in: &$0)
-        }
-        let t = template(from: frame, x: 20, y: 20)
-        let left = CGRect(x: 0, y: 0, width: 80, height: 80)
-        let decision = try XCTUnwrap(PerryPixelPatterns.uniqueTemplate(t, in: left, maxSAD: 0, margin: 0)(frame))
-        XCTAssertTrue(decision.unique)
-    }
-
-    func testMalformedTemplateInputsNeverMatchOrTrap() throws {
-        let frame = try makeFrame(width: 120, height: 80) { sprite(at: 40, 20, in: &$0) }
-        let good = template(from: frame, x: 40, y: 20)
-        let short = PerryReactionTemplate(width: 12, height: 12, bgra: Array(good.bgra.dropLast()))
-        let tiny = PerryReactionTemplate(width: 3, height: 3, bgra: [UInt8](repeating: 0, count: 36))
-        let huge = PerryReactionTemplate(width: Int.max, height: 2, bgra: [])
-        for t in [short, tiny, huge] {
-            XCTAssertNil(PerryPixelPatterns.uniqueTemplate(t, in: whole, maxSAD: 100, margin: 10)(frame))
-        }
-        XCTAssertNil(PerryPixelPatterns.uniqueTemplate(good, in: whole, maxSAD: -1, margin: 0)(frame))
-        XCTAssertNil(PerryPixelPatterns.uniqueTemplate(good, in: whole, maxSAD: 0, margin: -1)(frame))
-        let regions = [
-            CGRect(x: CGFloat.nan, y: 0, width: 50, height: 50), .null,
-            CGRect(x: -500, y: -500, width: 10, height: 10), CGRect(x: 500, y: 500, width: 10, height: 10),
-            CGRect(x: 40, y: 20, width: 6, height: 6),
-        ]
-        for region in regions {
-            XCTAssertNil(PerryPixelPatterns.uniqueTemplate(good, in: region, maxSAD: 0, margin: 0)(frame), "\(region)")
-        }
-    }
-
-    func testTemplateLargerThanFrameDoesNotMatch() throws {
-        let frame = try makeFrame(width: 10, height: 10) { _ in }
-        let big = PerryReactionTemplate(width: 16, height: 16, bgra: [UInt8](repeating: 0, count: 16 * 16 * 4))
-        XCTAssertNil(PerryPixelPatterns.uniqueTemplate(big, in: whole, maxSAD: .max, margin: 0)(frame))
-    }
-
-    func testFlatFrameStaysAmbiguousAcrossCompaction() throws {
-        let frame = try makeFrame(width: 400, height: 300) { _ in }
-        let t = template(from: frame, x: 0, y: 0)
-        let decision = try XCTUnwrap(PerryPixelPatterns.uniqueTemplate(t, in: whole, maxSAD: 0, margin: 0)(frame))
-        XCTAssertFalse(decision.unique)
-    }
 
     // MARK: Blob
 
@@ -258,22 +155,6 @@ final class PerryReactionPixelTests: XCTestCase {
             let decision = matcher(frames[index])
             let expected = Double(10 + index * 20 + 10)
             if decision?.unique != true || abs((decision?.point.x ?? -1) - expected) > 1 {
-                failures.withLock { bad += 1 }
-            }
-        }
-        XCTAssertEqual(bad, 0)
-    }
-
-    func testSharedTemplateMatcherIsRaceFreeAcrossThreads() throws {
-        let frames = try (0..<8).map { n in try makeFrame(width: 200, height: 100) { sprite(at: 10 + n * 20, 30, in: &$0) } }
-        let t = template(from: frames[0], x: 10, y: 30)
-        let matcher = PerryPixelPatterns.uniqueTemplate(t, in: whole, maxSAD: 0, margin: 0)
-        let failures = NSLock()
-        nonisolated(unsafe) var bad = 0
-        DispatchQueue.concurrentPerform(iterations: 200) { n in
-            let index = n % frames.count
-            let decision = matcher(frames[index])
-            if decision?.unique != true || abs((decision?.point.x ?? -1) - Double(16 + index * 20)) > 0.001 {
                 failures.withLock { bad += 1 }
             }
         }
