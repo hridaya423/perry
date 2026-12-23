@@ -134,9 +134,13 @@ enum Keys {
     }
 
     /// An app that has just opened a document can stop for seconds. What it shows until then is from before.
-    static func awaken(_ pid: pid_t, within limit: Duration = .seconds(8)) async {
+    /// Unless it has drawn something since the last step and then come to rest: a sheet can show the result and still be busy for seconds.
+    static func awaken(_ pid: pid_t, within limit: Duration = .seconds(8), orDrawnSince acted: ContinuousClock.Instant? = nil) async {
         let deadline = ContinuousClock.now + limit
-        while !isAnswering(pid), ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(40))) != nil {}
+        while !isAnswering(pid), ContinuousClock.now < deadline {
+            if let acted, let drawn = WindowFeed.lastDrawn(pid), drawn > acted, drawn.duration(to: .now) > .milliseconds(300) { return }
+            guard (try? await Task.sleep(for: .milliseconds(40))) != nil else { return }
+        }
     }
 
     static func cursorRole(_ pid: pid_t) -> String? {

@@ -685,10 +685,13 @@ enum WindowEyes {
             return best <= allowed
         }
 
-        /// Letters and digits only, since a reader is unsure of spaces and dots. Empty when a line is too short to be sure of.
+        /// Letters and digits only, since a reader is unsure of spaces and dots. A few short lines, such as numbers down a column,
+        /// have to be there one right after the other. Empty when even that is too short to be sure of.
         static func lines(_ text: String) -> [String] {
             let lines = text.split(whereSeparator: \.isNewline).map { bare(String($0)) }.filter { !$0.isEmpty }
-            return lines.allSatisfy { $0.count >= 4 } ? lines : []
+            if lines.allSatisfy({ $0.count >= 4 }) { return lines }
+            let run = lines.joined()
+            return run.count >= 4 ? [run] : []
         }
 
         static func bare(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }

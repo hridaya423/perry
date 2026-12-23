@@ -31,6 +31,9 @@ enum VerifiedAction: Sendable, Equatable {
     case click
 }
 
+/// The step failed before it reached the app, so it can be tried again.
+struct NothingSent: Error {}
+
 /// Describes the failing step only: `verified` steps before it are done, and `possibleSideEffect` says whether the
 /// failing step may already have changed the app. Never carries labels or values from the screen or the plan.
 struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
@@ -276,6 +279,7 @@ struct VerifiedPlan: Sendable {
                 throw error
             } catch {
                 try Task.checkCancellation()
+                if error is NothingSent { acted = false }
                 throw Abort(.actionFailed)
             }
         }

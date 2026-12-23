@@ -19,6 +19,20 @@ final class TranscriptStoreTests: XCTestCase {
         super.tearDown()
     }
 
+    func testRemovesWhatIsPastTheLimitAndNothingFromBeforeIt() async throws {
+        let store = TranscriptStore(directory: directory), day: TimeInterval = 86_400, now = Date(timeIntervalSince1970: 1_800_000_000)
+        for age in [90.0, 40, 5] {
+            let date = now - age * day
+            await store.append(TranscriptEntry(sessionID: UUID(), request: "\(Int(age)) days old", appBundleID: nil, summary: "", outcome: .completed, startedAt: date, finishedAt: date + 1, steps: [], verified: nil))
+        }
+        let removed = await store.removeEntries(startedAfter: now - 60 * day, finishedBefore: now - 30 * day)
+        XCTAssertTrue(removed)
+        let kept = await TranscriptStore(directory: directory).snapshot().map(\.request)
+        XCTAssertEqual(kept, ["5 days old", "90 days old"])
+        let days = try FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("Transcripts").path).filter { $0.hasSuffix(".md") }
+        XCTAssertEqual(days.count, 2, "the day's own file goes too")
+    }
+
     func testAppendSurvivesReloadAndSearch() async throws {
         let started = Date(timeIntervalSince1970: 1_724_700_000)
         let finished = started.addingTimeInterval(8)

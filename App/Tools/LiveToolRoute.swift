@@ -171,7 +171,7 @@ enum LiveToolRoute {
     /// The driver takes PNGs, which are five times the size and keep the model waiting about 0.1 s longer.
     static func picture(_ data: Data, mimeType: String) -> ModelContentPart {
         guard mimeType == "image/png", let image = CGImageSourceCreateWithData(data as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }),
-              let jpeg = ModelImage.jpeg(image, quality: 0.8), jpeg.count < data.count else { return .image(data: data, mimeType: mimeType) }
+              let jpeg = ModelImage.jpeg(image, quality: ModelImage.sentQuality), jpeg.count < data.count else { return .image(data: data, mimeType: mimeType) }
         return .image(data: jpeg, mimeType: "image/jpeg")
     }
 

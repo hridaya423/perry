@@ -202,6 +202,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         onboarding.runIfNeeded()
 #endif
         updateNoticeController.start()
+        subsystems.upkeep.start()
         SoundPlayer.warmUp()
         DictationController.warmPermissionCache()
         subsystems.talkSpeechInput.warmUp()

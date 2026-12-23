@@ -343,4 +343,17 @@ private final class RejectingMoveFileManager: FileManager {
     override func moveItem(at srcURL: URL, to dstURL: URL) throws {
         throw NSError(domain: "ActivityLogTests", code: 1)
     }
+
+    func testTheLogStaysSmall() async {
+        let log = ActivityLog(), start = Date(timeIntervalSince1970: 1_800_000_000)
+        for index in 0..<(ActivityLog.maxEntries + 10) {
+            await log.record(ActivityEntry(timestamp: start + Double(index), actionSummary: "\(index)", targetAppBundleID: nil, tier: .green, outcome: .allowed, reversible: true))
+        }
+        var kept = await log.snapshot().map(\.actionSummary)
+        XCTAssertEqual([kept.count, Int(kept[0])], [ActivityLog.maxEntries, 10])
+        await log.removeEntries(from: start + 20, to: start + Double(ActivityLog.maxEntries))
+        kept = await log.snapshot().map(\.actionSummary)
+        XCTAssertEqual(kept.count, 20)
+        XCTAssertEqual(kept.first, "10")
+    }
 }

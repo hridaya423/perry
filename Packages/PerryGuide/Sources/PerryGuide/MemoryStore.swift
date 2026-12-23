@@ -112,11 +112,41 @@ public actor MemoryStore {
             if let subject = record.subject {
                 nextRecords.removeAll { $0.category == record.category && $0.subject == subject }
             }
+            // Doing the same thing again is not another thing to remember.
+            nextRecords.removeAll { $0.category == record.category && $0.appBundleID == record.appBundleID && $0.summary == record.summary }
             nextRecords.append(record)
         }
+        nextRecords = Self.tidied(nextRecords, at: Date())
         guard persist(configuration: configuration, records: nextRecords, includeMarkdown: true) else {
             return false
         }
+        records = nextRecords
+        return true
+    }
+
+    private static func limit(_ category: MemoryRecord.Category) -> Int {
+        switch category {
+        case .pastSession: 50
+        case .appWorkflow: 100
+        case .aboutYou, .preference: 200
+        }
+    }
+
+    /// Drops what has expired and, in a category that is full, what is oldest.
+    static func tidied(_ records: [MemoryRecord], at now: Date) -> [MemoryRecord] {
+        var room = Dictionary(uniqueKeysWithValues: MemoryRecord.Category.allCases.map { ($0, limit($0)) })
+        return records.reversed().filter { record in
+            guard record.isLive(at: now), let left = room[record.category], left > 0 else { return false }
+            room[record.category] = left - 1
+            return true
+        }.reversed()
+    }
+
+    @discardableResult
+    public func tidy(at now: Date = Date()) -> Bool {
+        let nextRecords = Self.tidied(records, at: now)
+        guard nextRecords.count < records.count else { return true }
+        guard persist(configuration: configuration, records: nextRecords, includeMarkdown: true) else { return false }
         records = nextRecords
         return true
     }
@@ -158,7 +188,8 @@ public actor MemoryStore {
             }
         }
         let slots = max(0, limit)
-        var chosen = Array(standing.suffix(slots))
+        // Newer facts used to push out older ones, however much more the older ones had to do with the request.
+        var chosen = standing.count > slots ? Self.topScored(standing, query: query, limit: slots) : standing
         let remaining = slots - standing.count
         if remaining > 0 {
             chosen += Self.topScored(eligible, query: query, limit: min(8, remaining))

@@ -92,12 +92,42 @@ final class PlanMemoryTests: XCTestCase {
         XCTAssertEqual(PlanMemory(directory: folder).count, 0)
     }
 
+    func testRequestsMadeOnceNeverPushOutTheOnesInUse() {
+        let memory = PlanMemory(directory: nil)
+        for _ in 0..<2 { memory.learn("show it as a grid", app: app, steps: [.press("View as Grid")], say: nil, screen: 1) }
+        for index in 0..<500 { memory.learn("open page \(index)", app: app, steps: [.press("Page")], say: nil, screen: index) }
+        XCTAssertEqual(memory.count, PlanMemory.trialLimit + 1)
+        XCTAssertNotNil(memory.find("show it as a grid", app: app, screen: 2))
+        XCTAssertNotNil(memory.find("open page 499", app: app, screen: -1), "the newest are the ones on trial")
+        XCTAssertNil(memory.find("open page 1", app: app, screen: -1))
+    }
+
+    func testWhatIsNotUsedAgainExpires() throws {
+        let folder = try folder(), memory = PlanMemory(directory: folder)
+        memory.learn("open page 1", app: app, steps: [.press("Page")], say: nil, screen: 1)
+        for _ in 0..<10 { memory.learn("show it as a grid", app: app, steps: [.press("View as Grid")], say: nil, screen: 1) }
+        memory.flush()
+        func count(after days: Double) -> Int { PlanMemory(directory: folder, now: .now.addingTimeInterval(days * 86_400)).count }
+        XCTAssertEqual([13, 15, 89, 91].map(count(after:)), [2, 1, 1, 0])
+    }
+
+    func testLearningWritesOnceForMany() throws {
+        let folder = try folder(), memory = PlanMemory(directory: folder), file = try XCTUnwrap(memory.file)
+        for index in 0..<20 { memory.learn("open page \(index)", app: app, steps: [.press("Page")], say: nil, screen: index) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        memory.flush()
+        XCTAssertEqual(PlanMemory(directory: folder).count, 20)
+        try FileManager.default.removeItem(at: file)
+        memory.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "nothing new to write")
+    }
+
     func testAFullMemoryStaysSmallAndQuick() throws {
         let folder = try folder(), memory = PlanMemory(directory: folder), clock = ContinuousClock()
-        for index in 0..<(PlanMemory.limit + 50) {
-            memory.learn("switch page \(index) to the grid and search for Menlo", app: app, steps: menlo, say: "Switched to the grid and searched for Menlo.", screen: index)
+        for index in 0..<(PlanMemory.limit + 50) * 2 {
+            memory.learn("switch page \(index / 2) to the grid and search for Menlo", app: app, steps: menlo, say: "Switched to the grid and searched for Menlo.", screen: index)
         }
-        XCTAssertEqual(memory.count, PlanMemory.limit)
+        XCTAssertEqual(memory.count, PlanMemory.limit - PlanMemory.trialLimit)
         var hits = 0
         let finding = clock.measure {
             for index in 0..<1000 where memory.find("switch page \(400 + index % 40) to the grid and search for Gill Sans", app: app, screen: -1) != nil { hits += 1 }
@@ -108,7 +138,9 @@ final class PlanMemoryTests: XCTestCase {
         let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int)
         var again: PlanMemory?
         let loading = clock.measure { again = PlanMemory(directory: folder) }
-        XCTAssertEqual(again?.count, PlanMemory.limit)
+        XCTAssertEqual(again?.count, memory.count)
+        memory.learn("show it as a grid", app: app, steps: [.press("View as Grid")], say: nil, screen: 1)
+        XCTAssertNotNil(memory.find("show it as a grid", app: app, screen: 2), "a full memory still learns")
         print("PLANMEMORY find \(finding / 1000) write \(writing) load \(loading) file \(size) bytes")
         XCTAssertLessThan(finding / 1000, .milliseconds(1))
         XCTAssertLessThan(size, 200_000)

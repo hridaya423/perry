@@ -439,4 +439,22 @@ final class ThreadStoreTests: XCTestCase {
         ])
         XCTAssertEqual(thread.turns.count, 2)
     }
+
+    func testOnlyFinishedOneOffsAreRemoved() async throws {
+        let store = store(), day: TimeInterval = 86_400, now = Date(timeIntervalSince1970: 1_800_000_000)
+        let start = now - 60 * day, turn = PerryThread.Turn(question: "Open Mail", answer: "Done")
+        func add(_ title: String, created: Double, used: Double, draft: String = "", perryID: String? = nil, turns: Int = 1) async throws {
+            try await store.upsert(PerryThread(title: title, createdAt: now - created * day, updatedAt: now - used * day, perryID: perryID, draft: draft, turns: Array(repeating: turn, count: turns)))
+        }
+        try await add("old one-off", created: 40, used: 40)
+        try await add("new one-off", created: 5, used: 5)
+        try await add("came back", created: 40, used: 40, turns: 2)
+        try await add("draft", created: 40, used: 40, draft: "And then")
+        try await add("a perry's", created: 40, used: 40, perryID: "helper")
+        try await add("from before the limit", created: 90, used: 90)
+        let removed = await store.removeOneOffs(createdAfter: start, unusedSince: now - 30 * day)
+        XCTAssertEqual(removed, 1)
+        let kept = await ThreadStore(directory: directory).list().map(\.title)
+        XCTAssertEqual(Set(kept), ["new one-off", "came back", "draft", "a perry's", "from before the limit"])
+    }
 }

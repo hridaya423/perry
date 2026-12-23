@@ -369,12 +369,14 @@ func observedElements(_ captured: ScreenCapturedWindow) -> [ObservedElement] {
 
 enum ModelImage {
     static let maxLongEdge = 1568.0
+    /// Every kilobyte sent keeps the model waiting about a millisecond longer, and small print is still sharp at this quality.
+    static let sentQuality: CGFloat = 0.5
 
     static func fitting(_ data: Data, mimeType: String, maxWidth: Double? = nil) -> (data: Data, mimeType: String, size: CGSize, sourceWidth: Double) {
         guard let result = decodedForModel(data, maxWidth: maxWidth, decodeOriginal: false) else {
             return (data, mimeType, .zero, 0)
         }
-        guard let image = result.image, let encoded = jpeg(image, quality: 0.85) else {
+        guard let image = result.image, let encoded = jpeg(image, quality: sentQuality) else {
             return (data, mimeType, result.source, result.source.width)
         }
         return (encoded, "image/jpeg", CGSize(width: image.width, height: image.height), result.source.width)

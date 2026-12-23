@@ -918,9 +918,10 @@ struct UIStepsExecutor: ToolExecutor {
     /// Steps at places in the picture, from the middle of a `ui.do` call. The answer holds a view only when the driver had to do them.
     static let maxSpots = 20
 
-    func run(_ spots: [Spot], isFresh: Bool, callID: String, context: ToolContext) async throws -> ToolResult {
+    /// `beforeKeys` when keys come next. They wait their turn behind the clicks in the app, so what the last click did needn't be seen first.
+    func run(_ spots: [Spot], isFresh: Bool, beforeKeys: Bool = false, callID: String, context: ToolContext) async throws -> ToolResult {
         let steps = spots.map(\.wire), call = ToolCall(id: callID, name: Self.name, arguments: .object(["steps": .array(steps)]))
-        if let result = try await runNatively(steps, call: call, context: context, isFresh: isFresh, isMidway: true) { return result }
+        if let result = try await runNatively(steps, call: call, context: context, isFresh: isFresh, isMidway: true, beforeKeys: beforeKeys) { return result }
         return try await run(call, context: context)
     }
 
@@ -978,7 +979,7 @@ struct UIStepsExecutor: ToolExecutor {
 
     /// The driver lists every control before and after it acts, which clicks on a spot and keys don't need, and in a window that draws its own
     /// contents it takes a second or more to find nothing. Perry does these itself. Nil when nothing was sent and the driver should try.
-    private func runNatively(_ steps: [JSONValue], call: ToolCall, context: ToolContext, isFresh: Bool = true, isMidway: Bool = false) async throws -> ToolResult? {
+    private func runNatively(_ steps: [JSONValue], call: ToolCall, context: ToolContext, isFresh: Bool = true, isMidway: Bool = false, beforeKeys: Bool = false) async throws -> ToolResult? {
         let observations = worker.observations, runID = context.runID
         guard let parts = Self.native(steps), let seen = observations.snapshot(runID: runID), let window = await Self.window(of: seen), let size = seen.imageSize, size.width > 0,
               let picture = seen.screenshotData, observations.errand(runID: runID).seesPictures,
@@ -990,7 +991,8 @@ struct UIStepsExecutor: ToolExecutor {
         let tool = NamedStepsTool(worker: worker)
         var receipts: [String] = []
         for (index, part) in parts.enumerated() {
-            let isLast = index == parts.count - 1
+            let isLast = index == parts.count - 1, next = isLast ? nil : parts[index + 1]
+            let isBeforeKeys = if case .keys = next { true } else { isLast && beforeKeys }
             switch part {
             case .spot(let pixel, let clicks, let held):
                 let receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(clicks == 1 ? "Clicked" : "Double-clicked") at \(Int(pixel.x)), \(Int(pixel.y))"
@@ -1004,10 +1006,10 @@ struct UIStepsExecutor: ToolExecutor {
                 let spot = await WindowEyes.Target.spot(point, in: window, asSeenIn: index == 0 && isFresh ? picture : nil)
                 do {
                     guard let spot else { throw VerifiedAXSession.Failure.windowChanged }
-                    try await press(spot, clicks: clicks, held: held, context: context)
+                    try await press(spot, clicks: clicks, held: held, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
                     receipts.append("\(receipt).")
                 } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
-                    receipts.append("\(receipt), and nothing visible changed.")
+                    receipts.append(isBeforeKeys ? "\(receipt)." : "\(receipt), and nothing visible changed.")
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("steps.no_spot.\(spot == nil ? "stale" : "\(failure)")", runID: runID)
                     guard index > 0 else { return nil }
@@ -1067,11 +1069,11 @@ struct UIStepsExecutor: ToolExecutor {
         return "Chose \(choice.title)."
     }
 
-    private func press(_ spot: WindowEyes.Target, clicks: Int, held: CGEventFlags, context: ToolContext) async throws {
+    private func press(_ spot: WindowEyes.Target, clicks: Int, held: CGEventFlags, within limit: Duration, context: ToolContext) async throws {
         let window = spot.camera.target, runID = context.runID
         try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
             onActuation?(spot.screenPoint, nil)
-            try await spot.press(clicks: clicks, held: held, within: .milliseconds(300), mayContinue: { try await context.checkContinuation() }, didPress: {
+            try await spot.press(clicks: clicks, held: held, within: limit, mayContinue: { try await context.checkContinuation() }, didPress: {
                 AppActionJournal.shared.record(AppUndoCapture.planStep(.click, spot.control, pid: window.processID), run: runID)
                 worker.observations.acted(runID: runID)
                 PerfMark.write("steps.spot", runID: runID)

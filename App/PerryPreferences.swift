@@ -131,6 +131,10 @@ enum PerryPreferences {
     @Preference("perry.speech.engine") static var speechEngine = ""
     @Preference("perry.setup.priority") static var setupPriority = SetupPriority.recommended
     @Preference("perry.privacy.hidePersonalDetails") static var hidePersonalDetails = false
+    /// Zero keeps everything.
+    @Preference("perry.privacy.historyDays") static var historyDays = 30
+    /// Set once. What was written before Perry had a limit is never removed by it.
+    @Preference("perry.privacy.historyLimitedSince") static var historyLimitedSince = 0.0
     @Preference("perry.dictation.language") static var dictationLanguage = "automatic"
     @Preference("perry.dictation.inputDeviceID") static var dictationInputDeviceID: Int? = nil
     @Preference("perry.gesture.talk") static var talkGesture = Gesture.defaultTalk

@@ -31,6 +31,7 @@ actor VerifiedAXSession {
     private struct Held {
         let element: AXUIElement
         let control: VerifiedControl
+        var beside: String?
     }
 
     private struct FrontWindow {
@@ -117,7 +118,7 @@ actor VerifiedAXSession {
         generation += 1
         let (window, frame, root) = try focusedRoot()
 
-        var found: [Held] = []
+        var found: [Held] = [], unnamed: [Node] = []
         var nextSmall = Set<AXUIElement>()
         var queue: [(element: AXUIElement, depth: Int, clip: CGRect)] = [(window, 0, frame)]
         var seen: [CFHashCode: [AXUIElement]] = [:]
@@ -133,6 +134,8 @@ actor VerifiedAXSession {
             let role = node.role
             if let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: quick) {
                 found.append(Held(element: element, control: control))
+            } else if quick, Self.captionedRoles.contains(role), node.values[1] as? String != kAXSecureTextFieldSubrole {
+                unnamed.append(node)
             }
             var children = quick && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
                 ? AXQuery.elements(element, kAXVisibleRowsAttribute) : node.children
@@ -155,10 +158,28 @@ actor VerifiedAXSession {
             }
         }
         guard CFEqual(try verifiedWindow().window, window) else { throw Failure.windowChanged }
+        if !unnamed.isEmpty {
+            let texts = found.map(\.control).filter { $0.role == "AXStaticText" }
+            for node in unnamed {
+                guard let beside = node.frame.flatMap({ Self.caption(of: $0, among: texts) }),
+                      let control = node.reading(id: "g\(generation).\(found.count)", clip: frame, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside) else { continue }
+                found.append(Held(element: node.element, control: control, beside: beside))
+            }
+        }
         held = Dictionary(uniqueKeysWithValues: found.map { ($0.control.id, $0) })
         smallContainers = nextSmall
         readWindow = (window, frame)
         return found.map(\.control)
+    }
+
+    private static let captionedRoles: Set<String> = ["AXPopUpButton", "AXTextField", "AXCheckBox"]
+
+    /// Many apps leave a control without a name when the words right before it say what it is, as in "Size: [12]".
+    static func caption(of frame: CGRect, among texts: [VerifiedControl]) -> String? {
+        let row = texts.filter { abs($0.frame.midY - frame.midY) <= 6 && $0.frame.maxX <= frame.minX + 4 && frame.minX - $0.frame.maxX <= 40 }
+        guard let nearest = row.max(by: { $0.frame.maxX < $1.frame.maxX }) else { return nil }
+        let words = nearest.label.trimmingCharacters(in: .whitespaces.union([":"]))
+        return (2...60).contains(words.count) && words.contains(where: \.isLetter) ? words : nil
     }
 
     struct Cells: Sendable {
@@ -250,7 +271,7 @@ actor VerifiedAXSession {
         guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID else { throw Failure.controlChanged }
         let node = try Node(element, extra: .window(window))
         let embedded = node.embedded
-        guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : frame, rows: quick),
+        guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : frame, rows: quick, beside: entry.beside),
               current == control, current.enabled else { throw Failure.controlChanged }
 
         var takesPress = true
@@ -540,6 +561,8 @@ actor VerifiedAXSession {
     }
 
     enum QuickView: Sendable {
+        var isUnavailable: Bool { if case .unavailable = self { true } else { false } }
+
         case controls([VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool)
         /// The window is safe to use but its controls could not be listed. `isEmpty` means the app describes nothing at all.
         case unreadable(session: VerifiedAXSession, window: ScreenWindowTarget, isEmpty: Bool)
@@ -685,12 +708,12 @@ actor VerifiedAXSession {
             return nil
         }
 
-        func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false) -> VerifiedControl? {
+        func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false, beside: String? = nil) -> VerifiedControl? {
             // A heading often shares its name with a tab.
             let isHeading = values[1] as? String == kAXSortButtonSubrole
             let isRow = rows && role == "AXRow" && rowSubroles.contains(values[1] as? String ?? "")
             guard !hidden, isRow || collectedRoles.contains(role) || (rows && role == kAXMenuItemRole), let frame, !frame.isEmpty, clip.intersects(frame),
-                  let label = isRow ? rowLabel() : isHeading ? label().map { $0 + " column" } : label() ?? unnamedSearchField(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
+                  let label = isRow ? rowLabel() : isHeading ? label().map { $0 + " column" } : label() ?? unnamedSearchField(rows) ?? beside, !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
             let subrole = values[1] as? String ?? ""
             // "Edit field" is what Calculator calls its display. What it shows is the value.
             let display = rows && role == "AXStaticText" && [6, 7].contains { (values[$0] as? String)?.isEmpty == false }

@@ -316,7 +316,7 @@ public actor ThreadStore {
     }
 
     public func titleFirstTurn(_ turn: PerryThread.Turn, in id: UUID, title: String) throws -> Bool {
-        guard var thread = thread(id: id), thread.turns == [turn], thread.pendingTurn == nil,
+        guard var thread = thread(id: id), thread.turns.first == turn, thread.pendingTurn == nil,
               thread.title == Self.derivedTitle(from: turn.question), title != thread.title else { return false }
         thread.title = title
         _ = try upsert(thread)
@@ -348,6 +348,16 @@ public actor ThreadStore {
             at: directory.appendingPathComponent("\(id.uuidString).json")
         )
         cache?[id] = nil
+    }
+
+    /// One question and its answer, with nothing left open. A conversation the user came back to is never one of these.
+    @discardableResult
+    public func removeOneOffs(createdAfter start: Date, unusedSince cutoff: Date) -> Int {
+        list().count { thread in
+            guard thread.turns.count < 2, thread.pendingTurn == nil, thread.waitingInputs?.isEmpty != false, thread.draft.isEmpty,
+                  thread.perryID == nil, thread.sourceServiceID == nil, thread.createdAt >= start, thread.updatedAt < cutoff else { return false }
+            return (try? delete(id: thread.id)) != nil
+        }
     }
 
     public static func derivedTitle(from question: String) -> String {

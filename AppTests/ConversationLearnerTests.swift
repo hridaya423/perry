@@ -12,13 +12,29 @@ final class ConversationLearnerTests: XCTestCase {
         XCTAssertNil(ConversationLearner.cleanTitle(""))
     }
 
-    func testFirstTurnGetsATitleAndNewFactsAreRemembered() async throws {
+    func testARequestMadeOnceCostsNoSecondModelCall() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let threads = ThreadStore(directory: directory.appendingPathComponent("Threads")), question = "Open the calendar and show me next week, please"
+        let thread = try await threads.appendTurn(to: UUID(), question: question, answer: "Done.")
+        var asked = 0
+        let learner = ConversationLearner(
+            complete: { _ in asked += 1; return "Next week" }, threads: threads,
+            memory: MemoryStore(storageDirectory: directory, configuration: MemoryConfiguration(enabled: false)), remembered: { _, _ in }, titled: {}
+        )
+        learner.turnCompleted(threadID: thread.id, question: question, answer: "Done.")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(asked, 0)
+    }
+
+    func testComingBackGetsATitleAndNewFactsAreRemembered() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let threads = ThreadStore(directory: directory.appendingPathComponent("Threads"))
         let memory = MemoryStore(storageDirectory: directory, configuration: MemoryConfiguration(enabled: true))
         let question = "I want to learn figma. My manager Sam wants a mockup by Friday."
-        let thread = try await threads.appendTurn(to: UUID(), question: question, answer: "Start with frames.")
+        let thread = try await threads.appendTurn(to: UUID(), question: "How do people usually learn to design with figma?", answer: "By copying a screen.")
+        try await threads.appendTurn(to: thread.id, question: question, answer: "Start with frames.")
         var remembered: [MemoryRecord] = []
         let titled = expectation(description: "titled")
         let learned = expectation(description: "learned")

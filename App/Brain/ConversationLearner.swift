@@ -21,17 +21,17 @@ final class ConversationLearner {
 
     func turnCompleted(threadID: UUID, question: String, answer: String) {
         Task(priority: .utility) {
-            await title(threadID: threadID, question: question, answer: answer)
+            await title(threadID: threadID)
             await learn(threadID: threadID, question: question, answer: answer)
         }
     }
 
-    private func title(threadID: UUID, question: String, answer: String) async {
-        guard let thread = await threads.thread(id: threadID), thread.turns.count == 1,
-              let first = thread.turns.first, first.question == question, first.answer == answer,
-              thread.title == ThreadStore.derivedTitle(from: question),
-              !Self.isConciseTitle(question),
-              let reply = try? await complete(Self.titlePrompt(question: question, answer: answer)),
+    /// Most requests are made once and never looked at again, and their own words will do. A title is worth a model's time when the user comes back.
+    private func title(threadID: UUID) async {
+        guard let thread = await threads.thread(id: threadID), thread.turns.count > 1, let first = thread.turns.first,
+              thread.title == ThreadStore.derivedTitle(from: first.question),
+              !Self.isConciseTitle(first.question),
+              let reply = try? await complete(Self.titlePrompt(question: first.question, answer: first.answer)),
               let title = Self.cleanTitle(reply),
               (try? await threads.titleFirstTurn(first, in: threadID, title: title)) == true else { return }
         titled()

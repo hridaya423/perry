@@ -468,6 +468,10 @@ final class AppSubsystems {
     }()
 
     lazy var planMemory = PlanMemory(directory: self.storageDirectory)
+    lazy var upkeep = Upkeep(
+        threads: self.homeThreadStore, transcripts: self.transcriptStore, activity: self.activityLog, memory: self.memoryStore,
+        trash: self.storageDirectory?.appendingPathComponent("workspace/.trash", isDirectory: true)
+    )
 
     lazy var agentCoordinator = AgentCoordinator(
         provider: { [unowned app = app] requirement in

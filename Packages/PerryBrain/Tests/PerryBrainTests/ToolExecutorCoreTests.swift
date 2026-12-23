@@ -158,6 +158,20 @@ final class ToolExecutorCoreTests: XCTestCase {
         XCTAssertTrue(result.isError)
     }
 
+    func testMemoryFilesCannotGrowForEver() async throws {
+        let files = MemoryFiles(directory: root), host = PerryToolHost(executors: MemoryToolExecutors.make(files: files))
+        func write(_ text: String, _ mode: String) async -> Bool {
+            await !host.handle(call("memory.write", ["section": .string("context"), "text": .string(text), "mode": .string(mode)]), context: ToolContext(surface: .agent)).isError
+        }
+        let fits = await write(String(repeating: "a", count: 3990), "append"), isTooMuch = await write("and more than fits", "append")
+        XCTAssertTrue(fits)
+        XCTAssertFalse(isTooMuch)
+        XCTAssertEqual(files.context().count, 3990, "nothing is cut off")
+        try files.writeContext(String(repeating: "b", count: 9000))
+        let isShorter = await write(String(repeating: "b", count: 6000), "replace")
+        XCTAssertTrue(isShorter, "a file from before the limit can be made shorter in steps")
+    }
+
     func testMemoryReadWrite() async throws {
         let files = MemoryFiles(directory: root)
         let host = PerryToolHost(executors: MemoryToolExecutors.make(files: files))

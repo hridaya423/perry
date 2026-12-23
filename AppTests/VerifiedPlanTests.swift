@@ -399,6 +399,25 @@ final class VerifiedPlanTests: XCTestCase {
         }
     }
 
+    func testAControlWithoutANameTakesTheWordsBeforeIt() {
+        func text(_ label: String, _ x: Double, _ width: Double, y: Double = 100) -> VerifiedControl {
+            VerifiedControl(id: label, role: "AXStaticText", label: label, value: nil, enabled: true, frame: CGRect(x: x, y: y, width: width, height: 16))
+        }
+        let texts = [text("Bullet/Number:", 20, 90), text("Start at", 20, 90, y: 130), text("of", 300, 12), text("%", 520, 10)]
+        func caption(_ x: Double, _ y: Double = 98) -> String? { VerifiedAXSession.caption(of: CGRect(x: x, y: y, width: 80, height: 20), among: texts) }
+        XCTAssertEqual(caption(118), "Bullet/Number")
+        XCTAssertEqual(caption(118, 128), "Start at")
+        XCTAssertNil(caption(118, 160), "another row")
+        XCTAssertNil(caption(200), "too far away to be about this one")
+        XCTAssertNil(caption(10), "the words come after it")
+        XCTAssertNil(caption(534), "a sign is no name")
+    }
+
+    func testAStepThatWasNeverSentCanBeTriedAgain() async throws {
+        await expectFailure(.actionFailed, step: 0, sideEffect: false, try plan(step(#"["click","Next","Done"]"#)), FakeApp([ctl("Next")], failing: NothingSent()))
+        await expectFailure(.actionFailed, step: 0, sideEffect: true, try plan(step(#"["click","Next","Done"]"#)), FakeApp([ctl("Next")], failing: VerifiedAXSession.Failure.rejected))
+    }
+
     func testAReadFailureBeforeAnyActionHasNoSideEffect() async throws {
         let app = FakeApp([ctl("Next")], readError: URLError(.badServerResponse))
         let subject = try plan(step(#"["click","Next","Done"]"#))

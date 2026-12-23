@@ -111,7 +111,8 @@ struct ExecutionFinalizer: Sendable {
             category: .pastSession,
             appBundleID: execution.appBundleID,
             summary: summary,
-            createdAt: finishedAt
+            createdAt: finishedAt,
+            expiresAt: finishedAt.addingTimeInterval(30 * 86_400)
         )
         let notificationKind: TaskNotification.Kind = outcome.isCompleted ? .completed : .stopped
         let notification = TaskNotification(

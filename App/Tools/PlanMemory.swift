@@ -18,6 +18,9 @@ final class PlanMemory: Sendable {
         var usedAt = Date.now
         /// The model was asked again and gave the same steps.
         var isConfirmed = false
+
+        /// Every use buys two more weeks, and none buys more than three months. Something asked once is gone in two weeks.
+        var expires: Date { usedAt.addingTimeInterval(min(Double(uses) * 14, 90) * 86_400) }
     }
 
     struct Step: Codable, Equatable, Sendable {
@@ -47,10 +50,13 @@ final class PlanMemory: Sendable {
         /// What the window showed when the last request ended. Asking again with nothing moved means it wasn't what the user wanted.
         var last: (key: Key, screen: Int)?
         var saving: Task<Void, Never>?
+        var isUnsaved = false
     }
 
     static let fileName = "plan-memory.plist"
     static let limit = 400
+    /// Requests made only once have this much of it to themselves. They can't push out the ones made every day, and those leave them room.
+    static let trialLimit = 64
     private static let mark = "\u{FFFC}"
 
     let file: URL?
@@ -58,13 +64,14 @@ final class PlanMemory: Sendable {
     /// Held while the file changes. Finding a request never waits for it.
     private let disk = OSAllocatedUnfairLock()
 
-    init(directory: URL?) {
+    init(directory: URL?, now: Date = .now) {
         file = directory?.appendingPathComponent(Self.fileName)
         var state = State()
         if let file, let data = try? Data(contentsOf: file), let saved = try? PropertyListDecoder().decode(Saved.self, from: data) {
             state.salt = SymmetricKey(data: saved.salt)
             state.recipes = saved.recipes
-            for recipe in saved.recipes.values { recipe.blank.map { state.blanks[$0, default: 0] += 1 } }
+            Self.prune(&state, at: now)
+            for recipe in state.recipes.values { recipe.blank.map { state.blanks[$0, default: 0] += 1 } }
         }
         self.state = OSAllocatedUnfairLock(uncheckedState: state)
     }
@@ -125,9 +132,7 @@ final class PlanMemory: Sendable {
             state.recipes[key] = recipe
             recipe.blank.map { state.blanks[$0, default: 0] += 1 }
             state.last = (key, screen)
-            while state.recipes.count > Self.limit, let oldest = state.recipes.min(by: { $0.value.usedAt < $1.value.usedAt })?.key {
-                Self.remove(oldest, from: &state)
-            }
+            Self.prune(&state, at: .now)
         }
         save()
     }
@@ -156,6 +161,18 @@ final class PlanMemory: Sendable {
             guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
             try FileManager.default.removeItem(at: file)
         }
+    }
+
+    /// What would expire first goes first.
+    private static func prune(_ state: inout State, at now: Date) {
+        for (key, recipe) in state.recipes where recipe.expires <= now { remove(key, from: &state) }
+        func shorten(to limit: Int, _ isIncluded: (Recipe) -> Bool) {
+            let recipes = state.recipes.filter { isIncluded($0.value) }
+            guard recipes.count > limit else { return }
+            for (key, _) in recipes.sorted(by: { $0.value.expires < $1.value.expires }).prefix(recipes.count - limit) { remove(key, from: &state) }
+        }
+        shorten(to: trialLimit) { $0.uses < 2 }
+        shorten(to: limit - trialLimit) { $0.uses > 1 }
     }
 
     private static func remove(_ key: Key, from state: inout State) {
@@ -217,15 +234,26 @@ final class PlanMemory: Sendable {
 
     // MARK: Saving
 
+    /// One write covers everything learned in the half minute after the first change. Quitting writes what is left.
     private func save() {
-        guard let file else { return }
+        guard file != nil else { return }
         state.withLockUnchecked { state in
-            state.saving?.cancel()
+            state.isUnsaved = true
+            guard state.saving == nil else { return }
             state.saving = Task.detached(priority: .utility) { [weak self] in
-                guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
-                self?.write(to: file)
+                guard (try? await Task.sleep(for: .seconds(30))) != nil else { return }
+                self?.flush()
             }
         }
+    }
+
+    func flush() {
+        guard let file, state.withLockUnchecked({ state in
+            state.saving = nil
+            defer { state.isUnsaved = false }
+            return state.isUnsaved
+        }) else { return }
+        write(to: file)
     }
 
     func write(to file: URL) {

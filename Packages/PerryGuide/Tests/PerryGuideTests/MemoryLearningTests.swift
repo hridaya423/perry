@@ -84,4 +84,25 @@ final class MemoryLearningTests: XCTestCase {
         XCTAssertEqual(lines.count, 2)
         XCTAssertTrue(lines[0].contains("Works at Acme"))
     }
+
+    func testMemoryStaysSmallAndDropsWhatIsOver() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000), day: TimeInterval = 86_400
+        func record(_ category: MemoryRecord.Category, _ summary: String, age: Double, expires: Double? = nil) -> MemoryRecord {
+            MemoryRecord(category: category, summary: summary, createdAt: now - age * day, expiresAt: expires.map { now + $0 * day })
+        }
+        var records = [record(.aboutYou, "likes tea", age: 400), record(.aboutYou, "is in Rome", age: 3, expires: -1), record(.pastSession, "long ago", age: 31, expires: -1)]
+        records += (0..<80).map { record(.pastSession, "\($0)", age: 20 - Double($0) / 10) }
+        let kept = MemoryStore.tidied(records, at: now)
+        XCTAssertEqual(kept.count, 51)
+        XCTAssertEqual(kept.first?.summary, "likes tea")
+        XCTAssertEqual(kept[1].summary, "30", "the newest stay, in the order they came")
+        XCTAssertEqual(kept.last?.summary, "79")
+    }
+
+    func testTheSameTaskIsRememberedOnce() async {
+        let memory = MemoryStore(storageDirectory: nil, configuration: .init(enabled: true))
+        for _ in 0..<5 { await memory.remember(MemoryRecord(category: .pastSession, appBundleID: "com.apple.mail", summary: "Opened the inbox")) }
+        let count = await memory.snapshot().count
+        XCTAssertEqual(count, 1)
+    }
 }

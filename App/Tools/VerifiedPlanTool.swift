@@ -87,6 +87,8 @@ struct VerifiedPlanTool: ToolExecutor {
                 let undo = AppUndoCapture.planStep(action, control, pid: target.processID)
                 do { try await session.perform(action, control) } catch {
                     PerfMark.write("plan.perform_failed.\(error as? VerifiedAXSession.Failure ?? .cancelled)", runID: runID)
+                    // The app only turns down what it was sent. Every other failure comes before that.
+                    if let failure = error as? VerifiedAXSession.Failure, failure != .rejected { throw NothingSent() }
                     throw error
                 }
                 AppActionJournal.shared.record(undo, run: runID)

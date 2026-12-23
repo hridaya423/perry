@@ -65,7 +65,8 @@ final class WindowEyesTests: XCTestCase {
         for size in [11.0, 13] {
             XCTAssertTrue(WindowEyes.Writing.isNew(wanted, from: empty, to: try page([("Village Hall Summer Fete", 200)], size: size)), "small print")
         }
-        XCTAssertEqual(WindowEyes.Writing.lines("12\n30\n8"), [], "too short to be sure of")
+        XCTAssertEqual(WindowEyes.Writing.lines("12\n30\n8"), ["12308"], "one right after the other")
+        XCTAssertEqual(WindowEyes.Writing.lines("5\n8"), [], "too short to be sure of")
         XCTAssertTrue(NamedStepsTool.namesPlace("stick the numbers down the first column"))
         XCTAssertFalse(NamedStepsTool.namesPlace("write Shopping for Saturday and make it bold"))
     }
