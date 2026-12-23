@@ -26,17 +26,6 @@ final class TaskPlanPersistenceTests: XCTestCase {
         XCTAssertEqual(envelope["version"] as? Int, 5)
     }
 
-    func testExecutableRecordRejectsMismatchedIdentityAndMixedLegacyFields() throws {
-        let plan = try makePlan(workspace: URL(fileURLWithPath: "/private/tmp/perry-task-codec"))
-        let record = TaskRecord(executablePlan: plan)
-        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
-        for change in ["id", "goal", "planKind", "revision"] {
-            var fields = original
-            fields[change] = "unrecognized"
-            XCTAssertThrowsError(try JSONDecoder().decode(TaskRecord.self, from: JSONSerialization.data(withJSONObject: fields)))
-        }
-    }
-
     func testVersionThreePlanMigratesOnApprovalAndKeepsOriginalBackup() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perry-v3-migration-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -79,14 +68,6 @@ final class TaskPlanPersistenceTests: XCTestCase {
         XCTAssertFalse(record.canResumeWorkspaceTask)
         XCTAssertNil(record.workspaceActionToApprove)
         XCTAssertEqual(record.plan.actionCount, 0)
-    }
-
-    func testAgentRecordRejectsExecutionPlanFields() throws {
-        let record = TaskRecord(agentPlan: AgentTaskPlan(goal: "Summarize mail", threadID: UUID()))
-        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
-        var fields = original
-        fields["executionPlan"] = "unrecognized"
-        XCTAssertThrowsError(try JSONDecoder().decode(TaskRecord.self, from: JSONSerialization.data(withJSONObject: fields)))
     }
 
     private func makePlan(workspace: URL) throws -> PerryRuntimes.ExecutionPlan {

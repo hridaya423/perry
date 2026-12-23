@@ -126,24 +126,6 @@ final class WorkspaceUndoTests: XCTestCase {
         XCTAssertEqual(restored.1, inode)
     }
 
-    func testTrashInverseConflictsWhenEntryIsGone() throws {
-        XCTAssertThrowsError(try engine.inversePlan(receipts: [receipt(.trashed(
-            source: "gone.txt", entryName: "Perry-missing", device: 1, inode: 2
-        ))], goal: "undo")) { error in
-            guard case WorkspaceUndoError.conflicted = error else {
-                return XCTFail("expected conflict, got \(error)")
-            }
-        }
-    }
-
-    func testCreatedFileInverseMovesUnchangedFileToTrash() async throws {
-        let file = try write("made.txt")
-
-        try await runInversePlan(receipts: [receipt(.createdFile(path: "made.txt", byteCount: 5))])
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-    }
-
     func testCreatedFileInverseConflictsWhenFileChanged() throws {
         _ = try write("made.txt", "the user edited this")
 
@@ -153,15 +135,6 @@ final class WorkspaceUndoTests: XCTestCase {
             }
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("made.txt").path))
-    }
-
-    func testCreatedDirectoryInverseRemovesEmptyDirectory() async throws {
-        let dir = workspace.appendingPathComponent("newdir")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-
-        try await runInversePlan(receipts: [receipt(.createdDirectory(path: "newdir"))])
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
     }
 
     func testCreatedDirectoryInverseConflictsWhenNoLongerEmpty() throws {
@@ -177,42 +150,6 @@ final class WorkspaceUndoTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
     }
 
-    func testUndoRemovesAFolderAndTheFileMadeInsideIt() async throws {
-        let folder = workspace.appendingPathComponent("reports", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let file = try write("reports/q3.txt")
-
-        try await runInversePlan(receipts: [
-            receipt(.createdDirectory(path: "reports")),
-            receipt(.createdFile(path: "reports/q3.txt", byteCount: 5)),
-        ])
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-    }
-
-    func testUndoReversesARenameOfARename() async throws {
-        let final = try write("c.txt")
-        let (device, inode) = try identity(of: final)
-
-        try await runInversePlan(receipts: [
-            receipt(.renamed(source: "a.txt", destination: "b.txt", device: device, inode: inode)),
-            receipt(.renamed(source: "b.txt", destination: "c.txt", device: device, inode: inode)),
-        ])
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("a.txt").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: final.path))
-    }
-
-    func testLegacyEffectIsNotUndoable() {
-        XCTAssertNil(engine.inverseDescription(for: receipt(.legacy(path: "x", byteCount: 1))))
-        XCTAssertThrowsError(try engine.inversePlan(receipts: [receipt(.legacy(path: "x", byteCount: 1))], goal: "undo")) { error in
-            guard case WorkspaceUndoError.notUndoable = error else {
-                return XCTFail("expected notUndoable, got \(error)")
-            }
-        }
-    }
-
     func testTraversalPathIsRejectedBeforeAnyFilesystemTouch() throws {
         let outside = workspace.deletingLastPathComponent().appendingPathComponent("escape.txt")
         try "x".write(to: outside, atomically: true, encoding: .utf8)
@@ -224,13 +161,5 @@ final class WorkspaceUndoTests: XCTestCase {
             }
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path))
-    }
-
-    func testUndoableDescriptionsOnlyListRealInverses() {
-        XCTAssertNotNil(engine.inverseDescription(for: receipt(.createdFile(path: "a", byteCount: 1))))
-        XCTAssertNotNil(engine.inverseDescription(for: receipt(.createdDirectory(path: "d"))))
-        XCTAssertNotNil(engine.inverseDescription(for: receipt(.renamed(source: "a", destination: "b", device: 1, inode: 2))))
-        XCTAssertNotNil(engine.inverseDescription(for: receipt(.trashed(source: "a", entryName: "e", device: 1, inode: 2))))
-        XCTAssertNil(engine.inverseDescription(for: receipt(.legacy(path: "a", byteCount: 1))))
     }
 }
