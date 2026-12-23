@@ -141,6 +141,8 @@ struct WindowHands: Sendable {
     }
 
     private func write(_ text: String, in field: AXUIElement) async throws {
+        // A field on a web page takes words only once it has the focus, and otherwise says that it did.
+        _ = setsFocus(field)
         guard isSettable(field, kAXValueAttribute), AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success else {
             throw isInFront ? ScreenError.unsupportedAction : .windowNotInFront
         }

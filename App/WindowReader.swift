@@ -109,7 +109,7 @@ enum WindowReader {
         private static let mostElements = 1000, mostVisited = 6000, limit: Duration = .seconds(3), mostText = 20_000
         private static let names = [
             kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute,
-            kAXHiddenAttribute, kAXPlaceholderValueAttribute, kAXTitleUIElementAttribute, kAXVisibleRowsAttribute, kAXVisibleChildrenAttribute,
+            kAXHiddenAttribute, kAXPlaceholderValueAttribute, kAXTitleUIElementAttribute, kAXVisibleRowsAttribute, kAXVisibleChildrenAttribute, kAXSelectedAttribute,
         ]
         /// These can hold a hundred thousand rows, and say which of them are in view.
         private static let endless: Set<String> = [kAXTableRole, kAXOutlineRole, kAXListRole]
@@ -117,6 +117,8 @@ enum WindowReader {
 
         let id = UUID().uuidString
         var elements: [AXElement] = [], values: [String: String] = [:], controls: [String: Control] = [:], isComplete = true
+        /// The last row, until it has a name.
+        private var row: Int?
 
         init() {}
 
@@ -157,6 +159,19 @@ enum WindowReader {
             ))
             if let value { values[id] = value }
             controls[id] = Control(element: element, label: label, isSecure: isSecure)
+            if role == kAXRowRole {
+                if read[12] as? Bool == true { values[id] = "selected" }
+                row = label == nil ? elements.count - 1 : nil
+            } else if let row, let words = label ?? value {
+                // A list seldom names its rows, and everyone else calls them after the first words in them.
+                let unnamed = elements[row]
+                if unnamed.frame.y <= origin.y + size.height / 2, origin.y + size.height / 2 < unnamed.frame.y + unnamed.frame.height, let held = controls[unnamed.stableID] {
+                    let name = String(words.prefix(300))
+                    elements[row].label = name
+                    controls[unnamed.stableID] = Control(element: held.element, label: name, isSecure: false)
+                }
+                self.row = nil
+            }
         }
     }
 }

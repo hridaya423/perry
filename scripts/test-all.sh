@@ -7,11 +7,17 @@ if [ "$(scutil --get LocalHostName 2>/dev/null)" != "Hridyas-mini" ] && [ -z "${
     echo "test-all: tests run on the Mac mini; use scripts/test-on-mini.sh" >&2
     exit 2
 fi
-# "checks", "packages" and "app" are independent and can run at the same time.
+# "checks", "packages" and "app" are independent, so without a lane all three run at the same time.
 LANE="${1:-all}"
 LOGS="build/evidence/tests"
 [ "$LANE" != all ] || rm -rf "$LOGS"
 mkdir -p "$LOGS"
+if [ "$LANE" = all ]; then
+    lanes=() status=0
+    for lane in checks packages app; do "$0" "$lane" & lanes+=($!); done
+    for lane in "${lanes[@]}"; do wait "$lane" || status=1; done
+    exit "$status"
+fi
 failed=()
 
 run() {
@@ -26,10 +32,10 @@ run() {
     fi
 }
 
-if [ "$LANE" = all ] || [ "$LANE" = checks ]; then
+if [ "$LANE" = checks ]; then
 run agent-run-controls verification/agent-run-controls/check.sh
 fi
-if [ "$LANE" = all ] || [ "$LANE" = packages ]; then
+if [ "$LANE" = packages ]; then
 # Keychain access fails over SSH (-25308), so off CI the PerryGuide bundle runs in the login session.
 guide_in_login_session() {
     local pkg="$REPO_ROOT/Packages/PerryGuide" out="$REPO_ROOT/$LOGS/PerryGuide.xctest.log"
@@ -66,7 +72,7 @@ for pkg in PerryCore PerryBrain PerryGuide PerryOverlay PerryRuntimes; do
     fi
 done
 fi
-if [ "$LANE" = all ] || [ "$LANE" = app ]; then
+if [ "$LANE" = app ]; then
 run PerryTests xcodebuild test -project Perry.xcodeproj -scheme Perry -configuration Debug \
     -derivedDataPath build/debug-p1 -destination 'platform=macOS,arch=arm64' -only-testing:PerryTests
 fi

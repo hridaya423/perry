@@ -29,6 +29,8 @@ struct StepsBehind {
             do {
                 while let step = rest.first {
                     try await context.checkContinuation()
+                    let front = NSWorkspace.shared.frontmostApplication, start = ContinuousClock.now
+                    defer { staysBehind(front, since: start, context) }
                     let (receipt, count, isChecked) = try await perform(step, then: rest.dropFirst().first, isFirst: receipts.isEmpty, seen: seen, mayReplace: mayReplace, in: handle, context: context)
                     receipts.append(receipt)
                     observations.did(receipt, runID: runID)
@@ -95,6 +97,15 @@ struct StepsBehind {
         case .spot(let spot):
             return (try await use(spot, seen: seen, in: handle, context: context), 1, false)
         }
+    }
+
+    /// Some apps come forward by themselves, as when they show a sheet. What the user was in goes back in front, unless they moved on themselves.
+    private func staysBehind(_ front: NSRunningApplication?, since start: ContinuousClock.Instant, _ context: ToolContext) {
+        guard let front, let now = NSWorkspace.shared.frontmostApplication, now.processIdentifier != front.processIdentifier,
+              now.processIdentifier == worker.observations.target(runID: context.runID)?.processID,
+              CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) > start.duration(to: .now) / .seconds(1) else { return }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(front.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        PerfMark.write("do.stayed_behind", runID: context.runID)
     }
 
     private static func value(for role: String, _ next: OnePlan.Step?) -> String? {

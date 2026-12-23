@@ -39,7 +39,7 @@ public struct AXElement: Codable, Equatable, Sendable, Identifiable {
 
     public let stableID: String
     public let role: Role
-    public let label: String?
+    public var label: String?
     public let value: String?
     public let frame: AXElementFrame
     public let isActionable: Bool
