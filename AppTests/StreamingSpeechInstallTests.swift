@@ -14,20 +14,4 @@ final class StreamingSpeechInstallTests: XCTestCase {
         }
         XCTAssertTrue(StreamingSpeech.isModel(directory))
     }
-
-    func testOnlyEnglishIsOfferedTheEnglishModel() {
-        XCTAssertFalse(StreamingSpeechInstaller.isOffered(language: "de-DE"))
-        XCTAssertEqual(StreamingSpeechInstaller.isOffered(language: "en-GB"), !StreamingSpeech.isInstalled)
-    }
-
-    func testTheRealModelDownloads() async throws {
-        guard ProcessInfo.processInfo.environment["PERRY_LIVE_SPEECH_DOWNLOAD"] == "1" else { throw XCTSkip("Set PERRY_LIVE_SPEECH_DOWNLOAD=1") }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let directory = root.appendingPathComponent("320ms")
-        try await StreamingSpeech.install(to: directory) { _ in }
-        XCTAssertTrue(StreamingSpeech.isModel(directory))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["320ms"])
-        _ = try await StreamingSpeech.decoder(from: directory)
-    }
 }

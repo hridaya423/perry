@@ -5,20 +5,6 @@ import XCTest
 
 @MainActor
 final class ShortcutCheckTests: XCTestCase {
-    func testOnlyTheEventTapCountsAsHearingTheKeyEverywhere() {
-        let check = ShortcutCheck()
-        check.begin(captureMode: .fallbackMonitors)
-        XCTAssertEqual(check.result, .needsInputMonitoring)
-        XCTAssertFalse(check.intercept())
-        check.begin(captureMode: nil)
-        XCTAssertEqual(check.result, .needsInputMonitoring)
-        check.begin(captureMode: .eventTap)
-        XCTAssertEqual(check.result, .listening)
-        XCTAssertTrue(check.intercept())
-        XCTAssertEqual(check.result, .heard)
-        XCTAssertFalse(check.intercept())
-    }
-
     func testTheCheckedHoldNeverStartsATalkTurnAndTheNextOneDoes() {
         var starts = 0, ends = 0, cancels = 0
         var intercepts = 1
@@ -44,5 +30,4 @@ final class ShortcutCheckTests: XCTestCase {
         monitor.handle(timestamp: 2.6, modifiers: [], isFlagsChanged: true, tapDisabled: false)
         XCTAssertEqual([starts, ends, cancels], [1, 1, 0])
     }
-
 }

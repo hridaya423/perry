@@ -36,22 +36,6 @@ actor SendGate {
         }
         return !waiters.isEmpty
     }
-
-    func waitUntilOpen(timeout: Duration = .seconds(1)) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while !isOpen {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-            do {
-                try await Task.sleep(
-                    until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))),
-                    clock: .continuous
-                )
-            } catch {
-                return false
-            }
-        }
-        return true
-    }
 }
 
 enum ResponseOperation: Equatable, Sendable {
@@ -178,66 +162,9 @@ actor ResponseStreamFixture: RealtimeVoiceTransport {
     func operationLog() -> [ResponseOperation] {
         operations
     }
-    func audioPayloads() -> [Data] {
-        sentAudioPayloads
-    }
-    func responseRequestLog() -> [RealtimeVoiceResponseRequest] {
-        responseRequests
-    }
-    func closeCallCount() -> Int {
-        closeCalls
-    }
-    func failedTextSendCount() -> Int {
-        failedTextSendCalls
-    }
-    func waitUntilRequestCount(_ count: Int, timeout: Duration = .seconds(1)) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while responseRequests.count < count {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-            do {
-                try await Task.sleep(
-                    until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))),
-                    clock: .continuous
-                )
-            } catch {
-                return false
-            }
-        }
-        return true
-    }
     func waitUntilAudioCount(_ count: Int, timeout: Duration) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while sentAudioPayloads.count < count {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-            do {
-                try await Task.sleep(
-                    until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))),
-                    clock: .continuous
-                )
-            } catch {
-                return false
-            }
-        }
-        return true
-    }
-    func waitUntilCloseCount(_ count: Int, timeout: Duration = .seconds(1)) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while closeCalls < count {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-            do {
-                try await Task.sleep(
-                    until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))),
-                    clock: .continuous
-                )
-            } catch {
-                return false
-            }
-        }
-        return true
-    }
-    func waitUntilFailedTextSendCount(_ count: Int, timeout: Duration = .seconds(1)) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while failedTextSendCalls < count {
             guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
             do {
                 try await Task.sleep(
@@ -287,6 +214,21 @@ actor ResponseStreamFixture: RealtimeVoiceTransport {
         }
         return true
     }
+    func waitUntilRequestCount(_ count: Int, timeout: Duration = .seconds(1)) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while responseRequests.count < count {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+            do {
+                try await Task.sleep(
+                    until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))),
+                    clock: .continuous
+                )
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 actor ConnectionFixture: RealtimeVoiceTransport {
@@ -315,52 +257,5 @@ actor ConnectionFixture: RealtimeVoiceTransport {
         receiveCount += 1
         throw CancellationError()
     }
-    func waitUntilConnectCount(_ count: Int, timeout: Duration) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while connectCount < count {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-            do {
-                try await Task.sleep(
-                    until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(5))),
-                    clock: .continuous
-                )
-            } catch {
-                return false
-            }
-        }
-        return true
-    }
     func close() async {}
-}
-
-actor OperationRecorder {
-    private var operations: [RealtimeVoicePipeline.Operation] = []
-
-    func append(_ operation: RealtimeVoicePipeline.Operation) {
-        operations.append(operation)
-    }
-
-    func audioPayloads() -> [Data] {
-        operations.compactMap { operation in
-            guard case .audio(let data) = operation.kind else { return nil }
-            return data
-        }
-    }
-
-    func finishCount() -> Int {
-        operations.filter {
-            if case .finishInput = $0.kind { return true }
-            return false
-        }.count
-    }
-
-    func finishTags() -> [RealtimeVoicePacketTag] {
-        operations.compactMap { operation in
-            guard case .finishInput = operation.kind else { return nil }
-            return RealtimeVoicePacketTag(
-                sessionID: operation.sessionID,
-                utteranceGeneration: operation.utteranceGeneration
-            )
-        }
-    }
 }
