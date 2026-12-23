@@ -53,12 +53,16 @@ extension NamedStepsTool {
         if let acted = actedAt { try? await Task.sleep(until: acted + Self.replyTime) }
         PerfMark.write("do.focused", runID: runID)
         async let begun: Shot? = {
-            guard let tell, let image = await camera.shot(), let shot = await Self.develop(image, .now, of: camera.target) else { return nil }
+            guard let tell, FloatingPiece.reach(of: camera.target) == nil, let image = await camera.shot(), let shot = await Self.develop(image, .now, of: camera.target) else { return nil }
             tell(shot)
             return shot
         }()
         let (image, taken) = await camera.stillShot() ?? (first, .now)
         guard !Task.isCancelled else { return nil }
+        if let (image, frame) = await WindowCamera.wide(camera.target) {
+            PerfMark.write("do.photographed_wide", runID: runID)
+            return await Self.develop(image, .now, of: camera.target, showing: frame)
+        }
         defer { PerfMark.write("do.photographed", runID: runID) }
         if let begun = await begun, let before = begun.pixels, let now = WindowEyes.Pixels(image) {
             if now.isSame(as: before, in: camera.target) { return begun }
@@ -67,14 +71,14 @@ extension NamedStepsTool {
         return await Self.develop(image, taken, of: camera.target)
     }
 
-    @concurrent private static func develop(_ image: CGImage, _ taken: ContinuousClock.Instant, of window: ScreenWindowTarget) async -> Shot? {
+    @concurrent private static func develop(_ image: CGImage, _ taken: ContinuousClock.Instant, of window: ScreenWindowTarget, showing wide: CGRect? = nil) async -> Shot? {
         let fitted = ModelImage.limitingLongEdge(image)
         async let kept = ModelImage.encoded(fitted, quality: 0.85)
-        let pixels = WindowEyes.Pixels(image)
+        let pixels = wide == nil ? WindowEyes.Pixels(image) : nil
         guard let sent = await ModelImage.encoded(fitted, quality: ModelImage.sentQuality), let data = await kept else { return nil }
         return Shot(snapshot: .init(
             index: ElementIndex(elements: []), window: window, screenshotData: data,
-            windowBoundsAX: CGRect(x: window.x, y: window.y, width: window.width, height: window.height),
+            windowBoundsAX: wide ?? window.frame,
             imageSize: CGSize(width: fitted.width, height: fitted.height), pixels: pixels
         ), taken: taken, sent: sent, pixels: pixels)
     }

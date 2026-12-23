@@ -1,3 +1,4 @@
+import AppKit
 import CoreMedia
 import ScreenCaptureKit
 
@@ -26,6 +27,8 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         /// Where on its display the window is, when what hangs from it is captured too.
         let source: CGRect?
         let origin: CGPoint
+        /// The apps left out of it. One that has started since would be in the picture.
+        var others: Set<pid_t> = []
 
         var configuration: SCStreamConfiguration {
             let configuration = SCStreamConfiguration()
@@ -64,7 +67,10 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     static func lastDrawn(_ pid: pid_t) -> ContinuousClock.Instant? {
         guard let feed = current.withLock({ running }), feed.processID == pid else { return nil }
-        return feed.lock.withLock { feed.state.frame?.arrived }
+        return feed.lock.withLock {
+            feed.state.usedAt = .now
+            return feed.state.frame?.arrived
+        }
     }
 
     /// Starts on a window as soon as it is in front, so that its frames are here by the time somebody wants one.
@@ -99,7 +105,16 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private func shows(_ target: ScreenWindowTarget) -> Bool {
         let shape = lock.withLock { state.shape }, tolerance = WindowCamera.sizeTolerance
         return windowID == target.windowID && abs(shape.size.width - target.width) <= tolerance && abs(shape.size.height - target.height) <= tolerance
-            && (shape.source == nil || (abs(shape.origin.x - target.x) <= tolerance && abs(shape.origin.y - target.y) <= tolerance))
+            && (shape.source == nil || (abs(shape.origin.x - target.x) <= tolerance && abs(shape.origin.y - target.y) <= tolerance && !hasStranger(over: target, besides: shape.others)))
+    }
+
+    private func hasStranger(over target: ScreenWindowTarget, besides others: Set<pid_t>) -> Bool {
+        let frame = CGRect(x: target.x, y: target.y, width: target.width, height: target.height)
+        return CGWindowID(exactly: target.windowID).flatMap { WindowList.copy([.optionOnScreenAboveWindow, .excludeDesktopElements], $0) }?.contains { row in
+            guard let owner = row[kCGWindowOwnerPID as String] as? pid_t, owner != target.processID, !others.contains(owner),
+                  let bounds = (row[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return false }
+            return bounds.intersects(frame) && NSRunningApplication(processIdentifier: owner) != nil
+        } ?? false
     }
 
     /// A window that is opening changes size on the way, and a second capture would take as long to start as the first.

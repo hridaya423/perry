@@ -41,6 +41,13 @@ actor VerifiedAXSession {
         let element: AXUIElement, id: CGWindowID, frame: CGRect
     }
 
+    /// The app's floating panels, by their titles, and the controls of the last reading that are in them.
+    func panels() -> [(title: String, controls: Set<String>)] {
+        Dictionary(grouping: held.values.filter { $0.palette != nil }) { $0.palette!.id }.sorted { $0.key < $1.key }.map { _, held in
+            (AXQuery.string(held[0].palette!.element, kAXTitleAttribute) ?? "", Set(held.map(\.control.id)))
+        }
+    }
+
     private struct FrontWindow {
         let pid: pid_t
         let id: Int64

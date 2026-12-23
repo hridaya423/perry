@@ -567,9 +567,15 @@ public actor AgentLoop {
                     if wasDrafted { executed = true }
                     if error is CancellationError { finish(.interrupted); return }
                     // A connection drops now and then, and nothing of this turn is lost by asking again.
-                    if let error = error as? ModelProviderError, wasDrafted || !executed && calls.isEmpty && text.isEmpty && nativeExchanges.isEmpty,
+                    if let error = error as? ModelProviderError, wasDrafted || !executed && nativeExchanges.isEmpty,
                        let wait = Self.pause(after: error, times: timesDropped, isUnderWay: toolCallCount > 0) {
                         timesDropped += 1
+                        if !wasDrafted {
+                            cancelRunningEarly()
+                            release()
+                            keepTurn()
+                            if error.kind == .malformed || !text.isEmpty { messages.append(.user([.text(Self.brokenOff)])) }
+                        }
                         try? await Task.sleep(for: wait)
                         if Task.isCancelled || interrupted { finish(.interrupted); return }
                         continue
@@ -726,6 +732,7 @@ public actor AgentLoop {
 
     public static let unproven = "Perry tried this first, by itself, and couldn't prove that it worked. It may have gone through all the same, so look before doing it again. Then finish what the user asked."
     private static let goOn = "Your reply was cut off because it was too long. Go on from exactly where it stopped, without repeating any of it."
+    private static let brokenOff = "Your reply broke off, and nothing in it was done. If it was a tool call, send that call again, whole and as valid JSON. If it was your answer, go on from exactly where it stopped, without repeating any of it."
     private static let nothingRan = "No tool has run yet, so nothing has been done. If the user asked for something to be done, do it now with the tools. If they only asked a question, answer it again in one sentence."
     private static let nobodyIsThere = "Nobody is there to answer a question. Decide it yourself from what was asked, do the work with the tools, and then say what you did."
 
@@ -881,7 +888,7 @@ public actor AgentLoop {
         let waits: [Duration] = isUnderWay ? [.milliseconds(500), .seconds(2), .seconds(5), .seconds(10)] : [.milliseconds(400)]
         guard waits.indices.contains(times) else { return nil }
         switch error.kind {
-        case .network, .http(408), .http(500...599): return waits[times]
+        case .network, .malformed, .http(408), .http(500...599): return waits[times]
         case .rateLimited(let resetAt?):
             let left = resetAt.timeIntervalSinceNow
             return isUnderWay && left < 60 ? max(.seconds(left), waits[times]) : nil

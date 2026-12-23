@@ -51,9 +51,16 @@ private struct ScreenObserveExecutor: ToolExecutor {
         let resources: Set<BackgroundTaskResource> = bundleID.map { [.application($0.lowercased())] } ?? []
 
         return try await worker.withWorker(runID: context.runID, resources: resources) { handle in
-            var content = windowTitle == nil
-                ? try await observeSettled(handle, hint: hint, observations: observations, context: context)
-                : try await observeWindow(worker: handle, hint: hint, observations: observations, runID: context.runID)
+            var content: [ModelContentPart]
+            do {
+                content = windowTitle == nil
+                    ? try await observeSettled(handle, hint: hint, observations: observations, context: context)
+                    : try await observeWindow(worker: handle, hint: hint, observations: observations, runID: context.runID)
+            } catch ScreenError.noTargetWindow {
+                // An app can go by another id than the model thinks, and a window by another title.
+                guard let seen = await lookNatively(call, isAnyWindow: true, worker: worker, skills: skills, context: context) else { throw ScreenError.noTargetWindow }
+                return seen
+            }
             if context.surface == .agent,
                let skill = skills?.promptContext(for: observations.snapshot(runID: context.runID)?.window?.bundleID) {
                 content.append(.text(skill))
@@ -81,7 +88,11 @@ private struct ScreenDesktopExecutor: ToolExecutor {
         if let seen = await lookNatively(call, worker: worker, context: context) { return seen }
         let hint = try observations.prepareCapture(runID: context.runID)
         return try await worker.withWorker(runID: context.runID) { handle in
-            let captured = try await handle.capture(target: hint, .picture)
+            let captured: ScreenCapturedWindow
+            do { captured = try await handle.capture(target: hint, .picture) } catch ScreenError.noTargetWindow {
+                guard let seen = await lookNatively(call, isAnyWindow: true, worker: worker, context: context) else { throw ScreenError.noTargetWindow }
+                return seen
+            }
             observations.setTarget(captured.target.hint, runID: context.runID)
             return ToolResult(
                 callID: call.id,
@@ -234,15 +245,15 @@ private struct ClipboardReadExecutor: ToolExecutor {
 
 /// The window in front, by name and in a picture. Nil for any other window.
 private func lookNatively(
-    _ call: ToolCall, bundleID: String? = nil, windowTitle: String? = nil, worker: ToolWorkerContext, skills: AppSkillLibrary? = nil, context: ToolContext
+    _ call: ToolCall, bundleID: String? = nil, windowTitle: String? = nil, isAnyWindow: Bool = false, worker: ToolWorkerContext, skills: AppSkillLibrary? = nil, context: ToolContext
 ) async -> ToolResult? {
     let errand = worker.observations.errand(runID: context.runID)
     guard context.surface != .guide, !context.unattended, errand.seesPictures else { return nil }
     let front = EnvironmentProbe.frontmostTarget(), aimed = worker.observations.target(runID: context.runID)?.bundleID
-    guard (bundleID ?? aimed).map({ $0.isEmpty || $0.caseInsensitiveCompare(front.bundleID ?? "") == .orderedSame }) ?? true,
+    guard isAnyWindow || (bundleID ?? aimed).map({ $0.isEmpty || $0.caseInsensitiveCompare(front.bundleID ?? "") == .orderedSame }) ?? true,
           windowTitle.map({ $0.isEmpty || $0.caseInsensitiveCompare(front.windowTitle ?? "") == .orderedSame }) ?? true || front.windowID == nil,
           // Pointing at things in a conversation goes by the ids the other way of looking gives them.
-          context.surface == .agent || errand.actedAt != nil || front.windowID == nil else { return nil }
+          isAnyWindow || context.surface == .agent || errand.actedAt != nil || front.windowID == nil else { return nil }
     PerfMark.write("observe.native", runID: context.runID)
     var result = await NamedStepsTool(worker: worker).show(call: call, context: context)
     if let skill = skills?.promptContext(for: front.bundleID) { result = ToolResult(callID: call.id, content: result.content + [.text(skill)], isError: result.isError) }

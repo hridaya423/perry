@@ -4,6 +4,7 @@ import PerryBrain
 /// Steps as models write them, and as they are told back.
 extension NamedStepsTool {
     private static let maxTextBytes = 40_000
+    private static let shortcut = #/(?i)^(?:cmd|command|ctrl|control|opt|option|alt|shift)\+\S{1,9}$/#
 
     static func parse(_ text: String) -> [OnePlan.Step]? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12,13 +13,13 @@ extension NamedStepsTool {
             return Array(repeating: once, count: count).flatMap(\.self)
         }
         if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for\s+)?(\d{1,3}(?:\.\d+)?)\s*(?:s|secs?|seconds?)?/#), let seconds = Double(match.1) { return [.wait(seconds, nil)] }
-        if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for|until)\s+(.{1,200}?)(?:,?\s+(?:for\s+)?(?:up to\s+|at most\s+)?(\d{1,3})\s*(?:s|secs?|seconds?))?/#) {
-            return [.wait(match.2.flatMap { Double($0) } ?? 15, plain(String(match.1)))]
+        if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for|until)\s+(.{1,200}?)(?:,\s*(\d{1,3})|,?\s+(?:for\s+)?(?:up to\s+|at most\s+)?(\d{1,3})\s*(?:s|secs?|seconds?))?/#) {
+            return [.wait((match.2 ?? match.3).flatMap { Double($0) } ?? 8, plain(String(match.1)))]
         }
         if let match = text.wholeMatch(of: #/(?i)(?:hold|key|press)\s+(?:down\s+)?(\S{1,30})\s+(?:for\s+)?(\d{1,2}(?:\.\d+)?)\s*(?:s|secs?|seconds?)/#), Keys.parse(plain(String(match.1))) != nil, let seconds = Double(match.2) {
             return [.hold(plain(String(match.1)), seconds)]
         }
-        if text.contains(#/(?i)^(?:cmd|command|ctrl|control|opt|option|alt|shift)\+\S{1,9}$/#) { return Keys.presses(text)?.map { .key($0) } }
+        if text.contains(shortcut) { return Keys.presses(text)?.map { .key($0) } }
         guard let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|tap|type|write|menu|key|hotkey)\s+(.+)/#) else { return nil }
         let isText = ["type", "write"].contains(match.1.lowercased())
         guard text.utf8.count <= (isText ? maxTextBytes : 2000) else { return nil }
@@ -41,6 +42,7 @@ extension NamedStepsTool {
         default:
             // The number is from the list of controls, and the name says the same thing for longer.
             if let numbered = rest.wholeMatch(of: #/\[?\d{1,5}\]?[:\s]\s*(\p{L}{2}.*)/#), rest.contains(#/^\[?\d+\]?:|^\[/#) { rest = String(numbered.1) }
+            if plain(rest).contains(shortcut), let keys = Keys.presses(plain(rest)) { return keys.map { .key($0) } }
             return [.press(plain(rest))]
         }
     }

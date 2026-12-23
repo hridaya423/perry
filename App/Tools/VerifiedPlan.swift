@@ -363,7 +363,7 @@ struct VerifiedPlan: Sendable {
                         return .done(control)
                     }
                     try await act(.setValue(value), field)
-                    let runs = Self.runsWhenFilled(field), opensPage = Self.isAddressBar(field)
+                    let filledAt = timing.now(), runs = Self.runsWhenFilled(field), opensPage = Self.isAddressBar(field)
                     var changed = false
                     do {
                         try await poll(within: opensPage ? timing.pressTimeout : runs ? timing.searchTimeout : nil) { controls -> Poll<Void> in
@@ -371,7 +371,11 @@ struct VerifiedPlan: Sendable {
                             guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
                             guard let control = matches.first, Self.isField(control.role),
                                   opensPage || control.value?.utf8.elementsEqual(value.utf8) == true
-                                    || (Self.amount(field.value ?? "") != nil && Self.isSameAmount(value, control.value)) else { return .pending(.readbackMismatch) }
+                                    || (Self.amount(field.value ?? "") != nil && Self.isSameAmount(value, control.value)) else {
+                                // Some boxes take nothing but typing, and say so by not changing at all.
+                                guard matches.first?.value != field.value || timing.now() - filledAt < .seconds(1) else { throw Abort(.readbackMismatch) }
+                                return .pending(.readbackMismatch)
+                            }
                             guard runs else { return .done(()) }
                             // The next step needs the results, not just the words in the box. Suggestions under an address
                             // bar are not a page, so that one waits for the window to change its title.

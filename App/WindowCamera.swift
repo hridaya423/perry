@@ -2,7 +2,7 @@ import CoreGraphics
 import PerryCore
 import ScreenCaptureKit
 
-/// Photographs one window and the popovers and suggestions that hang from it, never the desktop behind it nor another window.
+/// Photographs one window and whatever its app has put in front of it, never the desktop behind it nor another app.
 /// Asks for no permission it does not already hold.
 struct WindowCamera: @unchecked Sendable {
     static let sizeTolerance = 1.5
@@ -12,7 +12,7 @@ struct WindowCamera: @unchecked Sendable {
     private let configuration: SCStreamConfiguration
     /// Chosen once, because a screenshot and a frame of the feed can differ a little, which would look like a change.
     private let feed: WindowFeed?
-    /// Whether what hangs from the window is in the picture. That picture comes a little later, so it is taken only when something does.
+    /// Whether what its app has put in front of the window is in the picture.
     let hasPieces: Bool
 
     /// The window's metadata is checked again here because the target came from an earlier listing. There is one live feed, for the window
@@ -21,8 +21,7 @@ struct WindowCamera: @unchecked Sendable {
         guard !Task.isCancelled, CGWindowID(exactly: target.windowID) != nil,
               CGPreflightScreenCaptureAccess(), target.isOnScreen,
               isShareable(target) else { return nil }
-        let hasPieces = joinsFeed && FloatingPiece.hangs(over: target)
-        if joinsFeed, let feed = WindowFeed.live(for: target), feed.hasPieces || !hasPieces {
+        if joinsFeed, let feed = WindowFeed.live(for: target), feed.hasPieces || !FloatingPiece.hangs(over: target) {
             guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)) else { throw ScreenError.protectedTarget }
             return WindowCamera(target: target, filter: nil, configuration: SCStreamConfiguration(), feed: feed, hasPieces: feed.hasPieces)
         }
@@ -40,15 +39,36 @@ struct WindowCamera: @unchecked Sendable {
             throw ScreenError.protectedTarget
         }
         try Task.checkCancellation()
-        let display = !hasPieces ? nil : content.displays.first { $0.frame.contains(window.frame) }
-        let filter = display.map { SCContentFilter(display: $0, including: [window]) } ?? SCContentFilter(desktopIndependentWindow: window)
-        let scale = Double(filter.pointPixelScale)
-        let shape = WindowFeed.Shape(
-            size: window.frame.size, width: Int((window.frame.width * scale).rounded()), height: Int((window.frame.height * scale).rounded()),
-            source: display.map { window.frame.offsetBy(dx: -$0.frame.minX, dy: -$0.frame.minY) }, origin: window.frame.origin)
+        let (filter, shape) = view(of: window, in: content, alone: !joinsFeed)
         guard shape.width > 0, shape.height > 0 else { return nil }
         if joinsFeed { WindowFeed.begin(target, filter: filter, shape: shape) }
-        return WindowCamera(target: target, filter: filter, configuration: shape.configuration, feed: nil, hasPieces: display != nil)
+        return WindowCamera(target: target, filter: filter, configuration: shape.configuration, feed: nil, hasPieces: shape.source != nil)
+    }
+
+    /// The display without any other app, cut to the window. A capture of the window itself misses its sheets and panels, and macOS marks a
+    /// window being captured that way with a pill over its close button, which looks like something to click. `alone` for one that is behind others.
+    static func view(of window: SCWindow, in content: SCShareableContent, alone: Bool = false) -> (filter: SCContentFilter, shape: WindowFeed.Shape) {
+        let display = alone ? nil : content.displays.first { $0.frame.contains(window.frame) }, owner = window.owningApplication?.processID
+        let others = content.applications.filter { $0.processID != owner }
+        let filter = display.map { SCContentFilter(display: $0, excludingApplications: others, exceptingWindows: []) } ?? SCContentFilter(desktopIndependentWindow: window)
+        let scale = Double(filter.pointPixelScale)
+        return (filter, WindowFeed.Shape(
+            size: window.frame.size, width: Int((window.frame.width * scale).rounded()), height: Int((window.frame.height * scale).rounded()),
+            source: display.map { window.frame.offsetBy(dx: -$0.frame.minX, dy: -$0.frame.minY) }, origin: window.frame.origin,
+            others: display == nil ? [] : Set(others.map(\.processID))))
+    }
+
+    /// The window with the panels and popovers that stick out past its edges, and where on screen that is. Nil when nothing does.
+    static func wide(_ target: ScreenWindowTarget) async -> (image: CGImage, frame: CGRect)? {
+        guard let reach = FloatingPiece.reach(of: target), CGPreflightScreenCaptureAccess(), isShareable(target),
+              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let window = content.windows.first(where: { $0.windowID == CGWindowID(truncatingIfNeeded: target.windowID) }),
+              let display = content.displays.first(where: { $0.frame.contains(window.frame) }) else { return nil }
+        let frame = reach.intersection(display.frame).integral, (filter, shape) = view(of: window, in: content), scale = Double(filter.pointPixelScale)
+        guard shape.source != nil else { return nil }
+        let settings = shape.configuration
+        (settings.sourceRect, settings.width, settings.height) = (frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY), Int(frame.width * scale), Int(frame.height * scale))
+        return (try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: settings)).map { ($0, frame) }
     }
 
     /// False once the window has moved or changed size, after which this camera sees nothing.

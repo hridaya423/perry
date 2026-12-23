@@ -161,7 +161,7 @@ enum Keys {
     static func type(_ text: String, to pid: pid_t, bundleID: String, isAimed: Bool = false, isInField: Bool = false) async throws -> Bool {
         let text = CursorText.typable(text)
         guard mayType(to: pid), (1...maxLength).contains(text.count), let source = CGEventSource(stateID: .privateState) else { return false }
-        guard isInField || NativeDocumentInput.terminals.contains(bundleID) || canvases.contains(cursorRole(pid) ?? "") || (isOnlyDrawing(pid, in: bundleID) && !isAnswering(pid)) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
+        guard isInField || NativeDocumentInput.terminals.contains(bundleID) || canvases.contains(cursorRole(pid) ?? "") || !isAnswering(pid) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
         for character in text {
             try Task.checkCancellation()
             guard mayType(to: pid) else { throw ScreenError.targetMismatch }
@@ -214,11 +214,13 @@ enum Keys {
         }
     }
 
-    /// An app that draws all of itself can go silent for 20 seconds while it still takes keys and shows what they did. It never says where
-    /// its cursor is, so there is nothing to wait for.
-    static func isOnlyDrawing(_ pid: pid_t, since acted: ContinuousClock.Instant? = nil, in bundleID: String?) -> Bool {
-        guard WindowEyes.isBlind(bundleID), let drawn = WindowFeed.lastDrawn(pid) else { return false }
-        return acted.map { drawn > $0 } ?? true
+    /// An app can go silent for 20 seconds while it still takes keys and shows what they did. One that draws all of itself never says where
+    /// its cursor is, so there is nothing to wait for. Any other has to have come to rest, since its names say more than its picture.
+    static func worksInSilence(_ pid: pid_t, since acted: ContinuousClock.Instant?, in bundleID: String?) -> Bool {
+        guard let drawn = WindowFeed.lastDrawn(pid) else { return false }
+        if WindowEyes.isBlind(bundleID) { return acted.map { drawn > $0 } ?? true }
+        // What a step did is often drawn just before it is written down as done.
+        return acted.map { drawn > $0 - .milliseconds(300) } == true && drawn.duration(to: .now) > .milliseconds(300)
     }
 
     static func cursorRole(_ pid: pid_t) -> String? {
@@ -238,7 +240,7 @@ enum Keys {
         guard IsSecureEventInputEnabled() else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
-        guard let field = AXQuery.element(app, kAXFocusedUIElementAttribute) else { return false }
+        guard let field = AXQuery.element(app, kAXFocusedUIElementAttribute) else { return !isAnswering(pid) }
         return AXQuery.isSecure(role: AXQuery.string(field, kAXRoleAttribute), subrole: AXQuery.string(field, kAXSubroleAttribute))
     }
 

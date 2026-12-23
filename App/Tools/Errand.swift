@@ -138,6 +138,15 @@ struct Errand: Sendable {
         return false
     }
 
+    /// For a window that has names too. Nothing in them says what is drawn in it.
+    mutating func isNewPicture(_ pixels: WindowEyes.Pixels, width: Double, height: Double) -> Bool {
+        let before = (isNew, isFamiliar)
+        _ = isGoingRound(pixels, width: width, height: height)
+        guard !isNew else { return true }
+        (isNew, isFamiliar) = before
+        return false
+    }
+
     mutating func missed(_ spot: CGPoint, clicks: Int, at now: ContinuousClock.Instant = .now) { deadSpot = DeadSpot(spot: spot, clicks: clicks, at: now) }
 
     /// A slow app may still wake up, so the same click is welcome again a few seconds later.

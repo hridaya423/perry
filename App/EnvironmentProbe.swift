@@ -218,21 +218,29 @@ enum FloatingPiece {
     private static let life: Duration = .milliseconds(500)
 
     /// What floats over this window, from the top down, and a picture of the window alone would leave out. A button beside the text cursor doesn't count.
-    private static func over(_ target: ScreenWindowTarget) -> some Sequence<(id: CGWindowID, frame: CGRect)> {
+    /// `withPanels` counts the app's floating panels too, which have a title and are windows of their own.
+    private static func over(_ target: ScreenWindowTarget, withPanels: Bool = false) -> some Sequence<(id: CGWindowID, frame: CGRect)> {
         let frame = CGRect(x: target.x, y: target.y, width: target.width, height: target.height)
         return (CGWindowID(exactly: target.windowID).flatMap { WindowList.copy([.optionOnScreenAboveWindow, .excludeDesktopElements], $0) } ?? []).lazy.compactMap { window in
-            guard window[kCGWindowOwnerPID as String] as? pid_t == target.processID, (window[kCGWindowLayer as String] as? Int ?? 0) < CGWindowLevelForKey(.popUpMenuWindow),
-                  let id = window[kCGWindowNumber as String] as? Int64, (window[kCGWindowAlpha as String] as? Double ?? 1) > 0, (window[kCGWindowName as String] as? String ?? "").isEmpty,
+            guard window[kCGWindowOwnerPID as String] as? pid_t == target.processID, let layer = window[kCGWindowLayer as String] as? Int, layer < CGWindowLevelForKey(.popUpMenuWindow),
+                  let id = window[kCGWindowNumber as String] as? Int64, (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  case let isPanel = withPanels && layer > 0 && EnvironmentProbe.layers.contains(layer), isPanel || (window[kCGWindowName as String] as? String ?? "").isEmpty,
                   let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
-                  bounds.width * bounds.height > 2_500, bounds.intersects(frame), isWindow(pid: target.processID, id: id) else { return nil }
+                  bounds.width * bounds.height > 2_500, isPanel || bounds.intersects(frame), isPanel || isWindow(pid: target.processID, id: id) else { return nil }
             return (CGWindowID(id), bounds)
         }
     }
 
     static func hangs(over target: ScreenWindowTarget) -> Bool { over(target).contains { _ in true } }
 
+    /// The window together with what of it sticks out past its edges. Nil when nothing does.
+    static func reach(of target: ScreenWindowTarget) -> CGRect? {
+        let whole = over(target, withPanels: true).reduce(target.frame) { $0.union($1.frame) }
+        return target.frame.insetBy(dx: -12, dy: -12).contains(whole) ? nil : whole
+    }
+
     /// A click on a popover that is addressed to the window under it only closes the popover.
-    static func at(_ point: CGPoint, over target: ScreenWindowTarget) -> (id: CGWindowID, frame: CGRect)? { over(target).first { $0.frame.contains(point) } }
+    static func at(_ point: CGPoint, over target: ScreenWindowTarget) -> (id: CGWindowID, frame: CGRect)? { over(target, withPanels: true).first { $0.frame.contains(point) } }
 
     static func isWindow(pid: pid_t, id: Int64) -> Bool {
         guard pid != ProcessInfo.processInfo.processIdentifier else { return false }

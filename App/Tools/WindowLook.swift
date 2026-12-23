@@ -7,6 +7,7 @@ import PerryGuide
 /// What the window in front holds, in words a model can act on, once it has stopped changing.
 enum WindowLook {
     static let settleLimit: Duration = .milliseconds(1500), busyLimit: Duration = .seconds(12)
+    private static let silenceLimit: Duration = .seconds(3)
     private static let noWindowLimit: Duration = .milliseconds(600), listLimit: Duration = .seconds(2)
 
     /// Between closing one window and opening the next an app can have none at all, so an absent window gets a moment to come,
@@ -38,6 +39,8 @@ enum WindowLook {
         /// The app has stopped answering anyone, and waiting for it didn't help.
         var isFrozen = false
         var hasWindow = true
+        /// Panels say little of what is in them, so their picture has to.
+        var hasPanels = false
         var window: ScreenWindowTarget?
         /// When what the window says last changed.
         var steadySince = ContinuousClock.now - .seconds(3600)
@@ -59,7 +62,7 @@ enum WindowLook {
 
     /// What the window holds, once it has stopped changing. `first` is told what it held to begin with.
     static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false, first: (@Sendable (View) -> Void)? = nil) async -> View {
-        let clock = ContinuousClock(), listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .milliseconds(300))
+        let clock = ContinuousClock(), began = clock.now, listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .milliseconds(300))
         var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
         var last: [String]?, steadySince = clock.now, still = Stillness(), first = first
         while true {
@@ -69,6 +72,10 @@ enum WindowLook {
             }
             guard let front = await front(observations, runID, within: screenIsChanging ? settleLimit : .zero) else { return await withoutWindow() }
             if let pid = front.processID, !Keys.isAnswering(pid) {
+                if screenIsChanging, clock.now - began >= silenceLimit, Keys.worksInSilence(pid, since: observations?.errand(runID: runID).actedAt, in: front.bundleID) {
+                    PerfMark.mark("do.silent")
+                    return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It is still busy, so its names can't be read yet. The picture is how it looks now, and what the last step did may still be on its way. Clicks and keys wait their turn.", isReadable: false, isFrozen: true)
+                }
                 if clock.now < busyUntil, (try? await Task.sleep(for: .milliseconds(40))) != nil {
                     if screenIsChanging { deadline = clock.now + .milliseconds(900) }
                     continue
@@ -97,8 +104,13 @@ enum WindowLook {
                     let read = await session.withValues(controls, for: hasState)
                     let hasRows = read.contains { $0.role == "AXRow" }
                     let cells = hasRows ? await session.cells(maxRows: isThorough ? 200 : maxRows, budget: .milliseconds(isThorough ? 600 : 120)) : .init(isEmptyList: await session.hasEmptyList())
-                    return (View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, cells: cells, isThorough: isThorough) + (await session.isPartial ? "\n(the window holds more than Perry read: its picture shows the rest)" : "") + (document.map { "\n" + $0 } ?? ""),
-                                 shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), window: window, steadySince: steadySince), cells.isEmptyList)
+                    let panels = await session.panels(), inPanels = panels.reduce(into: Set<String>()) { $0.formUnion($1.controls) }, app = QuickPick.appName(front.bundleID ?? "")
+                    let beside = panels.map { panel in
+                        "\nIts panel\(panel.title.isEmpty ? "" : " “\(panel.title)”") is open too. In it:\n"
+                            + describe(read.filter { panel.controls.contains($0.id) }, app: app, title: "", isThorough: isThorough).split(separator: "\n").dropFirst().joined(separator: "\n")
+                    }.joined()
+                    return (View(text: describe(read.filter { !inPanels.contains($0.id) }, app: app, title: window.title, cells: cells, isThorough: isThorough) + beside + (await session.isPartial ? "\n(the window holds more than Perry read: its picture shows the rest)" : "") + (document.map { "\n" + $0 } ?? ""),
+                                 shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), hasPanels: !panels.isEmpty, window: window, steadySince: steadySince), cells.isEmptyList)
                 }
                 if isLast || (rows == last && (clock.now - steadySince >= steadyFor || hasSettled(window, since: observations?.errand(runID: runID).actedAt))) {
                     let (view, isEmptyList) = await view()

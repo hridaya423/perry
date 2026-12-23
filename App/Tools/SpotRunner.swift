@@ -49,7 +49,7 @@ struct SpotRunner {
             // No picture shows a menu that a right click opened, so a place in it can only be a guess.
             if !isRight, let place = observations.errand(runID: runID).menuAt, case let choices = MenuChoice.choices(near: place, pid: window.processID), !choices.isEmpty {
                 if let guess = MenuChoice(at: onScreen, pid: window.processID), Leave.objects("menu guess \(guess.title)", runID: runID) {
-                    throw stop("the menu you opened is still open, and the picture doesn't show it. That place is its “\(guess.title)”. If you mean that, press it by name. If not, key Escape closes the menu. It has: \(MenuChoice.told(choices))", needsPicture: false)
+                    throw stop("the menu you opened is still open, and the picture may not show all of it. That place is its “\(guess.title)”. If you mean that, press it by name. If not, key Escape closes the menu. It has: \(MenuChoice.told(choices))", needsPicture: false)
                 }
                 if MenuChoice(at: onScreen, pid: window.processID) == nil { await closeMenu(runID: runID) }
             }
@@ -58,7 +58,12 @@ struct SpotRunner {
                 do { receipts.append(try await press(choice, in: window, context: context)) } catch let stopped as Stopped { throw stop(stopped.reason) }
                 continue
             }
-            let place = spot.point ?? point
+            let place = spot.seen?.point ?? spot.point ?? point
+            if !window.frame.contains(onScreen) {
+                let isSeen = try await pressBeside(onScreen, in: window, clicks: clicks, held: held, button: isRight ? .right : .left, stop: stop, context: context)
+                receipts.append(isSeen || isRight ? spot.receipt : "\(spot.receipt.dropLast()), and nothing visible changed.")
+                continue
+            }
             let verb = isRight ? "Right-clicked" : ["Clicked", "Double-clicked", "Triple-clicked"][clicks - 1], receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(verb) at \(Int(place.x)), \(Int(place.y))"
             if !isBeforeKeys, held.isEmpty, !isRight, observations.errand(runID: runID).isDead(place, clicks: clicks) {
                 PerfMark.write("steps.dead_spot", runID: runID)
@@ -134,7 +139,11 @@ struct SpotRunner {
     private func scroll(_ spot: Spot, at point: CGPoint, in window: ScreenWindowTarget, stop: (String, Bool) -> NamedStepsTool.Stopped, context: ToolContext) async throws -> String {
         let direction = spot.direction ?? "down"
         // Models often give a scroll in pixels.
-        let amount = spot.amount ?? 3, lines = min(max(amount > 100 ? amount / 40 : amount, 1), 100)
+        let amount = spot.amount ?? 3, lines = min(max(amount > 100 ? amount / 40 : amount, 1), 100), onScreen = CGPoint(x: window.x + point.x, y: window.y + point.y)
+        if !window.frame.contains(onScreen) {
+            let isSeen = try await pressBeside(onScreen, in: window, clicks: 0, wheel: .init(direction: .init(rawValue: direction) ?? .down, lines: lines), stop: stop, context: context)
+            return isSeen ? "Scrolled \(direction)." : "Scrolled \(direction), and nothing moved, so this may be the end of it."
+        }
         do {
             try await press(at: point, in: window, wheel: .init(direction: .init(rawValue: direction) ?? .down, lines: lines), within: .milliseconds(300), context: context)
             return "Scrolled \(direction)."
@@ -144,6 +153,34 @@ struct SpotRunner {
             PerfMark.write("steps.no_scroll", runID: context.runID)
             throw stop(Self.gone, true)
         }
+    }
+
+    /// In a panel or popover of the app's own, where it sticks out past the window. True when that changed something to be seen.
+    private func pressBeside(
+        _ point: CGPoint, in window: ScreenWindowTarget, clicks: Int, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil,
+        stop: (String, Bool) -> NamedStepsTool.Stopped, context: ToolContext
+    ) async throws -> Bool {
+        let runID = context.runID
+        guard FloatingPiece.at(point, over: window) != nil else { throw stop("nothing of this app is at that place any more. Take the place from this picture.", true) }
+        if wheel == nil, button == .left, let name = await WindowEyes.Target.name(at: point, in: window) { try await worker.leave(toPress: name, in: window.bundleID, context: context) }
+        let before = await WindowCamera.wide(window).flatMap { WindowEyes.Pixels($0.image) }
+        await VerifiedAXSession.userLetsGo()
+        try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+            try await context.checkContinuation()
+            guard let events = VerifiedAXSession.clickEvents(at: point, in: window, window: window.frame, hoverFirst: true, clicks: clicks, held: held, button: button, wheel: wheel) else { throw ScreenError.unsupportedAction }
+            onActuation?(point, nil)
+            for event in events { event.postToPid(window.processID) }
+            worker.observations.acted(runID: runID)
+        }
+        PerfMark.write("steps.beside", runID: runID)
+        SharedLook.forget()
+        let deadline = ContinuousClock.now + .milliseconds(600)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+            guard let before, let now = await WindowCamera.wide(window).flatMap({ WindowEyes.Pixels($0.image) }) else { return true }
+            if now.countOfChanges(from: before) > 12 { return true }
+        }
+        return false
     }
 
     /// Something that moves by itself can be in the way for a moment, and a window can shift as it opens. Nothing has been sent when this tries again.
@@ -195,34 +232,65 @@ struct SpotRunner {
     /// Files, pictures and words can be double-clicked and right-clicked by name too, wherever the window says they are.
     /// The places are in pixels of the last picture, or in points of `window` when there is no picture of it.
     func placed(_ spots: [Spot], context: ToolContext) async throws -> (spots: [Spot], window: ScreenWindowTarget?) {
+        var spots = spots, wideOf: ScreenWindowTarget?
         let runID = context.runID, names = spots.flatMap { [$0.control, $0.endControl].compactMap(\.self) }
-        guard !names.isEmpty else { return (spots, nil) }
-        let front = EnvironmentProbe.frontmostTarget(), seen = worker.observations.snapshot(runID: runID)
+        let seen = worker.observations.snapshot(runID: runID)
+        if let seen, seen.isWide, let size = seen.imageSize, size.width > 0, let window = await window(of: seen), let was = seen.window, spots.contains(where: { $0.point != nil }) {
+            func inWindow(_ place: CGPoint?) -> CGPoint? { place.map(seen.screenPoint).map { CGPoint(x: $0.x - was.x, y: $0.y - was.y) } }
+            for index in spots.indices { (spots[index].point, spots[index].end, spots[index].seen) = (inWindow(spots[index].point), inWindow(spots[index].end), (spots[index].point, spots[index].end)) }
+            wideOf = window
+        }
+        guard !names.isEmpty else { return (spots, wideOf) }
+        let front = EnvironmentProbe.frontmostTarget()
         var picture: (window: ScreenWindowTarget, width: Double)?
-        if let width = seen?.imageSize?.width, width > 0, let window = await window(of: seen), window.windowID == front.windowID { picture = (window, width) }
-        guard let window = picture?.window ?? VerifiedAXSession.frontTarget(front), picture != nil || spots.allSatisfy({ $0.point == nil && $0.end == nil }) else { return (spots, nil) }
+        if wideOf == nil, let width = seen?.imageSize?.width, width > 0, let window = await window(of: seen), window.windowID == front.windowID { picture = (window, width) }
+        guard let window = picture?.window ?? VerifiedAXSession.frontTarget(front), picture != nil || wideOf != nil || spots.allSatisfy({ $0.point == nil && $0.end == nil }) else { return (spots, nil) }
         for attempt in 0..<3 {
             // Things in a list slide to a new place for a moment after one is added or taken away.
             if attempt > 0 {
                 SharedLook.forget()
                 try? await Task.sleep(for: .milliseconds(60))
             }
-            guard case .controls(let controls, _, _, _) = await SharedLook.open(front, runID: runID) else { break }
-            let found = names.map { ($0, Self.place(of: $0, in: controls, window: window)) }
-            if let (name, _) = found.first(where: { $0.1 == nil }) { throw Stopped(reason: "nothing here is called “\(name)”. Take its place from the picture.", needsPicture: true) }
-            guard attempt == 2 || found.allSatisfy({ $0.1.map { Self.isStill($0, pid: window.processID) } == true }) else { continue }
+            let controls: [VerifiedControl]
+            if case .controls(let read, _, _, _) = await SharedLook.open(front, runID: runID) { controls = read } else { controls = [] }
+            var found: [(control: VerifiedControl?, frame: CGRect)] = []
+            for name in names {
+                if let control = Self.place(of: name, in: controls, window: window) { found.append((control, control.frame)) }
+                else if let frame = await Self.written(name, in: window) { found.append((nil, frame)) }
+                else { throw Stopped(reason: "nothing here is called “\(name)”. Take its place from the picture.", needsPicture: true) }
+            }
+            guard attempt == 2 || found.allSatisfy({ $0.control.map { Self.isStill($0, pid: window.processID) } ?? true }) else { continue }
             PerfMark.write("steps.placed", runID: runID)
             let scale = picture.map { $0.width / window.width } ?? 1
-            var places = found.compactMap(\.1).makeIterator()
+            var places = found.map(\.frame).makeIterator()
             return (spots.map { spot in
-                func next() -> CGPoint? { places.next().map { CGPoint(x: (($0.frame.midX - window.x) * scale).rounded(), y: (($0.frame.midY - window.y) * scale).rounded()) } }
+                func next() -> CGPoint? { places.next().map { CGPoint(x: (($0.midX - window.x) * scale).rounded(), y: (($0.midY - window.y) * scale).rounded()) } }
                 var spot = spot
                 if spot.control != nil { (spot.point, spot.control) = (next(), nil) }
                 if spot.endControl != nil { (spot.end, spot.endControl) = (next(), nil) }
                 return spot
             }, picture == nil ? window : nil)
         }
-        throw Stopped(reason: "Perry can't find “\(names[0])” by name in this window. Take its place from the picture.", needsPicture: true)
+        throw Stopped(reason: "Perry can't find “\(names[0])” in this window. Take its place from the picture.", needsPicture: true)
+    }
+
+    /// Where the picture of the window says this, for what the app itself has no name for. Nil when it says it more than once.
+    static func written(_ name: String, in window: ScreenWindowTarget) async -> CGRect? {
+        let texts: [WindowEyes.SeenText], origin: CGPoint
+        if let (image, frame) = await WindowCamera.wide(window) {
+            (texts, origin) = (await Task.detached { WindowEyes.readText(image, size: frame.size) }.value, frame.origin)
+        } else {
+            guard let read = await WindowEyes.glimpse(window)?.text.value else { return nil }
+            (texts, origin) = (read, window.frame.origin)
+        }
+        func saying(_ name: String) -> [CGRect] { texts.filter { PreparedText.key($0.text) == PreparedText.key(name) }.map(\.box) }
+        var place = saying(name).count == 1 ? saying(name).first : nil
+        if place == nil, let (name, number) = numbered(name) {
+            let sorted = saying(name).sorted { abs($0.midY - $1.midY) > 4 ? $0.midY < $1.midY : $0.minX < $1.minX }
+            if sorted.indices.contains(number - 1) { place = sorted[number - 1] }
+        }
+        if place != nil { PerfMark.mark("steps.read_place") }
+        return place?.offsetBy(dx: origin.x, dy: origin.y)
     }
 
     /// "Edit #2" is the second Edit from the top.

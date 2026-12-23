@@ -4,6 +4,8 @@ import PerryBrain
 
 /// A step at a place in the latest picture, or on something by its name.
 struct Spot: Equatable, Sendable {
+    static func == (one: Spot, other: Spot) -> Bool { one.told == other.told }
+
     enum Action: String, Sendable { case click, doubleclick, tripleclick, rightclick, hover, scroll, chase, drag }
 
     let action: Action
@@ -12,6 +14,8 @@ struct Spot: Equatable, Sendable {
     var end: CGPoint?
     var control: String?
     var endControl: String?
+    /// The same places in pixels of the picture they came from, for telling the model.
+    var seen: (point: CGPoint?, end: CGPoint?)?
     var held: [String] = []
     var direction: String?
     var amount: Int?
@@ -44,7 +48,7 @@ struct Spot: Equatable, Sendable {
             action = .drag
             (point, self.end) = (start, end)
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
-        } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(["“<].+?["”>]|[^,]+?)\s+(?:on)?to\s+(.+)/#) {
+        } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(["“<].+?["”>]|[^,]+?)\s+(?:onto|into|to)\s+(.+)/#) {
             action = .drag
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
             let start = String(match.2).trimmingCharacters(in: .whitespaces), end = String(match.3).trimmingCharacters(in: .whitespaces)
@@ -71,9 +75,9 @@ struct Spot: Equatable, Sendable {
     }
 
     var receipt: String {
-        let place = point.map { "at \(Int($0.x)), \(Int($0.y))" } ?? control ?? ""
+        let place = (seen?.point ?? point).map { "at \(Int($0.x)), \(Int($0.y))" } ?? control ?? ""
         let verb = switch action { case .click: "Clicked"; case .doubleclick: "Double-clicked"; case .tripleclick: "Triple-clicked"; case .rightclick: "Right-clicked"; case .hover: "Pointed"; case .scroll: "Scrolled \(direction ?? "down")"; case .chase: "Chased the thing"; case .drag: "Dragged" }
-        if action == .drag, let end { return "Dragged from \(place.dropFirst(3)) to \(Int(end.x)), \(Int(end.y))." }
+        if action == .drag, let end = seen?.end ?? end { return "Dragged from \(place.dropFirst(3)) to \(Int(end.x)), \(Int(end.y))." }
         return "\(verb) \(place)".trimmingCharacters(in: .whitespaces) + "."
     }
 }

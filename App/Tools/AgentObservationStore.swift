@@ -19,6 +19,12 @@ final class AgentObservationStore: @unchecked Sendable {
         var sourceScreenshotData: Data?
         var localPlan: VerifiedAXSession.LocalPreparation?
 
+        /// The picture shows more than the window: what sticks out past its edges too.
+        var isWide: Bool {
+            guard let window, let bounds = windowBoundsAX else { return false }
+            return abs(bounds.width - window.width) > WindowCamera.sizeTolerance || abs(bounds.height - window.height) > WindowCamera.sizeTolerance
+        }
+
         /// Only the picture, once what it shows may have changed.
         func withoutControls() -> Snapshot {
             var snapshot = self
@@ -91,6 +97,10 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.withLock { errands[runID]?.isGoingRound(pixels, width: window.width, height: window.height) ?? false }
     }
 
+    func isNewPicture(_ pixels: WindowEyes.Pixels, in window: ScreenWindowTarget, runID: UUID) -> Bool {
+        lock.withLock { errands[runID]?.isNewPicture(pixels, width: window.width, height: window.height) ?? false }
+    }
+
     func acted(runID: UUID) { lock.withLock { errands[runID]?.acted() } }
 
     func missed(_ spot: CGPoint, clicks: Int, runID: UUID) { lock.withLock { errands[runID]?.missed(spot, clicks: clicks) } }
@@ -127,7 +137,9 @@ final class AgentObservationStore: @unchecked Sendable {
         guard hint.bundleID != nil || hint.processID != nil || hint.windowID != nil else {
             throw TargetError.required
         }
-        contexts[runID] = Context(target: hint)
+        // A look that finds nothing, or only reads words, leaves the model with the picture it has.
+        let last = contexts[runID]?.snapshot.flatMap { $0.screenshotData != nil && hint.windowID != nil && ($0.window?.windowID ?? previous?.windowID) == hint.windowID ? $0.withoutControls() : nil }
+        contexts[runID] = Context(target: hint, snapshot: last)
         return hint
     }
 
@@ -152,7 +164,7 @@ final class AgentObservationStore: @unchecked Sendable {
             let window = plan.window, context = contexts[runID]
             var snapshot = Snapshot(index: ElementIndex(elements: []), window: window)
             if let last = context?.snapshot, last.screenshotData != nil, (last.window?.windowID ?? context?.target?.windowID) == window.windowID,
-               let bounds = last.windowBoundsAX, abs(bounds.width - window.width) <= WindowCamera.sizeTolerance, abs(bounds.height - window.height) <= WindowCamera.sizeTolerance {
+               let bounds = last.window?.frame ?? last.windowBoundsAX, abs(bounds.width - window.width) <= WindowCamera.sizeTolerance, abs(bounds.height - window.height) <= WindowCamera.sizeTolerance {
                 snapshot = last.withoutControls()
                 snapshot.isStale = false
                 snapshot.window = window

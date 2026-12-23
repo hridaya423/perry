@@ -204,15 +204,11 @@ struct LocalTalkObserver: GuideObserving {
         guard CGPreflightScreenCaptureAccess(),
               let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               let window = content.windows.first(where: { $0.windowID == CGWindowID(windowID) }) else { return nil }
-        let scale = min(2, screenshotMaxPoints / max(bounds.width, bounds.height))
-        let configuration = SCStreamConfiguration()
-        configuration.width = Int(bounds.width * scale)
-        configuration.height = Int(bounds.height * scale)
-        configuration.showsCursor = false
-        guard let image = try? await SCScreenshotManager.captureImage(
-            contentFilter: SCContentFilter(desktopIndependentWindow: window),
-            configuration: configuration
-        ) else { return nil }
+        let (filter, shape) = WindowCamera.view(of: window, in: content), configuration = shape.configuration
+        // Asked for larger than the display draws it, a window comes out small in the corner of its picture.
+        let scale = min(1, screenshotMaxPoints / CGFloat(max(shape.width, shape.height, 1)))
+        (configuration.width, configuration.height) = (Int(CGFloat(shape.width) * scale), Int(CGFloat(shape.height) * scale))
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { return nil }
         return ModelImage.jpeg(image, quality: jpegQuality)
     }
 }
