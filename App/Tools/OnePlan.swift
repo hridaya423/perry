@@ -55,7 +55,7 @@ struct OnePlan: Equatable, Sendable {
     Press number keys one digit at a time. Press a field before typing into it; typing into a search or address field also \
     runs it, and looking something up means searching for it. A new document or note is ready to type in, with no field to press; type only \
     the user's own words, spelled and punctuated properly, on one line: several lines are type steps with key Return between them, and that fills \
-    cells going down. To style what was typed, key cmd+a, then its shortcut, such as key cmd+b, or key cmd+= to make it bigger, which adds one point each time: 4 for bigger, 10 for much bigger. \
+    cells going down. To style what was typed, key cmd+a, then its shortcut, such as key cmd+b, or key cmd+= 4 times to make it bigger and key cmd+= 10 times for much bigger. \
     In Pages, Numbers and Keynote, New Document opens a list of templates with a blank one already chosen, so the next step is press Create. Do only what was asked, and all of it: if the control or command that does it isn't there, reply no instead of the nearest one. Don't open the app that is already in front. If it looks done already, do it again unless it is under Already done.
     Then one line: say <one short sentence telling the user what you did, with the answer if it is a sum. You can't see what a \
     search finds, so don't say what it found or that it found anything>
@@ -90,8 +90,8 @@ struct OnePlan: Equatable, Sendable {
             case "type": steps.append(.type(text))
             case "menu": steps.append(.menu(text))
             case "key":
-                guard Keys.parse(text) != nil else { return nil }
-                steps.append(.key(text))
+                guard let presses = Keys.presses(text) else { return nil }
+                steps += presses.map { .key($0) }
             default: say = text.utf8.count <= 240 ? text : nil
             }
         }

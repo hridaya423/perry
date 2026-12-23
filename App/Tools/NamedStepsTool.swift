@@ -24,7 +24,7 @@ struct NamedStepsTool: ToolExecutor {
         type "<text>" (goes where the cursor is, which in a new document, note, sheet or graph is already the right place, so don't click first; it may have several lines, and in a spreadsheet each \
         line goes in the next cell down)
         menu <menu> > <command>
-        key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands>
+        key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands; key down 3 times repeats it>
         No steps reads the window. Stops at the first step it can't do and says what is there instead. If the steps finish \
         everything the user asked, put one short sentence for them in say and the task ends: say what is done, never what comes \
         next. say is "" if any part of the request is left, or if they asked something you haven't read yet. If a control \
@@ -64,7 +64,7 @@ struct NamedStepsTool: ToolExecutor {
             guard let split = rest.range(of: " into ", options: [.backwards, .caseInsensitive]) else { return [.type(plain(rest))] }
             return [.press(plain(String(rest[split.upperBound...]))), .type(plain(String(rest[..<split.lowerBound])))]
         case "menu": return [.menu(plain(rest))]
-        case "key", "hotkey": return Keys.parse(plain(rest)) == nil ? nil : [.key(plain(rest))]
+        case "key", "hotkey": return Keys.presses(plain(rest))?.map { .key($0) }
         default: return [.press(plain(rest))]
         }
     }
@@ -142,7 +142,7 @@ struct NamedStepsTool: ToolExecutor {
                     steps.removeFirst()
                 case .key(let keys):
                     let next: OnePlan.Step? = steps.dropFirst().first
-                    let isMidRun = if case .key = next { Keys.parse(keys)?.isPlain == true } else { false }
+                    let isMidRun = if case .key(let following) = next { following == keys || Keys.parse(keys)?.isPlain == true } else { false }
                     let (receipt, changed) = try await press(keys, mayReplace: mayReplace, typesLater: Self.types(steps.dropFirst()), isMidRun: isMidRun, isInCanvas: isDrawn, runID: runID)
                     receipts.append(receipt)
                     isProven = changed

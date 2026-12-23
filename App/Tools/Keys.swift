@@ -56,6 +56,14 @@ enum Keys {
         return Press(name: key, flags: flags.rawValue)
     }
 
+    /// "cmd+= 10 times", which models write rather than the same line ten times.
+    static func presses(_ text: String) -> [String]? {
+        if parse(text) != nil { return [text] }
+        guard let match = text.wholeMatch(of: #/(?i)(.+?)\s+(?:[x×]\s*([0-9]{1,2})|([0-9]{1,2})\s*(?:times|x|×))/#), parse(String(match.1)) != nil,
+              let count = Int(match.2 ?? match.3 ?? ""), (1...20).contains(count) else { return nil }
+        return Array(repeating: String(match.1), count: count)
+    }
+
     static func send(_ press: Press, to pid: pid_t) -> Bool {
         guard mayType(to: pid), let (code, extra) = key(for: press.name),
               let source = CGEventSource(stateID: .privateState),
