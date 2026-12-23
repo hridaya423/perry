@@ -156,7 +156,7 @@ enum WindowLook {
         let front = EnvironmentProbe.frontmostTarget()
         if let bundleID = front.bundleID, TrustGuard.systemPromptBundleIDs.contains(bundleID.lowercased()) {
             PerfMark.mark("do.system_prompt")
-            return View(text: "macOS is asking the user something, and only they may answer it. Perry can't go on until they have. Tell them so, without a tool.", isReadable: false, hasWindow: false)
+            return View(text: "macOS is asking the user something, and \(GivingUp.onlyTheUser). If it is in the way of this task, tell them so, without a tool. If not, go on: open the app again.", isReadable: false, hasWindow: false)
         }
         guard front.windowID == nil, let pid = front.processID, let bundleID = front.bundleID,
               !TrustGuard().isAppBlocked(bundleID) else { return View(text: NamedStepsTool.noWindow.prefix(1).uppercased() + NamedStepsTool.noWindow.dropFirst(), isReadable: false) }

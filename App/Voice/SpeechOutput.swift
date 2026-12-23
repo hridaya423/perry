@@ -282,6 +282,9 @@ extension VoiceController {
         overlayState.expireTaskBubble(after: 1.5)
     }
 
+    /// Nothing is spoken, so no end of speech takes the words away.
+    private static func readingTime(_ text: String) -> TimeInterval { min(12, 2.5 + Double(text.count) * 0.06) }
+
     func enqueueSpeech(_ text: String) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
@@ -291,6 +294,7 @@ extension VoiceController {
         let outputAvailable = AudioRouteMonitor.defaultOutputAvailable()
         guard outputAvailable, !AudioRouteMonitor.defaultOutputMuted() else {
             currentSpeechText = nil
+            overlayState.expireTaskBubble(after: Self.readingTime(cleaned))
             overlayState.voiceState = .idle
             hooks.setStatus(outputAvailable ? "Audio output is muted." : "No audio output is available.")
             return
@@ -422,10 +426,12 @@ extension VoiceController {
         guard preferences.outputEnabled else {
             currentSpeechText = nil
             overlayState.voiceState = .idle
+            overlayState.expireTaskBubble(after: Self.readingTime(cleaned))
             return
         }
         let (outputAvailable, outputMuted) = outputRoute()
         guard outputAvailable, !outputMuted else {
+            overlayState.expireTaskBubble(after: Self.readingTime(cleaned))
             if copiesReplyWhenMuted {
                 PerfMark.mark("talk.muted_clipboard")
                 copyReplyToClipboard(

@@ -608,7 +608,7 @@ public actor AgentLoop {
                 continue
             }
             if await endDraft() { stopReason = nil }
-            if mayPush, calls.isEmpty, stopReason == .endTurn, let held, GivingUp.isIn(held) {
+            if mayPush, calls.isEmpty, stopReason == .endTurn, let held, GivingUp.isIn(held), !GivingUp.isForTheUser(messages) {
                 mayPush = false
                 keepTurn()
                 messages.append(.user([.text(GivingUp.push)]))
@@ -986,6 +986,16 @@ public enum GivingUp {
     menu or page, and act there. Find it out or do it now, then answer. If it truly can't be done, say what is in the way in one sentence.
     """
     private static let pattern = #/(?i)\b(?:I|but|so|and) (?:can(?:no|['’])t|could(?:n['’]t| not)|(?:was |am )?unable to|do(?:n['’]t| not) (?:see|have))\b|\bI['’]m unable to\b|\b(?:is|are|was)(?:n['’]t| not) (?:\w+ )?(?:shown|showing|visible|listed|displayed|given|readable)\b|\b(?:doesn['’]t|does not|don['’]t|do not) (?:show|say|list|include)\b|\b(?:I['’]ll|I will|let me|I need to) (?:check|look|open|find|need|try)\b/#
+
+    /// What a tool says when macOS, and not the app, is waiting for the user.
+    public static let onlyTheUser = "only they may answer it"
+
+    static func isForTheUser(_ messages: [ModelMessage]) -> Bool {
+        for case .toolResult(_, let content, _) in messages.reversed() {
+            return content.contains { if case .text(let text) = $0 { text.contains(onlyTheUser) } else { false } }
+        }
+        return false
+    }
 
     static func isIn(_ text: String) -> Bool { text.firstMatch(of: pattern) != nil }
 

@@ -290,13 +290,15 @@ enum MenuCommand {
         }
     }
 
+    static func parts(_ path: String) -> [String] { path.split(whereSeparator: { ">→›".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+
     private static func pause(_ milliseconds: Int) async -> Bool { (try? await Task.sleep(for: .milliseconds(milliseconds))) != nil }
 
     private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t) async -> Outcome {
         // The list read while the user was talking already holds it. Its name is checked again in case the menu has changed.
         if let known = last.withLock({ $0?.pid == pid ? $0?.entries : nil }), let element = await known.value.elements[path], let item = item(element),
            path.hasSuffix(separator + item.title), item.isEnabled { return press(item) }
-        let path = path.split(whereSeparator: { ">→›".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let path = parts(path)
         let menus = items(of: bar)
         guard let first = path.first else { return .missing(menus.map(\.title)) }
         if path.count == 1, match(first, in: menus) == nil {

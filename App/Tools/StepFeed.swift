@@ -102,6 +102,7 @@ struct StepFeed {
     }
 
     mutating func removeFirst(_ count: Int = 1) { steps.removeFirst(count) }
+    mutating func replaceFirst(with others: [OnePlan.Step]) { steps.replaceSubrange(..<1, with: others) }
 
     /// Takes in what has arrived, without waiting.
     mutating func refresh() throws { if isOpen, let draft { try take(draft.state) } }

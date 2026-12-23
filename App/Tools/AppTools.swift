@@ -4,6 +4,7 @@ import PerryBrain
 struct AppTools {
     static let launchName = "app.launch"
     static let quit = "quit by itself as soon as it was opened"
+    static let isUnknown = "no app matches"
     static let isLate = "has no window in front yet"
     var executors: [any ToolExecutor] { [LaunchTool()] }
 
@@ -33,10 +34,15 @@ struct AppTools {
                     ?? name.flatMap(AppTools.app(called:))
             }
             guard let resolved else {
-                return .text(call.id, "app.launch: no app matches", isError: true)
+                return .text(call.id, "app.launch: \(AppTools.isUnknown)", isError: true)
             }
             do {
-                let app = try await NSWorkspace.shared.openApplication(at: resolved, configuration: .init())
+                let app: NSRunningApplication
+                do { app = try await NSWorkspace.shared.openApplication(at: resolved, configuration: .init()) } catch {
+                    // macOS gives up on an app that is too busy to answer, though it is open.
+                    guard let open = Bundle(url: resolved)?.bundleIdentifier.flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }) else { throw error }
+                    app = open
+                }
                 let deadline = ContinuousClock.now.advanced(by: .seconds(3))
                 while !Self.isInFront(app.processIdentifier), ContinuousClock.now < deadline {
                     guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }

@@ -350,12 +350,6 @@ struct OnePlan: Equatable, Sendable {
         return words(name).contains("search") && search.count == 1 ? search[0] : nil
     }
 
-    /// A number for a box that isn't for one, like the name of a timer.
-    static func isMisplaced(_ steps: [Step], in controls: [VerifiedControl]) -> Bool {
-        guard steps.count > 1, case .press(let name) = steps[0], case .type(let text) = steps[1], !text.contains(where: \.isLetter), let field = field(name, in: usable(controls)) else { return false }
-        return field.label.firstMatch(of: numeric) == nil && !VerifiedPlan.isAddressBar(field) && !VerifiedPlan.runsWhenFilled(field)
-    }
-
     /// Pressing Start, Close or New is fine when the user said so. A plan may not add one on its own.
     private static func wasSaid(_ label: String, in goal: String) -> Bool {
         var said = Set(words(goal).split(separator: " ").map(String.init))

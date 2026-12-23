@@ -139,7 +139,7 @@ actor VerifiedAXSession {
         generation += 1
         let (window, frame, root) = try focusedRoot()
 
-        var found: [Held] = [], unnamed: [(node: Node, clip: CGRect, palette: Palette?)] = []
+        var found: [Held] = [], unnamed: [(node: Node, clip: CGRect, palette: Palette?)] = [], hinted: [(index: Int, node: Node)] = []
         var nextSmall = Set<AXUIElement>()
         var queue: [(element: AXUIElement, depth: Int, clip: CGRect, isItem: Bool, palette: Palette?)] = [(window, 0, frame, false, nil)]
         if quick { queue += palettes().map { ($0.element, 1, $0.frame, false, $0) } }
@@ -155,6 +155,7 @@ actor VerifiedAXSession {
             if node.hidden { continue }
             let role = node.role
             if role != kAXImageRole || isItem, let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: quick, isItem: isItem) {
+                if quick, node.isNamedByHint { hinted.append((found.count, node)) }
                 found.append(Held(element: element, control: control, clip: clip, palette: palette))
             } else if quick, Self.captionedRoles.contains(role), node.values[1] as? String != kAXSecureTextFieldSubrole {
                 unnamed.append((node, clip, palette))
@@ -190,6 +191,15 @@ actor VerifiedAXSession {
                 guard let beside = node.frame.flatMap({ Self.caption(of: $0, among: texts) ?? (isSlider ? Self.captionAbove(or: $0, among: texts) ?? "slider" : nil) }),
                       let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside) else { continue }
                 found.append(Held(element: node.element, control: control, beside: beside, clip: clip, palette: palette))
+            }
+        }
+        if !hinted.isEmpty {
+            let texts = found.map(\.control).filter { $0.role == "AXStaticText" && $0.label.hasSuffix(":") }
+            for (index, node) in hinted {
+                let held = found[index]
+                guard let beside = node.frame.flatMap({ Self.caption(of: $0, among: texts) }),
+                      let control = node.reading(id: held.control.id, clip: held.clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside) else { continue }
+                found[index] = Held(element: held.element, control: control, beside: beside, clip: held.clip, palette: held.palette)
             }
         }
         if found.contains(where: { $0.palette != nil }) {
@@ -336,6 +346,9 @@ actor VerifiedAXSession {
               let table = AXQuery.element(first.element, kAXParentAttribute), let header = AXQuery.element(table, kAXHeaderAttribute) else { return found }
         var rowCount: CFIndex = 0
         if AXUIElementGetAttributeValueCount(table, kAXRowsAttribute as CFString, &rowCount) == .success { found.total = rowCount }
+        // Some apps count a row or two that aren't there. With room left under the last one, these are all of them.
+        if listed.count < maxRows, let last = listed.last?.control.frame, first.control.frame.height > 0, let area = AXQuery.element(table, kAXParentAttribute).flatMap(AXQuery.frame(of:)),
+           area.maxY - last.maxY > first.control.frame.height * 1.5, let top = AXQuery.elements(table, kAXRowsAttribute).first.flatMap(AXQuery.frame(of:)), top.minY >= area.minY { found.total = listed.count }
         for column in AXQuery.elements(header, kAXChildrenAttribute).prefix(14) {
             let title = AXQuery.string(column, kAXTitleAttribute) ?? ""
             found.columns.append(title)
@@ -852,6 +865,12 @@ actor VerifiedAXSession {
             return values[8] as? String
         }
 
+        /// All that names it is the grey example in it, which goes away as soon as something is typed.
+        var isNamedByHint: Bool {
+            role == "AXTextField" && values[1] as? String != "AXSearchField" && [6, 7].allSatisfy { (values[$0] as? String)?.isEmpty != false }
+                && AXQuery.element(values[10]) == nil && (values[8] as? String)?.isEmpty == false
+        }
+
         private func unnamedSearchField(_ quick: Bool) -> String? {
             quick && role == "AXTextField" && values[1] as? String == "AXSearchField" ? "Search field" : nil
         }
@@ -883,7 +902,7 @@ actor VerifiedAXSession {
             let isHeading = values[1] as? String == kAXSortButtonSubrole
             let isRow = rows && role == "AXRow" && rowSubroles.contains(values[1] as? String ?? "")
             guard !hidden, isRow || collectedRoles.contains(role) || (rows && [kAXMenuItemRole, kAXImageRole].contains(role)), let frame, !frame.isEmpty, clip.intersects(frame),
-                  let label = isRow ? rowLabel() : isName ? text(element, kAXValueAttribute) : isHeading ? label().map { $0 + " column" } : label() ?? unnamedSearchField(rows) ?? beside ?? unnamedChoice(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
+                  let label = isRow ? rowLabel() : isName ? text(element, kAXValueAttribute) : isHeading ? label().map { $0 + " column" } : (isNamedByHint ? beside : nil) ?? label() ?? unnamedSearchField(rows) ?? beside ?? unnamedChoice(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
             let subrole = values[1] as? String ?? ""
             // "Edit field" is what Calculator calls its display. What it shows is the value.
             let display = rows && role == "AXStaticText" && [6, 7].contains { (values[$0] as? String)?.isEmpty == false }

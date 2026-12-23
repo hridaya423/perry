@@ -67,9 +67,6 @@ struct SpotRunner {
             let verb = isRight ? "Right-clicked" : ["Clicked", "Double-clicked", "Triple-clicked"][clicks - 1], receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(verb) at \(Int(place.x)), \(Int(place.y))"
             if !isBeforeKeys, held.isEmpty, !isRight, observations.errand(runID: runID).isDead(place, clicks: clicks) {
                 PerfMark.write("steps.dead_spot", runID: runID)
-                if Leave.objects("dead \(Int(place.x)) \(Int(place.y)) \(clicks)", runID: runID) {
-                    throw stop("a click at \(Int(place.x)), \(Int(place.y)) just did nothing. It may already be chosen, or not be a control. If you're sure of the place, send it again and Perry clicks with the real pointer.")
-                }
                 let watch = await WindowEyes.Watch.begin(window)
                 try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
                     try await context.checkContinuation()

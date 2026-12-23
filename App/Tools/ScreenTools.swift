@@ -56,10 +56,10 @@ private struct ScreenObserveExecutor: ToolExecutor {
                 content = windowTitle == nil
                     ? try await observeSettled(handle, hint: hint, observations: observations, context: context)
                     : try await observeWindow(worker: handle, hint: hint, observations: observations, runID: context.runID)
-            } catch ScreenError.noTargetWindow {
+            } catch let error as ScreenError where unseen.contains(error) {
                 // An app can go by another id than the model thinks, and a window by another title.
-                guard let seen = await lookNatively(call, isAnyWindow: true, worker: worker, skills: skills, context: context) else { throw ScreenError.noTargetWindow }
-                return seen
+                guard let seen = await lookNatively(call, isAnyWindow: true, worker: worker, skills: skills, context: context) else { throw error }
+                return seen.after("Perry can't see \(windowTitle.map { "“\($0)”" } ?? bundleID.map { QuickPick.appName($0) } ?? "that window") now. The window in front instead:")
             }
             if context.surface == .agent,
                let skill = skills?.promptContext(for: observations.snapshot(runID: context.runID)?.window?.bundleID) {
@@ -89,8 +89,8 @@ private struct ScreenDesktopExecutor: ToolExecutor {
         let hint = try observations.prepareCapture(runID: context.runID)
         return try await worker.withWorker(runID: context.runID) { handle in
             let captured: ScreenCapturedWindow
-            do { captured = try await handle.capture(target: hint, .picture) } catch ScreenError.noTargetWindow {
-                guard let seen = await lookNatively(call, isAnyWindow: true, worker: worker, context: context) else { throw ScreenError.noTargetWindow }
+            do { captured = try await handle.capture(target: hint, .picture) } catch let error as ScreenError where unseen.contains(error) {
+                guard let seen = await lookNatively(call, isAnyWindow: true, worker: worker, context: context) else { throw error }
                 return seen
             }
             observations.setTarget(captured.target.hint, runID: context.runID)
@@ -241,6 +241,13 @@ private struct ClipboardReadExecutor: ToolExecutor {
         let text = await MainActor.run { NSPasteboard.general.string(forType: .string) }
         return .text(call.id, text ?? "(clipboard has no text)")
     }
+}
+
+/// What the window in front can stand in for: there is nothing to see where the model looked.
+private let unseen: [ScreenError] = [.noTargetWindow, .noScreenshot, .appBusy, .targetMismatch, .staleTarget]
+
+private extension ToolResult {
+    func after(_ note: String) -> ToolResult { ToolResult(callID: callID, content: [.text(note)] + content, isError: isError) }
 }
 
 /// The window in front, by name and in a picture. Nil for any other window.

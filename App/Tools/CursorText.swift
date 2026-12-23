@@ -33,6 +33,16 @@ enum CursorText {
         return [kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(field, kAXRoleAttribute))
     }
 
+    /// False when the cursor is still in some other text. An app that won't say where it is gets the benefit of the doubt.
+    static func arrives(in box: CGRect, _ pid: pid_t) async throws -> Bool {
+        let clock = ContinuousClock(), limit = clock.now + .milliseconds(200)
+        while let frame = field(pid).flatMap(AXQuery.frame(of:)), !box.insetBy(dx: -24, dy: -24).contains(frame) {
+            guard clock.now < limit else { return false }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
     /// A box that belongs to no window, such as the one a file's name is edited in.
     static func isFloating(_ field: AXUIElement, over app: AXUIElement) -> Bool {
         AXQuery.element(app, kAXFocusedWindowAttribute) == nil && AXQuery.element(field, kAXParentAttribute).map { CFEqual($0, app) } == true

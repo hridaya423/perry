@@ -131,7 +131,12 @@ struct NamedStepsTool: DraftedToolExecutor {
                 do {
                     switch step {
                     case .menu(let path):
-                        let (receipt, changed) = try await choose(path, mayReplace: mayReplace, typesLater: Self.types(feed.steps.dropFirst()), context: context)
+                        let receipt: String, changed: Bool
+                        do { (receipt, changed) = try await choose(path, mayReplace: mayReplace, typesLater: Self.types(feed.steps.dropFirst()), context: context) } catch let button as InWindow {
+                            PerfMark.write("do.menu_in_window", runID: runID)
+                            feed.replaceFirst(with: button.names.map { .press($0) })
+                            continue
+                        }
                         receipts.append(receipt)
                         isProven = changed
                         feed.removeFirst()
@@ -272,7 +277,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         _ told: String, _ view: WindowLook.View, commands: String = "", needsPicture: Bool = false, early: Exposure? = nil, isError: Bool, call: ToolCall, context: ToolContext
     ) async -> ToolResult {
         defer { early?.shot.cancel() }
-        var told = told, seen: [ModelContentPart]?, isUnchanged = false, isError = isError
+        var told = told, view = view, seen: [ModelContentPart]?, isUnchanged = false, isError = isError
         let head = told
         var goesRound = view.isReadable && view.hasWindow && told.hasPrefix("Done: ") && worker.observations.isGoingRound(view.text, runID: context.runID)
         if needsPicture || !view.isReadable, view.hasWindow, worker.observations.errand(runID: context.runID).seesPictures {
@@ -295,6 +300,8 @@ struct NamedStepsTool: DraftedToolExecutor {
                 seen = await show(shot, runID: context.runID)
             }
         }
+        // With no picture to be had, the model has to be told why.
+        if seen == nil, view.text.isEmpty { view = await WindowLook.look(observations: worker.observations, runID: context.runID, screenIsChanging: false) }
         if goesRound {
             PerfMark.write("do.going_round", runID: context.runID)
             isUnchanged = true
@@ -487,7 +494,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let executor = AppTools().executors.first else { throw Stopped(reason: "apps can't be opened here.") }
         let result = try await executor.run(call, context: context)
         SharedLook.forget()
-        guard !result.isError else { throw Stopped(reason: Self.text(result).contains(AppTools.quit) ? "\(app) \(AppTools.quit). Opening it again won't help. Tell the user." : "no app called \"\(app)\" was found.") }
+        guard !result.isError else { throw Stopped(reason: Self.text(result).contains(AppTools.quit) ? "\(app) \(AppTools.quit). Opening it again won't help. Tell the user." : Self.text(result).contains(AppTools.isUnknown) ? "no app called \"\(app)\" was found." : "\(app) didn't open. \(Self.text(result))") }
         return (launch?.receipt ?? "Opened \(app).") + (Self.text(result).contains(AppTools.isLate) ? " It \(AppTools.isLate)." : "")
     }
 
@@ -530,6 +537,9 @@ struct NamedStepsTool: DraftedToolExecutor {
         command.firstMatch(of: #/(?i)^(?:move to (?:the )?(?:bin|trash|wastebasket)|put .*(?:bin|trash)|empty |delete\b|erase\b|remove\b)/#) != nil
     }
 
+    /// A menu that is a button in the window, and not in the menu bar.
+    private struct InWindow: Error { let names: [String] }
+
     func choose(_ path: String, mayReplace: Bool = false, typesLater: Bool = false, context: ToolContext) async throws -> (receipt: String, changed: Bool) {
         let runID = context.runID, title = path.components(separatedBy: MenuCommand.separator).last ?? path
         guard let front = await front(runID, orApp: true), let pid = front.processID else { throw Stopped(reason: Self.noWindow) }
@@ -541,7 +551,8 @@ struct NamedStepsTool: DraftedToolExecutor {
         let name = path
         let isStyling = selectWritten(for: MenuCommand.words(path.components(separatedBy: MenuCommand.separator).last ?? path), typesLater: typesLater, pid: pid, runID: runID)
         defer { if isStyling { CursorText.deselect(pid) } }
-        let before = if case .controls(let controls, _, _, _) = await SharedLook.open(front, runID: runID) { WindowLook.names(controls) } else { [String]() }
+        let controls = if case .controls(let controls, _, _, _) = await SharedLook.open(front, runID: runID) { controls } else { [VerifiedControl]() }
+        let before = WindowLook.names(controls), names = MenuCommand.parts(path)
         let watch = await Self.watch(front)
         let outcome = await MenuCommand.choose(path, pid: pid)
         SharedLook.forget()
@@ -555,7 +566,9 @@ struct NamedStepsTool: DraftedToolExecutor {
             if await changes(front, from: before, watch: opens ? nil : watch, within: .milliseconds(opens ? 1500 : 250), runID: runID) { return ("Chose \(name).", true) }
             return ("Chose \(name). \(Self.unseen)", false)
         case .dimmed: throw Stopped(reason: "\(name) is dimmed right now.")
-        case .missing(let titles): throw Stopped(reason: "there is no menu command \(name). There is: \(titles.joined(separator: ", ")).")
+        case .missing(let titles):
+            if let first = names.first, SpotRunner.called(first, in: controls).contains(where: { $0.enabled && $0.role != "AXStaticText" }) { throw InWindow(names: names) }
+            throw Stopped(reason: "there is no menu command \(name). There is: \(titles.joined(separator: ", ")).")
         case .busy: throw Stopped(reason: "the app isn't answering, so \(name) wasn't chosen.")
         case .refused: throw Stopped(reason: "the app didn't take \(name). Its menu bar may be out of reach while it shows a dialog.", needsPicture: true)
         }
@@ -744,13 +757,16 @@ struct NamedStepsTool: DraftedToolExecutor {
     private func act(_ steps: [OnePlan.Step], screenIsChanging: Bool, isAtCursor: Bool = false, since window: Int64? = nil, from place: CursorText.Place? = nil, after last: OnePlan.Step? = nil, mayReplace: Bool, readsBack: Bool, context: ToolContext) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?) {
         let runID = context.runID, pressedIn = window, clock = ContinuousClock(), goal = Self.goal(steps), busyUntil = clock.now + Keys.patience(worker.observations.target(runID: runID)?.processID, WindowLook.busyLimit)
         var started = clock.now, writing: Task<WindowEyes.Writing?, Never>?
+        // What the last call did can still be on its way when this one begins.
+        let mayStillCome = screenIsChanging || worker.observations.errand(runID: runID).actedAt.map { clock.now - $0 < WindowLook.settleLimit } == true
+        func isDrawing(_ front: ScreenTargetHint) -> Bool { front.processID.flatMap(WindowFeed.lastDrawn).map { clock.now - $0 < .milliseconds(200) } == true }
         func photograph(_ front: ScreenTargetHint) -> Task<WindowEyes.Writing?, Never>? {
             guard readsBack else { return nil }
             return Task {
                 await Self.camera(front, runID: runID).map { WindowEyes.Writing(camera: $0, before: $1) }
             }
         }
-        var readableSince: ContinuousClock.Instant?, canvas: (window: Int64?, since: ContinuousClock.Instant)?, isMisplaced = false, isText = false, isDimmed = false, namesakes = 0
+        var readableSince: ContinuousClock.Instant?, canvas: (window: Int64?, since: ContinuousClock.Instant)?, isText = false, isDimmed = false, namesakes = 0
         /// Pressed where it is instead of through its app, as a person would.
         func pressInPlace(_ name: String) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?) {
             try await worker.leave(toPress: SpotRunner.numbered(name)?.name ?? name, in: worker.observations.target(runID: runID)?.bundleID, context: context)
@@ -776,15 +792,13 @@ struct NamedStepsTool: DraftedToolExecutor {
             if !isAtCursor, !isNewCanvas, case .controls(let controls, let session, let window, _) = await SharedLook.open(front, runID: runID) {
                 readableSince = readableSince ?? clock.now
                 if case .press(let name) = steps[0], let slid = try await slide(name, steps.dropFirst().first, among: controls, session: session, window: window, context: context) { return slid }
-                isMisplaced = OnePlan.isMisplaced(steps, in: controls)
                 let batch = OnePlan.batch(steps, goal: goal, in: controls)
                 if case .press(let name) = steps[0] {
                     let called = SpotRunner.called(name, in: controls), reachable = called.filter { $0.enabled && $0.role != "AXStaticText" }
                     namesakes = reachable.count
                     isText = called.count == 1 && called[0].role == "AXStaticText"
                     isDimmed = reachable.isEmpty && called.contains { !$0.enabled }
-                    if isMisplaced, !Leave.objects("misplaced \(goal)", runID: runID) { isMisplaced = false }
-                    if batch == nil, reachable.count == 1, !isMisplaced { return try await pressInPlace(name) }
+                    if batch == nil, reachable.count == 1 { return try await pressInPlace(name) }
                 }
                 // What was pressed can be opening a window of its own for the words, while the old one still offers its search box.
                 if batch?.isGuess == true, case .press(let name)? = last, front.windowID == pressedIn, !CursorText.isInField(front.processID) {
@@ -799,6 +813,11 @@ struct NamedStepsTool: DraftedToolExecutor {
                     }
                 }
                 if let batch {
+                    // A panel hasn't the focus, so a Return after the words would land in the window behind it.
+                    if let text = batch.typed, let field = batch.fields.first, batch.count == 2, let box = controls.first(where: { $0.label == field && VerifiedPlan.isField($0.role) }), await session.panels().contains(where: { $0.controls.contains(box.id) }) {
+                        guard let typed = try await typeByHand(text, into: field, at: box.frame, pressing: pressInPlace, context: context) else { throw Stopped(reason: "\(field) took no words.", needsPicture: true) }
+                        return (typed, batch.count, false, nil)
+                    }
                     guard let values = batch.fields.isEmpty ? [:] : await values(batch.fields, session: session) else {
                         guard clock.now - started < WindowLook.settleLimit else { return try await pressInPlace(steps[0].name) }
                         SharedLook.forget()
@@ -823,8 +842,8 @@ struct NamedStepsTool: DraftedToolExecutor {
                         if error.reason != .nothingChanged, !error.possibleSideEffect, error.verified > 0, error.verified < batch.count, batch.found.count == batch.count, batch.wire.count == batch.count {
                             return (batch.found.prefix(error.verified).compactMap { if case .press(let name) = $0 { "Clicked \(name)." } else { nil } }.joined(separator: " "), error.verified, true, nil)
                         }
-                        if let text = batch.typed, let field = batch.fields.first, error.reason != .nothingChanged, error.verified == 0,
-                           let typed = try await typeByHand(text, into: field, pressing: pressInPlace, context: context) { return (typed, batch.count, false, nil) }
+                        if let text = batch.typed, let field = batch.fields.first, error.reason != .nothingChanged, error.verified == 0, let box = controls.first(where: { $0.label == field }),
+                           let typed = try await typeByHand(text, into: field, at: box.frame, pressing: pressInPlace, context: context) { return (typed, batch.count, false, nil) }
                         if error.reason != .nothingChanged, error.verified == 0, !error.possibleSideEffect, case .press(let name) = steps[0] { return try await pressInPlace(name) }
                         guard error.reason == .nothingChanged, let index = error.step, index < batch.count, batch.found.count == batch.wire.count, batch.wire.count == batch.count else {
                             throw Stopped(reason: "\(batch.receipt) \(error.description)", hasActed: true)
@@ -853,7 +872,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                 if canvas?.window != front.windowID || canvas == nil { (canvas, writing) = ((front.windowID, clock.now), photograph(front)) }
                 isCanvasReady = front.windowID == window || canvas.map { clock.now - $0.since >= Self.canvasLimit } ?? false
             } else { canvas = nil }
-            guard !isCanvasReady, screenIsChanging, clock.now - started < (isAtCursor ? Self.cursorLimit : WindowLook.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else {
+            guard !isCanvasReady, mayStillCome, clock.now - started < (isAtCursor ? Self.cursorLimit : WindowLook.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit || isDrawing(front) }) ?? true else {
                 if !isCanvasReady, clock.now < busyUntil, let pid = front.processID, !Keys.isAnswering(pid), !Keys.worksInSilence(pid, since: worker.observations.errand(runID: runID).actedAt, in: front.bundleID) {
                     PerfMark.write("do.app_busy", runID: runID)
                     (started, readableSince) = (clock.now, nil)
@@ -872,7 +891,6 @@ struct NamedStepsTool: DraftedToolExecutor {
                     return try await pressInPlace(name)
                 }
                 if namesakes > 1, case .press(let name) = steps[0] { throw Stopped(reason: "\(namesakes) things here are called \(name). Say which, counted from the top, as in press \(name) #2, or click it in the picture.", needsPicture: true) }
-                if isMisplaced { throw Stopped(reason: "\(Self.goal([steps[0]])) is a box for words, and that is only a number. Click the place for the number in the picture, then type it. If the number does belong in this box, do the same step again.", needsPicture: true) }
                 if isDimmed { throw Stopped(reason: "\(Self.goal([steps[0]]).dropFirst(6)) is there, and dimmed right now. Something else has to be done or chosen first.", needsPicture: true) }
                 if case .press(let name) = steps[0], let path = MenuCommand.called(name, in: await MenuCommand.entries(front.processID)) {
                     let (receipt, changed) = try await choose(path, mayReplace: mayReplace, context: context)
@@ -896,9 +914,16 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     /// Some boxes drop what they are given at once, and keep what is typed into them.
-    private func typeByHand(_ text: String, into field: String, pressing press: (String) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?), context: ToolContext) async throws -> String? {
+    private func typeByHand(_ text: String, into field: String, at box: CGRect, pressing press: (String) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?), context: ToolContext) async throws -> String? {
         _ = try await press(field)
         guard let pid = await front(context.runID)?.processID else { return nil }
+        if try await !CursorText.arrives(in: box, pid) {
+            // A panel can answer that it took the click and leave the cursor in the document behind it.
+            PerfMark.write("do.real_click_for_cursor", runID: context.runID)
+            try await context.checkContinuation()
+            await RealPointer.click(at: CGPoint(x: box.midX, y: box.midY), times: 1)
+            guard try await CursorText.arrives(in: box, pid) else { return nil }
+        }
         if let all = Keys.parse("cmd+a") { _ = Keys.send(all, to: pid) }
         guard let receipt = try await typeUnchecked(text, isAtCursor: true, insists: true, context: context) else { return nil }
         PerfMark.write("do.typed_by_hand", runID: context.runID)
