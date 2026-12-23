@@ -19,4 +19,14 @@ final class StepFeedTests: XCTestCase {
         draft.append(#"{"steps":["open Notes","juggle three balls","key cmd+n"]"#)
         XCTAssertThrowsError(try feed.refresh())
     }
+
+    func testOnlyAModelThatNeverStopsIsARunaway() throws {
+        for (steps, isRunaway) in [(Array(repeating: "click 650,26", count: 40), true), (Array(repeating: "press Next", count: 30), false), (["press Next 400 times"], false), ((1...60).map { "press \($0)" }, false)] {
+            let draft = ToolDraft(list: "steps")
+            var feed = StepFeed(call: ToolCall(id: "a", name: "ui.do", arguments: .object([:])), draft: draft)
+            draft.append(#"{"steps":["# + steps.map { "\"\($0)\"" }.joined(separator: ","))
+            try feed.refresh()
+            XCTAssertEqual(feed.isRunaway, isRunaway, steps[0])
+        }
+    }
 }

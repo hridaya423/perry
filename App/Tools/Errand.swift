@@ -111,7 +111,9 @@ struct Errand: Sendable {
     /// Everything just done was done twice before, and the window looks as it has looked before. A button that counts up by one is getting
     /// somewhere, and so is paging through something.
     private var isRepeating: Bool {
-        guard isFamiliar, judged < done.count, request.firstMatch(of: #/(?i)\b(?:times|copies|each|every|until|keep)\b/#) == nil else { return false }
+        // "Type 'the pH of each sample'" asks for nothing to be done again.
+        let asked = typed.reduce(request) { $0.replacingOccurrences(of: $1, with: "", options: .caseInsensitive) }
+        guard isFamiliar, judged < done.count, asked.firstMatch(of: #/(?i)\b(?:times|copies|each|every|until|keep)\b/#) == nil else { return false }
         let now = done[judged...]
         guard !isNew || now.contains(where: { Self.spot($0) != nil }) else { return false }
         return now.allSatisfy { step in done[..<judged].count { Self.isSame($0, step) } > 1 }

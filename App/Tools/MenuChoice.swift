@@ -8,8 +8,10 @@ struct MenuChoice {
     /// Where a control inside an item is, such as Finder's coloured tags. It answers only to the pointer.
     private(set) var place: CGPoint?
 
-    init?(at point: CGPoint, pid: pid_t) {
-        guard let hit = Self.hit(point, pid), AXQuery.string(hit, kAXRoleAttribute) == kAXMenuItemRole else { return nil }
+    init?(at point: CGPoint, pid: pid_t) { self.init(Self.hit(point, pid)) }
+
+    init?(_ hit: AXUIElement?) {
+        guard let hit, AXQuery.string(hit, kAXRoleAttribute) == kAXMenuItemRole else { return nil }
         (element, title) = (hit, AXQuery.string(hit, kAXTitleAttribute) ?? "")
         guard !title.isEmpty else { return nil }
     }
@@ -84,7 +86,7 @@ struct MenuChoice {
         return false
     }
 
-    private static func hit(_ point: CGPoint, _ pid: pid_t?) -> AXUIElement? {
+    static func hit(_ point: CGPoint, _ pid: pid_t?) -> AXUIElement? {
         let app = pid.map(AXUIElementCreateApplication) ?? AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(app, 0.1)
         var hit: AXUIElement?

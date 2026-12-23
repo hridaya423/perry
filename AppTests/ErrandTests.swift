@@ -98,6 +98,7 @@ final class ErrandTests: XCTestCase {
             var errand = Errand(request: request)
             return calls.map { call in
                 call.steps.forEach { errand.did($0) }
+                errand.typed += call.steps.compactMap { $0.firstMatch(of: #/Typed “(.+)”/#).map { String($0.1) } }
                 let isUnchanged = errand.isGoingRound(call.look)
                 return errand.progress("Done: " + call.steps.joined(separator: " "), isError: false, isUnchanged: isUnchanged)
             }
@@ -105,6 +106,10 @@ final class ErrandTests: XCTestCase {
         // Each new game has a new number, so no two windows are the same.
         let games = (1...5).flatMap { game in [(steps: ["Pressed cmd+n."], look: "New game"), (steps: ["Clicked at \(480 + game), 18, and nothing visible changed."], look: "Game \(game)")] }
         XCTAssertEqual(progress("Start a two-player game", games).firstIndex(of: .repeating), 5)
+
+        // What to type can say "each" without asking for anything to be done again.
+        let toggling = (1...4).map { _ in (steps: ["Clicked at 98, 48.", "Clicked at 100, 95."], look: "Untitled") }
+        XCTAssertEqual(progress("Type the pH of each soil sample and put it in blue", [(["Typed “the pH of each soil sample”."], "New")] + toggling).last, .repeating)
 
         XCTAssertEqual(progress("Turn it up", (1...6).map { (["Clicked Louder."], "Volume \($0)") }), Array(repeating: .fine, count: 6))
         XCTAssertEqual(progress("Find the recipe", ["soup", "bread", "cake", "tart", "stew"].map { (["Clicked at 900, 400."], $0) }), Array(repeating: .fine, count: 5))

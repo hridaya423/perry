@@ -254,12 +254,20 @@ actor VerifiedAXSession {
     /// Where a slider or a stepper stands.
     struct Range: Sendable, CustomStringConvertible {
         let value: Double, least: Double?, most: Double?
+        /// An app can keep a size as its logarithm: Font Book's 9 to 256 points come as 2.197 to 5.545.
+        private let isLogarithm: Bool
 
         init?(_ element: AXUIElement) {
             func number(_ name: String) -> Double? { (AXQuery.raw(element, name) as? NSNumber)?.doubleValue }
             guard let value = number(kAXValueAttribute) else { return nil }
-            (self.value, least, most) = (value, number(kAXMinValueAttribute), number(kAXMaxValueAttribute))
+            let ends = [number(kAXMinValueAttribute), number(kAXMaxValueAttribute)]
+            isLogarithm = ends.allSatisfy { end in end.map { $0 != $0.rounded() && $0 < 20 && abs(exp($0) - exp($0).rounded()) < 1e-4 } == true }
+            let read = isLogarithm ? { (exp($0) * 1e6).rounded() / 1e6 } : { (number: Double) in number }
+            (self.value, least, most) = (read(value), ends[0].map(read), ends[1].map(read))
         }
+
+        /// The number the app itself takes for one of these.
+        func own(_ number: Double) -> Double { isLogarithm ? log(number) : number }
 
         static func told(_ number: Double) -> String { number.formatted(.number.precision(.fractionLength(0...3)).grouping(.never).locale(Locale(identifier: "en_US_POSIX"))) }
 
@@ -280,7 +288,7 @@ actor VerifiedAXSession {
         var isSettable: DarwinBoolean = false
         if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &isSettable) == .success, isSettable.boolValue {
             didSend()
-            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, NSNumber(value: wanted))
+            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, NSNumber(value: now.own(wanted)))
             for _ in 0..<12 {
                 guard let read = Range(element) else { break }
                 let hasMoved = read.value != now.value
@@ -856,7 +864,7 @@ actor VerifiedAXSession {
 
         private func label() -> String? {
             for index in [6, 7] {
-                if let text = values[index] as? String, !text.isEmpty { return text }
+                if let text = values[index] as? String, !text.isEmpty { return ColourName.spoken(text) }
             }
             if role == "AXStaticText" { return text(element, kAXValueAttribute) }
             if let title = AXQuery.element(values[10]) {

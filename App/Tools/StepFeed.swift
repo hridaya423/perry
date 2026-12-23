@@ -116,6 +116,9 @@ struct StepFeed {
     /// The model has fallen into writing the same few steps over and over. "click 5,5 30 times" is meant, and is one step here.
     var isLooping: Bool { texts.count >= 12 && Set(texts.suffix(12)).count <= 3 }
 
+    /// It isn't going to stop either: what it does here changes something each time, so nothing else shows that it is lost.
+    var isRunaway: Bool { texts.count >= 40 && Set(texts.suffix(40)).count <= 3 }
+
     mutating func removeFirst(_ count: Int = 1) { steps.removeFirst(count) }
     mutating func replaceFirst(with others: [OnePlan.Step]) { steps.replaceSubrange(..<1, with: others) }
 

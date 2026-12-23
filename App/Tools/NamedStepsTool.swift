@@ -104,6 +104,11 @@ struct NamedStepsTool: DraftedToolExecutor {
                     continue
                 }
                 guard let step = feed.steps.first else { break }
+                if feed.isRunaway, !receipts.isEmpty {
+                    PerfMark.write("do.runaway", runID: runID)
+                    let count = receipts.count
+                    throw Stopped(reason: "you wrote the same step over and over without an end. \(count == 1 ? "One of them was" : "The first \(count) were") done, and the rest were not sent. If the user wants it done many times, write it once, as in press Next 40 times. If not, that step isn't getting you there: do it another way.", needsPicture: true)
+                }
                 if feed.isLooping, receipts.count >= 8, receipts.suffix(8).allSatisfy({ $0.contains(SpotRunner.unchanged) }) {
                     PerfMark.write("do.looping", runID: runID)
                     while receipts.count > 1, receipts.last == receipts.dropLast().last { receipts.removeLast() }

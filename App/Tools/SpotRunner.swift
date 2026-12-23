@@ -59,7 +59,8 @@ struct SpotRunner {
                 if MenuChoice(at: onScreen, pid: window.processID) == nil { await closeMenu(runID: runID) }
             }
             guard let held = Keys.flags(spot.held) else { throw stop("a click can't hold \(spot.held.joined(separator: "+")).") }
-            if clicks == 1, held.isEmpty, !isRight, let choice = MenuChoice(at: onScreen, pid: window.processID) {
+            let hit = isRight ? nil : MenuChoice.hit(onScreen, window.processID)
+            if clicks == 1, held.isEmpty, let choice = MenuChoice(hit) {
                 do { receipts.append(try await press(choice, of: window.processID, context: context)) } catch let stopped as Stopped { throw stop(stopped.reason) }
                 continue
             }
@@ -69,6 +70,7 @@ struct SpotRunner {
                 receipts.append(isSeen || isRight ? spot.receipt : "\(spot.receipt.dropLast()), and \(Self.unchanged).")
                 continue
             }
+            let what = Self.told(hit)
             let verb = isRight ? "Right-clicked" : ["Clicked", "Double-clicked", "Triple-clicked"][clicks - 1], receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(verb) at \(Int(place.x)), \(Int(place.y))"
             if !isBeforeKeys, held.isEmpty, !isRight, observations.errand(runID: runID).isDead(place, clicks: clicks) {
                 PerfMark.write("steps.dead_spot", runID: runID)
@@ -82,15 +84,15 @@ struct SpotRunner {
                 } catch let stopped as Stopped { throw stop(stopped.reason) }
                 observations.acted(runID: runID)
                 SharedLook.forget()
-                receipts.append(await watch?.sawChange() == true ? "\(receipt)." : "\(receipt), and \(Self.unchanged).\(await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
+                receipts.append(await watch?.sawChange() == true ? "\(receipt).\(what)" : "\(receipt), and \(Self.unchanged).\(!what.isEmpty ? what : await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
                 continue
             }
             do {
                 try await press(at: point, in: window, asSeenIn: index == 0 && isFresh ? seen : nil, clicks: clicks, held: held, button: isRight ? .right : .left, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
-                receipts.append("\(receipt).")
+                receipts.append("\(receipt).\(what)")
             } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
                 if !isBeforeKeys, held.isEmpty, !isRight { observations.missed(place, clicks: clicks, runID: runID) }
-                receipts.append(isBeforeKeys || isRight ? "\(receipt)." : "\(receipt), and \(Self.unchanged).\(await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
+                receipts.append(isBeforeKeys || isRight ? "\(receipt).\(what)" : "\(receipt), and \(Self.unchanged).\(!what.isEmpty ? what : await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
             } catch let failure as VerifiedAXSession.Failure {
                 PerfMark.write("steps.no_spot.\(failure)", runID: runID)
                 throw stop(Self.why(failure, at: place, isFirst: receipts.isEmpty))
@@ -102,6 +104,13 @@ struct SpotRunner {
             }
         }
         return receipts
+    }
+
+    /// A model that takes a place from a picture hears what it really pressed.
+    private static func told(_ hit: AXUIElement?) -> String {
+        guard let hit, let role = AXQuery.string(hit, kAXRoleAttribute), VerifiedPlan.isField(role) || [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole, kAXMenuButtonRole, "AXLink"].contains(role),
+              let name = [kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap({ AXQuery.string(hit, $0) }).first(where: { !$0.isEmpty }) else { return "" }
+        return " (That is “\(ColourName.spoken(String(name.prefix(60))))”.)"
     }
 
     /// What was meant by a click that did nothing, since a place taken from a picture can be a little off.
