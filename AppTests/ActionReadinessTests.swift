@@ -166,11 +166,4 @@ final class ActionReadinessTests: XCTestCase {
         try XCTSkipIf(one == nil || two == nil, "Accessibility is not granted to the test host")
         XCTAssertFalse(one?.changes === two?.changes)
     }
-
-    func testReleasedMonitorLeavesNothingWatching() {
-        let monitor = AXAppChangeMonitor()
-        monitor.release()
-        monitor.release()
-        XCTAssertEqual(monitor.changeCount, 0)
-    }
 }

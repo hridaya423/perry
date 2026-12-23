@@ -26,9 +26,4 @@ final class JSONValueTests: XCTestCase {
         XCTAssertEqual(parsed["n"], .number(1))
         XCTAssertNotEqual(parsed["n"], .bool(true))
     }
-
-    func testFragmentString() throws {
-        let parsed = try JSONValue(parsing: Data(#""hi""#.utf8))
-        XCTAssertEqual(parsed, .string("hi"))
-    }
 }

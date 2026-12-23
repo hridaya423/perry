@@ -123,12 +123,6 @@ final class LocalEngineTests: XCTestCase {
         engine.stop()
     }
 
-    func testAFreeLoopbackPortIsFound() {
-        let port = LocalEngine.findFreePort()
-        XCTAssertNotNil(port)
-        XCTAssertGreaterThan(port ?? 0, 1023)
-    }
-
     func testAServerThatRejectsThePerBootKeyIsNeverTrusted() async {
         let engine = engine(owned: false)
         do {

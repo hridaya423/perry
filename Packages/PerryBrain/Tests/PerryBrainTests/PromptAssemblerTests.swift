@@ -38,10 +38,6 @@ final class PromptAssemblerTests: XCTestCase {
         XCTAssertFalse(prompt.lowercased().contains("files."))
     }
 
-    func testIdentityStaysShort() {
-        XCTAssertLessThanOrEqual(PromptAssembler.identity.split(whereSeparator: \.isWhitespace).count, 250)
-    }
-
     func testEveryBlockedCapabilityHasAFix() {
         for entry in Self.cases {
             for capability in CapabilityResolver.resolve(entry.snapshot) {

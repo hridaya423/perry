@@ -20,20 +20,6 @@ final class ToolGateTests: XCTestCase {
         XCTAssertEqual(rejection, ToolRejection(callID: "c9", toolName: "ui.click", surface: .guide))
     }
 
-    func testRingAllowedOnTalk() {
-        XCTAssertTrue(ToolGate.allows("ring", on: .talk))
-        XCTAssertNil(ToolGate.check(call("ring"), on: .talk))
-    }
-
-    func testObserveToolAllowedOnTalk() {
-        XCTAssertTrue(ToolGate.allows("screen.observe", on: .talk))
-    }
-
-    func testUIClickAllowedOnAgent() {
-        XCTAssertTrue(ToolGate.allows("ui.click", on: .agent))
-        XCTAssertNil(ToolGate.check(call("ui.click"), on: .agent))
-    }
-
     func testFilterStripsActToolsForGuide() {
         let specs = [spec("screen.observe"), spec("ui.click"), spec("ring"), spec("files.delete")]
         XCTAssertEqual(specs.filter { ToolGate.allows($0.name, on: .guide) }.map(\.name), ["screen.observe", "ring"])

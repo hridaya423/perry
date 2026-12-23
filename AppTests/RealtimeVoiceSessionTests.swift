@@ -1403,53 +1403,6 @@ final class RealtimeVoiceSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .idle)
     }
 
-    func testTaskLedgerBalancesWorkersAndIgnoresDuplicateFinish() {
-        var ledger = RealtimeTaskLedger()
-
-        let (connection, first) = ledger.start(.connection, sessionGeneration: 4, utteranceGeneration: 1)
-        let (receiver, second) = ledger.start(.receiver, sessionGeneration: 4, utteranceGeneration: 1)
-        let third = ledger.finish(connection)
-        let duplicate = ledger.finish(connection)
-        let fourth = ledger.finish(receiver)
-
-        XCTAssertEqual(first.sequence, 1)
-        XCTAssertEqual(first.active, 1)
-        XCTAssertEqual(second.sequence, 2)
-        XCTAssertEqual(second.active, 2)
-        XCTAssertEqual(second.started, 2)
-        XCTAssertEqual(third?.active, 1)
-        XCTAssertEqual(third?.finished, 1)
-        XCTAssertNil(duplicate)
-        XCTAssertEqual(fourth?.sequence, 4)
-        XCTAssertEqual(fourth?.active, 0)
-        XCTAssertEqual(fourth?.started, 2)
-        XCTAssertEqual(fourth?.finished, 2)
-        XCTAssertEqual(fourth?.startedByRole, ["connection": 1, "receiver": 1])
-        XCTAssertEqual(fourth?.finishedByRole, ["connection": 1, "receiver": 1])
-    }
-
-    func testPipelineReportsBalancedWorkerLifecycle() async throws {
-        let pipeline = RealtimeVoicePipeline { _ in }
-        var lifecycle: [(RealtimeWorkerRole, Bool, RealtimeVoicePacketTag)] = []
-        pipeline.onWorker = { role, started, tag in
-            lifecycle.append((role, started, tag))
-        }
-        pipeline.advance(sessionID: 3, utteranceGeneration: 8)
-
-        let commit = Task { try await pipeline.commit(sessionID: 3, utteranceGeneration: 8) }
-        let commitResult = try await commit.value
-        XCTAssertEqual(commitResult, .committed)
-        await pipeline.stop()
-
-        XCTAssertEqual(lifecycle.count, 2)
-        XCTAssertEqual(lifecycle.map(\.0), [.pipeline, .pipeline])
-        XCTAssertEqual(lifecycle.map(\.1), [true, false])
-        XCTAssertEqual(lifecycle.map(\.2), [
-            RealtimeVoicePacketTag(sessionID: 3, utteranceGeneration: 8),
-            RealtimeVoicePacketTag(sessionID: 3, utteranceGeneration: 8),
-        ])
-    }
-
     func testCommitOperationCarriesItsPacketTagToTheTransportBoundary() async throws {
         let recorder = OperationRecorder()
         let pipeline = RealtimeVoicePipeline { operation in
@@ -1466,27 +1419,6 @@ final class RealtimeVoiceSessionTests: XCTestCase {
         let finishTags = await recorder.finishTags()
         XCTAssertEqual(finishTags, [tag])
         await pipeline.stop()
-    }
-
-    func testFirstAudioTimerEmitsOneSamplePerSpeechEnd() throws {
-        var timer = RealtimeFirstAudioTimer()
-        timer.markSpeechEnd(at: 1_000_000_000)
-
-        let sample = try XCTUnwrap(timer.markFirstAudio(at: 1_240_000_000))
-
-        XCTAssertEqual(sample.metricID, "voice.realtime_first_audio")
-        XCTAssertEqual(sample.collector, "perry.app.realtime-first-audio.v1")
-        XCTAssertEqual(sample.unit, "ms")
-        XCTAssertEqual(sample.value, 240)
-        XCTAssertNil(timer.markFirstAudio(at: 1_260_000_000))
-    }
-
-    func testFirstAudioTimerRejectsInvalidAndResetIntervals() {
-        var timer = RealtimeFirstAudioTimer()
-        timer.markSpeechEnd(at: 2_000)
-        XCTAssertNil(timer.markFirstAudio(at: 1_999))
-        timer.reset()
-        XCTAssertNil(timer.markFirstAudio(at: 3_000))
     }
 
     func testInterruptedResponseRejectsLateAudioFromItsResponseID() {

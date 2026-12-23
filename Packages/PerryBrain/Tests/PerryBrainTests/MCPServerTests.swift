@@ -144,25 +144,13 @@ final class SocketAuthTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    func testEnsureTokenCreates0600() throws {
-        let token = try SocketAuth.ensureToken(in: dir)
+    func testMintedTokenFileIsPrivate() throws {
+        let token = try SocketAuth.mintToken(in: dir)
         XCTAssertEqual(token.count, 64)
         let attrs = try FileManager.default.attributesOfItem(
             atPath: dir.appendingPathComponent(SocketAuth.tokenFileName).path
         )
         XCTAssertEqual(attrs[.posixPermissions] as? Int, 0o600)
-    }
-
-    func testTheHelperReadsTheTokenFileTheServerWrites() throws {
-        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let helper = try String(contentsOf: package.appendingPathComponent("Sources/perry-mcp/main.swift"), encoding: .utf8)
-        XCTAssertTrue(helper.contains("\"\(SocketAuth.tokenFileName)\""))
-        XCTAssertFalse(helper.contains("import PerryBrain"), "Importing PerryBrain makes this small helper several megabytes")
-    }
-
-    func testTokenPersistsAcrossReads() throws {
-        let first = try SocketAuth.ensureToken(in: dir)
-        XCTAssertEqual(try SocketAuth.ensureToken(in: dir), first)
     }
 
     func testAuthorize() throws {

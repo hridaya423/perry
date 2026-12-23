@@ -2,20 +2,6 @@ import XCTest
 @testable import PerryGuide
 
 final class AppSkillLibraryTests: XCTestCase {
-    func testBundledSkillsCoverTheFiveLiveGuideApps() {
-        let library = AppSkillLibrary()
-
-        let bundleIDs = [
-            "com.apple.finder",
-            "com.apple.Preview",
-            "com.apple.Notes",
-            "com.apple.systempreferences",
-            "com.apple.Safari",
-        ]
-
-        XCTAssertEqual(bundleIDs.compactMap { library.skill(for: $0) }.count, bundleIDs.count)
-    }
-
     func testBundledSkillsCoverTheScorecardApps() {
         let library = AppSkillLibrary()
 
@@ -31,6 +17,9 @@ final class AppSkillLibraryTests: XCTestCase {
             "com.apple.FinalCut",
             "com.apple.logic10",
             "com.apple.systempreferences",
+            "com.apple.Preview",
+            "com.apple.Notes",
+            "com.apple.Safari",
         ]
 
         for bundleID in bundleIDs {
