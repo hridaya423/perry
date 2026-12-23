@@ -261,9 +261,12 @@ actor VerifiedAXSession {
             func number(_ name: String) -> Double? { (AXQuery.raw(element, name) as? NSNumber)?.doubleValue }
             guard let value = number(kAXValueAttribute) else { return nil }
             let ends = [number(kAXMinValueAttribute), number(kAXMaxValueAttribute)]
-            isLogarithm = ends.allSatisfy { end in end.map { $0 != $0.rounded() && $0 < 20 && abs(exp($0) - exp($0).rounded()) < 1e-4 } == true }
-            let read = isLogarithm ? { (exp($0) * 1e6).rounded() / 1e6 } : { (number: Double) in number }
-            (self.value, least, most) = (read(value), ends[0].map(read), ends[1].map(read))
+            // The ends come cut to six digits, so 256 reads as 255.9999.
+            let isLogarithm = ends.allSatisfy { end in end.map { $0 != $0.rounded() && $0 < 20 && abs(exp($0) - exp($0).rounded()) < 1e-3 } == true }
+            func size(_ end: Double) -> Double { isLogarithm ? exp(end).rounded() : end }
+            self.isLogarithm = isLogarithm
+            self.value = ends.contains(value) ? size(value) : isLogarithm ? (exp(value) * 1e4).rounded() / 1e4 : value
+            (least, most) = (ends[0].map(size), ends[1].map(size))
         }
 
         /// The number the app itself takes for one of these.

@@ -162,4 +162,16 @@ final class SpokenStepsTests: XCTestCase {
             XCTAssertEqual(run.finish, .completed)
         }
     }
+
+    /// The files of these are called VoiceMemos, FindMy and Digital Color Meter, and what Finder shows depends on the language.
+    func testAnAppOpensByTheNamePeopleSee() {
+        for file in ["VoiceMemos", "FindMy", "Utilities/Digital Color Meter"] {
+            let app = URL(filePath: "/System/Applications/\(file).app"), shown = QuickPick.shownName(app)
+            XCTAssertEqual(AppTools.app(called: shown)?.path, app.path)
+            XCTAssertEqual(QuickPick.appToLaunch("Open \(shown)", installed: QuickPick.installedApps())?.path, app.path)
+        }
+        XCTAssertEqual(AppTools.app(called: "voice memos")?.lastPathComponent, "VoiceMemos.app")
+        XCTAssertEqual(AppTools.app(called: "Digital Colour Meter")?.lastPathComponent, "Digital Color Meter.app")
+        XCTAssertNil(AppTools.app(called: "WhatsNoApp"))
+    }
 }

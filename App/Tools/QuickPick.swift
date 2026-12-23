@@ -1,4 +1,5 @@
 import AppKit
+import os
 import PerryBrain
 
 /// Chooses the one on-screen control that does a short request, without the full agent.
@@ -148,7 +149,7 @@ enum QuickPick {
         guard let wanted = appName(in: goal) else { return nil }
         let installed = installed()
         func name(_ url: URL) -> String { PreparedText.key(url.deletingPathExtension().lastPathComponent) }
-        if let exact = installed.first(where: { name($0) == wanted }) { return exact }
+        if let exact = installed.first(where: { name($0) == wanted }) ?? installed.first(where: { PreparedText.key(shownName($0)) == wanted }) { return exact }
         let ending = installed.filter { name($0).hasSuffix(" " + wanted) }
         return ending.count == 1 ? ending[0] : nil
     }
@@ -174,13 +175,28 @@ enum QuickPick {
     }
 
     static func appName(_ bundleID: String) -> String {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.deletingPathExtension().lastPathComponent ?? bundleID
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map(shownName) ?? bundleID
+    }
+
+    private static let shownNames = OSAllocatedUnfairLock(initialState: [String: String]())
+
+    /// What Finder calls it. The file of Voice Memos is VoiceMemos.app. FileManager's displayName asks iCloud's file service, and
+    /// takes seconds when that is stuck.
+    static func shownName(_ app: URL) -> String {
+        if let known = shownNames.withLock({ $0[app.path] }) { return known }
+        let bundle = Bundle(url: app)
+        let name = ["CFBundleDisplayName", "CFBundleName"].lazy.compactMap { bundle?.localizedInfoDictionary?[$0] as? String }.first { !$0.isEmpty }
+            ?? (bundle?.infoDictionary?["CFBundleDisplayName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? app.deletingPathExtension().lastPathComponent
+        shownNames.withLock { $0[app.path] = name }
+        return name
     }
 
     static func installedApps() -> [URL] {
-        ["/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"].flatMap { folder in
-            ((try? FileManager.default.contentsOfDirectory(at: URL(filePath: folder), includingPropertiesForKeys: nil)) ?? [])
-                .filter { $0.pathExtension == "app" }
+        func inside(_ folder: URL) -> [URL] { (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [] }
+        // Setapp, Adobe and Chrome each put theirs in a folder of their own.
+        return ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"].flatMap { folder in
+            let found = inside(URL(filePath: folder)), apps = found.filter { $0.pathExtension == "app" }
+            return apps + found.filter { $0.pathExtension != "app" && (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }.flatMap(inside).filter { $0.pathExtension == "app" }
         } + [URL(filePath: "/System/Library/CoreServices/Finder.app")]
     }
 
@@ -312,7 +328,7 @@ enum QuickPick {
         guard let app = bySound ? appThatSoundsLike(goal, installed: installedApps()) : appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier else { return nil }
         return Choice(
             call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["name": .string(bundleID)])),
-            receipt: "Opened \(app.deletingPathExtension().lastPathComponent).", preparation: nil
+            receipt: "Opened \(shownName(app)).", preparation: nil
         )
     }
 

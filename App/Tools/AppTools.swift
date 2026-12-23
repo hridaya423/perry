@@ -62,8 +62,14 @@ struct AppTools {
     }
 
     static func app(called name: String) -> URL? {
-        let query = name.lowercased(), apps = QuickPick.installedApps()
-        func stem(_ app: URL) -> String { app.deletingPathExtension().lastPathComponent.lowercased() }
-        return apps.first { stem($0) == query } ?? apps.first { stem($0).contains(query) }
+        func bare(_ name: String) -> String { PreparedText.key(name).filter { $0 != " " } }
+        func file(_ app: URL) -> String { bare(app.deletingPathExtension().lastPathComponent) }
+        let wanted = bare(name), apps = QuickPick.installedApps()
+        guard !wanted.isEmpty else { return nil }
+        // An app can be open from anywhere, such as a disk image or a build folder.
+        return apps.first { file($0) == wanted } ?? apps.first { bare(QuickPick.shownName($0)) == wanted }
+            ?? NSWorkspace.shared.runningApplications.first { $0.activationPolicy == .regular && $0.localizedName.map(bare) == wanted }?.bundleURL
+            ?? apps.first { PreparedText.gist($0.deletingPathExtension().lastPathComponent) == PreparedText.gist(name) }
+            ?? apps.first { file($0).contains(wanted) }
     }
 }

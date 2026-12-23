@@ -63,6 +63,6 @@ enum ToolWords {
     }
 
     private static func app(_ bundleID: String) -> String {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map { FileManager.default.displayName(atPath: $0.path) } ?? "an app"
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map(QuickPick.shownName) ?? "an app"
     }
 }
