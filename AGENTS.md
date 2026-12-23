@@ -37,6 +37,26 @@ file, builds stay ad-hoc and every rebuild loses the grants.
 - Never commit `.devin/`, `.audit/`, or `build/`. No `git push`.
 - No new third-party dependencies without approval.
 
+## Adding a test
+
+No test is the default. Before you write one, finish this sentence:
+
+> Without this test, <a specific mistake someone would plausibly make> ships, the user loses <data, privacy, money,
+> control of their Mac, or a working feature>, and no existing test catches it.
+
+If you have to stretch to finish it, don't write the test. If you can finish it:
+
+- Put the sentence in your report or commit message. A change that adds tests without it gets the tests deleted in review.
+- Extend an existing test before adding a function, and an existing file before adding a file.
+- Break the code on purpose and watch the test fail. A test that never failed proves nothing.
+- One test per mistake. Inputs that take the same path belong in one table, not in a function each.
+
+Never test private steps, call order, log names, copy, sizes, defaults, enum cases, Swift or Apple frameworks, or a mock
+that returns what the test told it to. Benches and probes are scripts you delete when the question is answered.
+
+When you change or remove code, delete the tests that only described the old way. When you meet a test that fails the
+sentence above, delete it in the same change.
+
 ## Rules and their enforcement
 
 | Rule | Enforced by |
