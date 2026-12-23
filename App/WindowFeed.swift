@@ -208,6 +208,8 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         switch status {
         case .complete:
             guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
+            // Frames cut from a whole display keep coming while anything on it moves, whether or not this window does.
+            if let last = lock.withLock({ state.frame?.pixels }), Self.isSame(last, pixels) { return }
             let isFirst = lock.withLock {
                 guard !state.isOver, CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return false }
                 defer { (state.frame, state.image, state.small) = (Frame(pixels: pixels, arrived: .now), nil, nil) }
@@ -218,5 +220,17 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         case .stopped: end()
         default: break
         }
+    }
+
+    private static func isSame(_ last: CVPixelBuffer, _ next: CVPixelBuffer) -> Bool {
+        let width = CVPixelBufferGetWidth(next), height = CVPixelBufferGetHeight(next)
+        guard CVPixelBufferGetWidth(last) == width, CVPixelBufferGetHeight(last) == height,
+              CVPixelBufferLockBaseAddress(last, .readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(last, .readOnly) }
+        guard CVPixelBufferLockBaseAddress(next, .readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(next, .readOnly) }
+        guard let old = CVPixelBufferGetBaseAddress(last), let new = CVPixelBufferGetBaseAddress(next) else { return false }
+        let oldRow = CVPixelBufferGetBytesPerRow(last), newRow = CVPixelBufferGetBytesPerRow(next)
+        return (0..<height).allSatisfy { memcmp(old + $0 * oldRow, new + $0 * newRow, width * 4) == 0 }
     }
 }
