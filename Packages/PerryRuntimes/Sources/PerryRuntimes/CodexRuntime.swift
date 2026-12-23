@@ -1,5 +1,4 @@
 import Foundation
-import PerryCore
 
 public struct CodexRuntime: Sendable {
     public let id = "cli.codex"

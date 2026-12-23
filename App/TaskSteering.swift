@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import PerryBrain
-import PerryCore
 
 struct SteerPlaces: Equatable {
     var apps: Set<String> = []

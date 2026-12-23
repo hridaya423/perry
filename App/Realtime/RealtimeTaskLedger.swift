@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PerryCore
 
 enum RealtimeWorkerRole: String, CaseIterable, Sendable {
     case connection

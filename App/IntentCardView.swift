@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import PerryCore
 import PerryGuide
-import PerryRuntimes
 
 extension TrustTier {
     var riskLabel: String {

@@ -46,7 +46,6 @@ final class TalkCompletionTests: XCTestCase {
         func guideInteractiveFrames() -> [CGRect] { [] }
         func guideShowFullPath(_ viewPlan: EverythingViewPlan) {}
         func guideClearPresentation() {}
-        func guideClearFullPath() {}
         func guideTargetHint() -> ScreenTargetHint { ScreenTargetHint() }
         func guideAppBundleID(for targetHint: ScreenTargetHint) -> String? { targetHint.bundleID }
         func guideSpatialRegionDescription() -> String? { nil }

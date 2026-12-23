@@ -32,7 +32,7 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
     private func selectTool(_ counter: CallCounter, isError: Bool) -> any ToolExecutor {
         FakeTool(
             spec: ToolSpec(
-                name: SearchSelectExecutor.name, description: "select",
+                name: "files.select", description: "select",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object(["query": .object(["type": .string("string")])]),
@@ -190,40 +190,6 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         XCTAssertFalse(FirstEvidence.wanted(goal: "What is the capital of France", target: finder))
     }
 
-    func testVerifiedSelectionOfTheWholeGoalFinishesWithoutASecondModelTurn() async throws {
-        let observed = CallCounter()
-        let selected = CallCounter()
-        let provider = GroundingTestProvider(script: [[
-            .toolCall(ToolCall(id: "c1", name: SearchSelectExecutor.name, arguments: .object(["query": .string("report.pdf")]))),
-            .done(.toolUse),
-        ]])
-        let root = try directory()
-        let coordinator = coordinator(provider: provider, tools: [observeTool(observed), selectTool(selected, isError: false)], root: root)
-        let threadID = UUID()
-        let result = await coordinator.runToEnd(threadID: threadID, goal: "select report.pdf", kind: .doTask, target: finder)
-        XCTAssertEqual(result.finish, .completed)
-        XCTAssertEqual(result.receipt, "Selected report.pdf.")
-        XCTAssertEqual(result.answer, "Selected report.pdf.")
-        XCTAssertEqual(selected.value, 1)
-        XCTAssertEqual(provider.requests.count, 1)
-        let saved = await ThreadStore(directory: root).thread(id: threadID)
-        XCTAssertEqual(saved?.turns.last?.outcome, .completed)
-        XCTAssertEqual(saved?.turns.last?.answer, "Selected report.pdf.")
-    }
-
-    func testUnverifiedSelectionStillFinishesThroughTheModel() async throws {
-        let provider = GroundingTestProvider(script: [[
-            .toolCall(ToolCall(id: "c1", name: SearchSelectExecutor.name, arguments: .object(["query": .string("report.pdf")]))),
-            .done(.toolUse),
-        ]])
-        let coordinator = coordinator(
-            provider: provider, tools: [observeTool(CallCounter()), selectTool(CallCounter(), isError: true)], root: try directory()
-        )
-        let result = await coordinator.runToEnd(threadID: UUID(), goal: "select report.pdf", kind: .doTask, target: finder)
-        XCTAssertNil(result.receipt)
-        XCTAssertEqual(provider.requests.count, 2)
-    }
-
     func testPlanReceiptCoversEveryFieldAndTheExactTransition() throws {
         let args = try JSONValue(parsing: Data(#"{"steps":[["set","City","","Oslo"],["set","Region","West","East"],["click","Overview","Details"]]}"#.utf8))
         let call = ToolCall(id: "plan", name: VerifiedPlanTool.name, arguments: args)
@@ -238,16 +204,6 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         }
         XCTAssertNil(GoalReceipt.verifiedPlan(goal: goal, call: call, result: .text("other", "Verified")))
         XCTAssertNil(GoalReceipt.verifiedPlan(goal: goal, call: call, result: .text(call.id, "Partial", isError: true)))
-    }
-
-    func testReceiptNeedsTheSameNameAndAnExactSelectGoal() {
-        let call = ToolCall(id: "1", name: SearchSelectExecutor.name, arguments: .object(["query": .string("report.pdf")]))
-        let ok = ToolResult.text("1", "Finder confirmed the exact file is selected.")
-        XCTAssertEqual(GoalReceipt.selection(goal: "select report.pdf", call: call, result: ok), "Selected report.pdf.")
-        XCTAssertNil(GoalReceipt.selection(goal: "select other.pdf", call: call, result: ok))
-        XCTAssertNil(GoalReceipt.selection(goal: "select report.pdf and delete it", call: call, result: ok))
-        XCTAssertNil(GoalReceipt.selection(goal: "open report.pdf", call: call, result: ok))
-        XCTAssertNil(GoalReceipt.selection(goal: "select report.pdf", call: call, result: .text("1", "unconfirmed", isError: true)))
     }
 
     func testThreadIsReleasedBeforeSlowSummaryMaintenanceAndNextCommandIsAccepted() async throws {

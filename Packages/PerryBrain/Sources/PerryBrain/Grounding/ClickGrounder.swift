@@ -3,7 +3,6 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
-import PerryCore
 import UniformTypeIdentifiers
 
 public struct ClickGrounder: Sendable {

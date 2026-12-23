@@ -1,7 +1,6 @@
 import Foundation
 import XCTest
 import PerryCore
-import PerryRuntimes
 @testable import Perry
 
 final class RemoteIntegrationClientTests: XCTestCase {

@@ -87,13 +87,6 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         Task.detached(priority: .userInitiated) { await feed.run(filter) }
     }
 
-    static func endAll() {
-        current.withLock { () -> WindowFeed? in
-            defer { running = nil }
-            return running
-        }?.end()
-    }
-
     private func shows(_ target: ScreenWindowTarget) -> Bool {
         let size = lock.withLock { state.shape.size }
         return windowID == target.windowID && abs(size.width - target.width) <= WindowCamera.sizeTolerance && abs(size.height - target.height) <= WindowCamera.sizeTolerance

@@ -64,8 +64,6 @@ struct ScreenLiveObservation: Sendable {
     let source: String?
     let windowChanged: Bool
     let observedAt: ContinuousClock.Instant
-
-    func age(now: ContinuousClock.Instant = .now) -> Duration { observedAt.duration(to: now) }
 }
 
 enum ScreenLiveControl: Sendable, Equatable {

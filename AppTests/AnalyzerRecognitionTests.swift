@@ -183,7 +183,7 @@ final class AnalyzerRecognitionTests: XCTestCase {
         guard quietCount >= 3 else { throw XCTSkip("The 20 ms interruption drill needs short taps") }
         let quiet = Array(audio.dropFirst(end).prefix(quietCount))
         XCTAssertEqual(quiet.count, quietCount)
-        XCTAssertTrue(quiet.allSatisfy { MicCapture.rms($0) <= SpeechReleaseTail.quietLevel })
+        XCTAssertTrue(quiet.allSatisfy { MicCapture.rms($0) <= SpeechLevel.silence })
         let input = SFSpeechInput()
         input.replayTarget = target
         XCTAssertTrue(try input.startIfReady())

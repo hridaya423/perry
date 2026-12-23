@@ -69,10 +69,6 @@ enum IdleRouteSlot {
         let live = candidate.engine.inputNode.outputFormat(forBus: 0)
         return candidate.policy.isReusable(for: deviceID, defaultInputID: defaultInputID, format: live, now: now) ? candidate : nil
     }
-
-    static func clear() {
-        slot.withLock { $0 = nil }
-    }
 }
 
 final class MicCapture: @unchecked Sendable {

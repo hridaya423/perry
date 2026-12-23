@@ -17,7 +17,6 @@ final class EarlyTalkTests: XCTestCase {
         func guideInteractiveFrames() -> [CGRect] { [] }
         func guideShowFullPath(_ viewPlan: EverythingViewPlan) {}
         func guideClearPresentation() {}
-        func guideClearFullPath() {}
     }
 
     private final class Voice: TalkSpeechOutput {
@@ -29,7 +28,7 @@ final class EarlyTalkTests: XCTestCase {
     private final class Input: TalkSpeechInput {
         var onHeard: ((String) -> Void)?
         var onStreamed: ((String) -> Void)?
-        var final = "", allowsSpeechPlan = true
+        var final = "", allowsSpeechPlan = true, isPausing = false
         func startIfReady() throws -> Bool { true }
         func start() async throws {}
         func drainAfterRelease() async throws {}
@@ -39,6 +38,8 @@ final class EarlyTalkTests: XCTestCase {
 
     private let input = Input(), output = Output(), session = SessionController()
     private var asked: [String] = [], ran: [(said: String, early: [String])] = [], pins = 0
+    private var planned: [String] = [], askedAhead: [String] = [], canPlan = true
+    private var cut: [String] = [], planningTakes: Duration = .zero, runTakes: Duration = .zero
     private var gate: (() async -> Void)?, answers: [String: EarlySteps.Outcome] = [:], steerable = false
     /// The session only holds these weakly.
     private var kept: TalkSession?
@@ -55,7 +56,13 @@ final class EarlyTalkTests: XCTestCase {
             acceptInput: { text, id, _ in .init(threadID: id ?? UUID(), request: .init(text: text), saved: Task {}) },
             run: { input, spatial in
                 self.ran.append((input.request.text, spatial?.early.map(\.step) ?? []))
-                return (input.threadID, AsyncStream { $0.yield(.textDelta("Done.")); $0.yield(.finished(.completed)); $0.finish() }, nil)
+                let takes = self.runTakes
+                return (input.threadID, AsyncStream { stream in
+                    Task {
+                        if takes > .zero { try? await Task.sleep(for: takes) }
+                        stream.yield(.textDelta("Done.")); stream.yield(.finished(.completed)); stream.finish()
+                    }
+                }, nil)
             }
         )
         services.actEarly = { step, _ in
@@ -63,6 +70,17 @@ final class EarlyTalkTests: XCTestCase {
             await self.gate?()
             return self.answers[step] ?? .done("Did \(step).")
         }
+        services.targetHint = { ScreenTargetHint(bundleID: "com.example.Editor", processID: 42, windowID: 7, windowTitle: "Document") }
+        services.planAhead = { goal, _, isFinal in
+            guard !isFinal else { return self.canPlan }
+            self.planned.append(goal)
+            if self.planningTakes > .zero {
+                try? await Task.sleep(for: self.planningTakes)
+                if Task.isCancelled { self.cut.append(goal) }
+            }
+            return self.canPlan
+        }
+        services.askAhead = { goal, _ in self.askedAhead.append(goal) }
         services.repin = { self.pins += 1 }
         services.hasSteerableTasks = { self.steerable }
         let talk = TalkSession(sessionController: session, overlayState: PerryCursorState(), output: output, services: services)
@@ -79,6 +97,19 @@ final class EarlyTalkTests: XCTestCase {
     }
 
     private func pause(_ milliseconds: Int = 250) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+
+    func testLettingGoKeepsThePlanThatIsAlreadyOnItsWay() async {
+        (planningTakes, runTakes, input.isPausing) = (.milliseconds(600), .seconds(1), true)
+        for (final, wasted) in [("Make a new note, and turn it blue", false), ("Make a new note, and turn it green", true)] {
+            (planned, cut) = ([], [])
+            let talk = talk()
+            input.onStreamed?("make a new note and turn it blue")
+            await pause()
+            XCTAssertEqual(planned.count, 1)
+            await finish(talk, saying: final)
+            XCTAssertEqual(!cut.isEmpty, wasted, final)
+        }
+    }
 
     func testDoesFinishedStepsWhileListeningAndHandsTheRestOver() async {
         let talk = talk()
@@ -98,6 +129,33 @@ final class EarlyTalkTests: XCTestCase {
         await finish(talk, saying: "Open Clock, go to the stopwatch and start it.")
         XCTAssertEqual(asked.count, 2, "The last step waits for the key and goes through the ordinary turn")
         XCTAssertEqual(ran.map(\.early), [["open clock", "go to the stopwatch"]])
+    }
+
+    func testNoQuestionIsSpentOnHalfASentence() async {
+        let talk = talk(), words = "make a new document and write remember to water the plants and the tomatoes on sunday".split(separator: " ")
+        for count in 2...words.count {
+            input.onStreamed?(words.prefix(count).joined(separator: " "))
+            await pause(30)
+        }
+        XCTAssertEqual(planned, [])
+        input.isPausing = true
+        await pause(60)
+        XCTAssertEqual(planned, [words.joined(separator: " ")])
+        XCTAssertEqual(askedAhead, [], "A plan needs no main brain")
+        talk.cancel()
+    }
+
+    func testTheMainBrainIsAskedAtAPauseWhenThereIsNoPlan() async {
+        canPlan = false
+        let talk = talk()
+        input.isPausing = true
+        for text in ["how much space", "how much space is left", "how much space is left on my disk"] {
+            input.onStreamed?(text)
+            await pause(80)
+        }
+        XCTAssertEqual(askedAhead, ["how much space", "how much space is left"], "At most two are spent on one request")
+        XCTAssertEqual(ran.count, 0)
+        talk.cancel()
     }
 
     func testTheLastNamedStepIsDoneAsSoonAsTheKeyIsUp() async {

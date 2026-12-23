@@ -256,12 +256,16 @@ final class AppSubsystems {
                     await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
                 },
                 planAhead: { [unowned self] goal, hint, isFinal in
-                    guard VerifiedPlanTool.enabled else { return }
+                    guard VerifiedPlanTool.enabled else { return false }
                     let quick = self.brain.quickProvider()
                     let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
-                    await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
+                    return await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
                 },
-                planningIsCostly: { [unowned self] in self.brain.quickProvider() == nil },
+                askAhead: { [unowned self] goal, observation in
+                    guard PerryPreferences.actsWhileTalking, let pid = observation.processID, let window = observation.windowID else { return }
+                    let threadID = self.homeController.spokenThread(for: .init(processID: pid, windowID: window))
+                    await self.agentCoordinator.askAhead(goal, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
+                },
                 lookFor: { step, hint in
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.lookFor(step, hint: hint)

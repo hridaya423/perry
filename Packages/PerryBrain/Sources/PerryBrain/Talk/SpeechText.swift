@@ -21,11 +21,6 @@ public enum SpeechText {
         }
     }
 
-    public static func prepare(_ text: String, spellNumbers: Bool = false) -> String {
-        var stream = Stream()
-        return stream.next(text, spellNumbers: spellNumbers)
-    }
-
     private static func speakable(_ lines: [String], spellNumbers: Bool) -> String {
         var spoken = lines.map(endSentence).joined(separator: " ")
         spoken = spoken.replacing(#/!?\[([^\]]+)\]\([^)]*\)/#) { String($0.1) }

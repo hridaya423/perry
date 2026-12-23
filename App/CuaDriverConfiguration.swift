@@ -31,12 +31,6 @@ final class CuaDiscoveryCache: @unchecked Sendable {
         entry = (key, configuration)
         return configuration
     }
-
-    func reset() {
-        lock.lock()
-        entry = nil
-        lock.unlock()
-    }
 }
 
 struct CuaDriverConfiguration: Sendable {

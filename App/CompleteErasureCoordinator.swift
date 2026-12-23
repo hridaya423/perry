@@ -219,10 +219,6 @@ actor CompleteErasureCoordinator {
         await erase(categories: [category])
     }
 
-    func erase(_ categories: Set<PerryErasureCategory>) async -> PerryErasureReport {
-        await erase(categories: categories)
-    }
-
     func erase(categories: Set<PerryErasureCategory>) async -> PerryErasureReport {
         let preEraseInventory = await collectInventory(for: Set(erasers.keys))
         var failures = preEraseInventory.failures

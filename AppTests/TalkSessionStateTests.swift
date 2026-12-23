@@ -1,8 +1,5 @@
 import AppKit
 import XCTest
-import PerryBrain
-import PerryCore
-import PerryGuide
 import PerryOverlay
 @testable import Perry
 
@@ -18,7 +15,7 @@ final class TalkSessionStateTests: XCTestCase {
         XCTAssertEqual(tail.pad(now: 0.51, latency: 0.1), .milliseconds(220))
         XCTAssertEqual(tail.pad(now: 0.65, latency: 0.01), .milliseconds(150))
         tail.record(time: 0.52, rms: 0.003)
-        XCTAssertEqual(tail.pad(now: 0.53, latency: 0.01), .milliseconds(150))
+        XCTAssertEqual(tail.pad(now: 0.53, latency: 0.01), .milliseconds(120))
         tail.record(time: 1, rms: 0)
         XCTAssertEqual(tail.pad(now: 1.01, latency: 0.01), .milliseconds(150))
     }

@@ -148,10 +148,6 @@ actor CuaLiveController {
         return resolved.target
     }
 
-    func noteResolved(_ target: ScreenWindowTarget) {
-        resolved = (target, clock())
-    }
-
     /// Starts the per-process driver while the caller is still finding the window. Starts nothing a stopped,
     /// unavailable or blocked target would refuse, and nothing when a session already exists. It captures nothing.
     func prewarm(for hint: ScreenTargetHint?) {

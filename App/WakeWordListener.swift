@@ -8,11 +8,6 @@ struct WakeWordMatcher {
     private var recent: [Double] = []
     private var capture: (detector: EndOfTurnDetector, command: String)?
 
-    mutating func tap(rms: Double) -> Bool {
-        if capture == nil { record(rms) }
-        return capture != nil
-    }
-
     mutating func inspect(_ transcript: String, at now: TimeInterval) -> Bool {
         if var current = capture {
             current.command = Self.remainder(of: transcript)

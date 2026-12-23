@@ -1,6 +1,5 @@
 import Foundation
 import Darwin
-import PerryCore
 
 final class PipeBuffer: @unchecked Sendable {
     private let lock = NSLock()

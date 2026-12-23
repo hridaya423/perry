@@ -1,8 +1,7 @@
 import XCTest
 import PerryBrain
-import PerryCore
-import PerryGuide
 import PerryRuntimes
+import PerryGuide
 @testable import Perry
 
 @MainActor

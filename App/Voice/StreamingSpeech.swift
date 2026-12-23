@@ -69,7 +69,14 @@ final class StreamingSpeech: Sendable {
 
     static func prepare() { _ = model }
 
-    private let audio: AsyncStream<AVAudioPCMBuffer>.Continuation
+    private enum Heard: @unchecked Sendable {
+        case sound(AVAudioPCMBuffer)
+        case pause
+    }
+
+    private static let maximumSeconds = 30.0
+
+    private let audio: AsyncStream<Heard>.Continuation
     private let worker: Task<String?, Never>
 
     func final() async -> String? { await worker.value }
@@ -80,7 +87,7 @@ final class StreamingSpeech: Sendable {
             busy = true
             return true
         }) else { return nil }
-        let (buffers, continuation) = AsyncStream<AVAudioPCMBuffer>.makeStream(bufferingPolicy: .bufferingOldest(64))
+        let (heard, continuation) = AsyncStream<Heard>.makeStream(bufferingPolicy: .bufferingOldest(64))
         audio = continuation
         worker = Task.detached(priority: .userInitiated) { () -> String? in
             defer {
@@ -96,13 +103,20 @@ final class StreamingSpeech: Sendable {
             await decoder.injectSilence(shift)
             do {
                 var seconds = 0.0
-                for await buffer in buffers {
+                for await part in heard {
                     try Task.checkCancellation()
-                    seconds += Double(buffer.frameLength) / buffer.format.sampleRate
-                    guard seconds <= DictationController.maximumOverlapSeconds else { return nil }
-                    try await decoder.appendAudio(buffer)
+                    switch part {
+                    case .sound(let buffer):
+                        seconds += Double(buffer.frameLength) / buffer.format.sampleRate
+                        guard seconds <= Self.maximumSeconds else { return nil }
+                        try await decoder.appendAudio(buffer)
+                    case .pause:
+                        // Two shifts of silence, so the last word doesn't wait for that much more sound to be recorded.
+                        await decoder.injectSilence(shift * 2)
+                    }
                     try await decoder.processBufferedAudio()
                 }
+                guard seconds <= DictationController.maximumOverlapSeconds else { return nil }
                 try Task.checkCancellation()
                 PerfMark.mark("speech.stream.drained")
                 await decoder.injectSilence(shift)
@@ -120,8 +134,10 @@ final class StreamingSpeech: Sendable {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        if case .dropped = audio.yield(buffer) { cancel() }
+        if case .dropped = audio.yield(.sound(buffer)) { cancel() }
     }
+
+    func pause() { audio.yield(.pause) }
 
     func finish() { audio.finish() }
 
@@ -131,6 +147,32 @@ final class StreamingSpeech: Sendable {
     }
 
     deinit { cancel() }
+}
+
+/// Notices when the user stops for a moment, measured against how loud they were. A room is never silent.
+struct SpeechPause {
+    static let length: TimeInterval = 0.1
+    private static let voice = 0.01
+
+    private var loudest = 0.0
+    private var quietSince: TimeInterval?
+    private(set) var isOn = false
+
+    /// True once, when a pause begins.
+    mutating func record(time: TimeInterval, rms: Double) -> Bool {
+        guard rms.isFinite else { return false }
+        loudest = max(loudest, rms)
+        guard loudest >= Self.voice, rms < max(loudest * 0.08, SpeechLevel.silence) else {
+            quietSince = nil
+            isOn = false
+            return false
+        }
+        let began = quietSince ?? time
+        quietSince = began
+        guard !isOn, time - began >= Self.length else { return false }
+        isOn = true
+        return true
+    }
 }
 
 @MainActor

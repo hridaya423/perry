@@ -1,6 +1,5 @@
 import AppKit
 import PerryCore
-import PerryGuide
 
 struct SpatialSelection: Sendable, Equatable {
     let window: WindowContext?

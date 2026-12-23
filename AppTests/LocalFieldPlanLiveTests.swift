@@ -2,7 +2,6 @@ import AppKit
 import ApplicationServices
 import XCTest
 import PerryBrain
-import PerryCore
 @testable import Perry
 
 private struct UnreadableField: Error { let label: String }

@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PerryCore
 
 @MainActor
 final class RealtimeVoiceSession {

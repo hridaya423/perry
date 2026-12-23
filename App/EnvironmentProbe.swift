@@ -63,58 +63,6 @@ final class EnvironmentProbe {
         return reference.hasPrefix("screen:") && !reference.hasPrefix("screen:failed:")
     }
 
-    func captureScreenContext(
-        worker: ScreenWorkerHandle,
-        targetHint: ScreenTargetHint? = nil
-    ) async -> (context: ScreenContext, target: ScreenWindowTarget?) {
-        let resolvedHint = targetHint ?? currentTargetHint()
-        if let screenContextLoader {
-            return await screenContextLoader(worker, resolvedHint)
-        }
-        let initialBundleID = resolvedHint.bundleID
-        let initialTitle = resolvedHint.windowTitle
-        let integrationContext = await remoteIntegrationPromptContext()
-
-        do {
-            let capture = try await worker.capture(target: resolvedHint)
-            let groundedAppBundleID = capture.target.bundleID
-            let groundedTitle = capture.target.title.isEmpty ? initialTitle : capture.target.title
-            let memoryContext = await memoryStore.promptContext(appBundleID: groundedAppBundleID)
-            return (
-                context: ScreenContext(
-                frontAppBundleID: groundedAppBundleID,
-                frontWindowTitle: groundedTitle,
-                accessibilitySnapshot: capture.accessibilitySnapshot,
-                screenshotReferenceID: "screen:\(capture.target.connectionGeneration):\(UUID().uuidString):\(capture.snapshotID ?? "window")",
-                screenshotJPEGData: capture.screenshotData,
-                screenshotMIMEType: capture.screenshotMIMEType,
-                screenshotCoordinateSpace: .windowPixels,
-                spatialRegionDescription: spatialSelection()?.description,
-                appSkillContext: AppSkillLibrary(storageDirectory: storageDirectory()).promptContext(for: groundedAppBundleID),
-                memoryContext: memoryContext,
-                remoteIntegrationContext: integrationContext
-                ),
-                target: capture.target
-            )
-        } catch {
-            let memoryContext = await memoryStore.promptContext(appBundleID: initialBundleID)
-            return (
-                ScreenContext(
-                    frontAppBundleID: initialBundleID,
-                    frontWindowTitle: initialTitle,
-                    accessibilitySnapshot: nil,
-                    screenshotReferenceID: "screen:failed:\(UUID().uuidString)",
-                    screenshotCoordinateSpace: .windowPixels,
-                    spatialRegionDescription: spatialSelection()?.description,
-                    appSkillContext: AppSkillLibrary(storageDirectory: storageDirectory()).promptContext(for: initialBundleID),
-                    memoryContext: memoryContext,
-                    remoteIntegrationContext: integrationContext
-                ),
-                nil
-            )
-        }
-    }
-
     func resolveTaskWindow(
         worker: ScreenWorkerHandle,
         targetHint: ScreenTargetHint? = nil
@@ -136,43 +84,10 @@ final class EnvironmentProbe {
         )
     }
 
-    private func remoteIntegrationPromptContext() async -> String {
-        var connected: [RemoteIntegrationDefinition] = []
-        for definition in RemoteIntegrationDefinition.catalog {
-            do {
-                guard try await oauthCoordinator.hasCredential(for: definition) else { continue }
-                connected.append(definition)
-            } catch {
-                return "Remote integration credentials need attention in Settings: \(error.localizedDescription)"
-            }
-        }
-        guard !connected.isEmpty else { return "No remote integrations are connected." }
-        return connected.map { definition in
-            let reads = definition.allowedReadPathPrefixes.joined(separator: ", ")
-            let writes = definition.allowedWritePathPrefixes.isEmpty
-                ? "none"
-                : definition.allowedWritePathPrefixes.joined(separator: ", ")
-            let writeState = definition.allowedWritePathPrefixes.isEmpty
-                ? "unavailable"
-                : remoteIntegrationPermissions.writesEnabled(for: definition) ? "enabled after approval" : "disabled"
-            return "- \(definition.id) (\(definition.displayName)): read \(reads); write \(writes) (\(writeState))"
-        }.joined(separator: "\n")
-    }
-
-    func processID(for bundleID: String?) -> Int32? {
+    private func processID(for bundleID: String?) -> Int32? {
         guard let bundleID else { return NSWorkspace.shared.frontmostApplication?.processIdentifier }
         let applications = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
         return (applications.first(where: { $0.isActive }) ?? applications.first)?.processIdentifier
-    }
-
-    func processID(for metadata: BackgroundTaskMetadata?) -> Int32? {
-        if let processID = metadata?.targetProcessID,
-           let application = NSRunningApplication(processIdentifier: processID),
-           let expectedBundleID = metadata?.targetAppBundleID,
-           application.bundleIdentifier?.caseInsensitiveCompare(expectedBundleID) == .orderedSame {
-            return processID
-        }
-        return processID(for: metadata?.targetAppBundleID)
     }
 
     func pinInvocationTarget(_ target: ScreenTargetHint? = nil) {

@@ -2,10 +2,10 @@ import AppKit
 import Foundation
 import XCTest
 import PerryBrain
+import PerryRuntimes
 import PerryCore
 import PerryGuide
 import PerryOverlay
-import PerryRuntimes
 @testable import Perry
 
 @MainActor
@@ -495,9 +495,9 @@ final class AgentCoordinatorTests: XCTestCase {
         return message
     }
 
-    func testTheModelIsToldTheLocalTime() throws {
+    func testTheModelIsToldTheLocalTime() async throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
-        let text = AgentCoordinator.rightNow(Date(timeIntervalSince1970: 1_798_000_000), zone: zone)
+        let text = await AgentCoordinator.rightNow(Date(timeIntervalSince1970: 1_798_000_000), zone: zone)
         XCTAssertTrue(text.hasPrefix("It is Wednesday, 23 December 2026 at 13:26, Asia/Tokyo."), text)
     }
 

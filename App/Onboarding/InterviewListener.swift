@@ -1,7 +1,6 @@
 import AppKit
 import PerryBrain
 import PerryCore
-import PerryGuide
 import SwiftUI
 
 @MainActor

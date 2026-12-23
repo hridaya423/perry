@@ -244,4 +244,29 @@ final class ErrandTests: XCTestCase {
         let now = await BusyApps.now()
         XCTAssertEqual(now?.contains("Memory: "), true)
     }
+
+    func testAClickThatDidNothingIsNotWorthRepeatingStraightAway() {
+        let now = ContinuousClock.now, spot = CGPoint(x: 325, y: 325)
+        var errand = Errand()
+        XCTAssertFalse(errand.isDead(spot, clicks: 1, at: now))
+        errand.missed(spot, clicks: 1, at: now)
+        XCTAssertTrue(errand.isDead(CGPoint(x: 328, y: 322), clicks: 1, at: now + .seconds(1)))
+        XCTAssertFalse(errand.isDead(spot, clicks: 2, at: now + .seconds(1)))
+        XCTAssertFalse(errand.isDead(CGPoint(x: 360, y: 325), clicks: 1, at: now + .seconds(1)))
+        XCTAssertFalse(errand.isDead(spot, clicks: 1, at: now + .seconds(5)), "a slow app may have woken up")
+        errand.did("Clicked at 325, 325, and nothing visible changed.", at: now)
+        XCTAssertTrue(errand.isDead(spot, clicks: 1, at: now + .seconds(1)))
+        errand.did("Clicked Choose.", at: now)
+        XCTAssertFalse(errand.isDead(spot, clicks: 1, at: now + .seconds(1)), "something else was done since")
+    }
+
+    func testNothingIsDeletedThatTheUserDidNotAskToLose() {
+        let plain = Errand(request: "Make a new presentation and put Our Year as the title")
+        XCTAssertNotNil(plain.objection(toRemovingIn: nil))
+        XCTAssertNotNil(plain.objection(toRemovingIn: "AXOutline"))
+        XCTAssertNil(plain.objection(toRemovingIn: "AXTextField"), "In a field the key only takes out letters")
+        XCTAssertNil(Errand(request: "Delete the second slide").objection(toRemovingIn: nil))
+        for key in ["delete", "cmd+backspace", "forward delete"] { XCTAssertEqual(Keys.parse(key)?.removes, true, key) }
+        for key in ["cmd+z", "return", "x"] { XCTAssertEqual(Keys.parse(key)?.removes, false, key) }
+    }
 }

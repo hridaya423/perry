@@ -10,7 +10,10 @@ struct Errand: Equatable, Sendable {
     /// answering without a tool, which always ends the task. A claim that comes with more steps has only skipped the question.
     var asked: [String: Int] = [:]
     var answersHeld = 0
-    var actedAt: ContinuousClock.Instant?
+    private(set) var actedAt: ContinuousClock.Instant?
+    /// Where the last click landed when nothing came of it, until something else is done.
+    private var deadSpot: DeadSpot?
+    private struct DeadSpot: Equatable { let spot: CGPoint, clicks: Int, at: ContinuousClock.Instant }
     private static let maxAsked = 3
 
     /// Why a sentence from the model can't end the task yet, in words the model can act on.
@@ -37,6 +40,24 @@ struct Errand: Equatable, Sendable {
         guard let reason, asked[reason, default: 0] < Self.maxAsked else { return nil }
         asked[reason, default: 0] += 1
         return "The task is still open: \(reason) Do what is left now. If nothing is, answer the user in one sentence, without a tool."
+    }
+
+    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, deadSpot) = (now, nil) }
+
+    mutating func did(_ receipt: String, at now: ContinuousClock.Instant = .now) {
+        done.append(receipt)
+        let deadSpot = deadSpot
+        acted(at: now)
+        // The receipt for a click comes after what the click did is known.
+        if receipt.contains("licked at ") { self.deadSpot = deadSpot }
+    }
+
+    mutating func missed(_ spot: CGPoint, clicks: Int, at now: ContinuousClock.Instant = .now) { deadSpot = DeadSpot(spot: spot, clicks: clicks, at: now) }
+
+    /// A slow app may still wake up, so the same click is welcome again a few seconds later.
+    func isDead(_ spot: CGPoint, clicks: Int, at now: ContinuousClock.Instant = .now) -> Bool {
+        guard let deadSpot, deadSpot.clicks == clicks, now - deadSpot.at < .seconds(4) else { return false }
+        return hypot(deadSpot.spot.x - spot.x, deadSpot.spot.y - spot.y) <= 8
     }
 
     /// A long text the user gave a length for, and what is still to be written of it.
@@ -149,5 +170,11 @@ struct Errand: Equatable, Sendable {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !Self.asksToChangeText(request),
               !Self.bare(typed.joined()).contains(Self.bare(text)) else { return nil }
         return "that would erase words the user already has there (“\(text.prefix(60))\(text.count > 60 ? "…" : "")”), and they didn't ask for that. Make a new document or note, or put the cursor after them with key cmd+down. If the user does want them changed, repeat the step with replaces set to true."
+    }
+
+    /// A file, a message or a drawing goes without Perry ever knowing what it was. In a field the key only takes out letters.
+    func objection(toRemovingIn role: String?) -> String? {
+        guard !request.isEmpty, !Self.asksToChangeText(request), !["AXTextField", "AXComboBox", "AXTextArea"].contains(role) else { return nil }
+        return "that would delete whatever is selected, and the user didn't ask for anything to be removed. Leave empty boxes, sample words and other extras as they are. To take back your own last step, use key cmd+z. If what they asked is done, tell them now."
     }
 }

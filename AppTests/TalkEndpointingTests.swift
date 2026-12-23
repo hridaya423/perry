@@ -61,7 +61,7 @@ final class SpeechReleaseTailTests: XCTestCase {
 
     func testSpeechRightUpToReleaseWaitsForTheInputLatencyPlusTheTail() {
         let tail = recorded(voiceUntil: 0.5, quietUntil: 0.5)
-        XCTAssertEqual(tail.pad(now: 0.51, latency: 0.02), .milliseconds(150))
+        XCTAssertEqual(tail.pad(now: 0.51, latency: 0.02), .milliseconds(120))
         XCTAssertEqual(tail.pad(now: 0.51, latency: 0.1), .milliseconds(220))
         XCTAssertEqual(tail.pad(now: 0.51, latency: 0.6), .milliseconds(350))
     }
@@ -94,10 +94,10 @@ final class SpeechReleaseTailTests: XCTestCase {
 
 extension SpeechReleaseTailTests {
     func testReleaseCreditsOnlyDeliveredSilenceOnAFastRoute() {
-        let tail = recorded(voiceUntil: 0.5, quietUntil: 0.66)
-        XCTAssertEqual(tail.pad(now: 0.67, latency: 0.02), .milliseconds(45))
-        XCTAssertEqual(tail.pad(now: 0.67, latency: 0.10), .milliseconds(220))
-        XCTAssertEqual(tail.pad(now: 0.67, latency: .nan), .milliseconds(350))
+        let tail = recorded(voiceUntil: 0.5, quietUntil: 0.58)
+        XCTAssertEqual(tail.pad(now: 0.59, latency: 0.02), .milliseconds(45))
+        XCTAssertEqual(tail.pad(now: 0.59, latency: 0.10), .milliseconds(220))
+        XCTAssertEqual(tail.pad(now: 0.59, latency: .nan), .milliseconds(350))
         XCTAssertEqual(tail.pad(now: 0.90, latency: 0.02), .milliseconds(150))
     }
 
@@ -106,11 +106,27 @@ extension SpeechReleaseTailTests {
         var time = 0.0
         for _ in 0..<30 { time += 0.021; tail.record(time: time, rms: 0.05) }
         for _ in 0..<15 { time += 0.021; tail.record(time: time, rms: 0.004) }
-        XCTAssertEqual(tail.pad(now: time + 0.005, latency: 0.02), .milliseconds(150))
+        XCTAssertEqual(tail.pad(now: time + 0.005, latency: 0.02), .milliseconds(120))
     }
 }
 
 extension SpeechReleaseTailTests {
+    func testTheRoomIsNotTakenForVoice() {
+        var tail = SpeechReleaseTail(), time = 0.0
+        func hear(_ seconds: Double, _ rms: ClosedRange<Double>) {
+            for _ in 0..<Int(seconds / 0.004) { time += 0.004; tail.record(time: time, rms: .random(in: rms)) }
+        }
+        hear(0.3, 0.0018...0.003)
+        hear(0.8, 0.04...0.09)
+        hear(0.06, 0.0018...0.003)
+        XCTAssertGreaterThan(tail.pad(now: time, latency: 0.01), .milliseconds(30))
+        XCTAssertTrue(tail.receivedQuiet(after: time - 0.02, now: time + 0.004))
+        hear(0.08, 0.0018...0.003)
+        XCTAssertEqual(tail.pad(now: time, latency: 0.01), .zero)
+        hear(0.04, 0.01...0.02)
+        XCTAssertGreaterThan(tail.pad(now: time, latency: 0.01), .milliseconds(100), "a soft last sound is still a sound")
+    }
+
     func testTheLastVoicedBufferMapsToUptimeAcrossTheQuietTail() {
         var tail = SpeechReleaseTail()
         var host = 100.0

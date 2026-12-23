@@ -25,10 +25,6 @@ public enum ToolGate {
         }
     }
 
-    public static func filter(_ specs: [ToolSpec], for surface: ToolSurface) -> [ToolSpec] {
-        specs.filter { allows($0.name, on: surface) }
-    }
-
     public static func check(_ call: ToolCall, on surface: ToolSurface) -> ToolRejection? {
         guard !allows(call.name, on: surface) else { return nil }
         logger.warning("rejected tool call on \(surface.rawValue): \(call.name, privacy: .public)")

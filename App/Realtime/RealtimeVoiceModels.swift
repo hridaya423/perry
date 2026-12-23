@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PerryCore
 
 enum RealtimeVoiceProtocolMode: String, CaseIterable, Sendable {
     case automatic

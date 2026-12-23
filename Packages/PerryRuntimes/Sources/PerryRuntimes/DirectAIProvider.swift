@@ -1,5 +1,4 @@
 import Foundation
-import PerryCore
 
 public enum DirectAIProvider: String, CaseIterable, Codable, Sendable {
     case openAI

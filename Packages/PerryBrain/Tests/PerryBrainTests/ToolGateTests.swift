@@ -36,9 +36,9 @@ final class ToolGateTests: XCTestCase {
 
     func testFilterStripsActToolsForGuide() {
         let specs = [spec("screen.observe"), spec("ui.click"), spec("ring"), spec("files.delete")]
-        XCTAssertEqual(ToolGate.filter(specs, for: .guide).map(\.name), ["screen.observe", "ring"])
-        XCTAssertEqual(ToolGate.filter(specs, for: .talk).count, 4)
-        XCTAssertEqual(ToolGate.filter(specs, for: .agent).count, 4)
+        XCTAssertEqual(specs.filter { ToolGate.allows($0.name, on: .guide) }.map(\.name), ["screen.observe", "ring"])
+        XCTAssertEqual(specs.filter { ToolGate.allows($0.name, on: .talk) }.count, 4)
+        XCTAssertEqual(specs.filter { ToolGate.allows($0.name, on: .agent) }.count, 4)
     }
 
     func testTalkIsOfferedEveryAgentTool() {

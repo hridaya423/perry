@@ -21,6 +21,8 @@ protocol TalkSpeechInput: AnyObject {
     var onStreamed: ((String) -> Void)? { get set }
     /// When voice last reached the recognizer this turn, on the `ProcessInfo.systemUptime` clock.
     var lastVoicedUptime: TimeInterval? { get }
+    /// The user has said something and then stopped for a moment.
+    var isPausing: Bool { get }
 }
 
 extension TalkSpeechInput {
@@ -33,6 +35,7 @@ extension TalkSpeechInput {
     var onHeard: ((String) -> Void)? { get { nil } set {} }
     var onStreamed: ((String) -> Void)? { get { nil } set {} }
     var lastVoicedUptime: TimeInterval? { nil }
+    var isPausing: Bool { false }
 }
 
 @MainActor
@@ -56,8 +59,40 @@ extension TalkSpeechOutput {
     }
 }
 
+/// What counts as quiet here. A room is never silent, so it is measured before the user speaks and between their words.
+struct SpeechLevel {
+    static let silence = 0.001
+    private static let smoothing = 0.03
+    private var loudest = 0.0
+    private var room: Double?
+    private var sinceVoice: Double?
+    private var average: Double?
+    private var quietSince: TimeInterval?
+    private var last: TimeInterval?
+
+    mutating func record(time: TimeInterval, rms: Double) {
+        guard time.isFinite, rms.isFinite else { return }
+        loudest = max(loudest, rms)
+        if rms >= max(0.01, loudest * 0.25) {
+            // Only now is it known that what came before was the room, and not the user trailing off.
+            if let sinceVoice { room = min(room ?? .infinity, sinceVoice) }
+            (sinceVoice, average, quietSince, last) = (nil, nil, nil, nil)
+            return
+        }
+        let share = last.map { min(max(time - $0, 0) / Self.smoothing, 1) } ?? 1
+        let smooth = average.map { $0 + (rms - $0) * share } ?? rms
+        (average, last) = (smooth, time)
+        if quietSince == nil { quietSince = time }
+        if let quietSince, time - quietSince >= Self.smoothing { sinceVoice = min(sinceVoice ?? .infinity, smooth) }
+    }
+
+    var quiet: Double { room.map { max(Self.silence, min($0 * 3, loudest * 0.08)) } ?? Self.silence }
+}
+
 struct SpeechReleaseTail {
-    static let quietLevel = 0.001
+    /// Longer than the gaps inside words. Whoever lets go after this much quiet has finished.
+    static let finished: TimeInterval = 0.12
+    private var level = SpeechLevel()
     var updates: AsyncStream<Void>.Continuation?
     private var lastBuffer: TimeInterval?
     private var lastVoice: TimeInterval?
@@ -73,7 +108,8 @@ struct SpeechReleaseTail {
             return
         }
         if let lastBuffer, time <= lastBuffer || time - lastBuffer > 0.08 { lastVoice = nil }
-        if rms >= 0.01 || (rms > Self.quietLevel && lastVoice != nil) {
+        level.record(time: time, rms: rms)
+        if rms > level.quiet, rms >= 0.01 || lastVoice != nil {
             lastVoice = time
             consecutiveQuiet = 0
         } else if let lastBuffer, time > lastBuffer, time - lastBuffer <= 0.0081 {
@@ -92,7 +128,7 @@ struct SpeechReleaseTail {
             return .milliseconds(Int((full * 1000).rounded()))
         }
         // Count only delivered quiet audio. Leave time for another tap and the device pipeline.
-        let remaining = 0.2 - (lastBuffer - lastVoice)
+        let remaining = Self.finished - (lastBuffer - lastVoice)
         guard remaining > 0 else { return .zero }
         return .milliseconds(Int((min(full, max(remaining, latency + 0.025)) * 1000).rounded(.up)))
     }
@@ -109,6 +145,8 @@ struct SpeechReleaseTail {
            lastBuffer >= release + 0.020, lastBuffer >= lastVoice + 0.024 { return true }
         return lastBuffer >= lastVoice + 0.04
     }
+
+    var quiet: Double { level.quiet }
 
     var hasPredictivePause: Bool {
         guard let lastBuffer, let lastVoice else { return false }
@@ -142,7 +180,7 @@ struct ClickPrediction {
     mutating func shouldFlush(time: TimeInterval, rms: Double) -> Bool {
         defer { previous = time }
         if flushed != nil {
-            guard let previous, time.isFinite, rms.isFinite, rms <= SpeechReleaseTail.quietLevel,
+            guard let previous, time.isFinite, rms.isFinite, rms <= tail.quiet,
                   time > previous, time - previous <= 0.08 else {
                 invalidated = true
                 return false
@@ -394,6 +432,8 @@ final class SFSpeechInput: TalkSpeechInput {
         let hostNow = AVAudioTime.seconds(forHostTime: mach_absolute_time())
         return tail.withLock { $0.lastVoicedUptime(hostNow: hostNow, uptimeNow: uptimeNow) }
     }
+
+    var isPausing: Bool { dictation.isPausing }
 
     private var settlement: Task<Void, Never>?
     private var stability = TranscriptStability()

@@ -70,8 +70,6 @@ scripts/test-on-mini.sh scripts/lab/moving-target-bench.sh --reaction --label wo
 
 Local evidence lives under `build/evidence/reaction/`. Keep `workerFinal` separate from `workerGate`, where four trials stopped on delayed redraws and display timestamps could predate the draw. The updated fixture moves logging off the main thread and discards obsolete display ticks. The strict scorer also rejects timestamps before drawing.
 
-### Prepared decisions
-
-Set `PERRY_PREPARED_SHADOW=1` for an opt-in run. A search-field operation can prepare an exact-match rule before the result arrives. The next observation evaluates that rule. Perry compares the candidate against the ordinary click and emits a `prepared.shadow` counter record via PerfMark at run end. No prepared candidate can dispatch input. Coverage against real workflows remains unmeasured. The rule for an enabled button refuses observations that lack enabled state.
+### Plans without the model
 
 The final matched runs recorded 162/162 warm hits with the signed driver and 1,786/1,786 with the worker. Warm median fell from 323.2 to 17.4 ms and p95 from 381.3 to 17.5 ms. This 18.6× median improvement applies to the local target task. These short trials shared seeds and screen geometry but ran sequentially, with the signed driver first.

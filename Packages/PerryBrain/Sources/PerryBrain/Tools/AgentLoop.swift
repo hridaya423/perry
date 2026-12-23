@@ -1,5 +1,4 @@
 import Foundation
-import PerryCore
 
 public enum AgentFinish: Sendable, Equatable {
     case completed, interrupted, paused, budgetToolCalls, budgetTime, providerError(String), failed(String)
@@ -125,6 +124,17 @@ public actor AgentLoop {
     public static func opening(system: String, host: PerryToolHost, surface: ToolSurface, provider: any ModelProvider, tier: ModelTier) -> ModelRequest {
         let tools = usable(host.specs(for: surface), by: provider)
         return ModelRequest(system: system, messages: [.user([.text("")])], tools: ToolMenu(tools)?.offered ?? tools, tier: tier)
+    }
+
+    /// The request a run with these messages opens with, for asking it before the run begins.
+    public static func firstRequest(
+        system: String, messages: [ModelMessage], host: PerryToolHost, surface: ToolSurface, provider: any ModelProvider, tier: ModelTier, conversationKey: String
+    ) async throws -> ModelRequest {
+        let available = usable(host.specs(for: surface), by: provider), tools = ToolMenu(available)?.offered ?? available
+        return try await ModelRequest(
+            system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: maxOutputTokens, conversationKey: conversationKey,
+            minimalReasoning: !tools.isEmpty && !provider.executesTools
+        ).reservingOutput(in: provider.contextWindow(for: tier))
     }
 
     /// Most steps are plain to see, and thinking about them first only keeps the user waiting. Once something went wrong it is worth it.

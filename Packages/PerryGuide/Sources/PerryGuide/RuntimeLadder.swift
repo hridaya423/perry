@@ -1,6 +1,5 @@
 import CoreFoundation
 import Foundation
-import PerryCore
 
 public struct RuntimeGuidePlanner: GuidePlanner {
     private let complete: @Sendable (String, (Data, String)?) async throws -> String

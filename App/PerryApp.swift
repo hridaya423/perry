@@ -1,6 +1,5 @@
 import SwiftUI
 import PerryOverlay
-import PerryGuide
 
 #if DEBUG
 enum PerryDebugTextScale: String, Equatable {

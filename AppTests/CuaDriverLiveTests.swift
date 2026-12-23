@@ -2,7 +2,6 @@ import Foundation
 import ImageIO
 import Vision
 import XCTest
-import PerryCore
 @testable import Perry
 
 final class CuaDriverLiveTests: XCTestCase {

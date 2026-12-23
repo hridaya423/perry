@@ -1,5 +1,4 @@
 import AppKit
-import PerryCore
 import PerryOverlay
 import SwiftUI
 import XCTest

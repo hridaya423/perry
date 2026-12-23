@@ -5,7 +5,6 @@ import os
 import CryptoKit
 import XCTest
 import PerryBrain
-import PerryCore
 import PerryGuide
 import PerryRuntimes
 @testable import Perry

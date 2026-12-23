@@ -82,7 +82,6 @@ final class BackgroundTaskController: ObservableObject {
     }
 
     var acceptsControls: Bool { controlScope.acceptsControls }
-    var hasRunningTasks: Bool { runCount > 0 }
 
     private var runCount: Int { owned.values.filter { $0.run != nil }.count }
 

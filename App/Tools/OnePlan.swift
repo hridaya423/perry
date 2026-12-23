@@ -166,13 +166,17 @@ struct OnePlan: Equatable, Sendable {
 
     private static let early = EarlyAnswers<Question, OnePlan?>()
 
-    /// While the user is still talking. Nothing is pressed here.
-    @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, memory: PlanMemory? = nil) async {
+    /// While the user is still talking. Nothing is pressed here. False when this can't plan the request.
+    @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, memory: PlanMemory? = nil) async -> Bool {
         MenuCommand.take(hint.processID)
+        guard await command(goal, hint: hint) == nil else { return true }
         await SharedLook.take(hint)
-        guard let asked = await look(goal, hint: hint, runID: UUID(), memory: memory), asked.known == nil, let provider, !Task.isCancelled else { return }
+        guard let asked = await look(goal, hint: hint, runID: UUID(), memory: memory) else { return false }
+        guard asked.known == nil else { return true }
+        guard let provider, !Task.isCancelled else { return false }
         PerfMark.mark("one.rehearsed")
         await early.ask(asked.question) { await ask(provider, asked.prompt) }
+        return await early.answer(to: asked.question).flatMap(\.self) != nil
     }
 
     enum Outcome: Sendable {

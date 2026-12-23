@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PerryCore
 
 protocol RealtimeVoiceTransport: Sendable {
     func connect() async throws

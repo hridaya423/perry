@@ -1,6 +1,5 @@
 import Foundation
 import PerryGuide
-import PerryRuntimes
 
 struct BackgroundTaskMetadata: Codable, Equatable, Sendable {
     let targetAppBundleID: String?

@@ -13,6 +13,9 @@ enum Keys {
             return ["delete", "backspace", "forwarddelete"].contains(name) || (isCommand ? ["x", "v"].contains(name) : name.count == 1 || ["return", "enter", "tab", "space"].contains(name))
         }
 
+        /// In a list or a drawing, whatever is selected goes: files, messages, slides.
+        var removes: Bool { ["delete", "backspace", "forwarddelete"].contains(name) }
+
         /// Opens and selects nothing that the next key would have to wait for.
         var isPlain: Bool { CGEventFlags(rawValue: flags).isSubset(of: .maskNumericPad) }
 
@@ -31,6 +34,10 @@ enum Keys {
         kVK_ANSI_Keypad0, kVK_ANSI_Keypad1, kVK_ANSI_Keypad2, kVK_ANSI_Keypad3, kVK_ANSI_Keypad4, kVK_ANSI_Keypad5, kVK_ANSI_Keypad6, kVK_ANSI_Keypad7,
         kVK_ANSI_Keypad8, kVK_ANSI_Keypad9,
     ].enumerated().map { ("numpad\($0)", $1) })
+    private static let signs = [
+        "period": ".", "dot": ".", "comma": ",", "slash": "/", "backslash": "\\", "semicolon": ";", "quote": "'", "apostrophe": "'", "minus": "-", "hyphen": "-",
+        "plus": "=", "equals": "=", "equal": "=", "backtick": "`", "grave": "`",
+    ]
     private static let modifiers: [String: CGEventFlags] = [
         "cmd": .maskCommand, "command": .maskCommand, "⌘": .maskCommand, "shift": .maskShift, "⇧": .maskShift,
         "option": .maskAlternate, "alt": .maskAlternate, "opt": .maskAlternate, "⌥": .maskAlternate, "ctrl": .maskControl, "control": .maskControl, "⌃": .maskControl,
@@ -46,6 +53,7 @@ enum Keys {
         if key == "arrow", let direction = parts.popLast() { key = direction }
         if ["page", "forward", "numpad"].contains(parts.last) { key = (parts.popLast() ?? "") + key }
         if ["num", "keypad"].contains(parts.last), key.count == 1 { (key, _) = ("numpad" + key, parts.popLast()) }
+        key = signs[key] ?? key
         var flags: CGEventFlags = []
         for part in parts {
             guard let flag = modifiers[part] else { return nil }

@@ -63,8 +63,7 @@ final class ScreenWorkerProcessTests: XCTestCase {
         XCTAssertEqual(driver.driverProcessIDs.count, 1)
     }
 
-    func testExactButtonDescriptionUsesObservedTokenAndRejectsAmbiguity() async throws {
-        try XCTSkipUnless(PreparedAct.enabledInEnvironment)
+    func testClickCandidatesComeFromAWholeViewOfTheSameApp() async throws {
         let (service, driver) = try makeFixture(sharedTarget: true)
         let observations = AgentObservationStore()
         let lease = ForegroundWorkerLease()
@@ -79,26 +78,15 @@ final class ScreenWorkerProcessTests: XCTestCase {
             let observe = ToolCall(id: "read", name: "screen.observe", arguments: .object(["bundleID": .string("fixture.shared")]))
             _ = await host.handle(observe, context: context)
             var snapshot = try XCTUnwrap(observations.snapshot(runID: context.runID))
-            let save = try XCTUnwrap(snapshot.exactButton(named: "Save", bundleID: nil))
-            XCTAssertNil(snapshot.exactButton(named: "Save", bundleID: "other"))
-            XCTAssertNil(snapshot.exactButton(named: "save", bundleID: nil))
             let candidates = snapshot.clickCandidates(bundleID: nil)
             let candidate = try XCTUnwrap(candidates.first(where: { $0.label == "Save" }))
-            XCTAssertEqual(snapshot.index.element(for: candidate.id), save)
+            let save = try XCTUnwrap(snapshot.index.element(for: candidate.id))
             let bounds = try XCTUnwrap(snapshot.windowBoundsAX)
             XCTAssertEqual(candidate.frame, save.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY))
             XCTAssertTrue(snapshot.clickCandidates(bundleID: "other").isEmpty)
             snapshot.treeComplete = false
             XCTAssertTrue(snapshot.clickCandidates(bundleID: nil).isEmpty)
-            XCTAssertNil(snapshot.exactButton(named: "Save", bundleID: nil))
-            snapshot.treeComplete = true
-            snapshot.index = ElementIndex(elements: [save, save])
-            XCTAssertNil(snapshot.exactButton(named: "Save", bundleID: nil))
-            let click = ToolCall(id: "press", name: "ui.click", arguments: .object(["describe": .string("Save")]))
-            let result = await host.handle(click, context: context)
-            XCTAssertFalse(result.isError, "\(result)")
         }
-        XCTAssertEqual(driver.calls(named: "click").map(\.elementToken), ["s1:1"])
     }
 
     func testPointClicksAreScreenshotPixelsAndReachTheDriverAsWindowPixels() async throws {

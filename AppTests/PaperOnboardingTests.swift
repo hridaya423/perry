@@ -1,6 +1,5 @@
 import AppKit
 import PerryBrain
-import PerryCore
 import SwiftUI
 import XCTest
 @testable import Perry

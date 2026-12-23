@@ -4,7 +4,7 @@ import PerryGuide
 
 struct VerifiedPlanTool: ToolExecutor {
     static let name = "ui.verifiedPlan"
-    static let enabled = ProcessInfo.processInfo.environment[PreparedAct.environmentKey].map { $0 == "1" } ?? true
+    static let enabled = ProcessInfo.processInfo.environment["PERRY_PREPARED_ACT"].map { $0 == "1" } ?? true
     let worker: ToolWorkerContext
     var didDispatch: (@Sendable () -> Void)?
 

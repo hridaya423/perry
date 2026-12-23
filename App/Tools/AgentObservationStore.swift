@@ -38,10 +38,12 @@ final class AgentObservationStore: @unchecked Sendable {
             return (row, liveNames[row] ?? name)
         }
 
+        private static let modalRoles: Set<String> = ["AXSheet", "AXDialog", "AXSystemDialog", "AXAlert", "AXPopover", "AXDrawer"]
+
         func clickCandidates(bundleID: String?) -> [ClickGrounder.Candidate] {
             guard treeComplete, !liveDropped, live == nil, let window, window.isOnScreen, window.isOnCurrentSpace,
                   bundleID == nil || bundleID == window.bundleID, let bounds = windowBoundsAX,
-                  !index.entries.contains(where: { PreparedGuards.modalRoles.contains($0.element.role) }) else { return [] }
+                  !index.entries.contains(where: { Self.modalRoles.contains($0.element.role) }) else { return [] }
             return index.entries.compactMap { entry in
                 let element = entry.element
                 guard element.windowID == window.windowID, !element.id.isEmpty, !element.frame.isEmpty,
@@ -50,23 +52,6 @@ final class AgentObservationStore: @unchecked Sendable {
                 return .init(id: entry.compactID, role: element.role, label: element.label,
                              frame: element.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY))
             }
-        }
-
-        func exactButton(named name: String, bundleID: String?) -> ObservedElement? {
-            guard treeComplete, !liveDropped, live == nil, let window, window.isOnScreen, window.isOnCurrentSpace,
-                  bundleID == nil || bundleID == window.bundleID, let bounds = windowBoundsAX,
-                  !name.isEmpty, !PreparedText.isSensitive(name) else { return nil }
-            var match: ObservedElement?
-            for entry in index.entries {
-                let element = entry.element
-                if PreparedGuards.modalRoles.contains(element.role) { return nil }
-                guard element.label.compare(name, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame else { continue }
-                guard match == nil, element.label == name, PreparedGuards.buttonRoles.contains(element.role),
-                      element.windowID == window.windowID, !element.id.isEmpty,
-                      !element.frame.isEmpty, bounds.contains(element.frame) else { return nil }
-                match = element
-            }
-            return match
         }
 
         func screenPoint(fromImage point: CGPoint) -> CGPoint {
@@ -82,15 +67,7 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    static let shared = AgentObservationStore(
-        shadow: PreparedShadow(enabled: PreparedShadow.enabledInEnvironment, changes: { PreparedChangeWatch.accessibility(pid: $0) })
-    )
-
-    let shadow: PreparedShadow
-
-    init(shadow: PreparedShadow = PreparedShadow()) {
-        self.shadow = shadow
-    }
+    static let shared = AgentObservationStore()
 
     private struct Context {
         var target: ScreenTargetHint?
@@ -127,13 +104,12 @@ final class AgentObservationStore: @unchecked Sendable {
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
 
     func did(_ receipt: String, runID: UUID) {
-        lock.withLock {
-            errands[runID]?.done.append(receipt)
-            errands[runID]?.actedAt = .now
-        }
+        lock.withLock { errands[runID]?.did(receipt) }
     }
 
-    func acted(runID: UUID) { lock.withLock { errands[runID]?.actedAt = .now } }
+    func acted(runID: UUID) { lock.withLock { errands[runID]?.acted() } }
+
+    func missed(_ spot: CGPoint, clicks: Int, runID: UUID) { lock.withLock { errands[runID]?.missed(spot, clicks: clicks) } }
 
     /// Without it a model takes a picture that caught the app halfway for proof that nothing happened, and does the step again.
     func age(at taken: ContinuousClock.Instant = .now, runID: UUID) -> String? {
@@ -184,7 +160,6 @@ final class AgentObservationStore: @unchecked Sendable {
         let target = snapshot.window?.hint ?? contexts[runID]?.target
         contexts[runID] = Context(target: target, snapshot: snapshot)
         lock.unlock()
-        shadow.observe(snapshot, runID: runID)
     }
 
     func snapshot(runID: UUID) -> Snapshot? {
@@ -235,7 +210,6 @@ final class AgentObservationStore: @unchecked Sendable {
         errands[runID] = nil
         liveFailures[runID] = nil
         lock.unlock()
-        shadow.endRun(runID: runID)
     }
 
     func isLiveOff(runID: UUID) -> Bool {

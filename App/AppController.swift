@@ -6,7 +6,6 @@ import PerryBrain
 import PerryCore
 import PerryOverlay
 import PerryGuide
-import PerryRuntimes
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate, ObservableObject {

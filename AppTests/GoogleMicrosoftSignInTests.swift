@@ -1,7 +1,6 @@
 import Foundation
 import XCTest
 import PerryBrain
-import PerryGuide
 @testable import Perry
 
 private actor Wire {

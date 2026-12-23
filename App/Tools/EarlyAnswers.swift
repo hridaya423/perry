@@ -28,9 +28,9 @@ final class EarlyAnswers<Question: Equatable & Sendable, Answer: Sendable>: Send
     }
 
     /// Nil when this question was not asked early. Waits if the answer is still on its way.
-    func answer(to question: Question) async -> Answer? {
+    func answer(to question: Question, within life: Duration = EarlyAnswers.life) async -> Answer? {
         guard let entry = last.withLock({ $0 }), entry.question == question, !entry.answer.isCancelled,
-              entry.asked.duration(to: .now) < Self.life else { return nil }
+              entry.asked.duration(to: .now) < life else { return nil }
         return await Self.wait(for: entry.answer)
     }
 

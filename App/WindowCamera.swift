@@ -1,6 +1,5 @@
 import CoreGraphics
 import PerryCore
-import PerryGuide
 import ScreenCaptureKit
 
 /// Photographs one window, never the desktop behind it. Asks for no permission it does not already hold.

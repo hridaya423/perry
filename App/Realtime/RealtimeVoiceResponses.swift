@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import PerryCore
 
 struct RealtimeVoicePacketTag: Equatable, Hashable, Sendable {
     let sessionID: Int

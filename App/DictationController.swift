@@ -27,6 +27,8 @@ final class DictationController {
     static let maximumOverlapSeconds = 6.0
     private var releaseIndex: Int?
     private var prediction = ClickPrediction()
+    private var pause = SpeechPause()
+    private var level = SpeechLevel()
     private var pendingFinal: DictationRecognitionEvent?
     private let maximumBufferedFrames = 30 * 48_000
     private var finishCancellationWorkItem: DispatchWorkItem?
@@ -42,6 +44,7 @@ final class DictationController {
     var recognitionGate = DictationRecognitionGate()
     var isRunning: Bool { mic.isRunning }
     var inputLatency: TimeInterval { mic.inputLatency }
+    var isPausing: Bool { audioBufferLock.withLock { pause.isOn } }
 
     init(
         onTranscript: @escaping (String) -> Void,
@@ -242,8 +245,9 @@ final class DictationController {
                 onFailure(DictationError.unavailable)
                 return
             }
+            let quiet = audioBufferLock.withLock { level.quiet }
             let resumed = replay[index...].firstIndex {
-                $0.format != replay[0].format || !(MicCapture.rms($0) <= SpeechReleaseTail.quietLevel)
+                $0.format != replay[0].format || !(MicCapture.rms($0) <= quiet)
             }
             if interruptOnResumption, let resumed,
                Double(replay[index..<resumed].reduce(0) { $0 + Int($1.frameLength) }) >= replay[0].format.sampleRate * 0.012 {
@@ -374,6 +378,10 @@ final class DictationController {
 
     private func consume(_ buffer: AVAudioPCMBuffer, at time: TimeInterval, session: RecognitionSession, keepsReplay: Bool) {
         let rms = MicCapture.rms(buffer)
+        let paused = audioBufferLock.withLock {
+            level.record(time: time, rms: rms)
+            return pause.record(time: time, rms: rms)
+        }
         if keepsReplay && buffer.frameLength > 0 {
             audioBufferLock.withLock {
                 let owned = replayIntact ? MicCapture.copy(buffer) : nil
@@ -381,6 +389,7 @@ final class DictationController {
                 if releaseIndex == nil { session.append(owned ?? buffer, owned: owned != nil) }
                 if #available(macOS 26, *), !prediction.invalidated, releaseIndex == nil,
                    let stream = (session as? AnalyzerRecognitionSession)?.streaming {
+                    if paused { stream.pause() }
                     let sameFormat = replayIntact && buffer.format.channelCount == 1 && buffer.floatChannelData != nil
                         && bufferedAudio.first?.format == buffer.format
                     if prediction.shouldFlush(time: time, rms: sameFormat ? rms : .nan) {
@@ -601,6 +610,8 @@ final class DictationController {
         bufferedAudio.removeAll(keepingCapacity: true)
         bufferedFrameCount = 0
         prediction = ClickPrediction()
+        pause = SpeechPause()
+        level = SpeechLevel()
         releaseIndex = nil
         pendingFinal = nil
         replayIntact = true

@@ -315,8 +315,8 @@ final class VerifiedPlanTests: XCTestCase {
         let subject = try plan(step(#"["wait","Never"]"#), clock, evidence: .seconds(4))
         await expectFailure(.labelMissing, step: 0, subject, app)
         let sleeps = clock.sleeps
-        XCTAssertEqual(Array(sleeps.prefix(5)), [.milliseconds(25), .milliseconds(50), .milliseconds(100), .milliseconds(200), .milliseconds(400)])
-        XCTAssertTrue(sleeps.allSatisfy { $0 <= .milliseconds(400) && $0 > .zero })
+        XCTAssertEqual(Array(sleeps.prefix(5)), [.milliseconds(25), .milliseconds(50), .milliseconds(100), .milliseconds(200), .milliseconds(200)])
+        XCTAssertTrue(sleeps.allSatisfy { $0 <= .milliseconds(200) && $0 > .zero })
         XCTAssertEqual(sleeps.reduce(Duration.zero, +), .seconds(4))
         XCTAssertEqual(app.readCount, sleeps.count + 1)
     }

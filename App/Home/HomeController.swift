@@ -18,6 +18,7 @@ final class HomeController {
     private var inputSaveTask: Task<Void, Error>?
     private var refreshTask: Task<Void, Never>?
     private let talkContextStore = TalkContextStore()
+    private var nextThreadID = UUID()
     private var cancellables = Set<AnyCancellable>()
     private var pendingDrafts: [UUID: String] = [:]
     private var draftFlushScheduled = false
@@ -164,14 +165,16 @@ final class HomeController {
     }
 
     @discardableResult
-    private func performWork(cancelOnMaintenance: Bool = false, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+    private func performWork(cancelOnMaintenance: Bool = false, isUrgent: Bool = false, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
         guard acceptsInput else { return nil }
         let id = UUID()
-        let task = Task { @MainActor in
-            defer { self.work[id] = nil }
+        var isDone = false
+        let run = { @MainActor in
+            defer { (isDone, self.work[id]) = (true, nil) }
             await operation()
         }
-        work[id] = (task, cancelOnMaintenance)
+        let task = isUrgent ? Task.now(run) : Task { await run() }
+        if !isDone { work[id] = (task, cancelOnMaintenance) }
         return task
     }
 
@@ -461,6 +464,11 @@ final class HomeController {
         }
     }
 
+    /// The conversation that words spoken over this window will go to.
+    func spokenThread(for key: TalkContextKey) -> UUID {
+        talkContextStore.thread(for: key).flatMap { id in homeModel.threads.contains { $0.id == id } ? id : nil } ?? nextThreadID
+    }
+
     func acceptInput(_ text: String, threadID requestedThreadID: UUID? = nil, contextKey: TalkContextKey? = nil, waitingInputID: UUID? = nil) -> AcceptedInput {
         guard acceptsInput else {
             return AcceptedInput(threadID: requestedThreadID ?? UUID(), request: .init(text: text), saved: Task { throw CancellationError() })
@@ -476,7 +484,8 @@ final class HomeController {
                homeModel.threads.contains(where: { $0.id == mapped }) {
                 threadID = mapped
             } else {
-                threadID = UUID()
+                threadID = nextThreadID
+                nextThreadID = UUID()
             }
         } else if case .thread(let selected) = homeModel.sidebarSelection {
             threadID = selected
@@ -593,7 +602,7 @@ final class HomeController {
         homeModel.sidebarSelection = .thread(threadID)
         homeModel.conversationTargets[threadID] = target
         let (events, continuation) = AsyncStream<AgentLoopEvent>.makeStream()
-        let task = performWork(cancelOnMaintenance: true) {
+        let task = performWork(cancelOnMaintenance: true, isUrgent: true) {
             do {
                 try await input.saved.value
             } catch {
@@ -710,5 +719,13 @@ final class HomeController {
         if let issue = await threadStore?.readIssues().first {
             homeModel.storageError = "Some conversations couldn’t be opened. Their original files are preserved at \(issue.file.path). \(issue.message)"
         }
+    }
+}
+
+extension Task where Success == Void, Failure == Never {
+    /// Starts before returning. A task that is only queued waits behind whatever the main thread is drawing.
+    @MainActor static func now(_ operation: @escaping @MainActor () async -> Void) -> Task {
+        if #available(macOS 26, *) { return .immediate { await operation() } }
+        return Task { await operation() }
     }
 }

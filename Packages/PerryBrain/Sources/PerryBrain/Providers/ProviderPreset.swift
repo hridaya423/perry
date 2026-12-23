@@ -1,5 +1,4 @@
 import Foundation
-import PerryCore
 
 public struct ProviderPreset: Sendable, Identifiable, Equatable {
     public enum Wire: Sendable, Equatable {

@@ -1,6 +1,5 @@
 import XCTest
 import PerryGuide
-import PerryRuntimes
 @testable import Perry
 
 final class BackgroundTaskContextStoreTests: XCTestCase {

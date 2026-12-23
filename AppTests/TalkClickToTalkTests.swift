@@ -2,7 +2,6 @@ import AppKit
 import class SwiftUI.NSHostingView
 import XCTest
 import PerryBrain
-import PerryCore
 import PerryGuide
 import PerryOverlay
 @testable import Perry
@@ -66,7 +65,6 @@ final class TalkClickToTalkTests: XCTestCase {
         func guideInteractiveFrames() -> [CGRect] { [] }
         func guideShowFullPath(_ viewPlan: EverythingViewPlan) {}
         func guideClearPresentation() {}
-        func guideClearFullPath() {}
     }
 
     private final class HoldInput: TalkSpeechInput {

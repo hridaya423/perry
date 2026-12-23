@@ -1,7 +1,6 @@
 import Foundation
 import XCTest
 import PerryBrain
-import PerryRuntimes
 @testable import Perry
 
 final class UIStepsSafetyTests: XCTestCase {

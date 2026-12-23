@@ -61,6 +61,8 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(Keys.parse("F3")?.name, "f3")
         XCTAssertEqual(Keys.parse("cmd++")?.name, "=")
         XCTAssertEqual(Keys.parse("cmd+-")?.name, "-")
+        XCTAssertEqual(Keys.parse("period")?.name, ".")
+        XCTAssertEqual(Keys.parse("cmd+plus"), Keys.parse("cmd++"))
         XCTAssertNil(Keys.parse("hello"))
         XCTAssertEqual(Keys.presses("cmd+= 3 times"), ["cmd+=", "cmd+=", "cmd+="])
         XCTAssertEqual(Keys.presses("Down x2"), ["Down", "Down"])

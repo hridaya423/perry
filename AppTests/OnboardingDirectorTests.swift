@@ -2,7 +2,6 @@ import XCTest
 import AppKit
 import SwiftUI
 import PerryCore
-import PerryBrain
 @testable import Perry
 
 @MainActor

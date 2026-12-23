@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import PerryGuide
 import PerryRuntimes
 
 enum ScreenWorkerScope: Hashable, Sendable {
@@ -251,10 +250,6 @@ actor ScreenWorkerService {
         admission = .closed
         try await stopWorkers()
         await maintenanceCompletion?.value
-    }
-
-    func reloadConfiguration() async throws {
-        try await withWorkersStopped {}
     }
 
     /// One check serves every caller that arrives while it runs. A second `.health` worker would be

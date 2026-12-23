@@ -19,7 +19,6 @@ final class GuideStartupOverlapTests: XCTestCase {
         func guideInteractiveFrames() -> [CGRect] { [] }
         func guideShowFullPath(_ viewPlan: EverythingViewPlan) {}
         func guideClearPresentation() {}
-        func guideClearFullPath() {}
         func guideTargetHint() -> ScreenTargetHint { ScreenTargetHint() }
         func guideAppBundleID(for targetHint: ScreenTargetHint) -> String? { targetHint.bundleID }
         func guideSpatialRegionDescription() -> String? { spatialReads += 1; return nil }

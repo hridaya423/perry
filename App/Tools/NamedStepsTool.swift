@@ -227,7 +227,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), spots.last?.action != .scroll)
                     case .press, .type:
                         let named = feed.steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key, .spot: false } }
-                        let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor, since: pressedIn, mayReplace: mayReplace, readsBack: readsBack, context: context)
+                        let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor && Self.types(named.prefix(1)), since: pressedIn, mayReplace: mayReplace, readsBack: readsBack, context: context)
                         if case .type = feed.steps[count - 1], !checked { written.append(typed) }
                         receipts.append(receipt)
                         isProven = checked
@@ -291,8 +291,9 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     /// The window as it is now: its picture, and its names where it has any.
-    func show(_ told: String, isError: Bool, call: ToolCall, context: ToolContext) async -> ToolResult {
-        let view = isDrawn(context.runID) ? View(text: "", isReadable: false) : await Self.look(observations: worker.observations, runID: context.runID, screenIsChanging: true)
+    func show(_ told: String, isError: Bool, wantsNames: Bool = false, call: ToolCall, context: ToolContext) async -> ToolResult {
+        let isUnnamed = isDrawn(context.runID) && !(wantsNames && !WindowEyes.isBlind(worker.observations.target(runID: context.runID)?.bundleID))
+        let view = isUnnamed ? View(text: "", isReadable: false) : await Self.look(observations: worker.observations, runID: context.runID, screenIsChanging: true)
         return await answer(told, view, needsPicture: true, isError: isError, call: call, context: context)
     }
 
@@ -473,7 +474,12 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let front = await front(runID, orApp: true), let pid = front.processID else { throw Stopped(reason: "no window Perry may use is in front.") }
         guard !NativeDocumentInput.terminals.contains(front.bundleID ?? "") else { throw Stopped(reason: Self.noTerminal) }
         let parsed = Keys.parse(keys)
-        if parsed?.erases == true { try mayLose(CursorText.selection(pid), mayReplace: mayReplace, runID: runID) }
+        let selected = CursorText.selection(pid)
+        if parsed?.erases == true { try mayLose(selected, mayReplace: mayReplace, runID: runID) }
+        if parsed?.removes == true, selected == nil, !mayReplace, !typesLater, let objection = worker.observations.errand(runID: runID).objection(toRemovingIn: Keys.cursorRole(pid)) {
+            PerfMark.write("do.kept_selection", runID: runID)
+            throw Stopped(reason: objection)
+        }
         let isStyling = selectWritten(for: parsed?.style.map { [$0] } ?? [], typesLater: typesLater, pid: pid, runID: runID)
         defer { if isStyling { CursorText.deselect(pid) } }
         // A drawing or a sheet has no names that a key would change, and an app busy with one can take seconds to give them.

@@ -1,5 +1,4 @@
 import XCTest
-import PerryCore
 import PerryRuntimes
 @testable import Perry
 

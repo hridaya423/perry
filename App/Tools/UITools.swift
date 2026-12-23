@@ -276,7 +276,7 @@ private struct UIToolDefinition: Sendable {
             schema: objectSchema(finishSchemaProperties, target: true),
             headline: headline,
             plan: { request in
-                await resolveTarget(request, exactButton: kind == .click).map { resolved in
+                await resolveTarget(request, isClick: kind == .click).map { resolved in
                     UIPlan(
                         operation: kind.operation(windowPixels(resolved.target, request)),
                         bundleID: resolved.bundleID,
@@ -329,7 +329,7 @@ private func staleElement(_ elementID: String) -> ToolResolutionError {
     ToolResolutionError(message: "element \(elementID) is stale or unknown")
 }
 
-private func resolveTarget(_ request: UIPlanRequest, exactButton: Bool = false) async -> Result<ResolvedTarget, ToolResolutionError> {
+private func resolveTarget(_ request: UIPlanRequest, isClick: Bool = false) async -> Result<ResolvedTarget, ToolResolutionError> {
     let args = request.arguments
     let observations = request.observations
     if let elementID = args["elementID"]?.stringValue {
@@ -359,14 +359,7 @@ private func resolveTarget(_ request: UIPlanRequest, exactButton: Bool = false) 
         ))
     }
     if let description = args["describe"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !description.isEmpty {
-        if exactButton, PreparedAct.enabledInEnvironment, args["label"] == nil,
-           let snapshot = observations.snapshot(runID: request.runID),
-           let button = snapshot.exactButton(named: description, bundleID: args["bundleID"]?.stringValue) {
-            let point = ComputerCoordinates(x: button.frame.midX, y: button.frame.midY)
-            return .success(ResolvedTarget(target: .element(id: button.id, label: button.label, point: point),
-                                           bundleID: snapshot.window?.bundleID, requiresSnapshotToken: true))
-        }
-        return await locateDescribed(description, request, click: exactButton)
+        return await locateDescribed(description, request, click: isClick)
     }
     if let label = args["label"]?.stringValue {
         return .success(ResolvedTarget(target: .label(label, point: nil), bundleID: args["bundleID"]?.stringValue))
@@ -577,9 +570,6 @@ private struct UIToolExecutor: ToolExecutor {
         case .success(let built): plan = built
         case .failure(let error): return .text(call.id, "\(definition.name): \(error.message)", isError: true)
         }
-        worker.observations.shadow.ordinary(
-            PreparedOrdinary(plan.operation, label: plan.actuationLabel, at: plan.actuation), runID: context.runID
-        )
         let engagedPID = await bringForward(plan.bundleID, observations: worker.observations, context: context)
         let action = ComputerAction(
             stepID: call.id, operation: plan.operation,
@@ -825,11 +815,6 @@ struct UIStepsExecutor: ToolExecutor {
         if !context.unattended, call.arguments["replaces"]?.boolValue != true, let objection = losesText(planned.map(\.operation), context: context) {
             return .text(call.id, "I sent nothing: \(objection)", isError: true)
         }
-        for step in planned {
-            worker.observations.shadow.ordinary(
-                PreparedOrdinary(step.operation, label: step.target?.label, at: step.target?.point), runID: context.runID
-            )
-        }
         let bundleID = call.arguments["bundleID"]?.stringValue ?? worker.observations.snapshot(runID: context.runID)?.window?.bundleID
         await bringForward(bundleID, observations: worker.observations, context: context)
         let observations = worker.observations
@@ -989,7 +974,7 @@ struct UIStepsExecutor: ToolExecutor {
             return .text(call.id, "I sent nothing: \(objection)", isError: true)
         }
         let tool = NamedStepsTool(worker: worker)
-        var receipts: [String] = []
+        var receipts: [String] = [], hasMissed = false
         for (index, part) in parts.enumerated() {
             let isLast = index == parts.count - 1, next = isLast ? nil : parts[index + 1]
             let isBeforeKeys = if case .keys = next { true } else { isLast && beforeKeys }
@@ -1003,12 +988,20 @@ struct UIStepsExecutor: ToolExecutor {
                     if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, call: call, context: context) }
                     continue
                 }
+                if !isBeforeKeys, held.isEmpty, observations.errand(runID: runID).isDead(pixel, clicks: clicks) {
+                    PerfMark.write("steps.dead_spot", runID: runID)
+                    return await tool.show("\(receipts.isEmpty ? "I sent nothing" : "Done: \(receipts.joined(separator: " "))\nThen it stopped"): a click at \(Int(pixel.x)), \(Int(pixel.y)) just did nothing. It may already be chosen, or not be a control. Press one of the names below or click somewhere else.\n\n", isError: true, wantsNames: true, call: call, context: context)
+                }
                 let spot = await WindowEyes.Target.spot(point, in: window, asSeenIn: index == 0 && isFresh ? picture : nil)
                 do {
                     guard let spot else { throw VerifiedAXSession.Failure.windowChanged }
                     try await press(spot, clicks: clicks, held: held, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
                     receipts.append("\(receipt).")
                 } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
+                    if !isBeforeKeys, held.isEmpty {
+                        observations.missed(pixel, clicks: clicks, runID: runID)
+                        hasMissed = true
+                    }
                     receipts.append(isBeforeKeys ? "\(receipt)." : "\(receipt), and nothing visible changed.")
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("steps.no_spot.\(spot == nil ? "stale" : "\(failure)")", runID: runID)
@@ -1016,7 +1009,7 @@ struct UIStepsExecutor: ToolExecutor {
                     return await tool.show("Done: \(receipts.joined(separator: " "))\nThen it stopped, because the window changed. The steps after that were not sent.\n\n", isError: true, call: call, context: context)
                 }
                 if isLast, isMidway { return .text(call.id, receipts.joined(separator: " ")) }
-                if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, call: call, context: context) }
+                if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, wantsNames: hasMissed, call: call, context: context) }
             case .keys(let keys):
                 let result = try await tool.run(StepFeed(keys, call: NamedKeys.call(call)), context: context, screenIsChanging: index > 0, isAtCursor: true, isMidway: !isLast)
                 guard !isLast, !result.isError else {
@@ -1167,6 +1160,9 @@ struct UIStepsExecutor: ToolExecutor {
                 // A click earlier in the batch moves the cursor, so what is selected now says nothing.
                 let text = isAllSelected ? CursorText.document(pid) : index == 0 ? CursorText.selection(pid) : nil
                 if let objection = errand.objection(toLosing: text) { return objection }
+                let removes = NamedKeys.steps(operation)?.contains { if case .key(let name) = $0 { Keys.parse(name)?.removes == true } else { false } } == true
+                let typesLater = operations[(index + 1)...].contains { if case .typeText = $0 { true } else { false } }
+                if removes, !typesLater, text == nil, let objection = errand.objection(toRemovingIn: isAllSelected || index == 0 ? pid.flatMap(Keys.cursorRole) : nil) { return objection }
                 isAllSelected = false
             case .setValue(_, let target), .typeText(_, let target?):
                 guard let row = target.id.flatMap(LiveRows.number)?.row, let outline = observations.snapshot(runID: context.runID)?.liveOutline else { continue }

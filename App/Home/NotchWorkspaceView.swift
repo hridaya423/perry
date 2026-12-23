@@ -2,9 +2,7 @@ import AppKit
 import SwiftUI
 import PerryBrain
 import PerryCore
-import PerryGuide
 import PerryOverlay
-import PerryRuntimes
 
 struct NotchWorkspaceView: View {
     @ObservedObject var model: HomeModel

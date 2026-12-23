@@ -1,5 +1,4 @@
 import Foundation
-import PerryCore
 import os
 
 protocol WireDecoder {

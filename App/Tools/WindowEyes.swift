@@ -1,7 +1,6 @@
 import AppKit
 import os
 import PerryBrain
-import PerryCore
 import Vision
 
 /// Finds one thing in a window that accessibility can't describe, by looking at the window, and presses it.
@@ -722,8 +721,7 @@ enum WindowEyes {
         let bytes: [UInt8]
 
         init(rows: Int, bytes: [UInt8]) {
-            self.rows = rows
-            self.bytes = bytes
+            (self.rows, self.bytes) = (rows, bytes)
         }
 
         init?(_ image: CGImage) {

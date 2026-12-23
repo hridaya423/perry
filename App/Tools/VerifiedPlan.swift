@@ -88,12 +88,12 @@ struct VerifiedPlan: Sendable {
         var now: @Sendable () -> Duration
         var sleep: @Sendable (Duration) async throws -> Void
         var evidenceTimeout: Duration = .seconds(4)
-        var pressTimeout: Duration = .milliseconds(1500)
+        var pressTimeout: Duration = .milliseconds(1000)
         var clearTimeout: Duration = .milliseconds(80)
         var searchTimeout: Duration = .milliseconds(600)
         var totalTimeout: Duration = .seconds(45)
         var initialPoll: Duration = .milliseconds(25)
-        var maxPoll: Duration = .milliseconds(400)
+        var maxPoll: Duration = .milliseconds(200)
 
         static var live: Timing {
             let epoch = ContinuousClock.now

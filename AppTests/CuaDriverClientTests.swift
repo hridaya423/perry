@@ -2,7 +2,6 @@ import Foundation
 import Darwin
 import XCTest
 import PerryBrain
-import PerryCore
 import PerryGuide
 import PerryRuntimes
 @testable import Perry

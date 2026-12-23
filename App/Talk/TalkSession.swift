@@ -66,9 +66,10 @@ final class TalkSession: ObservableObject {
         var prepareInput: () -> Void = {}
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
-        var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Void)?
-        /// The main brain costs more to ask than a fast one, so it is asked when the user pauses, not at every word.
-        var planningIsCostly: () -> Bool = { false }
+        /// False when the request needs the main brain.
+        var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Bool)?
+        /// Asks the main brain for its first move, which waits until the user lets go.
+        var askAhead: ((String, GuideObservation) async -> Void)?
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         /// Reads the window for the model while the request is still being saved.
@@ -132,10 +133,11 @@ final class TalkSession: ObservableObject {
     private var rehearsal: Task<Void, Never>?
     private var rehearsing = ""
     private var rehearsals = 0
-    private var planTask: Task<Void, Never>?
+    private var planTask: Task<Void, Never>?, keptPlan: Task<Void, Never>?
     private var lookTask: Task<Void, Never>?
     private var planned = ""
     private var plans = 0
+    private var asks = 0
     private var early = TalkSession.noEarlySteps
     private var earlyTask: Task<Void, Never>?
     private var scannedClick: VerifiedAXSession.ClickScan?
@@ -353,7 +355,9 @@ final class TalkSession: ObservableObject {
         rehearsal?.cancel()
         guard rehearsals < Self.maxRehearsals, QuickPick.eligible(heard), !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         rehearsal = Task { @MainActor [weak self] in
-            guard (try? await Task.sleep(for: Self.burst, tolerance: .zero)) != nil, let observation = try? await captureTask.value, !Task.isCancelled,
+            try? await Task.sleep(for: Self.burst, tolerance: .zero)
+            await self?.waitForPause()
+            guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.rehearsals += 1
@@ -368,35 +372,37 @@ final class TalkSession: ObservableObject {
         let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
         let key = SpokenNumbers.key(goal)
         // The slower recognizer repeats words the faster one already sent.
-        guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), OnePlan.eligible(goal),
+        let canPlan = OnePlan.eligible(goal), canAsk = !isFinal && done.isEmpty && services.askAhead != nil && AgentCoordinator.canAskAhead(goal)
+        guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), canPlan || canAsk,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
+        // The same words again are the same question, and cancelling it would throw away the answer on its way.
+        if isFinal, key == planned { keptPlan = planTask } else { planTask?.cancel() }
         planned = key
-        planTask?.cancel()
         planTask = Task { @MainActor [weak self] in
             if !isFinal {
-                try? await Task.sleep(for: Self.burst, tolerance: .zero)
+                try? await Task.sleep(for: self?.input?.isPausing == true ? .milliseconds(5) : Self.burst, tolerance: .zero)
                 await self?.waitForPause()
             }
             guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
-            await plan(goal, pinned, isFinal)
+            if canPlan, await plan(goal, pinned, isFinal) { return }
+            guard canAsk, let self, !Task.isCancelled, input?.isPausing == true, asks < Self.maxAsks else { return }
+            asks += 1
+            await services.askAhead?(goal, observation)
         }
     }
 
     private static let maxPlans = 10
-    private static let pause: TimeInterval = 0.12
+    private static let maxAsks = 2
+    private static let longestWait: Duration = .milliseconds(400)
 
-    /// Words arrive a moment after they are spoken, so the microphone knows about a pause before the text does.
+    /// A question about half a sentence is thrown away, and each one costs the user a model call. More words cancel this wait.
     private func waitForPause() async {
-        guard services.planningIsCostly() else { return }
-        guard input?.lastVoicedUptime != nil else {
-            try? await Task.sleep(for: .milliseconds(250))
-            return
-        }
-        while !Task.isCancelled, let voiced = input?.lastVoicedUptime, ProcessInfo.processInfo.systemUptime - voiced < Self.pause {
-            try? await Task.sleep(for: .milliseconds(15), tolerance: .zero)
+        let deadline = ContinuousClock.now + Self.longestWait
+        while !Task.isCancelled, input?.isPausing == false, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10), tolerance: .zero)
         }
     }
 
@@ -484,11 +490,13 @@ final class TalkSession: ObservableObject {
         rehearsing = ""
         rehearsals = 0
         planTask?.cancel()
-        planTask = nil
+        keptPlan?.cancel()
+        (planTask, keptPlan) = (nil, nil)
         lookTask?.cancel()
         lookTask = nil
         planned = ""
         plans = 0
+        asks = 0
         QuickPick.forgetRehearsal()
     }
 

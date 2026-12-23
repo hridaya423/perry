@@ -1,8 +1,5 @@
 import AppKit
 import XCTest
-import PerryBrain
-import PerryCore
-import PerryGuide
 import PerryOverlay
 @testable import Perry
 

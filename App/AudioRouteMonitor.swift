@@ -113,23 +113,6 @@ final class AudioRouteMonitor {
         )
     }
 
-    func stop() {
-        guard let listener else { return }
-        removeMuteListener()
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectRemovePropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            DispatchQueue.main,
-            listener
-        )
-        self.listener = nil
-    }
-
     private func checkForChange() {
         let nextDeviceID = currentDeviceID()
         guard nextDeviceID != 0 else { return }

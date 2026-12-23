@@ -1,6 +1,5 @@
 import AppKit
 import PerryBrain
-import PerryGuide
 import PerryOverlay
 import XCTest
 @testable import Perry
