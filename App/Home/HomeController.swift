@@ -500,8 +500,21 @@ final class HomeController {
 
     private func saveInput(_ request: PerryThread.WaitingInput, to threadID: UUID) -> Task<Void, Error> {
         let isRetry = homeModel.unsavedInputs.contains { $0.id == request.id }
-        homeModel.savingInputs.insert(request.id)
         let previousSave = inputSaveTask
+        if !isRetry, pendingDrafts.isEmpty, let store = threadStore {
+            // The main thread is redrawing now, and whoever waits for this save is about to act for the user.
+            let saved = Task.detached(priority: .userInitiated) {
+                _ = await previousSave?.result
+                do { try await store.stageInput(request, to: threadID) } catch {
+                    await self.retainUnsavedInput(request, threadID: threadID, error: error)
+                    throw error
+                }
+                Task { @MainActor in self.refreshSoon() }
+            }
+            inputSaveTask = saved
+            return saved
+        }
+        homeModel.savingInputs.insert(request.id)
         let saved = Task { @MainActor in
             _ = await previousSave?.result
             defer { self.homeModel.savingInputs.remove(request.id) }

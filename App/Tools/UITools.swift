@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import PerryBrain
 import PerryCore
+import PerryGuide
 import PerryRuntimes
 
 typealias LocateTarget = @Sendable (_ description: String, _ screenshot: Data, _ windowSize: CGSize, _ candidates: [ClickGrounder.Candidate], _ accepts: @escaping @Sendable (CGPoint) -> Bool) async throws -> ClickGrounder.Located
@@ -796,6 +797,7 @@ struct UIStepsExecutor: ToolExecutor {
             return .text(call.id, "ui.steps: needs 1 to 20 steps", isError: true)
         }
         guard !steps.isEmpty else { return await freshView(call, Self.name, reason: "there were no steps", worker: worker, context: context) }
+        if !context.unattended, let result = try await runNatively(steps, call: call, context: context) { return result }
         var call = call
         if !context.unattended, worker.holdsRunWorker(runID: context.runID), !worker.observations.isLiveOff(runID: context.runID) {
             switch await refresh(steps, call: call, context: context) {
@@ -931,6 +933,101 @@ struct UIStepsExecutor: ToolExecutor {
         }
         PerfMark.write("steps.stale.\(usesNumbers ? "numbers" : isSame ? "size" : "window")", runID: context.runID)
         return .stale(ToolResult(callID: call.id, content: [.text("ui.steps: the window has changed since the view you used, so I sent nothing. This is the window now. Use its numbers and pixels.")] + seen, isError: true))
+    }
+
+    enum NativeStep: Equatable {
+        /// In pixels of the picture the model saw.
+        case spot(CGPoint, clicks: Int = 1)
+        case keys([OnePlan.Step])
+    }
+
+    /// Nil unless every step is a click on a spot, a key, or typing where the cursor is.
+    static func native(_ steps: [JSONValue]) -> [NativeStep]? {
+        var result: [NativeStep] = []
+        for step in steps {
+            guard (step["elementID"] ?? .null) == .null else { return nil }
+            if let clicks = ["click": 1, "doubleclick": 2][step["action"]?.stringValue ?? ""] {
+                guard let x = step["x"]?.doubleValue, let y = step["y"]?.doubleValue, step["modifiers"]?.arrayValue?.isEmpty != false else { return nil }
+                result.append(.spot(CGPoint(x: x, y: y), clicks: clicks))
+                continue
+            }
+            guard (step["x"] ?? .null) == .null, (step["y"] ?? .null) == .null, let keys = operation(step).flatMap(NamedKeys.steps) else { return nil }
+            if case .keys(let before) = result.last { result[result.count - 1] = .keys(before + keys) } else { result.append(.keys(keys)) }
+        }
+        return result
+    }
+
+    private static func operation(_ step: JSONValue) -> ComputerAction.Operation? {
+        switch step["action"]?.stringValue {
+        case "type": step["text"]?.stringValue.map { .typeText(text: $0, target: nil) }
+        case "key": step["key"]?.stringValue.map { .pressKey(key: $0.lowercased(), modifiers: step["modifiers"]?.arrayValue?.compactMap(\.stringValue), target: nil) }
+        case "hotkey": step["keys"]?.arrayValue.map { .hotkey(keys: $0.compactMap { $0.stringValue?.lowercased() }, target: nil) }
+        default: nil
+        }
+    }
+
+    /// The driver lists every control before and after it acts, which clicks on a spot and keys don't need, and in a window that draws its own
+    /// contents it takes a second or more to find nothing. Perry does these itself. Nil when nothing was sent and the driver should try.
+    private func runNatively(_ steps: [JSONValue], call: ToolCall, context: ToolContext) async throws -> ToolResult? {
+        let observations = worker.observations, runID = context.runID
+        guard let parts = Self.native(steps), let seen = observations.snapshot(runID: runID), let window = await Self.window(of: seen), let size = seen.imageSize, size.width > 0,
+              let picture = seen.screenshotData, observations.errand(runID: runID).seesPictures,
+              WindowEyes.isBlind(window.bundleID) || FinishClaim(call.arguments) == nil, !NativeDocumentInput.terminals.contains(window.bundleID),
+              await EnvironmentProbe.frontmostTarget().windowID == window.windowID else { return nil }
+        if call.arguments["replaces"]?.boolValue != true, let objection = losesText(steps.compactMap { Self.operation($0) ?? .click(.point(ComputerCoordinates(x: 0, y: 0))) }, context: context) {
+            return .text(call.id, "ui.steps: I sent nothing: \(objection)", isError: true)
+        }
+        let tool = NamedStepsTool(worker: worker)
+        var receipts: [String] = []
+        for (index, part) in parts.enumerated() {
+            let isLast = index == parts.count - 1
+            switch part {
+            case .spot(let pixel, let clicks):
+                let receipt = "\(clicks == 1 ? "Clicked" : "Double-clicked") at \(Int(pixel.x)), \(Int(pixel.y))"
+                let point = CGPoint(x: pixel.x / size.width * window.width, y: pixel.y / size.width * window.width)
+                let spot = await WindowEyes.Target.spot(point, in: window, asSeenIn: index == 0 ? picture : nil)
+                do {
+                    guard let spot else { throw VerifiedAXSession.Failure.windowChanged }
+                    try await press(spot, clicks: clicks, context: context)
+                    receipts.append("\(receipt).")
+                } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
+                    receipts.append("\(receipt), and nothing visible changed.")
+                } catch let failure as VerifiedAXSession.Failure {
+                    PerfMark.write("steps.no_spot.\(spot == nil ? "stale" : "\(failure)")", runID: runID)
+                    guard index > 0 else { return nil }
+                    return await tool.show("Done: \(receipts.joined(separator: " "))\nThen it stopped, because the window changed. The steps after that were not sent.\n\n", isError: true, call: call, context: context)
+                }
+                if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, call: call, context: context) }
+            case .keys(let keys):
+                let result = try await tool.run(keys, call: NamedKeys.call(call), context: context, screenIsChanging: index > 0, isAtCursor: true, isMidway: !isLast)
+                guard !isLast, !result.isError else {
+                    return receipts.isEmpty ? result : ToolResult(callID: call.id, content: [.text(receipts.joined(separator: " "))] + result.content, isError: result.isError)
+                }
+                receipts += result.content.compactMap { if case .text(let text) = $0 { text } else { nil } }
+            }
+        }
+        return nil
+    }
+
+    /// The picture that came with the request says where its window was, and not which one it was.
+    private static func window(of seen: AgentObservationStore.Snapshot) async -> ScreenWindowTarget? {
+        if let window = seen.window { return window }
+        guard let bounds = seen.windowBoundsAX, let front = VerifiedAXSession.frontTarget(await EnvironmentProbe.frontmostTarget()),
+              abs(front.x - bounds.minX) <= WindowCamera.sizeTolerance, abs(front.y - bounds.minY) <= WindowCamera.sizeTolerance,
+              abs(front.width - bounds.width) <= WindowCamera.sizeTolerance, abs(front.height - bounds.height) <= WindowCamera.sizeTolerance else { return nil }
+        return front
+    }
+
+    private func press(_ spot: WindowEyes.Target, clicks: Int, context: ToolContext) async throws {
+        let window = spot.camera.target, runID = context.runID
+        try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+            onActuation?(spot.screenPoint, nil)
+            try await spot.press(clicks: clicks, within: .milliseconds(300), mayContinue: { try await context.checkContinuation() }, didPress: {
+                AppActionJournal.shared.record(AppUndoCapture.planStep(.click, spot.control, pid: window.processID), run: runID)
+                PerfMark.write("steps.spot", runID: runID)
+            })
+        }
+        SharedLook.forget()
     }
 
     /// Clicks that all give a name, when one of the names has no number in the list. The driver can't press those, and `ui.do` can.

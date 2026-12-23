@@ -240,6 +240,36 @@ final class SpokenStepsTests: XCTestCase {
         }
     }
 
+    func testTheModelIsAskedWhilePerryStillLooks() async {
+        for isThere in [false, true] {
+            let events = Log()
+            let model = Model { _ in events.add("asked") }
+            let provider = SpokenStepsProvider(base: model, receipts: [], look: { events.add("looked"); return "stale" }, asksAhead: true) {
+                if events.all.contains("pressed") { return .finished("Clicked it.") }
+                try? await Task.sleep(for: .milliseconds(100))
+                events.add("searched")
+                return isThere ? .press(.init(call: ToolCall(id: "0", name: "press", arguments: .object([:])), receipt: "Clicked it.", preparation: nil)) : .stuck
+            }
+            let host = PerryToolHost(executors: [Press { _ in events.add("pressed"); return true }])
+            var text = ""
+            for await event in AgentLoop(provider: provider, host: host).run(system: "", messages: [.user([.text("go")])], context: ToolContext(surface: .agent, runID: UUID())) {
+                if case .textDelta(let delta) = event { text += delta }
+            }
+            XCTAssertEqual(events.all, ["asked", "searched"] + (isThere ? ["pressed"] : []))
+            XCTAssertEqual(text, isThere ? "Clicked it." : "The model finished it.")
+        }
+    }
+
+    func testAProviderThatActsByItselfIsNeverAskedAhead() async {
+        let events = Log()
+        let provider = SpokenStepsProvider(base: Model(executesTools: true) { _ in events.add("asked") }, receipts: [], asksAhead: true) {
+            events.add("searched")
+            return .finished("Done.")
+        }
+        for await _ in AgentLoop(provider: provider, host: PerryToolHost(executors: [])).run(system: "", messages: [.user([.text("go")])], context: ToolContext(surface: .agent, runID: UUID())) {}
+        XCTAssertEqual(events.all, ["searched"])
+    }
+
     func testAnUnverifiedStepStopsEverythingAfterIt() async {
         for executesTools in [false, true] {
             let run = await finish(steps: 3, failing: "1", executesTools: executesTools)

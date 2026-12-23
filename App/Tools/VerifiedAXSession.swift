@@ -320,16 +320,16 @@ actor VerifiedAXSession {
         CGEventSource.buttonState(.combinedSessionState, button: .left) || CGEventSource.buttonState(.combinedSessionState, button: .right)
     }
 
-    /// One left click addressed to a window, so the user's pointer never moves.
-    static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, hoverFirst: Bool = false) -> [CGEvent]? {
+    /// One left click, or a double one, addressed to a window, so the user's pointer never moves.
+    static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, hoverFirst: Bool = false, clicks: Int = 1) -> [CGEvent]? {
         guard PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
               CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else { return nil }
         let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
         let address = PerryReactionWindow(processID: target.processID, windowID: id)
         let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
-        let types: [CGEventType] = (hoverFirst ? [.mouseMoved] : []) + [.leftMouseDown, .leftMouseUp]
+        let types: [(CGEventType, Int64)] = (hoverFirst ? [(.mouseMoved, 0)] : []) + (1...Int64(clicks)).flatMap { [(.leftMouseDown, $0), (.leftMouseUp, $0)] }
         let events = types.compactMap {
-            PerryReactionSession.mouseEvent($0, at: point, local: local, clickState: $0 == .mouseMoved ? 0 : 1, group: group, target: address, source: source)
+            PerryReactionSession.mouseEvent($0.0, at: point, local: local, clickState: $0.1, group: group, target: address, source: source)
         }
         return events.count == types.count ? events : nil
     }

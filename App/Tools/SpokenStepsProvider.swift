@@ -21,6 +21,8 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
     private let recovers: @Sendable () async -> Bool
     /// The window as it is now, read on this Mac, so the real model needn't spend its first turn looking.
     private let look: @Sendable () async -> String?
+    /// The first step may well not be there, so the real model is asked the whole request while Perry looks for it.
+    private let asksAhead: Bool
     private let lock = NSLock()
     private var receipts: [String]
     private var pending: QuickPick.Choice?
@@ -28,11 +30,12 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
     private var handedOver = false
 
     init(base: any ModelProvider, receipts: [String], recovers: @escaping @Sendable () async -> Bool = { false },
-         look: @escaping @Sendable () async -> String? = { nil }, next: @escaping @Sendable () async -> Next) {
+         look: @escaping @Sendable () async -> String? = { nil }, asksAhead: Bool = false, next: @escaping @Sendable () async -> Next) {
         self.base = base
         self.recovers = recovers
         self.receipts = receipts
         self.look = look
+        self.asksAhead = asksAhead && !base.executesTools
         self.next = next
     }
 
@@ -83,9 +86,17 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
             if pending.call.name == NamedStepsTool.name { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }
             advance(past: pending)
         }
+        var ahead = isFirstCall && asksAhead ? base.stream(request, executeTool: executeTool, overlaps: overlaps) : nil
         while true {
             let next = await next()
             try Task.checkCancellation()
+            if case .stuck = next, let ahead {
+                lock.withLock { handedOver = true }
+                PerfMark.mark("steps.asked_ahead")
+                for try await event in ahead { events.yield(event) }
+                return
+            }
+            ahead = nil
             let choice: QuickPick.Choice
             switch next {
             case .press(let found): choice = found

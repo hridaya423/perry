@@ -260,7 +260,9 @@ final class TalkSession: ObservableObject {
     }
 
     private static func lookAhead(_ hint: ScreenTargetHint?) async {
-        if let hint { await WindowEyes.prepare(hint) }
+        guard let hint else { return }
+        MenuCommand.take(hint.processID)
+        await WindowEyes.prepare(hint)
     }
 
     func keyUp() {

@@ -80,6 +80,32 @@ final class ErrandTests: XCTestCase {
         XCTAssertNil(store.snapshot(runID: run), "another window")
     }
 
+    func testPerryDoesSpotsAndKeysItself() {
+        func step(_ fields: [String: JSONValue]) -> JSONValue { .object(fields) }
+        let spot = step(["action": .string("click"), "x": .number(420), "y": .number(300)])
+        let key = step(["action": .string("key"), "key": .string("Return")]), search = step(["action": .string("key"), "key": .string("F3")])
+        let type = step(["action": .string("type"), "text": .string("UV Sphere")])
+        XCTAssertEqual(UIStepsExecutor.native([spot, key, search, type, step(["action": .string("doubleclick"), "x": .number(4), "y": .number(3)])]),
+                       [.spot(CGPoint(x: 420, y: 300)), .keys([.key("return"), .key("f3"), .type("UV Sphere")]), .spot(CGPoint(x: 4, y: 3), clicks: 2)])
+        XCTAssertNil(UIStepsExecutor.native([step(["action": .string("click"), "elementID": .string("3:12")])]))
+        XCTAssertNil(UIStepsExecutor.native([spot, step(["action": .string("scroll"), "direction": .string("down")])]))
+        XCTAssertNil(UIStepsExecutor.native([step(["action": .string("click"), "x": .number(1), "y": .number(1), "modifiers": .array([.string("shift")])])]))
+        XCTAssertNil(UIStepsExecutor.native([step(["action": .string("type"), "text": .string("Tea"), "x": .number(1), "y": .number(1)])]))
+    }
+
+    func testASpotLooksTheSameUnderABlinkingCursorButNotUnderSomethingNew() {
+        let window = ScreenWindowTarget(bundleID: "app", processID: 1, windowID: 1, connectionGeneration: 0, sessionID: "", title: "", x: 0, y: 0, width: 960, height: 200, zIndex: nil, isOnScreen: true, isOnCurrentSpace: true)
+        let old = WindowEyes.Pixels(rows: 100, bytes: Array(repeating: 200, count: 48_000)), point = CGPoint(x: 400, y: 100)
+        func changed(_ columns: Range<Int>, _ rows: Range<Int>) -> WindowEyes.Pixels {
+            var bytes = old.bytes
+            for row in rows { for column in columns { bytes[row * 480 + column] = 0 } }
+            return .init(rows: 100, bytes: bytes)
+        }
+        XCTAssertTrue(changed(200..<201, 45..<55).looksSame(as: old, around: point, in: window))
+        XCTAssertTrue(changed(0..<100, 0..<100).looksSame(as: old, around: point, in: window))
+        XCTAssertFalse(changed(195..<206, 42..<58).looksSame(as: old, around: point, in: window))
+    }
+
     func testClicksThatGiveNamesWithoutNumbersGoToUIDo() {
         let chooser = "- [0] AXSheet\n - [1] AXButton \"Close\"\n - AXButton (Quick Action)\n - AXStaticText = \"Basic\""
         func click(_ fields: [String: JSONValue]) -> JSONValue { .object(["action": .string("click")].merging(fields) { $1 }) }
@@ -181,5 +207,16 @@ final class ErrandTests: XCTestCase {
     func testAPosterIsNotAPost() {
         XCTAssertFalse(PreparedText.isSensitive("Flyers & Posters"))
         for label in ["Post", "Post reply", "Posting"] { XCTAssertTrue(PreparedText.isSensitive(label), label) }
+    }
+
+    func testBusyAppsAreReadOnlyWhenAskedAbout() async throws {
+        for goal in ["Something's making the Mac feel sluggish, what's hogging the processor", "What's hogging the most memory at the minute", "Why is my Mac so slow",
+                     "How much memory is Safari using", "what's slowing down my computer"] { XCTAssertTrue(BusyApps.isAskedAbout(goal), goal) }
+        for goal in ["Show me the memory side of things", "Write a poem in memory of Sam", "Find a slow cooker recipe", "Make this slower"] { XCTAssertFalse(BusyApps.isAskedAbout(goal), goal) }
+        let told = try XCTUnwrap(BusyApps.told(" 16.9  81808 WindowServer\n  8.0 1198432 T3 Code Helper (Renderer)\n 12.0 437504 T3 Code\nnonsense\n"))
+        XCTAssertTrue(told.contains(": T3 Code 20%, WindowServer 17%"), told)
+        XCTAssertNil(BusyApps.told(""))
+        let now = await BusyApps.now()
+        XCTAssertEqual(now?.contains("Memory: "), true)
     }
 }

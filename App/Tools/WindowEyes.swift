@@ -368,6 +368,8 @@ enum WindowEyes {
     private struct Memory {
         /// Apps that described nothing the last time they were asked. Forgotten when Perry quits.
         var blind = Set<String>()
+        /// Apps that did.
+        var sighted = Set<String>()
         var glimpse: Glimpse?
     }
 
@@ -376,12 +378,21 @@ enum WindowEyes {
     static func isBlind(_ bundleID: String?) -> Bool { bundleID.map { id in memory.withLockUnchecked { $0.blind.contains(id) } } ?? false }
 
     static func remember(_ bundleID: String, isBlind: Bool) {
-        memory.withLockUnchecked { if isBlind { $0.blind.insert(bundleID) } else { $0.blind.remove(bundleID) } }
+        memory.withLockUnchecked {
+            if isBlind { $0.blind.insert(bundleID); $0.sighted.remove(bundleID) } else { $0.blind.remove(bundleID); $0.sighted.insert(bundleID) }
+        }
     }
 
     /// Looks ahead while the user is still talking. Nothing leaves this Mac.
     @concurrent static func prepare(_ hint: ScreenTargetHint) async {
-        guard isBlind(hint.bundleID) else { return }
+        guard let bundleID = hint.bundleID else { return }
+        if !isBlind(bundleID) {
+            // The first request in an app is the one that would otherwise pay for finding out.
+            guard !memory.withLockUnchecked({ $0.sighted.contains(bundleID) }),
+                  case .controls(let controls, _, let window, false) = await VerifiedAXSession.open(hint, runID: UUID(), budget: QuickPick.readLimit) else { return }
+            remember(bundleID, isBlind: QuickPick.isBlind(controls, in: window))
+            guard isBlind(bundleID) else { return }
+        }
         async let opened = VerifiedAXSession.open(hint, runID: UUID(), budget: QuickPick.readLimit)
         guard let window = VerifiedAXSession.frontTarget(hint), let seen = await glimpse(window) else { return }
         guard case .controls(let controls, let session, let asked, let isDialog) = await opened, !isDialog,
@@ -495,38 +506,56 @@ enum WindowEyes {
             VerifiedControl(id: "seen", role: "AXButton", label: label, value: nil, enabled: true, frame: CGRect(origin: screenPoint, size: .zero))
         }
 
+        /// A spot the model picked from a picture. Nil when the window is no longer the one in the picture, or looks different there.
+        @concurrent static func spot(_ point: CGPoint, in window: ScreenWindowTarget, asSeenIn picture: Data?) async -> Target? {
+            guard (0..<window.width).contains(point.x), (0..<window.height).contains(point.y),
+                  let camera = try? await WindowCamera.open(window, titleMustMatch: false), let now = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { return nil }
+            if let picture {
+                guard let old = CGImageSourceCreateWithData(picture as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }).flatMap(Pixels.init),
+                      now.looksSame(as: old, around: point, in: window) else { return nil }
+            }
+            return Target(camera: camera, small: now, checked: .now, point: point, label: "")
+        }
+
         /// Presses once, after proving the window still looks the same around the point. Returns once the press visibly does something.
         /// An app that draws itself often needs a moment to notice the pointer first, and what the pointer alone changes proves nothing.
-        @concurrent func press(mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
+        @concurrent func press(clicks: Int = 1, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
             let window = camera.target
-            async let uncovered = Self.isUncovered(screenPoint, pid: window.processID)
+            async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
             if checked.duration(to: .now) > .milliseconds(120) {
                 guard let now = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { throw VerifiedAXSession.Failure.windowChanged }
                 moving = small.changes(from: now)
-                guard !moving.contains(where: { now.isNear($0, point, in: window, within: 16) }) else { throw VerifiedAXSession.Failure.controlChanged }
+                guard !moving.contains(where: { now.isNear($0, point, in: window, within: 16) }) else {
+                    PerfMark.mark("eyes.press.moving")
+                    throw VerifiedAXSession.Failure.controlChanged
+                }
             }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.processID,
                   VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID) else { throw VerifiedAXSession.Failure.notFrontmost }
             let frame = CGRect(x: window.x, y: window.y, width: window.width, height: window.height)
-            guard let events = VerifiedAXSession.clickEvents(at: screenPoint, in: window, window: frame, hoverFirst: true) else {
+            guard let events = VerifiedAXSession.clickEvents(at: screenPoint, in: window, window: frame, hoverFirst: true, clicks: clicks) else {
                 throw VerifiedAXSession.Failure.unsupported
             }
             events[0].postToPid(window.processID)
             try await Task.sleep(for: .milliseconds(8))
             guard let before = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else { throw VerifiedAXSession.Failure.windowChanged }
-            guard await uncovered else { throw VerifiedAXSession.Failure.controlChanged }
+            guard await uncovered else {
+                PerfMark.mark("eyes.press.covered")
+                throw VerifiedAXSession.Failure.controlChanged
+            }
             try await mayContinue()
             guard !VerifiedAXSession.userIsPressing else { throw VerifiedAXSession.Failure.controlChanged }
             guard !Self.isInBackground(window.processID) else { throw VerifiedAXSession.Failure.notFrontmost }
             WindowEyes.forgetGlimpse()
             PerfMark.mark("eyes.press.down")
-            events[1].postToPid(window.processID)
             // Never left held down, even if the task is cancelled here.
-            try? await Task.sleep(for: .milliseconds(8))
-            events[2].postToPid(window.processID)
+            for (index, event) in events.dropFirst().enumerated() {
+                if index > 0 { try? await Task.sleep(for: .milliseconds(8)) }
+                event.postToPid(window.processID)
+            }
             didPress()
-            let start = ContinuousClock.now, deadline = start.advanced(by: .milliseconds(1500))
+            let start = ContinuousClock.now, deadline = start.advanced(by: limit)
             while ContinuousClock.now < deadline {
                 guard let after = await camera.shot(width: Pixels.columns).flatMap(Pixels.init) else {
                     try Task.checkCancellation()
@@ -555,19 +584,36 @@ enum WindowEyes {
             return AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute as CFString, &front) == .success && (front as? Bool) == false
         }
 
-        /// Menus, alerts and other apps' panels can float above a window without being the front window.
+        /// An app's own menus and panels can float above its window without being the front window. The press is addressed to the
+        /// window, so what belongs to another app, like Perry's notch or a notification, never gets it.
         /// On the main thread, because Perry itself answers for a point under its own notch.
-        @MainActor private static func isUncovered(_ point: CGPoint, pid: pid_t) async -> Bool {
-            let system = AXUIElementCreateSystemWide()
-            AXUIElementSetMessagingTimeout(system, 0.05)
-            var hit: AXUIElement?
-            var owner: pid_t = 0
-            guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit,
-                  AXUIElementGetPid(hit, &owner) == .success, owner == pid else { return false }
+        @MainActor private static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
+            func element(in root: AXUIElement) -> (element: AXUIElement, owner: pid_t)? {
+                AXUIElementSetMessagingTimeout(root, 0.05)
+                var hit: AXUIElement?
+                var owner: pid_t = 0
+                guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let hit,
+                      AXUIElementGetPid(hit, &owner) == .success else { return nil }
+                return (hit, owner)
+            }
+            var found = element(in: AXUIElementCreateSystemWide())
+            if let owner = found?.owner, owner != window.processID { found = element(in: AXUIElementCreateApplication(window.processID)) }
+            guard let (hit, owner) = found else { return isOnTop(at: point, window: window) }
+            guard owner == window.processID else { return false }
             return !["AXSecureTextField", "AXMenu", "AXMenuItem"].contains(AXQuery.string(hit, kAXRoleAttribute) ?? "")
                 && AXQuery.string(hit, kAXSubroleAttribute) != "AXSecureTextField"
                 && ![kAXTitleAttribute, kAXDescriptionAttribute].contains { PreparedText.isSensitive(AXQuery.string(hit, $0) ?? "") }
         }
+    }
+
+    /// Whether this is the app's highest window at a point. Asked of macOS itself, for when the app is too busy to say.
+    static func isOnTop(at point: CGPoint, window: ScreenWindowTarget) -> Bool {
+        let top = WindowList.copy([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)?.first { info in
+            guard !EnvironmentProbe.isAdornment(info), info[kCGWindowOwnerPID as String] as? pid_t == window.processID, info[kCGWindowAlpha as String] as? Double ?? 1 > 0,
+                  let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return false }
+            return bounds.contains(point)
+        }
+        return top?[kCGWindowNumber as String] as? Int64 == window.windowID
     }
 
     /// Sees whether a command changed how a window looks, for commands that change no name: a colour, a zoom, a style.
@@ -687,6 +733,13 @@ enum WindowEyes {
             guard rows == other.rows else { return Set(bytes.indices) }
             if bytes == other.bytes { return [] }
             return Set(bytes.indices.filter { abs(Int(bytes[$0]) - Int(other.bytes[$0])) > 8 })
+        }
+
+        /// The model's picture was shrunk and compressed, so a few squares always differ, as they do under a blinking cursor.
+        func looksSame(as old: Pixels, around point: CGPoint, in window: ScreenWindowTarget) -> Bool {
+            guard abs(rows - old.rows) <= 1 else { return false }
+            let near = (0..<min(bytes.count, old.bytes.count)).filter { isNear($0, point, in: window, within: 16) }
+            return near.count { abs(Int(bytes[$0]) - Int(old.bytes[$0])) > 24 } * 4 <= near.count
         }
 
         func isNear(_ index: Int, _ point: CGPoint, in window: ScreenWindowTarget, within limit: CGFloat) -> Bool {
