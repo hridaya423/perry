@@ -51,7 +51,7 @@ export const guides = [
     title: 'What Perry can see on your Mac and where it goes | Perry',
     heading: 'What Perry sees',
     description:
-      'What Perry reads, what leaves your Mac, which windows it stays out of, and how to keep everything on your own computer.',
+      'What Perry reads, what leaves your Mac, which windows it refuses, and how to keep everything on your own computer.',
     updated,
   },
 ];

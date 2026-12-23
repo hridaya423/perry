@@ -6,7 +6,7 @@ export default function Page() {
   return (
     <GuidePage
       path={path}
-      lede="Perry looks at the window you’re using, or the whole screen when a task needs it, only during a session you start. What it needs goes from your Mac to the AI you chose. There’s no Perry server, account or telemetry."
+      lede="Perry looks at the window you’re using, only during a session you start. What it needs goes from your Mac to the AI you chose. There’s no Perry server, account or telemetry."
     >
       <h2>What leaves your Mac</h2>
       <p>
@@ -15,8 +15,7 @@ export default function Page() {
       </p>
       <p>
         Perry can replace names, emails, phone numbers, addresses, card numbers and keys with placeholders before a
-        message is sent. This covers text. Screenshots are sent as they are. A picture of the whole screen leaves out
-        password managers and any window whose title makes Perry ask first.
+        message is sent. This covers text. Screenshots are sent as they are.
       </p>
       <h2>What stays</h2>
       <ul>
@@ -25,11 +24,11 @@ export default function Page() {
         <li>Memory is off until you agree to it. You can erase it by category or all at once.</li>
         <li>“Hey Perry” is off by default. When it’s on, your Mac listens for the phrase and keeps no transcript.</li>
       </ul>
-      <h2>Windows Perry stays out of</h2>
+      <h2>Windows Perry refuses</h2>
       <p>
         Perry won’t read or act in Keychain Access, 1Password, LastPass, Bitwarden, Dashlane or Keeper. In every
-        other app, including browsers, it asks you before it looks at a window whose title mentions a bank, password,
-        payment, billing, checkout or sign-in, unless your request is about that window.
+        other app, including browsers, it refuses windows whose titles mention a bank, password, payment, billing,
+        checkout or sign-in.
       </p>
       <p>
         The title check looks for English words, so it can miss a bank’s page with an unusual title or one in another
@@ -37,9 +36,9 @@ export default function Page() {
       </p>
       <h2>What needs your approval</h2>
       <p>
-        Asking for something is your approval: say “send it” and Perry sends it. When a step would send, pay for or
-        delete something you didn’t ask for, Perry stops and shows you what it’s about to do. You approve that with a
-        click or a key, not by voice, so a video playing nearby can’t say yes for you.
+        Perry asks before it sends a message, moves something to the Trash, overwrites a file or buys anything. You
+        approve with a click or a key. Your voice alone isn’t enough, so a video playing nearby can’t say yes for
+        you.
       </p>
       <h2>Keeping everything on your Mac</h2>
       <p>
@@ -49,7 +48,7 @@ export default function Page() {
       </p>
       <h2>Check it yourself</h2>
       <p>
-        The code is public. The lists of apps Perry stays out of and windows it asks about are in{' '}
+        The code is public. The list of refused windows and the approval rules are in{' '}
         <a href="https://github.com/hridaya423/perry/blob/main/Packages/PerryCore/Sources/PerryCore/TrustGuard.swift">
           TrustGuard.swift
         </a>

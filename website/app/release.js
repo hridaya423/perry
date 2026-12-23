@@ -53,7 +53,7 @@ function questions(version) {
     },
     {
       q: 'What can it see?',
-      a: `The window you’re working in, or your whole screen when a task needs more than one window, and only during a session you start. Perry never reads or acts in a password manager, and it asks before it looks at a banking, sign-in or checkout window. It explains Accessibility, Screen Recording and Microphone access before macOS asks for each one.`,
+      a: `Only the window you’re working in, and only during a session you start. Perry never reads or acts in banking, password manager or checkout windows. It explains Accessibility, Screen Recording and Microphone access before macOS asks for each one.`,
     },
     {
       q: 'Does it keep my screenshots?',
@@ -65,7 +65,7 @@ function questions(version) {
     },
     {
       q: 'Will it act without asking?',
-      a: `Only on what you asked for. If you say “send it”, Perry sends it. If sending, paying or deleting wasn’t part of your request, Perry stops and waits for your click or a key.`,
+      a: `Not on anything that can’t be undone. Sending, deleting, overwriting and buying wait for your click. Your voice alone is never enough.`,
     },
     {
       q: 'Is there a free alternative to OpenAI Skydive?',

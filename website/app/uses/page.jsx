@@ -38,7 +38,7 @@ export default function Page() {
       <h2>When to use something else</h2>
       <ul>
         <li>
-          <b>Passwords.</b> Perry never opens a password manager or types in a password box.
+          <b>Banking and passwords.</b> Perry refuses those windows.
         </li>
         <li>
           <b>Jobs that must be right every time.</b> Use Shortcuts or a script. AI can misread a screen.
