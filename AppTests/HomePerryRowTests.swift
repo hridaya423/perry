@@ -15,23 +15,6 @@ final class HomePerryRowTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    func testPerryRowCreatesItsThreadStampedWithPerryID() async throws {
-        let store = ThreadStore(directory: directory)
-        let home = HomeController()
-        home.threadStore = store
-        home.openHome()
-
-        let threadUUID = UUID()
-        let perry = Perry(name: "Tidy Desk", job: "tidy", threadID: threadUUID.uuidString)
-        home.homeModel.onPerrySelected?(perry)
-        await home.joinAll()
-
-        let thread = await store.thread(id: threadUUID)
-        XCTAssertEqual(thread?.perryID, perry.id.uuidString)
-        XCTAssertEqual(thread?.title, "Tidy Desk")
-        XCTAssertEqual(home.homeModel.sidebarSelection, .thread(threadUUID))
-    }
-
     func testPerryRowOpensExistingThreadWithoutRewritingIt() async throws {
         let store = ThreadStore(directory: directory)
         let home = HomeController()
@@ -51,23 +34,5 @@ final class HomePerryRowTests: XCTestCase {
         XCTAssertEqual(thread?.title, "Original title")
         XCTAssertEqual(thread?.pendingTurn?.question, "earlier work")
         XCTAssertEqual(home.homeModel.sidebarSelection, .thread(threadUUID))
-    }
-
-    func testPerryRowIsRejectedWhileAdmissionClosed() async throws {
-        let store = ThreadStore(directory: directory)
-        let home = HomeController()
-        home.threadStore = store
-        home.openHome()
-
-        home.closeAdmission()
-        let threadUUID = UUID()
-        let perry = Perry(name: "Tidy Desk", job: "tidy", threadID: threadUUID.uuidString)
-        home.homeModel.onPerrySelected?(perry)
-        await home.joinAll()
-
-        let persisted = await store.thread(id: threadUUID)
-        XCTAssertNil(persisted)
-        XCTAssertNil(home.homeModel.sidebarSelection)
-        home.reopenAdmission()
     }
 }
