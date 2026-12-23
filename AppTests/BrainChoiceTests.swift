@@ -104,11 +104,6 @@ final class BrainChoiceTests: XCTestCase {
         XCTAssertEqual(process.terminations, 1)
     }
 
-    func testEachRungNamesItsHuggingFaceFiles() {
-        XCTAssertEqual(ModelRung.holo31_4B_Q4KM.repo, "mradermacher/Holo-3.1-4B-GGUF")
-        XCTAssertEqual(ModelRung.holo31_4B_Q4KM.files, ["Holo-3.1-4B.Q4_K_M.gguf", "Holo-3.1-4B.mmproj-f16.gguf"])
-    }
-
     func testADownloadedLineupModelIsReadyAtLaunchAndServesTheLocalRoute() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

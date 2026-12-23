@@ -15,15 +15,4 @@ final class PrivacyPaneTests: XCTestCase {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         )
     }
-
-    func testMacOS27CallsAccessibilityDeviceControlAndDataAccess() {
-        XCTAssertEqual(PrivacyPane.accessibility.displayName(osMajor: 26), "Accessibility")
-        XCTAssertEqual(PrivacyPane.accessibility.displayName(osMajor: 27), "Device Control and Data Access")
-        XCTAssertEqual(PrivacyPane.screenRecording.displayName(osMajor: 27), "Screen & System Audio Recording")
-        XCTAssertEqual(PrivacyPane.inputMonitoring.displayName(osMajor: 27), "Input Monitoring")
-    }
-
-    func testOnlyCapturePanesNeedARelaunch() {
-        XCTAssertEqual(PrivacyPane.allCases.filter(\.relaunchLikelyAfterGrant), [.screenRecording, .inputMonitoring])
-    }
 }

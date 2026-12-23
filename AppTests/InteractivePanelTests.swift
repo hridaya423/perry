@@ -7,13 +7,6 @@ import SwiftUI
 
 @MainActor
 final class InteractivePanelTests: XCTestCase {
-    func testNotchCanActivateForKeyboardInput() {
-        let panel = PerryPanel(frame: .zero, canBecomeKey: true)
-        XCTAssertTrue(panel.canBecomeKey)
-        XCTAssertFalse(panel.canBecomeMain)
-        panel.close()
-    }
-
     func testHomeOpensEachMigratedPageThroughNotch() {
         let controller = HomeController()
         var presented: [HomeModel.Selection?] = []

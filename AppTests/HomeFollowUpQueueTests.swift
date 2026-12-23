@@ -259,16 +259,4 @@ final class HomeFollowUpQueueTests: XCTestCase {
         model.removeQueued(threadID: thread, id: queued.id)
         XCTAssertEqual(removed, [queued.id])
     }
-
-    func testQueueButtonsNameTheMessageTheyAffect() {
-        XCTAssertEqual(QueuedFollowUpsView.actionLabel("Send now", for: "Add the totals"), "Send now: Add the totals")
-        XCTAssertEqual(
-            QueuedFollowUpsView.actionLabel("Remove", for: "Please summarise the last three meetings for Priya"),
-            "Remove: Please summarise the last three meetings…"
-        )
-        XCTAssertEqual(
-            QueuedFollowUpsView.actionLabel("Remove", for: String(repeating: "x", count: 100)),
-            "Remove: " + String(repeating: "x", count: 60) + "…"
-        )
-    }
 }

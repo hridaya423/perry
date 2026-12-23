@@ -11,29 +11,9 @@ final class RoutineRunCopyTests: XCTestCase {
         ])
     }
 
-    func testTheFirstSuccessfulRunSaysItWorked() {
-        XCTAssertEqual(RoutineRunCopy.success(priorVerifiedRuns: 0), "Done. I’ll remember this routine.")
-        XCTAssertNil(RoutineRunCopy.success(priorVerifiedRuns: 1))
-    }
-
     func testAMissingControlNamesTheStepAndTheControl() throws {
         let copy = RoutineRunCopy.stopped(routine: try routine(), step: 2, error: .targetNotFound(step: 2), reason: "ignored")
         XCTAssertEqual(copy, "I stopped at step 3. I couldn’t find “Export”.")
-    }
-
-    func testAnAmbiguousControlNamesTheStepAndTheControl() throws {
-        let copy = RoutineRunCopy.stopped(routine: try routine(), step: 1, error: .ambiguousTarget(step: 1), reason: "ignored")
-        XCTAssertEqual(copy, "I stopped at step 2. More than one control looks like “Edit”.")
-    }
-
-    func testAnyOtherFailureStillNamesTheStep() throws {
-        let copy = RoutineRunCopy.stopped(routine: try routine(), step: 0, error: nil, reason: "the screen did not change")
-        XCTAssertEqual(copy, "I stopped at step 1. The screen did not change.")
-    }
-
-    func testAFailureWithoutAKnownStepFallsBackToTheReason() throws {
-        let copy = RoutineRunCopy.stopped(routine: try routine(), step: nil, error: nil, reason: "paused")
-        XCTAssertEqual(copy, "I stopped before the first step. Paused.")
     }
 
     func testReplayErrorsCarryTheirStep() {

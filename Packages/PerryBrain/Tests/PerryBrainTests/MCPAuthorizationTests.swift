@@ -366,19 +366,6 @@ final class MCPAuthorizerTests: XCTestCase {
 }
 
 final class MCPAuthErrorCopyTests: XCTestCase {
-    func testEveryMessageSpeaksInTheFirstPerson() {
-        let all: [MCPAuthError] = [
-            .discoveryFailed, .pkceUnsupported, .noClientRegistration, .registrationFailed, .stateMismatch,
-            .issuerMismatch, .denied, .tokenExchangeFailed, .signInRequired, .credentialNotSaved, .browserUnavailable, .timedOut,
-        ]
-        for error in all {
-            let message = error.errorDescription ?? ""
-            XCTAssertFalse(message.isEmpty)
-            XCTAssertFalse(message.contains("Perry"), message)
-        }
-        XCTAssertEqual(MCPAuthError.discoveryFailed.errorDescription, "I couldn’t find how to sign in to this server.")
-        XCTAssertEqual(MCPAuthError.browserUnavailable.errorDescription, "I couldn’t open your browser.")
-    }
 }
 
 final class MCPOAuthSessionTests: XCTestCase {

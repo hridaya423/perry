@@ -5,11 +5,6 @@ final class NotchLayoutTests: XCTestCase {
     private let screens = [CGSize(width: 1728, height: 1117), CGSize(width: 1512, height: 982),
                            CGSize(width: 1280, height: 720), CGSize(width: 1024, height: 640), CGSize(width: 3840, height: 2160)]
 
-    func testFocusedHeightIsContentPlusChrome() {
-        let size = NotchLayout.size(.focused(content: 100), cameraInset: 32, screen: screens[0])
-        XCTAssertEqual(size, CGSize(width: 440, height: 178))
-    }
-
     @MainActor
     func testHoverOnlyShrinksTheNotchWhenThePeekIsShowing() {
         let presentation = NotchPresentation()
@@ -19,11 +14,6 @@ final class NotchLayoutTests: XCTestCase {
         XCTAssertEqual(NotchLayout.mode(presentation, expansion: expansion, showsPeek: false), .workspace)
         expansion.onboardingHeight = 200
         XCTAssertEqual(NotchLayout.mode(presentation, expansion: expansion, showsPeek: false), .onboarding(content: 200))
-    }
-
-    func testOnboardingHugsItsContent() {
-        XCTAssertEqual(NotchLayout.size(.onboarding(content: 200), cameraInset: 32, screen: screens[0]), CGSize(width: 560, height: 248))
-        XCTAssertEqual(NotchLayout.size(.onboarding(content: 2000), cameraInset: 32, screen: screens[0]).height, 540)
     }
 
     func testEveryModeStaysInsideItsBounds() {

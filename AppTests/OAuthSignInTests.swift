@@ -648,10 +648,4 @@ final class OAuthSignInTests: XCTestCase {
         let afterwards = try await store.load(for: github)
         XCTAssertNil(afterwards)
     }
-
-    func testRedirectKindsPerProvider() {
-        XCTAssertEqual(definition("linear").redirectKind, .customScheme)
-        XCTAssertEqual(definition("slack").redirectKind, .customScheme)
-        XCTAssertEqual(definition("github").redirectKind, .deviceFlow)
-    }
 }

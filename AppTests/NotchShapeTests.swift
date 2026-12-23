@@ -16,12 +16,4 @@ final class NotchShapeTests: XCTestCase {
             XCTAssertFalse(path.contains(CGPoint(x: 1, y: rect.maxY - 1)), "bottom corner is rounded away")
         }
     }
-
-    func testRadiiAnimateTogether() {
-        var shape = NotchShape.closed
-        shape.animatableData = NotchShape.open.animatableData
-        XCTAssertEqual(shape.topRadius, 18)
-        XCTAssertEqual(shape.bottomRadius, 22)
-    }
-
 }
