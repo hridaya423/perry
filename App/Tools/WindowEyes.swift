@@ -344,7 +344,7 @@ enum WindowEyes {
     private static func ask(_ provider: any ModelProvider, tier: ModelTier, picture: Data, prompt: String) async -> String? {
         await QuickPick.reply(provider, ModelRequest(
             messages: [.user([.image(data: picture, mimeType: "image/jpeg"), .text(prompt)])],
-            tier: tier, maxOutputTokens: 64, minimalReasoning: true
+            tier: tier, maxOutputTokens: 64, thinking: .least
         ))
     }
 

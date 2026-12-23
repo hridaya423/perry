@@ -256,7 +256,7 @@ struct OnePlan: Equatable, Sendable {
     }
 
     static func request(_ prompt: String = "") -> ModelRequest {
-        ModelRequest(system: system, messages: [.user([.text(prompt)])], tier: .fast, maxOutputTokens: 512, minimalReasoning: true)
+        ModelRequest(system: system, messages: [.user([.text(prompt)])], tier: .fast, maxOutputTokens: 512, thinking: .least)
     }
 
     static func ask(_ provider: any ModelProvider, _ prompt: String, mayBeDone: Bool = false) async -> OnePlan? {

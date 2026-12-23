@@ -141,6 +141,12 @@ enum MenuCommand {
         return parts.first == "window" || !personal.isDisjoint(with: parts)
     }
 
+    /// The one command with this name, for a press that finds no button called that.
+    static func called(_ name: String, in entries: [Entry]) -> String? {
+        let found = entries.filter { key($0.title) == key(name) && !namesContent($0.path) }
+        return found.count == 1 && found[0].isEnabled ? found[0].path : nil
+    }
+
     static func told(_ path: String) -> String {
         let title = path.components(separatedBy: separator).last ?? path, words = title.split(separator: " ")
         let rest = words.dropFirst().joined(separator: " ").lowercased()
@@ -327,8 +333,18 @@ enum MenuCommand {
     private static func items(under item: Item) -> [Item] { item.children.flatMap { items(of: $0) } }
 
     private static func items(of menu: AXUIElement) -> [Item] {
-        AXQuery.elements(menu, kAXChildrenAttribute).compactMap(item)
+        for _ in 0..<maxReads {
+            var children: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &children)
+            if result == .success { return (children as? [AXUIElement] ?? []).compactMap(item) }
+            guard result == .failure else { break }
+            PerfMark.mark("menu.read_again")
+        }
+        return []
     }
+
+    /// A menu with Open Recent in it fails the first time an app is asked for it, and answers the second time.
+    private static let maxReads = 4
 
     private static func item(_ element: AXUIElement) -> Item? {
         guard let values = AXQuery.batch(element, [kAXTitleAttribute, kAXEnabledAttribute, "AXMenuItemMarkChar", kAXChildrenAttribute]),

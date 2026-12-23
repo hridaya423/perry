@@ -68,10 +68,17 @@ struct Errand: Sendable {
     /// How the window looked after each act, for telling when a task goes back and forth.
     private var looks: [Int: Int] = [:]
     private var lastLook: Int?
+    /// The same looks, and the same without their numbers. "Game 5" is no further than "Game 2" was.
+    private var seen: Set<String> = [], outlines: Set<String> = []
+    private var isNew = false, isFamiliar = false
+    /// How much of `done` had been done when the last result was judged.
+    private var judged = 0
 
     /// Set once the window has come back a second time to a state it had left. Copying from one window into another also comes
     /// back to the same one, with something new typed in between.
     mutating func isGoingRound(_ look: String) -> Bool {
+        isNew = seen.insert(look).inserted
+        isFamiliar = !outlines.insert(look.filter { !$0.isNumber } + "\n\(Set(typed).count)").inserted
         var hasher = Hasher()
         hasher.combine(look)
         hasher.combine(Set(typed).count)
@@ -82,23 +89,44 @@ struct Errand: Sendable {
         return looks[look, default: 0] > 2
     }
 
-    enum Progress: Equatable { case fine, stuck, hopeless }
+    enum Progress: Equatable { case fine, stuck, repeating, hopeless }
     private var results: [String: Int] = [:]
     private var timesStuck = 0
     /// Nothing more is done for this task, and all that is left is to tell the user.
     private(set) var isOver = false
 
-    /// The same search, sentence, or steps with the same outcome, for a third time. Told so and still at it, a model never stops by itself.
+    /// The same search, sentence, or steps with the same outcome, for a third time, or steps that only lead back to a window already seen. Told so and still at it, a model never stops by itself.
     mutating func progress(_ told: String, isError: Bool, isUnchanged: Bool) -> Progress {
         let searches = told.matches(of: #/Searched for “[^”]*”/#).map { String($0.output) }
         // A short value may belong in many places. A whole sentence going in again and again isn't landing.
         let sentences = request.contains(#/(?i)\b(?:times|copies|each|every)\b/#) ? [] : told.matches(of: #/Typed “[^”]{25,}”/#).map { String($0.output) }
         let keys = searches + sentences + (isError ? [told] : [])
         for key in Set(keys) { results[key, default: 0] += 1 }
-        guard isUnchanged || keys.contains(where: { results[$0, default: 0] > 2 }) else { return .fine }
+        let isRepeated = isRepeating
+        (judged, isNew, isFamiliar) = (done.count, false, false)
+        guard isUnchanged || isRepeated || keys.contains(where: { results[$0, default: 0] > 2 }) else { return .fine }
         timesStuck += 1
         isOver = timesStuck > 2
-        return isOver ? .hopeless : isUnchanged ? .fine : .stuck
+        return isOver ? .hopeless : isUnchanged ? .fine : isRepeated ? .repeating : .stuck
+    }
+
+    /// Everything just done was done twice before, and the window looks as it has looked before. A button that counts up by one is getting
+    /// somewhere, and so is paging through something.
+    private var isRepeating: Bool {
+        guard isFamiliar, judged < done.count, request.firstMatch(of: #/(?i)\b(?:times|copies|each|every|until|keep)\b/#) == nil else { return false }
+        let now = done[judged...]
+        guard !isNew || now.contains(where: { Self.spot($0) != nil }) else { return false }
+        return now.allSatisfy { step in done[..<judged].count { Self.isSame($0, step) } > 1 }
+    }
+
+    private static func isSame(_ one: String, _ other: String) -> Bool {
+        if let one = spot(one), let other = spot(other) { return hypot(one.x - other.x, one.y - other.y) <= 8 }
+        func bare(_ step: String) -> Substring { step.prefixMatch(of: #/.*?(?=\ \(No\ name|\ Perry\ can't|$)/#.dotMatchesNewlines())?.output ?? Substring(step) }
+        return bare(one) == bare(other)
+    }
+
+    private static func spot(_ step: String) -> CGPoint? {
+        step.firstMatch(of: #/licked at (\d+), (\d+)/#).flatMap { match in Double(match.1).flatMap { x in Double(match.2).map { CGPoint(x: x, y: $0) } } }
     }
 
     /// The same for a window that is only a picture.
@@ -108,8 +136,10 @@ struct Errand: Sendable {
     mutating func isGoingRound(_ pixels: WindowEyes.Pixels, width: Double, height: Double) -> Bool {
         if let index = pictures.firstIndex(where: { !WindowEyes.Watch.isChange(from: $0.pixels, to: pixels, width: width, height: height) }) {
             pictures[index].times += 1
+            (isNew, isFamiliar) = (false, true)
             return pictures[index].times > 2
         }
+        (isNew, isFamiliar) = (true, false)
         pictures.append((pixels, 1))
         if pictures.count > 12 { pictures.removeFirst() }
         return false

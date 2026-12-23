@@ -197,12 +197,17 @@ public actor AgentLoop {
         let available = usable(host.specs(for: surface), by: provider), tools = ToolMenu(available)?.offered ?? available
         return try await ModelRequest(
             system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: maxOutputTokens, conversationKey: conversationKey,
-            minimalReasoning: !tools.isEmpty && !provider.executesTools
+            thinking: tools.isEmpty || provider.executesTools ? .usual : .least
         ).reservingOutput(in: provider.contextWindow(for: tier))
     }
 
-    /// Most steps are plain to see, and thinking about them first only keeps the user waiting. Once something went wrong it is worth it.
-    static func hasTrouble(_ messages: [ModelMessage]) -> Bool {
+    /// The first step is plain to see, and thinking about it only keeps the user waiting. Later ones have to be weighed against what has been
+    /// done, and without a thought about that a model does one of them again seven times as often. Once something went wrong it may take its time.
+    static func thinking(_ messages: [ModelMessage]) -> ModelRequest.Thinking {
+        hasTrouble(messages) ? .usual : messages.contains { if case .toolResult = $0 { true } else { false } } ? .brief : .least
+    }
+
+    private static func hasTrouble(_ messages: [ModelMessage]) -> Bool {
         for message in messages.reversed() {
             guard case .toolResult(_, _, let isError) = message else { break }
             if isError { return true }
@@ -340,7 +345,7 @@ public actor AgentLoop {
             let request = { [ranOut] (messages: [ModelMessage]) async throws -> ModelRequest in
                 try ModelRequest(
                     system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
-                    minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (ranOut || !Self.hasTrouble(messages))
+                    thinking: tools.isEmpty || context.unattended || self.provider.executesTools ? .usual : ranOut ? .least : Self.thinking(messages)
                 ).reservingOutput(in: await self.provider.contextWindow(for: tier))
             }
 

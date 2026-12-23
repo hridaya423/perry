@@ -2,6 +2,13 @@
 import XCTest
 
 final class MenuCommandTests: XCTestCase {
+    func testAPressCanMeanTheOneCommandWithThatName() {
+        func entry(_ path: String, isEnabled: Bool = true) -> MenuCommand.Entry { .init(path: path, isEnabled: isEnabled, isChecked: false) }
+        let entries = [entry("File > New…"), entry("Equation > New Equation"), entry("Format > Font > Bold"), entry("Format > Style > Bold"), entry("Edit > Undo", isEnabled: false), entry("Window > Budget")]
+        XCTAssertEqual(MenuCommand.called("new equation", in: entries), "Equation > New Equation")
+        XCTAssertEqual(["Bold", "Undo", "Budget", "Equation"].map { MenuCommand.called($0, in: entries) }, [nil, nil, nil, nil])
+    }
+
     private func entry(_ path: String, enabled: Bool = true, checked: Bool = false) -> MenuCommand.Entry {
         .init(path: path, isEnabled: enabled, isChecked: checked)
     }

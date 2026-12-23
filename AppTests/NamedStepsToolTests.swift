@@ -9,6 +9,8 @@ final class NamedStepsToolTests: XCTestCase {
 
     func testStepsAreReadTheWayModelsWriteThem() {
         XCTAssertEqual(NamedStepsTool.parse("open Font Book"), [.open("Font Book")])
+        XCTAssertEqual(NamedStepsTool.parse("cmd+z"), NamedStepsTool.parse("key cmd+z"))
+        XCTAssertNotNil(NamedStepsTool.parse("cmd+z"))
         XCTAssertEqual(NamedStepsTool.parse("Press \"View as List\""), [.press("View as List")])
         XCTAssertEqual(NamedStepsTool.parse("click Stopwatch"), [.press("Stopwatch")])
         XCTAssertEqual(NamedStepsTool.parse("type turn water into wine into Search"), [.press("Search"), .type("turn water into wine")])

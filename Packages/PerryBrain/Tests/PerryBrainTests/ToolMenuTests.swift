@@ -69,7 +69,7 @@ final class ToolMenuTests: XCTestCase {
             if case .finished(let reason) = event { finish = reason }
         }
         XCTAssertEqual(finish, .completed, "running out of room once is not the end")
-        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, false, true])
+        XCTAssertEqual(provider.requests.map(\.thinking), [.least, .brief, .usual, .least])
     }
 
     func testItNoticesThatItIsGoingInCircles() async throws {
@@ -77,7 +77,7 @@ final class ToolMenuTests: XCTestCase {
         func call(_ id: String, _ text: String) -> [ModelEvent] { [.toolCall(ToolCall(id: id, name: "note.write", arguments: .object(["text": .string(text)]))), .done(.toolUse)] }
         let provider = ScriptedProvider(responses: [call("1", "milk"), call("2", "eggs"), call("3", "milk"), call("4", "tea"), [.textDelta("Done."), .done(.endTurn)]])
         for await _ in AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])).run(system: "s", messages: [.user([.text("write it")])], context: ToolContext(surface: .talk)) {}
-        XCTAssertEqual(provider.requests.map(\.minimalReasoning), [true, true, true, false, true])
+        XCTAssertEqual(provider.requests.map(\.thinking), [.least, .brief, .brief, .usual, .brief])
         XCTAssertEqual(provider.requests.map { "\($0.messages.last!)".contains("already ran exactly these steps") }, [false, false, false, true, false])
     }
 

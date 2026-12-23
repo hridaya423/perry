@@ -158,7 +158,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         let spare = takeSpare(arguments)
         let running = try spare ?? Running(executable: executable, arguments: arguments)
         // The next guess at what is being said should not wait for a start either.
-        if spare != nil, request.minimalReasoning { Task { [arguments] in keepSpares(arguments) } }
+        if spare != nil, request.thinking != .usual { Task { [arguments] in keepSpares(arguments) } }
         let process = running.process, exits = running.exits, stderr = running.stderr
         defer { running.close() }
         stop.onStop = { [weak process] in process?.terminate() }

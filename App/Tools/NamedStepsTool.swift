@@ -60,6 +60,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         if let match = text.wholeMatch(of: #/(?i)((?:click|tap|press)\s.{1,200}?),?\s+(\d{1,2})\s+times/#), let count = Int(match.2), (1...50).contains(count), let once = parse(String(match.1)) {
             return Array(repeating: once, count: count).flatMap(\.self)
         }
+        if text.contains(#/(?i)^(?:cmd|command|ctrl|control|opt|option|alt|shift)\+\S{1,9}$/#) { return Keys.presses(text)?.map { .key($0) } }
         guard let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|tap|type|write|menu|key|hotkey)\s+(.+)/#) else { return nil }
         let isText = ["type", "write"].contains(match.1.lowercased())
         guard text.utf8.count <= (isText ? maxTextBytes : 2000) else { return nil }
@@ -364,7 +365,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         _ told: String, _ view: View, commands: String = "", needsPicture: Bool = false, early: Exposure? = nil, isError: Bool, call: ToolCall, context: ToolContext
     ) async -> ToolResult {
         defer { early?.shot.cancel() }
-        var told = told, seen: [ModelContentPart]?, isUnchanged = false
+        var told = told, seen: [ModelContentPart]?, isUnchanged = false, isError = isError
         let head = told
         if view.isReadable, view.hasWindow, told.hasPrefix("Done: "), worker.observations.isGoingRound(view.text, runID: context.runID) {
             PerfMark.write("do.going_round", runID: context.runID)
@@ -395,6 +396,10 @@ struct NamedStepsTool: DraftedToolExecutor {
         case .stuck:
             PerfMark.write("do.stuck", runID: context.runID)
             told += "This same result has now come back three times, so this part doesn't work. Don't try it again. If there is a quite different way, use it once. If not, tell the user what is done and what isn't working, without a tool.\n\n"
+        case .repeating:
+            PerfMark.write("do.repeating", runID: context.runID)
+            isError = true
+            told += "You have now done this three times in this task, and the window looks as it did before. Some of what the user asked may already be true: check each part against the window. If every part is, tell the user it's done, without a tool. If one isn't, do only that part, another way. If there is no other way, tell the user what is done and what isn't.\n\n"
         case .hopeless:
             PerfMark.write("do.gave_up", runID: context.runID)
             told = head + "Perry has ended the steps for this task, because they keep coming back to the same place. Nothing more will be done. Read the window below, then tell the user in one sentence what is done, what isn't, and what stands in the way, without a tool.\n\n"
@@ -902,7 +907,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                 isCanvasReady = front.windowID == window || canvas.map { clock.now - $0.since >= Self.canvasLimit } ?? false
             } else { canvas = nil }
             guard !isCanvasReady, screenIsChanging, clock.now - started < (isAtCursor ? Self.cursorLimit : Self.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else {
-                if !isCanvasReady, clock.now < busyUntil, let pid = front.processID, !Keys.isAnswering(pid) {
+                if !isCanvasReady, clock.now < busyUntil, let pid = front.processID, !Keys.isAnswering(pid), !Keys.isOnlyDrawing(pid, since: worker.observations.errand(runID: runID).actedAt, in: front.bundleID) {
                     PerfMark.write("do.app_busy", runID: runID)
                     (started, readableSince) = (clock.now, nil)
                     try await Task.sleep(for: .milliseconds(50))
@@ -924,6 +929,11 @@ struct NamedStepsTool: DraftedToolExecutor {
                 if namesakes > 1 { throw Stopped(reason: "\(namesakes) things here are called \(Self.goal([steps[0]]).dropFirst(6)). Click the right one in the picture.", needsPicture: true) }
                 if isMisplaced { throw Stopped(reason: "\(Self.goal([steps[0]])) is a box for words, and that is only a number. Click the place for the number in the picture, then type it. If the number does belong in this box, click the box in the picture instead.", needsPicture: true) }
                 if isRefused { throw Stopped(reason: "\(Self.goal([steps[0]])) is there, but Perry won't do it by name, because it may send, delete, pay or lose something. If the user asked for it, click its place in the picture.", needsPicture: true) }
+                if case .press(let name) = steps[0], !SpokenSteps.isConsequential(name), let path = MenuCommand.called(name, in: await MenuCommand.entries(front.processID)) {
+                    let (receipt, changed) = try await choose(path, mayReplace: mayReplace, runID: runID)
+                    PerfMark.write("do.pressed_in_menu_bar", runID: runID)
+                    return (receipt, 1, changed, nil)
+                }
                 throw Stopped(reason: readableSince == nil && !isAtCursor ? "Perry can't read this window by name." : Self.missing(steps[0]), needsPicture: true)
             }
             SharedLook.forget()

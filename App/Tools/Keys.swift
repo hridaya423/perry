@@ -138,7 +138,7 @@ enum Keys {
     static func type(_ text: String, to pid: pid_t, bundleID: String, isAimed: Bool = false) async throws -> Bool {
         guard mayType(to: pid), !NativeDocumentInput.terminals.contains(bundleID), (1...maxLength).contains(text.count),
               !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t" }), let source = CGEventSource(stateID: .privateState) else { return false }
-        guard canvases.contains(cursorRole(pid) ?? "") || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
+        guard canvases.contains(cursorRole(pid) ?? "") || (isOnlyDrawing(pid, in: bundleID) && !isAnswering(pid)) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
         for character in text {
             try Task.checkCancellation()
             guard mayType(to: pid) else { throw ScreenDriverError.targetMismatch }
@@ -189,6 +189,13 @@ enum Keys {
             if let acted, let drawn = WindowFeed.lastDrawn(pid), drawn > acted, drawn.duration(to: .now) > .milliseconds(300) { return }
             guard (try? await Task.sleep(for: .milliseconds(40))) != nil else { return }
         }
+    }
+
+    /// An app that draws all of itself can go silent for 20 seconds while it still takes keys and shows what they did. It never says where
+    /// its cursor is, so there is nothing to wait for.
+    static func isOnlyDrawing(_ pid: pid_t, since acted: ContinuousClock.Instant? = nil, in bundleID: String?) -> Bool {
+        guard WindowEyes.isBlind(bundleID), let drawn = WindowFeed.lastDrawn(pid) else { return false }
+        return acted.map { drawn > $0 } ?? true
     }
 
     static func cursorRole(_ pid: pid_t) -> String? {

@@ -304,7 +304,7 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
                 wire: wire, id: .openRouter, displayName: "", baseURL: URL(string: "https://openrouter.ai/api")!, apiKeyProvider: { "k" },
                 models: BrainModelDefaults(fast: model, deep: model), transport: host
             )
-            var request = ModelRequest(messages: [.user([.text("click save")])], tier: .fast, minimalReasoning: true)
+            var request = ModelRequest(messages: [.user([.text("click save")])], tier: .fast, thinking: .least)
             for _ in 0..<2 {
                 let events = try await drain(provider.stream(request))
                 XCTAssertEqual(text(events), "Hello there")
@@ -312,11 +312,33 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
             XCTAssertEqual(host.bodies.count, refused.count + 2, "The second request starts where the first one ended")
             XCTAssertEqual(host.bodies.last?["reasoning_effort"]?.stringValue, refused.count == 1 ? "minimal" : nil)
             XCTAssertEqual(host.bodies.last?["provider"]?["sort"]?.stringValue, "latency")
-            request.minimalReasoning = false
+            request.thinking = .usual
             _ = try await drain(provider.stream(request))
             XCTAssertNil(host.bodies.last?["reasoning_effort"])
             XCTAssertNil(host.bodies.last?["provider"])
         }
+    }
+
+    func testABriefThoughtIsOnlyForAModelThatIsQuickAtIt() async throws {
+        let fixture = try String(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "chat-text", withExtension: "txt", subdirectory: "Fixtures/sse")), encoding: .utf8)
+        let host = Picky(answer: fixture) { _ in false }
+        let provider = HTTPModelProvider(
+            wire: .openAIChat, id: .openRouter, displayName: "", baseURL: URL(string: "https://quick.example.com")!, apiKeyProvider: { "k" },
+            models: BrainModelDefaults(fast: "m", deep: "m"), transport: host
+        )
+        for thinking in [ModelRequest.Thinking.least, .brief, .usual] {
+            _ = try await drain(provider.stream(ModelRequest(messages: [.user([.text("hi")])], thinking: thinking)))
+        }
+        XCTAssertEqual(host.bodies.map { $0["reasoning_effort"]?.stringValue }, ["none", "low", nil])
+
+        var quick = HTTPModelProvider.Pace(), slow = HTTPModelProvider.Pace()
+        for _ in 0..<3 {
+            XCTAssertTrue(slow.canThink)
+            quick.add(.milliseconds(600)); quick.add(.milliseconds(760), isBrief: true)
+            slow.add(.milliseconds(900)); slow.add(.milliseconds(2400), isBrief: true)
+        }
+        XCTAssertTrue(quick.canThink)
+        XCTAssertFalse(slow.canThink)
     }
 
     func testAnUnrelatedRefusalIsStillReported() async {
@@ -326,7 +348,7 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
             models: BrainModelDefaults(fast: "m", deep: "m"), transport: host
         )
         do {
-            _ = try await drain(provider.stream(ModelRequest(messages: [.user([.text("hi")])], minimalReasoning: true)))
+            _ = try await drain(provider.stream(ModelRequest(messages: [.user([.text("hi")])], thinking: .least)))
             XCTFail("expected a failure")
         } catch { XCTAssertEqual((error as? ModelProviderError)?.kind, .http(400)) }
         XCTAssertEqual(host.bodies.count, 4)
@@ -339,7 +361,7 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
                 wire: wire, id: .openRouter, displayName: "", baseURL: URL(string: "https://example.com")!, apiKeyProvider: { "k" },
                 models: BrainModelDefaults(fast: "m", deep: "m")
             )
-            let request = ModelRequest(messages: [.user([.text("hi")])], maxOutputTokens: 64, minimalReasoning: true)
+            let request = ModelRequest(messages: [.user([.text("hi")])], maxOutputTokens: 64, thinking: .least)
             return try JSONValue(parsing: XCTUnwrap(provider.makeRequest(request, adding: XCTUnwrap(wire.format.leastThinking(model: "m").first)).httpBody))
         }
         XCTAssertEqual(try body(.openAIResponses)["reasoning"]?["effort"], .string("none"))

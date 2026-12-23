@@ -183,6 +183,26 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual((1...5).map { _ in type("Ask for a distance and divide it by three") }, Array(repeating: .fine, count: 5))
     }
 
+    func testDoingTheSameStepsForAWindowAlreadySeenIsNoticed() {
+        func progress(_ request: String, _ calls: [(steps: [String], look: String)]) -> [Errand.Progress] {
+            var errand = Errand(request: request)
+            return calls.map { call in
+                call.steps.forEach { errand.did($0) }
+                let isUnchanged = errand.isGoingRound(call.look)
+                return errand.progress("Done: " + call.steps.joined(separator: " "), isError: false, isUnchanged: isUnchanged)
+            }
+        }
+        // Each new game has a new number, so no two windows are the same.
+        let games = (1...5).flatMap { game in [(steps: ["Pressed cmd+n."], look: "New game"), (steps: ["Clicked at \(480 + game), 18, and nothing visible changed."], look: "Game \(game)")] }
+        XCTAssertEqual(progress("Start a two-player game", games).firstIndex(of: .repeating), 5)
+        XCTAssertEqual(progress("Start a two-player game", games).last, .hopeless)
+
+        XCTAssertEqual(progress("Turn it up", (1...6).map { (["Clicked Louder."], "Volume \($0)") }), Array(repeating: .fine, count: 6))
+        XCTAssertEqual(progress("Find the recipe", ["soup", "bread", "cake", "tart", "stew"].map { (["Clicked at 900, 400."], $0) }), Array(repeating: .fine, count: 5))
+        XCTAssertEqual(progress("Click it five times", (1...5).map { (["Clicked at 90, 40."], "Score \($0)") }), Array(repeating: .fine, count: 5))
+        XCTAssertEqual(progress("Set the prices", [1.5, 1.6, 1.7, 1.8].map { (["Typed “\($0)”. (No name changed, as with colour.)"], "Prices") }).filter { $0 == .repeating }, [])
+    }
+
     func testAWindowThatNeverChangesIsNoticed() {
         var errand = Errand(request: "search")
         let blank = WindowEyes.Pixels(rows: 300, bytes: .init(repeating: 200, count: 480 * 300)), full = WindowEyes.Pixels(rows: 300, bytes: .init(repeating: 20, count: 480 * 300))
