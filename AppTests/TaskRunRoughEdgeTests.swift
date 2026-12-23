@@ -20,7 +20,7 @@ final class BackgroundApprovalOutcomeTests: XCTestCase {
             tally.outcome(for: .completed),
             .blocked(reason: "Needs your OK to create a file. Run it again in front of you to approve it.")
         )
-        XCTAssertEqual(tally.actions, ["fixture.note"])
+        XCTAssertEqual(tally.actions, ["Taking the next step"])
     }
 
     func testLastFailedActionIsNotReportedAsFinished() {
@@ -30,9 +30,9 @@ final class BackgroundApprovalOutcomeTests: XCTestCase {
 
         XCTAssertEqual(
             tally.outcome(for: .completed),
-            .failed(stepSummary: "fixture.broken", reason: "the fixture action failed")
+            .failed(stepSummary: "taking the next step", reason: "the fixture action failed")
         )
-        XCTAssertEqual(tally.actions, ["fixture.note"])
+        XCTAssertEqual(tally.actions, ["Taking the next step"])
     }
 
     private func feed(_ tally: inout AgentRunTally, id: String, name: String, result: String, isError: Bool = false) {
