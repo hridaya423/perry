@@ -1,4 +1,5 @@
 import AppKit
+import PerryCore
 
 /// Presses at one place, moves to another and lets go. The events are addressed to the window, as with a click, so the user's pointer stays where it is.
 enum Drag {
@@ -36,7 +37,8 @@ enum Drag {
         return [(.mouseMoved, start), (.leftMouseDown, start)] + along + [(.leftMouseDragged, end), (.leftMouseUp, end)]
     }
 
-    static func sendWithPointer(from start: CGPoint, to end: CGPoint, held: CGEventFlags) async {
+    static func sendWithPointer(from start: CGPoint, to end: CGPoint, held: CGEventFlags) async throws {
+        try RealPointer.checkFree(start, end)
         await RealPointer.borrowed { post in
             for (kind, point) in path(from: start, to: end) {
                 // Things that open when something is held over them, and lists that make room, take a moment.
@@ -54,13 +56,23 @@ enum RealPointer {
 
     static func move(to point: CGPoint) { post(.mouseMoved, at: point) }
 
+    /// The real pointer presses whatever is on top. What macOS asks floats above every window, and only the user may answer it.
+    static func checkFree(_ points: CGPoint...) throws {
+        let guards = TrustGuard()
+        for point in points where WholeScreen.owner(at: point).map(guards.isAppBlocked) == true {
+            PerfMark.mark("pointer.covered")
+            throw NamedStepsTool.Stopped(reason: "something that only the user may use covers \(Int(point.x)), \(Int(point.y)) on the screen, such as a question from macOS. Tell them, or work around it.", needsPicture: true)
+        }
+    }
+
     /// Left where it is put, for what goes by where the pointer is.
     static func rest(at point: CGPoint) async {
         move(to: point)
         try? await Task.sleep(for: .milliseconds(120))
     }
 
-    @concurrent static func click(at point: CGPoint, times: Int, held: CGEventFlags = [], button: CGMouseButton = .left) async {
+    @concurrent static func click(at point: CGPoint, times: Int, held: CGEventFlags = [], button: CGMouseButton = .left) async throws {
+        try checkFree(point)
         await borrowed { post in
             post(.mouseMoved, point, 0, held)
             try? await Task.sleep(for: .milliseconds(30))

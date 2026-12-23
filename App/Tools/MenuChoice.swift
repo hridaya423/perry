@@ -5,6 +5,8 @@ import PerryCore
 struct MenuChoice {
     let element: AXUIElement
     let title: String
+    /// Where a control inside an item is, such as Finder's coloured tags. It answers only to the pointer.
+    private(set) var place: CGPoint?
 
     init?(at point: CGPoint, pid: pid_t) {
         guard let hit = Self.hit(point, pid), AXQuery.string(hit, kAXRoleAttribute) == kAXMenuItemRole else { return nil }
@@ -45,12 +47,24 @@ struct MenuChoice {
             // An icon in the Dock holds the menu that floats above it.
             guard let hit = hit(CGPoint(x: point.x + x, y: point.y + y), pid),
                   let menu = ([hit, AXQuery.element(hit, kAXParentAttribute)].compactMap(\.self) + AXQuery.elements(hit, kAXChildrenAttribute)).first(where: { AXQuery.string($0, kAXRoleAttribute) == kAXMenuRole }) else { continue }
-            let choices = AXQuery.elements(menu, kAXChildrenAttribute).compactMap { item in
-                AXQuery.string(item, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : MenuChoice(item, title: $0) }
+            let choices = AXQuery.elements(menu, kAXChildrenAttribute).flatMap { item in
+                (AXQuery.string(item, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : MenuChoice(item, title: $0) }.map { [$0] } ?? []) + inside(item)
             }
             if !choices.isEmpty { return choices }
         }
         return []
+    }
+
+    private static func inside(_ element: AXUIElement, depth: Int = 0) -> [MenuChoice] {
+        guard depth < 3 else { return [] }
+        return AXQuery.elements(element, kAXChildrenAttribute).prefix(24).flatMap { child -> [MenuChoice] in
+            guard let role = AXQuery.string(child, kAXRoleAttribute), role != kAXMenuRole else { return [] }
+            guard [kAXRadioButtonRole, kAXCheckBoxRole, kAXButtonRole].contains(role) else { return inside(child, depth: depth + 1) }
+            guard let name = [kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap({ AXQuery.string(child, $0) }).first(where: { !$0.isEmpty }), let frame = AXQuery.frame(of: child) else { return [] }
+            var choice = MenuChoice(child, title: name)
+            choice.place = CGPoint(x: frame.midX, y: frame.midY)
+            return [choice]
+        }
     }
 
     static func told(_ choices: [MenuChoice]) -> String { choices.prefix(120).map(\.title).joined(separator: " | ") + (choices.count > 120 ? " | and \(choices.count - 120) more" : "") }

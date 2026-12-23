@@ -60,6 +60,13 @@ enum CursorText {
         return AXQuery.string(field, kAXValueAttribute) ?? ""
     }
 
+    /// The cursor is in a filled box of a pop-up, or in a name being edited in place. Most apps take what is in it only once it closes.
+    static func isUnsaved(_ pid: pid_t?) -> Bool {
+        guard let pid, isInField(pid), let field = field(pid), AXQuery.string(field, kAXValueAttribute)?.isEmpty == false else { return false }
+        return isFloating(field, over: AXUIElementCreateApplication(pid))
+            || sequence(first: field) { AXQuery.element($0, kAXParentAttribute) }.prefix(12).contains { AXQuery.string($0, kAXRoleAttribute) == kAXPopoverRole }
+    }
+
     /// An editor that corrects a quote or a spelling a moment after it was typed drops the selection doing it.
     static func keepAllSelected(_ pid: pid_t?) async throws {
         guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return }

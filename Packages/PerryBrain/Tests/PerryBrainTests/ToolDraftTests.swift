@@ -9,6 +9,7 @@ private final class DraftedExecutor: DraftedToolExecutor, @unchecked Sendable {
     private var log: [String] = []
     var did: [String] { lock.withLock { log } }
     var pause: @Sendable (String) async -> Void = { _ in }
+    var isStuck = false
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         guard let draft = context.draft else {
@@ -21,6 +22,7 @@ private final class DraftedExecutor: DraftedToolExecutor, @unchecked Sendable {
                 try await context.checkContinuation()
                 lock.withLock { log.append(step) }
                 await pause(step)
+                if isStuck { return .text(call.id, "stuck", isError: true) }
             }
             isCut = state.isCut
         }
@@ -122,6 +124,31 @@ final class ToolDraftTests: XCTestCase {
         let told = provider.requests.last?.messages ?? []
         XCTAssertTrue(told.contains { if case .assistant(_, let calls) = $0 { calls.first?.arguments["steps"]?.arrayValue?.first == .string("one") } else { false } }, "\(told)")
         XCTAssertEqual(told.last, .user([.text("no, two")]))
+    }
+
+    func testStepsThatGetStuckDoNotWaitForTheModelToFinishWritingThem() async {
+        let tool = DraftedExecutor()
+        tool.isStuck = true
+        let provider = ScriptedStream { stream in
+            stream.yield(self.part(#"{"steps":["one","two","#))
+            for _ in 0..<200 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        let events = await run(AgentLoop(provider: provider, host: PerryToolHost(executors: [tool])))
+        XCTAssertEqual(tool.did, ["one"])
+        XCTAssertEqual(results(events), ["stuck"])
+        XCTAssertEqual(events.last, .finished(.completed))
+    }
+
+    func testNoStepStartsOnceTheRunIsAbandoned() async {
+        let tool = DraftedExecutor()
+        let provider = ScriptedStream { stream in stream.yield(self.part(#"{"steps":["one","two","three"]"#)); stream.finish(throwing: ModelProviderError(kind: .malformed, provider: "scripted", message: "")) }
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [tool]))
+        tool.pause = { _ in try? await Task.sleep(for: .milliseconds(50)) }
+        let task = Task { await self.run(loop) }
+        _ = await eventually { tool.did == ["one"] }
+        task.cancel()
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(tool.did, ["one"])
     }
 
     func testStopWaitsForTheStepThatIsRunningAndReportsIt() async {

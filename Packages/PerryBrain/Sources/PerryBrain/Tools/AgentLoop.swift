@@ -24,6 +24,7 @@ public actor AgentLoop {
     private var steerCount = 0
     private var dispatching = 0
     private var cutModelCall: (@Sendable () -> Void)?
+    private var hasCutDraft = false
     private var nativeExchanges: [(call: ToolCall, result: ToolResult)] = []
     private var pauseRequested = false
     private var interrupted = false
@@ -115,6 +116,13 @@ public actor AgentLoop {
         cutModelCall = nil
     }
 
+    /// The steps have ended before the model finished writing them, so what it is still writing would come to nothing.
+    private func cutDraft(_ draft: ToolDraft) {
+        guard draft.state.isOpen, let cut = cutModelCall else { return }
+        (cutModelCall, hasCutDraft) = (nil, true)
+        cut()
+    }
+
     private func dropAhead() {
         ahead?.cancel()
         ahead = nil
@@ -161,7 +169,11 @@ public actor AgentLoop {
         AsyncStream { continuation in
             let task = Task { await self.loop(system: system, messages: messages, context: context, tier: tier, prepared: prepared, receipt: receipt, sink: continuation) }
             Task { await self.attach(task) }
-            continuation.onTermination = { _ in task.cancel() }
+            // The steps under way are tasks of their own, so cancelling this one alone would let them go on.
+            continuation.onTermination = { end in
+                task.cancel()
+                if case .cancelled = end { Task { await self.interrupt() } }
+            }
         }
     }
 
@@ -467,7 +479,7 @@ public actor AgentLoop {
                     let call = menu?.unwrap(call) ?? call
                     return allowedTools.contains(call.name) && host.canRunWithoutConsentOrSideEffects(call, context: context)
                 }))
-                cutModelCall = reply.cancel
+                (cutModelCall, hasCutDraft) = (reply.cancel, false)
                 defer {
                     cutModelCall = nil
                     reply.cancel()
@@ -501,7 +513,14 @@ public actor AgentLoop {
                         var context = context
                         (context.sawLatestResult, context.draft, context.preview) = (true, draft, { preview.yield($0) })
                         context.isPondering = { [weak self] in await self?.isPondering($0) == true }
-                        drafted?.run = startEarly(draft.call(id: id, name: name), context: context, allowedTools: allowedTools, epoch: epoch, sink: sink)
+                        let run = startEarly(draft.call(id: id, name: name), context: context, allowedTools: allowedTools, epoch: epoch, sink: sink)
+                        drafted?.run = run
+                        Task { [weak self] in
+                            _ = try? await run.value
+                            // On a fast host the end is a moment away, and a connection that is cut has to be made again.
+                            try? await Task.sleep(for: .milliseconds(150))
+                            await self?.cutDraft(draft)
+                        }
                     case .toolCall(let call):
                         guard !provider.executesTools else { break }
                         release()
@@ -607,7 +626,11 @@ public actor AgentLoop {
                 }
                 continue
             }
-            if await endDraft() { stopReason = nil }
+            let wasCut = hasCutDraft
+            if await endDraft() {
+                stopReason = nil
+                if wasCut { continue }
+            }
             if mayPush, calls.isEmpty, stopReason == .endTurn, let held, GivingUp.isIn(held), !GivingUp.isForTheUser(messages) {
                 mayPush = false
                 keepTurn()

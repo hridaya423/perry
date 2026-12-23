@@ -104,6 +104,11 @@ struct NamedStepsTool: DraftedToolExecutor {
                     continue
                 }
                 guard let step = feed.steps.first else { break }
+                if feed.isLooping, receipts.count >= 8, receipts.suffix(8).allSatisfy({ $0.contains(SpotRunner.unchanged) }) {
+                    PerfMark.write("do.looping", runID: runID)
+                    while receipts.count > 1, receipts.last == receipts.dropLast().last { receipts.removeLast() }
+                    throw Stopped(reason: "you wrote the same step over and over, and it changes nothing here. The rest were not sent. Do it another way.", needsPicture: true)
+                }
                 if feed.isOpen {
                     // On a fast host the rest is a few milliseconds away, and steps that go together are quicker done together.
                     if feed.steps.count == 1, last == nil { try await Task.sleep(for: .milliseconds(15)); try feed.refresh() }
@@ -175,7 +180,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), changed)
                         feed.removeFirst()
                     case .spot:
-                        let group = feed.steps.prefix(SpotRunner.most).prefix { if case .spot(let spot) = $0 { ![.chase, .drag].contains(spot.action) } else { false } }.compactMap { if case .spot(let spot) = $0 { spot } else { nil } }
+                        let group = feed.steps.prefix(feed.isLooping ? 4 : SpotRunner.most).prefix { if case .spot(let spot) = $0 { ![.chase, .drag].contains(spot.action) } else { false } }.compactMap { if case .spot(let spot) = $0 { spot } else { nil } }
                         receipts += try await spots.run(group, isFresh: receipts.isEmpty, beforeKeys: Self.isKeys(feed.steps.dropFirst(group.count).first), context: context)
                         feed.removeFirst(group.count)
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), ![.scroll, .hover].contains(group.last?.action))
@@ -228,7 +233,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         if wasAsked, isProven, isRead || !isCanvas || feed.call.arguments["planned"]?.boolValue != true, let say = FinishClaim.sentence(feed.call.arguments) {
             let shown = !isCanvas && say.contains(where: \.isNumber) ? await WindowLook.look(observations: worker.observations, runID: runID, screenIsChanging: true).shown : []
             if OnePlan.isBorneOut(say, goal: receipts.joined(separator: " "), by: shown) {
-                guard let open = worker.observations.markFinished(callID: call.id, text: say, afterActing: true, runID: runID) else {
+                guard let open = worker.observations.markFinished(callID: call.id, text: say, afterActing: true, isUnsaved: CursorText.isUnsaved(EnvironmentProbe.frontmostTarget().processID), runID: runID) else {
                     return .text(call.id, "Done: \(receipts.joined(separator: " "))")
                 }
                 objection = open + "\n\n"
@@ -406,14 +411,14 @@ struct NamedStepsTool: DraftedToolExecutor {
             // Files and other things that macOS itself carries follow only the real pointer.
             try await context.checkContinuation()
             changed = try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
-                await Drag.sendWithPointer(from: onScreen(start), to: onScreen(end), held: held)
+                try await Drag.sendWithPointer(from: onScreen(start), to: onScreen(end), held: held)
                 return await watch.sawChange(within: .milliseconds(500))
             }
             observations.acted(runID: runID)
             SharedLook.forget()
             PerfMark.write("do.dragged_with_pointer", runID: runID)
         }
-        return (changed ? given.receipt : "\(given.receipt.dropLast()), and nothing visible changed.", changed)
+        return (changed ? given.receipt : "\(given.receipt.dropLast()), and \(SpotRunner.unchanged).", changed)
     }
 
     private func chase(_ spot: Spot, context: ToolContext) async throws -> String {
@@ -586,8 +591,8 @@ struct NamedStepsTool: DraftedToolExecutor {
             AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(front.bundleID ?? ""), summary: "chose “\(title.prefix(60))”", change: .irreversible), run: runID)
             // A new document can take a second to open, and the next step would otherwise land in the old one.
             let opens = ["new", "create", "add", "open"].contains(MenuCommand.words(title).first)
-            if await changes(front, from: before, watch: opens ? nil : watch, within: .milliseconds(opens ? 1500 : 250), runID: runID) { return ("Chose \(name).", true) }
-            return ("Chose \(name). \(Self.unseen)", false)
+            let change = await changes(front, from: before, watch: opens ? nil : watch, within: .milliseconds(opens ? 1500 : 250), runID: runID)
+            return ("Chose \(name).\(change == .none ? " \(Self.unseen)" : "")", change == .named)
         case .dimmed: throw Stopped(reason: "\(name) is dimmed right now.")
         case .missing(let titles):
             if let first = names.first, SpotRunner.called(first, in: controls).contains(where: { $0.enabled && $0.role != "AXStaticText" }) { throw InWindow(names: names) }
@@ -615,20 +620,22 @@ struct NamedStepsTool: DraftedToolExecutor {
     /// Only names are compared, so this can't say that nothing happened.
     private static let unseen = "(No name changed, as with colour, style, selection or zoom.)"
 
+    private enum Change { case named, seen, none }
+
     /// `watch` ends the waiting as soon as the window looks different, but only a changed name counts as proof.
-    private func changes(_ front: ScreenTargetHint, from before: [String], watch: WindowEyes.Watch?, within limit: Duration, runID: UUID) async -> Bool {
+    private func changes(_ front: ScreenTargetHint, from before: [String], watch: WindowEyes.Watch?, within limit: Duration, runID: UUID) async -> Change {
         let deadline = ContinuousClock.now.advanced(by: limit)
         while ContinuousClock.now < deadline, !Task.isCancelled {
             let isSeen = await watch?.hasChanged() == true
-            if let now = await self.front(runID), now.windowID != front.windowID || now.windowTitle != front.windowTitle { return true }
-            if await names(front, runID: runID) != before { return true }
+            if let now = await self.front(runID), now.windowID != front.windowID || now.windowTitle != front.windowTitle { return .named }
+            if await names(front, runID: runID) != before { return .named }
             if isSeen {
                 PerfMark.write("do.seen", runID: runID)
-                return false
+                return .seen
             }
             try? await Task.sleep(for: .milliseconds(15))
         }
-        return false
+        return .none
     }
 
     /// Only while a feed runs. Taking pictures one by one would cost more than it saves.
@@ -670,11 +677,12 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
         guard !isCanvas else {
             // A canvas shows what a key did as soon as it is done.
-            if let watch { _ = await watch.sawChange(within: .milliseconds(60)) } else { try await Task.sleep(for: .milliseconds(60)) }
-            return ("Pressed \(keys). \(Self.unseen)", false)
+            var isSeen = false
+            if let watch { isSeen = await watch.sawChange(within: .milliseconds(60)) } else { try await Task.sleep(for: .milliseconds(60)) }
+            return ("Pressed \(keys).\(isSeen ? "" : " \(Self.unseen)")", false)
         }
-        let changed = await changes(front, from: before, watch: watch, within: .milliseconds(250), runID: runID)
-        return ("Pressed \(keys).\(changed ? "" : " \(Self.unseen)")", changed)
+        let change = await changes(front, from: before, watch: watch, within: .milliseconds(250), runID: runID)
+        return ("Pressed \(keys).\(change == .none ? " \(Self.unseen)" : "")", change == .named)
     }
 
     /// Nil when the cursor isn't in a document.
@@ -800,7 +808,7 @@ struct NamedStepsTool: DraftedToolExecutor {
             SharedLook.forget()
             let done = try await spots.run([Spot(clicking: name)], isFresh: false, context: context)
             PerfMark.write("do.pressed_in_place", runID: runID)
-            return ("Clicked \(name).\(done.last?.contains("nothing visible changed") == true ? " \(Self.unseen)" : "")", 1, false, nil)
+            return ("Clicked \(name).\(done.last?.contains(SpotRunner.unchanged) == true ? " \(Self.unseen)" : "")", 1, false, nil)
         }
         while true {
             try Task.checkCancellation()
@@ -890,12 +898,15 @@ struct NamedStepsTool: DraftedToolExecutor {
                         let isChoice = batch.wire[index].arrayValue?.last?.stringValue.map { ["AXRadioButton", "AXCheckBox", "AXRow", "AXPopUpButton", "AXCell", "AXMenuItem"].contains($0) } == true
                         var goesOn = steps.count == index + 1 || steps[index + 1] == steps[index] || isChoice
                         if !goesOn, case .wait = steps[index + 1] { goesOn = true }
+                        // What comes next is in this window already, so nothing had to open for it.
+                        let isHere = if !goesOn, case .press(let next) = steps[index + 1] { SpotRunner.called(next, in: controls).contains { $0.enabled && $0.role != kAXStaticTextRole } } else { false }
                         // An app can take a second to begin on it.
-                        while !goesOn, clock.now - started < WindowLook.settleLimit {
+                        let limit = isHere ? clock.now + .milliseconds(300) : started + WindowLook.settleLimit
+                        while !goesOn, clock.now < limit {
                             goesOn = await before?.hasChanged() == true || EnvironmentProbe.frontmostTarget().windowID != front.windowID
                             if !goesOn { try await Task.sleep(for: .milliseconds(30)) }
                         }
-                        guard goesOn else { throw Stopped(reason: "\(receipt) The steps after that were not done.", needsPicture: true, hasActed: true) }
+                        guard goesOn || isHere else { throw Stopped(reason: "\(receipt) The steps after that were not done.", needsPicture: true, hasActed: true) }
                         return (receipt, index + 1, false, nil)
                     }
                     guard !result.isError else { throw Stopped(reason: Self.text(result)) }
@@ -957,7 +968,7 @@ struct NamedStepsTool: DraftedToolExecutor {
             // A panel can answer that it took the click and leave the cursor in the document behind it.
             PerfMark.write("do.real_click_for_cursor", runID: context.runID)
             try await context.checkContinuation()
-            await RealPointer.click(at: CGPoint(x: box.midX, y: box.midY), times: 1)
+            try await RealPointer.click(at: CGPoint(x: box.midX, y: box.midY), times: 1)
             guard try await CursorText.arrives(in: box, pid) else { return nil }
         }
         if let all = Keys.parse("cmd+a") { _ = Keys.send(all, to: pid) }

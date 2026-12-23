@@ -98,15 +98,23 @@ struct StepFeed {
     private(set) var isCut = false
     /// A text step that is still being written, as far as it goes.
     private(set) var writing: String?
+    /// Each step as the model wrote it.
+    private var texts: [String]
     private let draft: ToolDraft?
     private var states: AsyncStream<ToolDraft.State>.Iterator?
     private var taken = 0
 
-    init(_ steps: [OnePlan.Step], call: ToolCall) { (self.steps, self.call, draft) = (steps, call, nil) }
+    init(_ steps: [OnePlan.Step], call: ToolCall) {
+        (self.steps, self.call, draft) = (steps, call, nil)
+        texts = call.arguments["steps"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    }
 
     init(call: ToolCall, draft: ToolDraft) {
-        (steps, self.call, self.draft, isOpen, states) = ([], call, draft, true, draft.states.makeAsyncIterator())
+        (steps, texts, self.call, self.draft, isOpen, states) = ([], [], call, draft, true, draft.states.makeAsyncIterator())
     }
+
+    /// The model has fallen into writing the same few steps over and over. "click 5,5 30 times" is meant, and is one step here.
+    var isLooping: Bool { texts.count >= 12 && Set(texts.suffix(12)).count <= 3 }
 
     mutating func removeFirst(_ count: Int = 1) { steps.removeFirst(count) }
     mutating func replaceFirst(with others: [OnePlan.Step]) { steps.replaceSubrange(..<1, with: others) }
@@ -127,6 +135,7 @@ struct StepFeed {
     private mutating func take(_ state: ToolDraft.State) throws {
         for text in state.items.dropFirst(taken) {
             taken += 1
+            texts.append(text)
             guard let read = NamedStepsTool.parse(text) else { throw NamedStepsTool.Stopped(reason: NamedStepsTool.unreadable(text)) }
             steps += read
         }

@@ -200,10 +200,10 @@ final class AgentObservationStore: @unchecked Sendable {
     /// Records that an action did everything the user asked, proven by the window itself. The next observation clears it.
     /// When part of the request is still open it records nothing, and returns what to tell the model.
     @discardableResult
-    func markFinished(callID: String, text: String, afterActing: Bool = false, runID: UUID) -> String? {
+    func markFinished(callID: String, text: String, afterActing: Bool = false, isUnsaved: Bool = false, runID: UUID) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        if let objection = errands[runID]?.objection(to: text, afterActing: afterActing) {
+        if let objection = errands[runID]?.objection(to: text, afterActing: afterActing, isUnsaved: isUnsaved) {
             PerfMark.write("agent.held_open", runID: runID)
             return objection
         }

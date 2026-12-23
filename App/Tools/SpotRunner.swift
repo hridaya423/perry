@@ -5,7 +5,7 @@ import PerryGuide
 
 /// Clicks and scrolls at places in the last picture, once the window is proven to look there as it did.
 struct SpotRunner {
-    static let most = 20
+    static let most = 20, unchanged = "nothing visible changed"
 
     let worker: ToolWorkerContext
     var onActuation: (@Sendable (CGPoint, String?) -> Void)?
@@ -48,7 +48,7 @@ struct SpotRunner {
             let onScreen = CGPoint(x: window.x + point.x, y: window.y + point.y), isRight = spot.action == .rightclick
             let clicks = switch spot.action { case .doubleclick: 2; case .tripleclick: 3; default: 1 }
             if spot.action == .hover {
-                receipts.append(try await hover(at: onScreen, in: window, context: context) ? spot.receipt : "\(spot.receipt.dropLast()), and nothing visible changed.")
+                receipts.append(try await hover(at: onScreen, in: window, context: context) ? spot.receipt : "\(spot.receipt.dropLast()), and \(Self.unchanged).")
                 continue
             }
             // No picture shows a menu that a right click opened, so a place in it can only be a guess.
@@ -66,21 +66,23 @@ struct SpotRunner {
             let place = spot.seen?.point ?? spot.point ?? point
             if !window.frame.contains(onScreen) {
                 let isSeen = try await pressBeside(onScreen, in: window, clicks: clicks, held: held, button: isRight ? .right : .left, stop: stop, context: context)
-                receipts.append(isSeen || isRight ? spot.receipt : "\(spot.receipt.dropLast()), and nothing visible changed.")
+                receipts.append(isSeen || isRight ? spot.receipt : "\(spot.receipt.dropLast()), and \(Self.unchanged).")
                 continue
             }
             let verb = isRight ? "Right-clicked" : ["Clicked", "Double-clicked", "Triple-clicked"][clicks - 1], receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(verb) at \(Int(place.x)), \(Int(place.y))"
             if !isBeforeKeys, held.isEmpty, !isRight, observations.errand(runID: runID).isDead(place, clicks: clicks) {
                 PerfMark.write("steps.dead_spot", runID: runID)
                 let watch = await WindowEyes.Watch.begin(window)
-                try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
-                    try await context.checkContinuation()
-                    onActuation?(onScreen, nil)
-                    await RealPointer.click(at: onScreen, times: clicks)
-                }
+                do {
+                    try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
+                        try await context.checkContinuation()
+                        onActuation?(onScreen, nil)
+                        try await RealPointer.click(at: onScreen, times: clicks)
+                    }
+                } catch let stopped as Stopped { throw stop(stopped.reason) }
                 observations.acted(runID: runID)
                 SharedLook.forget()
-                receipts.append(await watch?.sawChange() == true ? "\(receipt)." : "\(receipt), and nothing visible changed.")
+                receipts.append(await watch?.sawChange() == true ? "\(receipt)." : "\(receipt), and \(Self.unchanged).\(await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
                 continue
             }
             do {
@@ -88,7 +90,7 @@ struct SpotRunner {
                 receipts.append("\(receipt).")
             } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
                 if !isBeforeKeys, held.isEmpty, !isRight { observations.missed(place, clicks: clicks, runID: runID) }
-                receipts.append(isBeforeKeys || isRight ? "\(receipt)." : "\(receipt), and nothing visible changed.")
+                receipts.append(isBeforeKeys || isRight ? "\(receipt)." : "\(receipt), and \(Self.unchanged).\(await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
             } catch let failure as VerifiedAXSession.Failure {
                 PerfMark.write("steps.no_spot.\(failure)", runID: runID)
                 throw stop(Self.why(failure, at: place, isFirst: receipts.isEmpty))
@@ -100,6 +102,22 @@ struct SpotRunner {
             }
         }
         return receipts
+    }
+
+    /// What was meant by a click that did nothing, since a place taken from a picture can be a little off.
+    private func named(_ point: CGPoint, at place: CGPoint, scale: Double?, in window: ScreenWindowTarget, runID: UUID) async -> String {
+        guard case .controls(let controls, _, _, _) = await SharedLook.open(EnvironmentProbe.frontmostTarget(), runID: runID), let (control, distance) = Self.nearest(point, among: controls, in: window.frame) else { return "" }
+        let name = "“\(control.label.prefix(60))”"
+        if distance == 0 { return " (That is \(name).)" }
+        PerfMark.write("steps.near_miss", runID: runID)
+        return " (The nearest thing there is \(name)\(scale.map { ", at \(Int(place.x + (control.frame.midX - point.x) * $0)), \(Int(place.y + (control.frame.midY - point.y) * $0))" } ?? "").)"
+    }
+
+    /// Nothing far off, and nothing that only holds other things.
+    static func nearest(_ point: CGPoint, among controls: [VerifiedControl], in window: CGRect) -> (control: VerifiedControl, distance: CGFloat)? {
+        controls.filter { $0.enabled && !$0.label.isEmpty && $0.role != kAXStaticTextRole && $0.frame.width * $0.frame.height < window.width * window.height / 8 }
+            .map { ($0, hypot(max($0.frame.minX - point.x, point.x - $0.frame.maxX, 0), max($0.frame.minY - point.y, point.y - $0.frame.maxY, 0))) }
+            .filter { $0.1 <= 40 }.min { $0.1 < $1.1 }
     }
 
     private static func why(_ failure: VerifiedAXSession.Failure, at place: CGPoint, isFirst: Bool) -> String {
@@ -370,9 +388,16 @@ struct SpotRunner {
         try await worker.withWorker(runID: runID, resources: targetResources(bundleID)) { _ in
             onActuation?(frame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero, nil)
             try await context.checkContinuation()
-            // An app that goes on to do the work before it answers looks like one that never heard.
-            let sent = AXUIElementPerformAction(choice.element, kAXPressAction as CFString)
-            guard sent == .success || sent == .cannotComplete else { throw ScreenError.targetMismatch }
+            if let place = choice.place {
+                // The menu lights up what the pointer comes to, and only takes a click on what is lit.
+                RealPointer.move(to: place)
+                try await Task.sleep(for: .milliseconds(80))
+                try await RealPointer.click(at: place, times: 1)
+            } else {
+                // An app that goes on to do the work before it answers looks like one that never heard.
+                let sent = AXUIElementPerformAction(choice.element, kAXPressAction as CFString)
+                guard sent == .success || sent == .cannotComplete else { throw ScreenError.targetMismatch }
+            }
             AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(bundleID ?? ""), summary: "chose “\(choice.title.prefix(60))”", change: .irreversible), run: runID)
             worker.observations.acted(runID: runID)
             PerfMark.write("steps.menu_choice", runID: runID)

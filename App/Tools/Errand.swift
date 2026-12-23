@@ -18,14 +18,16 @@ struct Errand: Sendable {
     private static let maxAnswersHeld = 3
 
     /// Why a sentence from the model can't end the task yet, in words the model can act on.
-    mutating func objection(to say: String, afterActing: Bool) -> String? {
+    mutating func objection(to say: String, afterActing: Bool, isUnsaved: Bool = false) -> String? {
         guard !request.isEmpty else { return nil }
         // Saying it again without steps always gets through, so this one is asked every time, within reason.
         if afterActing, answersHeld < Self.maxAnswersHeld, Self.wantsAnswer(request), !Self.isSum(request, say) {
             answersHeld += 1
             return "The task is still open: the user asked a question, and you wrote say before seeing the window below. Read it, then answer them in one sentence, without a tool."
         }
-        let reason: String? = if Self.isPromise(say) {
+        let reason: String? = if isUnsaved {
+            "the cursor is still in the box of a pop-up, and most apps save what is in it only once it closes. If it has to be saved, key Return does that."
+        } else if Self.isPromise(say) {
             "say told the user what you will do, and the task ends when it is said."
         } else if Self.claimsUntyped(say, done: done + typed.map { "Typed “\($0)”." }) {
             "say told the user something was typed, and nothing has been."

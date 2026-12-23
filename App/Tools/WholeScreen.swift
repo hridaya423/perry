@@ -61,18 +61,25 @@ struct WholeScreen: Sendable {
     }
 
     /// The app whose window is at this point, and what the thing there is called.
-    private static func thing(at point: CGPoint) -> (bundleID: String?, title: String, name: String?) {
+    static func owner(at point: CGPoint) -> String? { window(at: point).bundleID }
+
+    private static func window(at point: CGPoint) -> (bundleID: String?, title: String) {
         let ours = ProcessInfo.processInfo.processIdentifier
         func owner(_ window: [String: Any]) -> String? { (window[kCGWindowOwnerPID as String] as? pid_t).flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier } }
         let here = (WindowList.copy([.optionOnScreenOnly]) ?? []).filter {
             $0[kCGWindowOwnerPID as String] as? pid_t != ours && ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(point) == true
         }
         // What macOS asks floats above the windows, and is only ever answered by the user.
-        let window = here.first { $0[kCGWindowLayer as String] as? Int == 0 || owner($0).map(TrustGuard().isAppBlocked) == true }
+        let first = here.first { $0[kCGWindowLayer as String] as? Int == 0 || owner($0).map(TrustGuard().isAppBlocked) == true }
+        return (first.flatMap(owner), first?[kCGWindowName as String] as? String ?? "")
+    }
+
+    private static func thing(at point: CGPoint) -> (bundleID: String?, title: String, name: String?) {
+        let (bundleID, title) = window(at: point)
         var hit: AXUIElement?
         AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
         let name = hit.flatMap { hit in [kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap { AXQuery.string(hit, $0) }.first { !$0.isEmpty } }
-        return (window.flatMap(owner), window?[kCGWindowName as String] as? String ?? "", name)
+        return (bundleID, title, name)
     }
 
     /// With the real pointer, which is all that the desktop, the Dock and the menu bar go by.
@@ -94,11 +101,11 @@ struct WholeScreen: Sendable {
             case .hover: await RealPointer.rest(at: start)
             case .scroll: await RealPointer.scroll(at: start, .init(direction: .init(rawValue: spot.direction ?? "down") ?? .down, lines: spot.lines))
             case .drag:
-                await Drag.sendWithPointer(from: start, to: end ?? start, held: held)
+                try await Drag.sendWithPointer(from: start, to: end ?? start, held: held)
                 if let end { onActuation?(end, nil) }
             case .click, .doubleclick, .tripleclick, .rightclick, .chase:
                 let times = switch spot.action { case .doubleclick: 2; case .tripleclick: 3; case .chase: min(max(spot.amount ?? 20, 1), Chase.maxClicks); default: 1 }
-                await RealPointer.click(at: start, times: times, held: held, button: spot.action == .rightclick ? .right : .left)
+                try await RealPointer.click(at: start, times: times, held: held, button: spot.action == .rightclick ? .right : .left)
             }
         }
         var used = self
