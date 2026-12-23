@@ -4,6 +4,12 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 REMOTE_DIR="Honey/perry-test"
+# Every checkout on this Mac shares one directory on the mini, so runs take turns.
+LOCK=/tmp/perry-mini.lock
+if [ -z "${PERRY_MINI_LOCKED:-}" ]; then
+    lockf -k -s -t 0 "$LOCK" true || echo "test-on-mini: waiting for another run to finish on the mini" >&2
+    PERRY_MINI_LOCKED=1 exec lockf -k "$LOCK" "$REPO_ROOT/scripts/test-on-mini.sh" "$@"
+fi
 REMOTE_ENV='PATH=/opt/homebrew/opt/openjdk/bin:/opt/homebrew/bin:$PATH'
 
 host=""
@@ -25,7 +31,8 @@ ssh "$host" "$REMOTE_ENV java -version >/dev/null 2>&1" \
     || { echo "test-on-mini: the mini has no java for the TLA+ check; run: ssh $host /opt/homebrew/bin/brew install openjdk" >&2; exit 2; }
 
 echo "== sync to $host:$REMOTE_DIR =="
-rsync -az --delete \
+# Compare content, not dates: another checkout has other dates, and a new date means a rebuild.
+rsync -rlpz --checksum --delete \
     --exclude build/ --exclude .git/ --exclude .build/ --exclude DerivedData/ --exclude .swiftpm/ \
     --exclude /desktop/target/ --exclude node_modules/ --exclude .DS_Store --exclude 'Config/*.local.xcconfig' \
     ./ "$host:$REMOTE_DIR/"
