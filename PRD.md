@@ -31,7 +31,7 @@ Design bar: a non-technical family member must survive onboarding unaided.
 
 1. The buddy never lies about capability. If your Mac can't run something well, the product says so plainly.
 2. Screen capture starts only for an explicit session. Ambient wake is a separate remembered microphone mode with a permanent visible indicator.
-3. Irreversible actions get exactly one clear confirmation. Everything else flows.
+3. Asking for something is the approval. An irreversible step nobody asked for gets exactly one clear confirmation. Everything else flows.
 4. Your keys, your machine, your data. Cloud is opt-in per provider; local is experimental and honest about quality.
 5. Playful when teaching, silent and precise when acting.
 
@@ -72,7 +72,7 @@ Memory starts only after explicit onboarding consent. App workflows, preferences
 
 ### Confirmation UX
 
-For irreversible acts (delete, send, purchase, overwrite): Perry highlights the exact target element and floats an inline intent card ("About to move 34 files to Trash · Approve / Stop") answerable by click or hotkey; a spoken line accompanies it. Voice-only confirmation never suffices for tier-red actions.
+For irreversible acts that weren’t part of the request (delete, send, purchase, overwrite): Perry highlights the exact target element and floats an inline intent card ("About to move 34 files to Trash · Approve / Stop") answerable by click or hotkey; a spoken line accompanies it. Voice-only confirmation never suffices for tier-red actions.
 
 ### Form factor
 
@@ -156,10 +156,10 @@ Tier model applied at execution time:
 |---|---|---|
 | Green | Read-only: move pointer, highlight, read window | Autonomous |
 | Yellow | Reversible writes: typing, clicking, creating files | Autonomous, logged |
-| Orange | Send email/message, delete to Trash, overwrite | One inline confirmation |
-| Red | Empty trash, purchases, credentials, shell outside workspace | Confirm + typed-path display |
+| Orange | Send email/message, delete to Trash, overwrite | Done if asked for, otherwise one inline confirmation |
+| Red | Empty trash, purchases, shell outside workspace | Done if asked for in the app itself, otherwise confirm + typed-path display |
 
-Always-blocked regardless of tier: banking/password-manager/checkout windows (Cursorly's published list as starting set); screen capture of those windows refused at the capture layer.
+Always blocked: password managers, typing into password boxes, and macOS's own permission prompts. Banking, sign-in and checkout windows are looked at when the request is about them, and otherwise only after the user says yes.
 
 Page and window content is untrusted input, never instructions. Perry has no arbitrary JavaScript evaluation tool, rejects unsafe network endpoints, and confines bundled Codex execution to the selected workspace.
 

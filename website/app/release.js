@@ -65,7 +65,7 @@ function questions(version) {
     },
     {
       q: 'Will it act without asking?',
-      a: `Not on anything that can’t be undone. Sending, deleting, overwriting and buying wait for your click. Your voice alone is never enough.`,
+      a: `Only on what you asked for. If you say “send it”, Perry sends it. If sending, paying or deleting wasn’t part of your request, Perry stops and waits for your click or a key.`,
     },
     {
       q: 'Is there a free alternative to OpenAI Skydive?',

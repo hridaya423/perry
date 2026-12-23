@@ -37,9 +37,9 @@ export default function Page() {
       </p>
       <h2>What needs your approval</h2>
       <p>
-        Perry asks before it sends a message, moves something to the Trash, overwrites a file or buys anything. You
-        approve with a click or a key. Your voice alone isn’t enough, so a video playing nearby can’t say yes for
-        you.
+        Asking for something is your approval: say “send it” and Perry sends it. When a step would send, pay for or
+        delete something you didn’t ask for, Perry stops and shows you what it’s about to do. You approve that with a
+        click or a key, not by voice, so a video playing nearby can’t say yes for you.
       </p>
       <h2>Keeping everything on your Mac</h2>
       <p>
@@ -49,7 +49,7 @@ export default function Page() {
       </p>
       <h2>Check it yourself</h2>
       <p>
-        The code is public. The list of refused windows and the approval rules are in{' '}
+        The code is public. The lists of apps Perry stays out of and windows it asks about are in{' '}
         <a href="https://github.com/hridaya423/perry/blob/main/Packages/PerryCore/Sources/PerryCore/TrustGuard.swift">
           TrustGuard.swift
         </a>
