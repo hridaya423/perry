@@ -26,6 +26,7 @@ final class BackgroundTaskLifecycleOrderingTests: XCTestCase {
             presentation.onPresent = originalOnPresent
             controller.subsystems.notchPresence.stop()
         }
+        for entry in presentation.entries { presentation.remove(entry.id) }
         let previousIDs = Set(presentation.entries.map(\.id))
         controller.debugInvokeWipeDataAction()
         let shown = await waitUntil { presentation.entries.contains { !previousIDs.contains($0.id) } }
@@ -53,6 +54,7 @@ final class BackgroundTaskLifecycleOrderingTests: XCTestCase {
         }
         controller.subsystems.homeController.threadStore = nil
         let input = controller.subsystems.homeController.acceptInput("Preserve this request when quitting is cancelled")
+        for entry in presentation.entries { presentation.remove(entry.id) }
         let previousIDs = Set(presentation.entries.map(\.id))
         XCTAssertEqual(controller.applicationShouldTerminate(NSApplication.shared), .terminateLater)
         let shown = await waitUntil { presentation.entries.contains { !previousIDs.contains($0.id) } }

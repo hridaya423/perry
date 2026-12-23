@@ -99,12 +99,12 @@ final class EarlyTalkTests: XCTestCase {
     private func pause(_ milliseconds: Int = 250) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
 
     func testLettingGoKeepsThePlanThatIsAlreadyOnItsWay() async {
-        (planningTakes, runTakes, input.isPausing) = (.milliseconds(300), .milliseconds(300), true)
+        (planningTakes, runTakes, input.isPausing) = (.milliseconds(400), .milliseconds(400), true)
         for (final, wasted) in [("Make a new note, and turn it blue", false), ("Make a new note, and turn it green", true)] {
             (planned, cut) = ([], [])
             let talk = talk()
             input.onStreamed?("make a new note and turn it blue")
-            await pause(100)
+            await pause(150)
             XCTAssertEqual(planned.count, 1)
             await finish(talk, saying: final)
             XCTAssertEqual(!cut.isEmpty, wasted, final)

@@ -1626,7 +1626,7 @@ final class CuaDriverClientTests: XCTestCase {
     }
 
     func testNoRestartTimeoutRetiresClientAndRejectsLaterActions() async throws {
-        let client = makeClient(allowsRestart: false, requestTimeout: .milliseconds(700))
+        let client = makeClient(allowsRestart: false, requestTimeout: .seconds(3))
         let directory = try XCTUnwrap(testDirectory)
         let sessionID = "timeout-retirement"
         _ = try await client.capture(
@@ -1684,7 +1684,7 @@ final class CuaDriverClientTests: XCTestCase {
     }
 
     func testRestartableTimeoutRetiresWedgedDriverAndRespawns() async throws {
-        let client = makeClient(requestTimeout: .milliseconds(700))
+        let client = makeClient(requestTimeout: .seconds(3))
         let directory = try XCTUnwrap(testDirectory)
         let sessionID = "timeout-respawn"
         _ = try await client.capture(

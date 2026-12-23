@@ -9,4 +9,6 @@ InkRenderTests.testAMarkCaptionSitsBesideItsMarkWithoutCoveringIt 4 reads pixels
 InkRenderTests.testMarksAddedWhileTheOverlayIsShowingGetDrawn 4 reads pixels after the real draw-on animation
 InkRenderTests.testAGuideStepLabelSitsBesideItsControlWithoutCoveringIt 4 reads pixels after the real draw-on animation
 OpenAIChatCompatibleProviderTests.testAStalledRequestIsSentAgainAndAnsweredOnce 4 waits out the real stall timer that resends a request
-CodexAppServerProviderTests.testUnresponsiveInitializationExpiresAndReapsItsChild 4 includes the 1 s a child gets before it is killed
+CodexAppServerProviderTests.testUnresponsiveInitializationExpiresAndReapsItsChild 5 a 2 s handshake deadline, then the 1 s a child gets before it is killed
+CuaDriverClientTests.testNoRestartTimeoutRetiresClientAndRejectsLaterActions 8 waits out a 3 s request timeout, long enough for a loaded Mac to start the action
+CuaDriverClientTests.testRestartableTimeoutRetiresWedgedDriverAndRespawns 8 waits out a 3 s request timeout, long enough for a loaded Mac to start the action

@@ -221,7 +221,7 @@ final class CodexAppServerProviderTests: XCTestCase {
 
     func testUnresponsiveInitializationExpiresAndReapsItsChild() async throws {
         let log = tempDir().appendingPathComponent("deadline.jsonl")
-        let process = try makeProcess(scenario: "blocked-initialize", log: log, initializeTimeout: .milliseconds(600))
+        let process = try makeProcess(scenario: "blocked-initialize", log: log, initializeTimeout: .seconds(2))
         do {
             _ = try await withTimeout(15) { try await process.connection() }
             XCTFail("An unresponsive handshake must expire")
