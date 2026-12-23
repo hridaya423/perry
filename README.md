@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/hridaya423/perry/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/hridaya423/perry?style=flat-square&color=3C7765&label=release"></a>
-  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-3C7765?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3C7765?style=flat-square"></a>
   <img alt="macOS 14 or later on Apple Silicon" src="https://img.shields.io/badge/macOS-14%2B%20%C2%B7%20Apple%20Silicon-202420?style=flat-square">
   <img alt="Swift" src="https://img.shields.io/badge/Swift-SwiftUI-202420?style=flat-square">
 </p>
@@ -150,4 +150,4 @@ swift test --package-path Packages/PerryCore
 
 ## License
 
-[AGPL-3.0](LICENSE)
+[Apache-2.0](LICENSE)
