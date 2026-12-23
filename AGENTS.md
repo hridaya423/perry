@@ -9,6 +9,8 @@ build/tools/xcodegen/bin/xcodegen generate --spec project.yml          # regener
 xcodebuild build -project Perry.xcodeproj -scheme Perry -configuration Debug \
   -derivedDataPath build/debug-p1 -destination 'platform=macOS,arch=arm64'
 scripts/test-on-mini.sh                             # every test suite, on the Mac mini
+scripts/test-on-mini.sh --quick                     # only what uncommitted changes touch
+scripts/test-on-mini.sh --quick main                # only what changed since main
 scripts/test-on-mini.sh verification/agent-run-controls/check.sh   # one command on the mini
 ```
 
@@ -16,6 +18,13 @@ Tests run on the Mac mini, never on this MacBook. `scripts/test-on-mini.sh` sync
 working tree to `mac-mini:Honey/perry-test` (not `~/Honey/perry`, which holds files this
 Mac lacks), runs `scripts/test-all.sh` there (model check, perf self-test, every package's
 `swift test`, PerryTests), and copies logs to `build/evidence/mini-tests/`. Builds stay local.
+
+Checks, packages and PerryTests run at the same time. PerryTests classes run in 6 parallel
+processes (`PERRY_TEST_WORKERS`), each with its own preferences domain
+(`AppTests/TestIsolation.swift`), so keep any other shared state (files, pasteboards, ports)
+unique to the test. A test that holds a latency limit goes in `ALONE` in `scripts/test-all.sh`,
+which runs it after the workers. `--quick` maps changed files to packages and test classes;
+any other change under `App/` runs all of PerryTests.
 
 As of 2026-10-11 the machine has Xcode 27.0 and `build/` (including
 `build/tools/xcodegen`) was gone; `/opt/homebrew/bin/xcodegen` works, or re-fetch
@@ -42,6 +51,7 @@ file, builds stay ad-hoc and every rebuild loses the grants.
 | Rule | Enforced by |
 |---|---|
 | Tests run on the Mac mini | `.claude/hooks/tests-on-mini.sh` blocks local test commands; `scripts/test-all.sh` refuses to run off the mini |
+| A test takes at most 1.5 s | `scripts/test-budget.py`, run by `scripts/test-all.sh`, fails the run with the test's name and time. A slow one is run again alone first. Exceptions and their reasons: `scripts/test-slow-allowed.txt` |
 | Preferences go through `App/PerryPreferences.swift` | `scripts/ci.sh` preferences guard |
 | Notch and settings views use `PerryTheme` sizes and colors | `scripts/ci.sh` type and palette guard |
 | Pause and Stop reach the agent loop with no lost or late signal, and Stop is never reported as completed | `verification/agent-run-controls/check.sh` in `scripts/ci.sh`; the `verify-agent-run-controls` skill says how to update the model |

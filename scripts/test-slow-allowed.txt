@@ -1,0 +1,12 @@
+# Tests allowed past the 1.5 s budget in test-budget.py: Class.test, its limit in seconds, why.
+# Keep this short. A test belongs here only when the time is the thing under test.
+NotchPeekTests.testPeekBecomesVisibleWithin80msOfTheDwell 15 times 20 real open and close animations to hold the 80 ms limit
+NotchSurfaceRenderTests.testCloseRemovesContentThenShapeThenWindow 6 watches the real close animation, and a reopen during it
+SpokenStepsTests.testNoStepIsLostOrRepeatedHoweverTheWordsArrive 8 250 random sentences, a word at a time
+TalkCompletionTests.testOnlyCompletedAnswersAdvanceTalkAndOnboarding 5 six whole spoken turns, one for each way an answer can stop
+InkRenderTests.testAPointMarkIsBigEnoughToSee 4 reads pixels after the real draw-on animation
+InkRenderTests.testAMarkCaptionSitsBesideItsMarkWithoutCoveringIt 4 reads pixels after the real draw-on animation
+InkRenderTests.testMarksAddedWhileTheOverlayIsShowingGetDrawn 4 reads pixels after the real draw-on animation
+InkRenderTests.testAGuideStepLabelSitsBesideItsControlWithoutCoveringIt 4 reads pixels after the real draw-on animation
+OpenAIChatCompatibleProviderTests.testAStalledRequestIsSentAgainAndAnsweredOnce 4 waits out the real stall timer that resends a request
+CodexAppServerProviderTests.testUnresponsiveInitializationExpiresAndReapsItsChild 4 includes the 1 s a child gets before it is killed
