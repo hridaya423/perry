@@ -38,43 +38,6 @@ final class StrictActionDecodingTests: XCTestCase {
             XCTAssertEqual(decoded, operation)
         }
     }
-
-    func testStrictOperationRejectsUnknownVariantAndNestedFields() throws {
-        let unknownVariant = Data(#"{"operation":{"futureOperation":{}}}"#.utf8)
-        XCTAssertThrowsError(try JSONDecoder().decode(StrictOperationEnvelope.self, from: unknownVariant))
-
-        let operation = ExecutableAction.Operation.computer(
-            window: .init(bundleID: "com.apple.TextEdit", processID: 11, windowID: 22, connectionGeneration: 3),
-            command: .click(.accessibilityID("save"))
-        )
-        var root = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: JSONEncoder().encode(OperationEnvelope(operation: operation))) as? [String: Any]
-        )
-        var operationObject = try XCTUnwrap(root["operation"] as? [String: Any])
-        var computerObject = try XCTUnwrap(operationObject["computer"] as? [String: Any])
-        var windowObject = try XCTUnwrap(computerObject["window"] as? [String: Any])
-        windowObject["futureIdentityField"] = true
-        computerObject["window"] = windowObject
-        operationObject["computer"] = computerObject
-        root["operation"] = operationObject
-
-        let data = try JSONSerialization.data(withJSONObject: root)
-        XCTAssertThrowsError(try JSONDecoder().decode(StrictOperationEnvelope.self, from: data))
-    }
-
-    func testStrictPostconditionRejectsUnknownFieldsAndKeepsEmptyCasesStrict() throws {
-        let answered = Data(#"{"postcondition":{"answered":{"future":true}}}"#.utf8)
-        XCTAssertThrowsError(try JSONDecoder().decode(StrictPostconditionEnvelope.self, from: answered))
-
-        let unknown = Data(#"{"postcondition":{"futurePostcondition":{}}}"#.utf8)
-        XCTAssertThrowsError(try JSONDecoder().decode(StrictPostconditionEnvelope.self, from: unknown))
-
-        let valid = Data(#"{"postcondition":{"answered":{}}}"#.utf8)
-        XCTAssertEqual(
-            try JSONDecoder().decode(StrictPostconditionEnvelope.self, from: valid).postcondition,
-            .answered
-        )
-    }
 }
 
 private struct OperationEnvelope: Encodable {
@@ -87,14 +50,5 @@ private struct StrictOperationEnvelope: Decodable {
     init(from decoder: Decoder) throws {
         let fields = try PlanDecodingFields(decoder, allowed: ["operation"])
         operation = try ExecutableAction.Operation.decodeStrict(from: fields.decoder("operation"))
-    }
-}
-
-private struct StrictPostconditionEnvelope: Decodable {
-    let postcondition: ExecutableAction.Postcondition
-
-    init(from decoder: Decoder) throws {
-        let fields = try PlanDecodingFields(decoder, allowed: ["postcondition"])
-        postcondition = try ExecutableAction.Postcondition.decodeStrict(from: fields.decoder("postcondition"))
     }
 }

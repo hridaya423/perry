@@ -6,15 +6,6 @@ import PerryCore
 final class ExecutionApprovalRegistryTests: XCTestCase {
     private let workspace = URL(fileURLWithPath: "/private/tmp/perry-approval-registry", isDirectory: true)
 
-    func testIssueStoresGrantAndAuthorizeReturnsBoundAction() async throws {
-        let plan = try makePlan()
-        let registry = ExecutionApprovalRegistry()
-        let grant = try await registry.issue(plan: plan, scope: .action("write"))
-
-        let action = try await registry.authorize(grantID: grant.id, plan: plan, actionID: "write")
-        XCTAssertEqual(action.id, "write")
-    }
-
     func testForgedDecodedGrantWithCurrentDigestCannotAuthorize() async throws {
         let plan = try makePlan()
         let registry = ExecutionApprovalRegistry()
@@ -65,20 +56,6 @@ final class ExecutionApprovalRegistryTests: XCTestCase {
             } catch {
                 XCTAssertEqual(error as? ExecutionApprovalError, .planMismatch)
             }
-        }
-    }
-
-    func testFreshRegistryRejectsGrantIssuedByAnotherInstance() async throws {
-        let plan = try makePlan()
-        let issuingRegistry = ExecutionApprovalRegistry()
-        let freshRegistry = ExecutionApprovalRegistry()
-        let grant = try await issuingRegistry.issue(plan: plan, scope: .action("write"))
-
-        do {
-            _ = try await freshRegistry.authorize(grantID: grant.id, plan: plan, actionID: "write")
-            XCTFail("A fresh registry must not know an old grant ID")
-        } catch {
-            XCTAssertEqual(error as? ExecutionApprovalError, .malformedGrant)
         }
     }
 

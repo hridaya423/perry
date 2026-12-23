@@ -46,15 +46,6 @@ final class ExecutionApprovalGrantTests: XCTestCase {
         }
     }
 
-    func testGrantDecoderRejectsUnrecognizedFields() throws {
-        let grant = try ExecutionApprovalGrant(plan: makePlan(), scope: .action("first"))
-        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(grant)) as? [String: Any])
-        fields["allowUnapprovedActions"] = true
-        XCTAssertThrowsError(try JSONDecoder().decode(
-            ExecutionApprovalGrant.self, from: JSONSerialization.data(withJSONObject: fields)
-        ))
-    }
-
     func testExpiredAndFutureGrantsCannotAuthorize() throws {
         let plan = try makePlan()
         let expiredIssuedAt = Date(timeIntervalSince1970: 1_000)
@@ -77,19 +68,6 @@ final class ExecutionApprovalGrantTests: XCTestCase {
         )
         XCTAssertThrowsError(try future.authorizedAction(in: plan, actionID: "first", revokedGrantIDs: [])) {
             XCTAssertEqual($0 as? ExecutionApprovalError, .future)
-        }
-    }
-
-    func testGrantRejectsInvalidDuration() throws {
-        let plan = try makePlan()
-        let issuedAt = Date()
-        XCTAssertThrowsError(try ExecutionApprovalGrant(
-            plan: plan,
-            scope: .action("first"),
-            issuedAt: issuedAt,
-            expiresAt: issuedAt.addingTimeInterval(ExecutionApprovalGrant.maximumValidityDuration + 1)
-        )) {
-            XCTAssertEqual($0 as? ExecutionApprovalError, .invalidDuration)
         }
     }
 

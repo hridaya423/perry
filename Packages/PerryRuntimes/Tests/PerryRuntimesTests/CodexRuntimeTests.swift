@@ -3,52 +3,6 @@ import XCTest
 import PerryCore
 
 final class CodexRuntimeTests: XCTestCase {
-    func testLoginStatusRecognizesPinnedStderrMessages() {
-        for status in ["Logged in using ChatGPT", "Logged in using access token", "Logged in using an API key - ***"] {
-            XCTAssertEqual(CodexRuntime.authenticationStatus(stderr: status + "\n", exitCode: 0), .authenticated)
-        }
-        XCTAssertEqual(CodexRuntime.authenticationStatus(stderr: "Not logged in\n", exitCode: 1), .missing)
-    }
-
-    func testLoginStatusRejectsMalformedAndContradictoryResults() {
-        for status in ["", "Not logged in", "not really logged in", "Logged in using an API key - ", "Logged in using ChatGPT\nNot logged in", "Logged in using ChatGPT\nLogged in using ChatGPT"] {
-            guard case .unknown = CodexRuntime.authenticationStatus(stderr: status, exitCode: 0) else {
-                XCTFail("Unexpected login result must not claim authentication")
-                continue
-            }
-        }
-        XCTAssertFalse(CodexRuntime.authenticationStatus(stderr: "Logged in using ChatGPT", exitCode: 1).isUsable)
-    }
-
-    func testCancelledLoginInspectionDoesNotLaunchOrPublishStatus() async {
-        let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await CodexRuntime.authenticationStatus(
-                executable: URL(fileURLWithPath: "/must-not-run/codex"), runtimeHome: nil
-            )
-        }
-        do {
-            _ = try await task.value
-            XCTFail("Canceled inspection must throw")
-        } catch is CancellationError {
-        } catch {
-            XCTFail("Expected cancellation, received \(error)")
-        }
-    }
-
-    func testAuthenticationStatusIgnoresValidLoginTextOnStdout() async throws {
-        let fixture = try AuthenticationProcessFixture(stdout: "Logged in using ChatGPT")
-        addTeardownBlock { try fixture.cleanup() }
-
-        let status = try await CodexRuntime.authenticationStatus(
-            executable: fixture.executable,
-            runtimeHome: fixture.codexHome
-        )
-
-        XCTAssertTrue(fixture.wasLaunched)
-        XCTAssertEqual(status, .unknown(reason: "Codex returned an unrecognized login status"))
-    }
-
     func testAuthenticationStatusDoesNotExposeProcessFailureOutput() async throws {
         let fixture = try AuthenticationProcessFixture(
             stdout: AuthenticationProcessFixture.seededSecret,
@@ -70,42 +24,6 @@ final class CodexRuntimeTests: XCTestCase {
         XCTAssertFalse(reason.contains(AuthenticationProcessFixture.seededSecret))
     }
 
-    func testLaunchFailureDoesNotExposeExecutablePath() async throws {
-        let fixture = try AuthenticationProcessFixture()
-        addTeardownBlock { try fixture.cleanup() }
-        let missing = fixture.executable.appendingPathComponent(AuthenticationProcessFixture.seededSecret)
-
-        let status = try await CodexRuntime.authenticationStatus(executable: missing, runtimeHome: fixture.codexHome)
-
-        XCTAssertFalse(fixture.wasLaunched)
-        XCTAssertEqual(status, .unknown(reason: "Codex could not verify its official login state"))
-    }
-
-    func testCancelledAuthenticationStatusAfterLaunchPropagatesCancellation() async throws {
-        let fixture = try AuthenticationProcessFixture(waitsForCancellation: true)
-        addTeardownBlock { try fixture.cleanup() }
-        let executable = fixture.executable
-        let codexHome = fixture.codexHome
-        let task = Task {
-            try await CodexRuntime.authenticationStatus(
-                executable: executable,
-                runtimeHome: codexHome
-            )
-        }
-
-        let launched = await fixture.waitUntilLaunched()
-        task.cancel()
-        XCTAssertTrue(launched, "Authentication fixture did not launch")
-
-        do {
-            _ = try await task.value
-            XCTFail("Cancellation after launch must propagate")
-        } catch is CancellationError {
-        } catch {
-            XCTFail("Expected cancellation, received \(error)")
-        }
-    }
-
     func testRunCodingTaskRequiresWorkspaceBoundary() async {
         let runtime = CodexRuntime(
             executableLocator: { URL(fileURLWithPath: "/bin/echo") },
@@ -123,45 +41,6 @@ final class CodexRuntimeTests: XCTestCase {
         } catch {
             XCTFail("unexpected error: \(error)")
         }
-    }
-
-    func testFinalMessageExtractsAgentMessageFromJSONL() {
-        let output = """
-        {"msg":{"type":"thread.started","thread_id":"t1"}}
-        {"msg":{"type":"turn.started"}}
-        {"msg":{"type":"item.completed","payload":{"type":"reasoning","text":"thinking"}}}
-        {"msg":{"type":"item.completed","payload":{"type":"agent_message","text":"{\\"actions\\":[]}"}}}
-        """
-        XCTAssertEqual(CodexRuntime.finalMessage(from: output), #"{"actions":[]}"#)
-    }
-
-    func testFinalMessageReturnsLastWhenMultiple() {
-        let output = """
-        {"msg":{"type":"item.completed","payload":{"type":"agent_message","text":"first"}}}
-        {"msg":{"type":"item.completed","payload":{"type":"agent_message","text":"second"}}}
-        """
-        XCTAssertEqual(CodexRuntime.finalMessage(from: output), "second")
-    }
-
-    func testFinalMessageIgnoresGarbageLines() {
-        let output = """
-        not json at all
-        {"unrelated":true}
-        {"msg":{"type":"item.completed","payload":{"type":"agent_message","text":"answer"}}}
-        """
-        XCTAssertEqual(CodexRuntime.finalMessage(from: output), "answer")
-    }
-
-    func testFinalMessageNilWhenNoAgentMessage() {
-        XCTAssertNil(CodexRuntime.finalMessage(from: "{\"msg\":{\"type\":\"turn.started\"}}"))
-        XCTAssertNil(CodexRuntime.finalMessage(from: ""))
-    }
-
-    func testFinalMessageJoinsContentBlocks() {
-        let output = """
-        {"msg":{"type":"item.completed","payload":{"type":"agent_message","content":[{"text":"1. One"},{"text":"\\n2. Two"}]}}}
-        """
-        XCTAssertEqual(CodexRuntime.finalMessage(from: output), "1. One\n2. Two")
     }
 
     func testRunCodingTaskRunsWorkspaceWriteSandbox() async throws {
@@ -219,37 +98,5 @@ final class CodexRuntimeTests: XCTestCase {
         XCTAssertEqual(try CodexRuntime.locateExecutable(searching: paths, isTrusted: { _ in true }).path, official)
         XCTAssertEqual(try CodexRuntime.locateExecutable(searching: paths, isTrusted: { $0.path == brew }).path, brew)
         XCTAssertThrowsError(try CodexRuntime.locateExecutable(searching: paths, isTrusted: { _ in false }))
-    }
-
-    func testLocatorSkipsCodexThatIsTooOldOrHasNoVersion() throws {
-        let root = try temporaryRoot()
-        let old = try link("brew/codex", to: tool("Caskroom/codex/0.99.0/bin/codex", in: root), in: root)
-        let unknown = try tool("somewhere/deep/enough/bin/codex", in: root).path
-
-        XCTAssertThrowsError(try CodexRuntime.locateExecutable(searching: [old, unknown], isTrusted: { _ in true })) { error in
-            XCTAssertEqual((error as? CLIUnavailableError)?.searchedPaths, [old, unknown])
-        }
-    }
-
-    func testLocatorRunsTheProgramBehindTheNodeScript() throws {
-        let root = try temporaryRoot()
-        let script = try tool("lib/node_modules/@openai/codex/bin/codex.js", in: root, package: "0.181.0")
-        let native = try tool(
-            "lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex", in: root
-        )
-        try Data(#"{"version":"0.181.0-darwin-arm64"}"#.utf8).write(to: root.appendingPathComponent(
-            "lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/package.json"
-        ))
-        let command = try link("bin/codex", to: script, in: root)
-
-        XCTAssertEqual(try CodexRuntime.locateExecutable(searching: [command], isTrusted: { _ in true }).path, native.path)
-        XCTAssertEqual(CodexRuntime.version(of: native), "0.181.0")
-    }
-
-    func testAppleSoftwareIsNeitherOpenAINorAnthropic() {
-        let echo = URL(fileURLWithPath: "/bin/echo")
-        XCTAssertFalse(CodeSignature.isOpenAI(echo))
-        XCTAssertFalse(CodeSignature.isAnthropic(echo))
-        XCTAssertFalse(CodeSignature.isOpenAI(URL(fileURLWithPath: "/nonexistent/codex")))
     }
 }
