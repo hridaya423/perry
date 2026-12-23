@@ -32,7 +32,10 @@ export default function Models() {
       drawStill(still.querySelector('canvas'));
     }
     function open() {
-      const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
+      const gl = canvas.getContext('webgl2', {
+        alpha: false,
+        antialias: false,
+      });
       if (!gl) return backup();
       canvas.hidden = false;
       try {
@@ -141,13 +144,18 @@ export default function Models() {
       <div className="content">
         <h2 id="models">Pick your AI.</h2>
         <p className="intro">
-          Use your Claude or ChatGPT plan, an API&nbsp;key, or a model running on your Mac.
+          Use the Claude, ChatGPT, Google or Copilot plan you already have. Or an API&nbsp;key, or a model on
+          your Mac.
         </p>
         <div className="selection">
           <div aria-live="polite" aria-atomic="true">
             <h3>{name}</h3>
             <p id="hint">
-              {detail || 'Connect with ' + (name === 'OpenRouter' ? 'an ' : 'a ') + name + ' API key.'}
+              {detail ||
+                'Connect with ' +
+                  (name === 'OpenRouter' ? 'an ' : 'a ') +
+                  name.replace(' API', '') +
+                  ' API key.'}
             </p>
           </div>
           <div className="arrows" role="group" aria-label="Change provider">
@@ -169,9 +177,14 @@ export default function Models() {
         <nav
           ref={rail}
           aria-label="AI providers"
-          style={{ '--active': index, '--count': providers.length }}
+          style={{ '--active': index }}
           onKeyDown={(e) => {
-            const i = { ArrowLeft: next(-1), ArrowRight: next(1), Home: 0, End: providers.length - 1 }[e.key];
+            const i = {
+              ArrowLeft: next(-1),
+              ArrowRight: next(1),
+              Home: 0,
+              End: providers.length - 1,
+            }[e.key];
             if (i === undefined) return;
             e.preventDefault();
             setIndex(i);

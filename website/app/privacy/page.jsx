@@ -1,0 +1,59 @@
+import { GuidePage, guideMetadata } from '../guide-page';
+const path = 'privacy';
+export const metadata = guideMetadata(path);
+
+export default function Page() {
+  return (
+    <GuidePage
+      path={path}
+      lede="Perry looks at the window you’re using, only during a session you start. What it needs goes from your Mac to the AI you chose. There’s no Perry server, account or telemetry."
+    >
+      <h2>What leaves your Mac</h2>
+      <p>
+        Your request, and the screen content needed to answer it, go to the AI you connected. That company’s privacy
+        policy applies. If you connect an app such as Slack or Notion, Perry also contacts that service.
+      </p>
+      <p>
+        Perry can replace names, emails, phone numbers, addresses, card numbers and keys with placeholders before a
+        message is sent. This covers text. Screenshots are sent as they are.
+      </p>
+      <h2>What stays</h2>
+      <ul>
+        <li>Screenshots are held in memory while you work and never saved.</li>
+        <li>API keys are stored in the macOS Keychain.</li>
+        <li>Memory is off until you agree to it. You can erase it by category or all at once.</li>
+        <li>“Hey Perry” is off by default. When it’s on, your Mac listens for the phrase and keeps no transcript.</li>
+      </ul>
+      <h2>Windows Perry refuses</h2>
+      <p>
+        Perry won’t read or act in Keychain Access, 1Password, LastPass, Bitwarden, Dashlane or Keeper. In every
+        other app, including browsers, it refuses windows whose titles mention a bank, password, payment, billing,
+        checkout or sign-in.
+      </p>
+      <p>
+        The title check looks for English words, so it can miss a bank’s page with an unusual title or one in another
+        language. Close anything you wouldn’t want an AI to see.
+      </p>
+      <h2>What needs your approval</h2>
+      <p>
+        Perry asks before it sends a message, moves something to the Trash, overwrites a file or buys anything. You
+        approve with a click or a key. Your voice alone isn’t enough, so a video playing nearby can’t say yes for
+        you.
+      </p>
+      <h2>Keeping everything on your Mac</h2>
+      <p>
+        Connect a local model through Ollama, LM Studio, llama.cpp, vLLM or Jan, and choose an on-device voice. Your
+        requests and screen content then go to the model running on your own computer.{' '}
+        <a href="/setup">Set up a local model</a>.
+      </p>
+      <h2>Check it yourself</h2>
+      <p>
+        The code is public. The list of refused windows and the approval rules are in{' '}
+        <a href="https://github.com/hridaya423/perry/blob/main/Packages/PerryCore/Sources/PerryCore/TrustGuard.swift">
+          TrustGuard.swift
+        </a>
+        .
+      </p>
+    </GuidePage>
+  );
+}

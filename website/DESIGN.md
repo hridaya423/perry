@@ -22,6 +22,14 @@ The [model picker](../docs/design/2026-12-23-wake/index.html) uses WebGL2 in `sr
 
 The [flock](../docs/design/2026-12-23-pursuit/flock.html) gathers from a line of swifts. Birds near a moving pointer bank and catch the light, then settle as it stops. The flock holds its shape through clicks and while visitors use the footer links. The keyboard motion control near the skip link and the system preference share `src/motion.js`.
 
+## Guide pages
+
+The setup, uses and privacy pages share `app/guide-page.jsx` and `app/guides.css`. The wake under each heading is a static SVG in the hero's colors, and they have no client script of their own.
+
+Comparison pages open with `Burn` (`src/burn.js`). The rival's fact fills the screen in gray, and scrolling flies the bird through it, leaving Perry's answer behind. Keep each answer to one or two short words, since both sides share one type size. The same facts are in the exported HTML and show as plain text with reduced motion, without scripts or without WebGL.
+
+The Skydive page draws 17,719 birds, one per target hit in the lab run described in `docs/perry-latency.md`, plus one for the miss. Change the count only with a new run. The HeyClicky page flies to real elements on the page, so its selectors must keep matching; the site check presses every question. Speed against competitors stays off these pages until Perry has a published benchmark.
+
 ## Verification
 
 Run checks on the Mac mini. Sync `dist/` and `scripts/verify.cjs` together. Set `PW` to an existing Playwright installation and run `node scripts/verify.cjs dist` there. The checks serve the export through Playwright routing. Repeat with `WK=1` where WebKit is installed.

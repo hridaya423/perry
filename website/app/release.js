@@ -2,9 +2,11 @@ export const SITE = 'https://perry.hridya.tech/';
 export const REPO = 'hridaya423/perry';
 export const GITHUB = 'https://github.com/' + REPO;
 export const WRITEUP = 'https://www.hridya.tech/projects/perry';
-export const title = 'Perry | Control your computer in real time.';
+export const title = 'Perry | Free AI that controls your Mac by voice';
 export const description =
-  'Control your Mac by voice. Perry points, clicks and types as you speak. Free and open source. Apple silicon, macOS 14+.';
+  'Ask Perry how to do something and it points at each control. Or let it click and type for you. Free and open source for Apple silicon, macOS 14+.';
+export const LICENSE = { name: 'Apache 2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0' };
+export const updated = '2026-12-23';
 
 export async function getRelease() {
   const get = (path) =>
@@ -39,7 +41,11 @@ function questions(version) {
     },
     {
       q: 'What does it cost?',
-      a: `Perry is free and open source under Apache 2.0. You don’t need a Perry account or subscription. Your AI provider may charge for a plan or API use.`,
+      a: `Perry is free and open source under ${LICENSE.name}. You don’t need a Perry account or subscription. Your AI provider may charge for a plan or API use.`,
+    },
+    {
+      q: 'Which AI plans can I use?',
+      a: `Claude and ChatGPT connect directly. Google AI Pro and Ultra, GitHub Copilot, Cursor, Grok, Mistral, Kimi and others connect through their own coding agents, which you can add in Perry’s settings. You can also use an API key or a local model.`,
     },
     {
       q: 'Which Macs does it run on?',
@@ -55,11 +61,15 @@ function questions(version) {
     },
     {
       q: 'Where do my requests go?',
-      a: `Straight from your Mac to the brain you pick: your ChatGPT or Claude plan, an API key, or a model on your own Mac. Perry has no server and no telemetry. API keys stay in the macOS Keychain.`,
+      a: `Straight from your Mac to the brain you pick: your Claude, ChatGPT, Google or Copilot plan, an API key, or a model on your own Mac. Perry has no server and no telemetry. API keys stay in the macOS Keychain.`,
     },
     {
       q: 'Will it act without asking?',
       a: `Not on anything that can’t be undone. Sending, deleting, overwriting and buying wait for your click. Your voice alone is never enough.`,
+    },
+    {
+      q: 'Is there a free alternative to OpenAI Skydive?',
+      a: `Yes, Perry is one. Skydive comes with ChatGPT Pro, from $100 a month, and needs macOS 26. Perry is free, runs on macOS 14 or later, and works with the AI plan or API key you already have.`,
     },
     {
       q: 'Is it out yet?',

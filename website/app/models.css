@@ -117,10 +117,20 @@
     fill: none;
   }
   nav {
-    --cell: max(81px, 100% / var(--count));
+    --cell: max(83px, 6.6cqw);
     position: relative;
+    margin-inline: calc(-1 * var(--edge));
+    padding-inline: var(--edge);
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black var(--edge),
+      black calc(100% - var(--edge)),
+      transparent
+    );
     display: grid;
-    grid-template-columns: repeat(var(--count), var(--cell));
+    grid-auto-columns: var(--cell);
+    grid-auto-flow: column;
     margin-top: 2.25cqw;
     border-top: 1px solid #fff8eb38;
     overflow-x: auto;
@@ -131,7 +141,7 @@
     content: '';
     position: absolute;
     top: 0;
-    left: 0;
+    left: var(--edge);
     width: var(--cell);
     height: 2px;
     background: var(--orange);
@@ -164,17 +174,6 @@
     }
     nav button:hover svg {
       transform: translateY(-2px) scale(1.06);
-    }
-  }
-  @media (max-width: 1230px) {
-    nav {
-      --cell: 83px;
-      margin-inline: calc(-1 * var(--edge));
-      padding-inline: var(--edge);
-      mask-image: linear-gradient(to right, transparent, black 18px, black calc(100% - 18px), transparent);
-    }
-    nav::after {
-      left: var(--edge);
     }
   }
   @media (max-width: 640px) {

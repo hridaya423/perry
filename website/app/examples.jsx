@@ -228,9 +228,8 @@ function Point() {
           </div>
         ) : (
           <div className="menu">
-            Duplicate
-            <br />
-            Rename…
+            <div>Duplicate</div>
+            <div>Rename…</div>
             <button onClick={() => set('ready')}>
               Export as PDF…
               <Pointer />

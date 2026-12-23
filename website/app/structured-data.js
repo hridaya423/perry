@@ -1,4 +1,4 @@
-import { SITE, REPO, WRITEUP, title, description } from './release';
+import { SITE, REPO, WRITEUP, title, description, updated, LICENSE } from './release';
 const AUTHOR = 'https://www.hridya.tech/#person';
 export function structuredData({ version, dmg, release, faq }) {
   const shot = (file, caption) => ({
@@ -15,6 +15,7 @@ export function structuredData({ version, dmg, release, faq }) {
         '@id': `${SITE}#website`,
         url: SITE,
         name: 'Perry',
+        alternateName: 'Perry for Mac',
         inLanguage: 'en',
         publisher: { '@id': AUTHOR },
       },
@@ -39,7 +40,7 @@ export function structuredData({ version, dmg, release, faq }) {
         isPartOf: { '@id': `${SITE}#website` },
         about: { '@id': `${SITE}#app` },
         primaryImageOfPage: { '@type': 'ImageObject', url: `${SITE}og.png`, width: 1200, height: 630 },
-        dateModified: new Date().toISOString(),
+        dateModified: updated,
       },
       {
         '@type': 'SoftwareApplication',
@@ -57,7 +58,7 @@ export function structuredData({ version, dmg, release, faq }) {
         downloadUrl: dmg.browser_download_url,
         installUrl: dmg.browser_download_url,
         fileSize: `${Math.round(dmg.size / 1048576)} MB`,
-        license: 'https://www.apache.org/licenses/LICENSE-2.0',
+        license: LICENSE.url,
         isAccessibleForFree: true,
         offers: {
           '@type': 'Offer',
@@ -76,7 +77,7 @@ export function structuredData({ version, dmg, release, faq }) {
           'Does the task for you while you watch, with a stop button in reach',
           'Answers questions about the window in front of you',
           'Saves a task you show it once as a routine',
-          'Works with a ChatGPT or Claude plan, an API key, or a model on your Mac',
+          'Works with Claude, ChatGPT, Google, GitHub Copilot, Cursor and other AI plans, an API key, or a model on your Mac',
           'Asks once before any action you cannot undo',
         ],
         sameAs: [`https://github.com/${REPO}`, WRITEUP],
@@ -94,5 +95,35 @@ export function structuredData({ version, dmg, release, faq }) {
       },
     ],
   };
-  return JSON.stringify(graph).replace(/</g, '\\u003c');
+  return jsonLd(graph);
+}
+export const jsonLd = (graph) => JSON.stringify(graph).replace(/</g, '\\u003c');
+export function guideData({ path, heading, description, updated, trail }) {
+  const url = SITE + path;
+  return jsonLd({
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'Article',
+        '@id': `${url}#article`,
+        headline: heading,
+        description,
+        url,
+        mainEntityOfPage: url,
+        image: `${SITE}og.png`,
+        inLanguage: 'en',
+        datePublished: '2026-12-23',
+        dateModified: updated,
+        about: { '@id': `${SITE}#app` },
+        author: { '@type': 'Person', '@id': AUTHOR, name: 'Hridya Agrawal', url: 'https://www.hridya.tech' },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Perry', item: SITE },
+          { '@type': 'ListItem', position: 2, name: trail, item: url },
+        ],
+      },
+    ],
+  });
 }

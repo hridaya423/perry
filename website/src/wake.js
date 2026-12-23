@@ -42,7 +42,7 @@ function distanceField(ctx, size) {
   return field;
 }
 
-function plate(ctx) {
+export function plate(ctx) {
   ctx.setTransform(1.125, 0, 0, 1.125, 38.75, 74);
   ctx.fill(new Path2D(bird), 'evenodd');
   const mask = distanceField(ctx, 256);

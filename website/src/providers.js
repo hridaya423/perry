@@ -1,5 +1,8 @@
 // Provider marks from LobeHub. See public/THIRD_PARTY_NOTICES.md.
+import { planMarks } from './plan-marks';
+
 export const marks = {
+  ...planMarks,
   gemini: [
     'M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z',
   ],
@@ -48,9 +51,21 @@ export const marks = {
 export const providers = [
   ['claude', 'Claude', 'Sign in to Claude Code with your Claude plan.'],
   ['openai', 'ChatGPT', 'Sign in to Codex with your ChatGPT plan.'],
-  ['gemini', 'Gemini', 'Connect with a Google Gemini API key.'],
-  ['grok', 'Grok', 'Connect with an xAI API key.'],
-  ['mistral', 'Mistral'],
+  ['google', 'Google', 'Sign in to Google Antigravity with your Google AI plan.'],
+  ['copilot', 'Copilot', 'Sign in to GitHub Copilot with your Copilot plan.'],
+  ['cursor', 'Cursor', 'Sign in to Cursor with your Cursor plan.'],
+  ['grok', 'Grok', 'Use your Grok plan through Grok Build, or an xAI API key.'],
+  ['gemini', 'Gemini API'],
+  ['mistral', 'Mistral', 'Connect Mistral Vibe, or use an API key.'],
+  ['kimi', 'Kimi', 'Connect Kimi Code.'],
+  ['qwen', 'Qwen', 'Connect Qwen Code.'],
+  ['zai', 'Z.ai', 'Connect GLM Agent.'],
+  ['minimax', 'MiniMax', 'Connect MiniMax Code.'],
+  ['kiro', 'Kiro', 'Connect Kiro.'],
+  ['devin', 'Devin', 'Connect Devin.'],
+  ['meta', 'Meta', 'Connect Muse Code.'],
+  ['opencode', 'OpenCode', 'Connect OpenCode.'],
+  ['goose', 'Goose', 'Connect Goose.'],
   ['deepseek', 'DeepSeek'],
   ['openrouter', 'OpenRouter'],
   ['groq', 'Groq'],

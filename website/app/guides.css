@@ -1,0 +1,214 @@
+.more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2em 1.7em;
+  margin: 0 var(--edge);
+  padding: 1.4em 0 max(2.2em, env(safe-area-inset-bottom));
+  border-top: 1px solid #2b2827;
+  color: var(--muted);
+  font-size: 16px;
+  letter-spacing: -0.015em;
+}
+.more a {
+  padding: 0.5em 0;
+}
+.more [aria-current] {
+  color: var(--paper);
+}
+.guide-page header {
+  padding: clamp(22px, 2.2vw, 45px) var(--edge);
+}
+.guide-page header nav {
+  gap: clamp(18px, 3vw, 44px);
+  font-size: clamp(16px, 1.4vw, 20px);
+}
+.guide-page main {
+  overflow: visible;
+  padding: clamp(36px, 6vw, 96px) var(--edge) 0;
+  outline: 0;
+}
+.guide-page h1,
+.guide-page h2 {
+  font-family: var(--display), sans-serif;
+  letter-spacing: -0.052em;
+  text-wrap: balance;
+}
+.guide-page h1 {
+  max-width: 13em;
+  font-size: clamp(42px, 7vw, 104px);
+  font-weight: 600;
+  line-height: 1.02;
+}
+.contrail {
+  position: relative;
+  height: clamp(70px, 10vw, 148px);
+  margin: clamp(8px, 1.5vw, 24px) 0 clamp(28px, 4vw, 60px) calc(-1 * var(--edge));
+}
+.contrail > svg:first-child {
+  position: absolute;
+  inset: 0 12% 0 0;
+  width: 88%;
+  height: 100%;
+}
+.contrail > svg:last-child {
+  position: absolute;
+  left: calc(88% - clamp(26px, 3.7vw, 57px));
+  top: -4%;
+  width: clamp(54px, 8vw, 122px);
+  color: var(--orange);
+  transform: rotate(-9deg);
+}
+.guide-page article {
+  width: min(900px, 100%);
+  margin: auto;
+  font-size: 18px;
+  line-height: 1.58;
+  letter-spacing: -0.012em;
+}
+.guide-page article p,
+.guide-page article li {
+  max-width: 66ch;
+  text-wrap: pretty;
+}
+.guide-page article > * + p {
+  margin-top: 1em;
+}
+.guide-page .lede {
+  font-size: clamp(21px, 2.1vw, 28px);
+  line-height: 1.4;
+  letter-spacing: -0.027em;
+}
+.guide-page article h2 {
+  margin: 2em 0 0.55em;
+  font-size: clamp(28px, 3.2vw, 44px);
+  font-weight: 600;
+  line-height: 1.1;
+}
+.guide-page article a {
+  text-decoration: underline;
+  text-decoration-color: #7d5133;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+.guide-page article ol,
+.guide-page article ul {
+  margin: 1em 0 0;
+  padding-left: 1.3em;
+}
+.guide-page article li + li {
+  margin-top: 0.55em;
+}
+.guide-page article li::marker {
+  color: var(--orange);
+}
+.guide-page kbd {
+  padding: 0.1em 0.4em;
+  border: 1px solid #4a4442;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.9em;
+}
+.guide-page code {
+  padding: 0.12em 0.4em;
+  border-radius: 6px;
+  background: #1c1918;
+  font:
+    0.88em ui-monospace,
+    Menlo,
+    monospace;
+  overflow-wrap: anywhere;
+}
+.guide-page table {
+  width: 100%;
+  margin-top: clamp(32px, 4vw, 56px);
+  border-collapse: collapse;
+  table-layout: fixed;
+  line-height: 1.42;
+}
+.guide-page :is(td, th) {
+  padding: 0.95em 1.2em 0.95em 0;
+  border-bottom: 1px solid #2b2827;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+.guide-page tr > :first-child {
+  width: 22%;
+}
+.guide-page thead th {
+  font-size: 1.25em;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.guide-page thead th:nth-child(2) {
+  color: var(--orange);
+}
+.guide-page tbody th {
+  color: var(--muted);
+  font-weight: 400;
+}
+.guide-page td:nth-child(3) {
+  color: #cfc8c2;
+}
+.guide-page .sources {
+  color: var(--muted);
+  font-size: 16px;
+}
+.guide-page .sources h2 {
+  color: var(--paper);
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+.guide-page .dated {
+  margin-top: 2.4em;
+  color: var(--muted);
+  font-size: 16px;
+}
+.guide-page footer {
+  padding-top: clamp(64px, 9vw, 130px);
+}
+.guide-page footer .get {
+  margin: 0 var(--edge) clamp(56px, 7vw, 100px);
+}
+.guide-page footer .download {
+  font-size: clamp(19px, 1.7vw, 25px);
+}
+.guide-page footer small {
+  font-size: 15px;
+}
+@media (max-width: 640px) {
+  .guide-page header nav a[href='/setup'] {
+    display: none;
+  }
+  .guide-page article {
+    font-size: 17px;
+  }
+  .guide-page table {
+    font-size: 15px;
+  }
+  .guide-page :is(td, th) {
+    padding-right: 0.8em;
+  }
+  .guide-page tr > :first-child {
+    width: 27%;
+    padding-right: 0.4em;
+  }
+}
+@media (max-width: 360px) {
+  .guide-page table {
+    font-size: 14px;
+  }
+}
+
+.guide-page.versus > header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+}
+.guide-page.versus main {
+  padding: 0;
+}
+.guide-page.versus article {
+  width: min(900px, 100% - 2 * var(--edge));
+  padding-top: clamp(20px, 5vw, 80px);
+}

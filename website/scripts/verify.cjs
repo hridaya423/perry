@@ -7,7 +7,11 @@ const fs = require('node:fs');
 
 async function movement(page, paused) {
   const capture = async () =>
-    (await page.screenshot({ clip: { x: 0, y: 330, width: 1330, height: 570 } })).toString('base64');
+    (
+      await page.screenshot({
+        clip: { x: 0, y: 330, width: 1330, height: 570 },
+      })
+    ).toString('base64');
   const first = await capture();
   await page.waitForTimeout(330);
   const second = await capture();
@@ -164,7 +168,12 @@ async function checkProvider(page) {
     for (let i = 0; i < bird.length; i += 4) {
       if (bird[i] > 190 && bird[i + 1] > 162 && bird[i + 2] > 140) columns.add((i / 4) % 27);
     }
-    return { mark: lit / (96 * 96), between: strip(38), beyond: strip(0), bird: columns.size / 96 };
+    return {
+      mark: lit / (96 * 96),
+      between: strip(38),
+      beyond: strip(0),
+      bird: columns.size / 96,
+    };
   }, image.toString('base64'));
   assert(
     coverage.mark > 0.1 && coverage.mark < 0.82,
@@ -347,14 +356,19 @@ async function verify(browser, root, width, height, reduce) {
   await page.route('http://perry.test/**', async (route) => {
     const url = new URL(route.request().url());
     if (reduce && url.pathname.endsWith('.js')) await scripts;
-    return route.fulfill({ path: path.join(root, url.pathname === '/' ? 'index.html' : url.pathname) });
+    const file = url.pathname === '/' ? '/index.html' : url.pathname;
+    return route.fulfill({
+      path: path.join(root, path.extname(file) ? file : file + '.html'),
+    });
   });
   const bitmaps = [];
   page.on('request', (req) => {
     if (req.resourceType() === 'image' && !/icon/.test(req.url())) bitmaps.push(req.url());
   });
   const check = async (selector) => page.locator(selector).waitFor({ state: 'visible' });
-  await page.goto('http://perry.test/', { waitUntil: reduce ? 'commit' : 'load' });
+  await page.goto('http://perry.test/', {
+    waitUntil: reduce ? 'commit' : 'load',
+  });
   let firstOutline;
   if (reduce) {
     await check('.flight:not([data-ready]) .resting');
@@ -506,7 +520,7 @@ async function verify(browser, root, width, height, reduce) {
     assert.equal(await links.last().getAttribute('href'), 'https://github.com/sponsors/hridaya423');
   }
   const models = page.locator('.models nav button');
-  assert.equal(await models.count(), 14);
+  assert.equal(await models.count(), 26);
   for (const button of await models.all()) {
     await button.click();
     assert.equal(await button.getAttribute('aria-pressed'), 'true');
@@ -562,17 +576,20 @@ async function verify(browser, root, width, height, reduce) {
       const flock = page.locator('footer canvas');
       const { x, y, width, height } = await flock.boundingBox();
       const coverage = (u, v) =>
-        flock.evaluate((canvas, [u, v]) => {
-          const side = Math.floor(canvas.width * 0.07);
-          const pixels = canvas
-            .getContext('2d')
-            .getImageData(canvas.width * u - side / 2, canvas.height * v - side / 2, side, side).data;
-          let lit = 0;
-          for (let i = 0; i < pixels.length; i += 4) {
-            if (pixels[i] + pixels[i + 1] + pixels[i + 2] > 140) lit++;
-          }
-          return lit / (side * side);
-        }, [u, v]);
+        flock.evaluate(
+          (canvas, [u, v]) => {
+            const side = Math.floor(canvas.width * 0.07);
+            const pixels = canvas
+              .getContext('2d')
+              .getImageData(canvas.width * u - side / 2, canvas.height * v - side / 2, side, side).data;
+            let lit = 0;
+            for (let i = 0; i < pixels.length; i += 4) {
+              if (pixels[i] + pixels[i + 1] + pixels[i + 2] > 140) lit++;
+            }
+            return lit / (side * side);
+          },
+          [u, v],
+        );
       const wing = y + height * 0.31;
       await page.mouse.move(x + width * 0.48, wing);
       for (const position of [0.51, 0.49, 0.5]) {
@@ -663,6 +680,56 @@ async function verify(browser, root, width, height, reduce) {
   console.log(width, height, reduce ? 'reduced' : 'motion', 'passed');
   await page.close();
 }
+async function verifyGuides(browser, root) {
+  const sitemap = fs.readFileSync(path.join(root, 'sitemap.xml'), 'utf8');
+  const urls = [...sitemap.matchAll(/<loc>(.+?)<\/loc>/g)].map((m) => new URL(m[1]));
+  const exists = (pathname) => pathname === '/' || fs.existsSync(path.join(root, pathname + '.html'));
+  for (const url of urls) {
+    const page = await browser.newPage({ javaScriptEnabled: false });
+    const name = url.pathname === '/' ? 'index' : url.pathname.slice(1);
+    await page.setContent(fs.readFileSync(path.join(root, name + '.html'), 'utf8'));
+    assert.equal(await page.locator('h1').count(), 1, name);
+    const canonical = new URL(await page.locator('link[rel=canonical]').getAttribute('href'));
+    assert.equal(canonical.href, url.href);
+    const links = await page
+      .locator('a[href^="/"]')
+      .evaluateAll((all) => all.map((a) => a.getAttribute('href')));
+    for (const link of links) assert(exists(new URL(link, url).pathname), `${name} links to ${link}`);
+    for (const block of await page.locator('script[type="application/ld+json"]').allTextContents())
+      JSON.parse(block);
+    await page.close();
+    if (name === 'index') continue;
+    for (const width of [320, 390, 768, 1440]) {
+      const sized = await browser.newPage({ viewport: { width, height: 900 } });
+      await sized.route('http://perry.test/**', (route) => {
+        const file = new URL(route.request().url()).pathname;
+        return route.fulfill({
+          path: path.join(root, path.extname(file) ? file : file + '.html'),
+        });
+      });
+      await sized.goto('http://perry.test/' + name);
+      assert.equal(
+        await sized.evaluate(() => document.documentElement.scrollWidth),
+        width,
+        `${name} ${width}`,
+      );
+      const questions = sized.locator('.questions button');
+      for (let i = 0; i < (await questions.count()); i++) {
+        await questions.nth(i).click();
+        await sized.waitForFunction(() => document.querySelector('.pointing p').textContent, null, {
+          timeout: 9000,
+        });
+      }
+      if (process.env.SHOTS)
+        await sized.screenshot({
+          path: path.join(process.env.SHOTS, `${name}-${width}.png`),
+          fullPage: true,
+        });
+      await sized.close();
+    }
+  }
+  console.log(urls.length, 'pages passed');
+}
 (async () => {
   const browser = process.env.WK
     ? await webkit.launch()
@@ -671,6 +738,7 @@ async function verify(browser, root, width, height, reduce) {
         args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'],
       });
   try {
+    await verifyGuides(browser, path.resolve(process.argv[2] || 'dist'));
     for (const [w, h, red] of [
       [1440, 900, false],
       [390, 844, false],
