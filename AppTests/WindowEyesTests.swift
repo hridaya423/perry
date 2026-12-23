@@ -184,7 +184,7 @@ final class WindowEyesTests: XCTestCase {
         XCTAssertFalse(EnvironmentProbe.isAdornment([:]))
     }
 
-    func testTheSiriButtonBesideTheCursorIsNotTheWindow() {
+    func testWhatFloatsAboveAWindowIsNotTheWindow() {
         func row(_ title: String, _ width: CGFloat = 280) -> [String: Any] {
             [kCGWindowBounds as String: CGRect(x: 74, y: 782, width: width, height: 168).dictionaryRepresentation,
              kCGWindowName as String: title, kCGWindowOwnerPID as String: pid_t(5), kCGWindowNumber as String: Int64(9)]
@@ -192,7 +192,7 @@ final class WindowEyesTests: XCTestCase {
         XCTAssertTrue(EnvironmentProbe.isAdornment(row("")) { $0 == 5 && $1 == 9 })
         XCTAssertFalse(EnvironmentProbe.isAdornment(row("")) { _, _ in false }, "an untitled dialog still counts")
         XCTAssertFalse(EnvironmentProbe.isAdornment(row("Untitled")) { _, _ in XCTFail("no need to ask the app"); return true })
-        XCTAssertFalse(EnvironmentProbe.isAdornment(row("", 900)) { _, _ in XCTFail("no need to ask the app"); return true })
+        XCTAssertTrue(EnvironmentProbe.isAdornment(row("", 900)) { _, _ in true }, "TextEdit dims a whole document while it finds a word")
     }
 
     @MainActor func testTheTaskCursorLeavesAfterTheLastClick() async throws {

@@ -557,9 +557,12 @@ enum WindowEyes {
             return Target(camera: camera, small: now, checked: .now, point: point, label: "")
         }
 
+        /// Most clicks that do something show it by then.
+        private static let usualReply: Duration = .milliseconds(130)
+
         /// Presses once, after proving the window still looks the same around the point. Returns once the press visibly does something.
         /// An app that draws itself often needs a moment to notice the pointer first, and what the pointer alone changes proves nothing.
-        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
+        @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void, whenUnseen: (@Sendable () -> Void)? = nil) async throws {
             let window = camera.target
             async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
@@ -598,7 +601,13 @@ enum WindowEyes {
             }
             didPress()
             let start = ContinuousClock.now, deadline = start.advanced(by: limit)
+            var isUnsure = false
             while ContinuousClock.now < deadline {
+                if !isUnsure, start.duration(to: .now) >= Self.usualReply {
+                    isUnsure = true
+                    if !camera.hasPieces, FloatingPiece.hangs(over: window) { return }
+                    whenUnseen?()
+                }
                 guard let after = await camera.pixels() else {
                     try Task.checkCancellation()
                     // A press that closes or swaps the window is a visible change too.
@@ -676,7 +685,7 @@ enum WindowEyes {
                 if isChange(to: after) { return true }
                 try? await Task.sleep(for: .milliseconds(20))
             } while ContinuousClock.now < deadline && !Task.isCancelled
-            return false
+            return !camera.hasPieces && FloatingPiece.hangs(over: camera.target)
         }
 
         @concurrent func hasChanged() async -> Bool { await camera.pixels().map(isChange) ?? false }

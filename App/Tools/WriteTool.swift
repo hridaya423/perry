@@ -15,6 +15,19 @@ enum CursorText {
         return values[1] as? String
     }
 
+    /// Where the cursor was at one moment.
+    struct Place: @unchecked Sendable {
+        private let element: AXUIElement?
+
+        init(_ pid: pid_t?) { element = pid.flatMap(CursorText.field) }
+
+        /// It has moved into a box since then.
+        func hasLeft(forBoxIn pid: pid_t?) -> Bool {
+            guard CursorText.isInField(pid), let now = pid.flatMap(CursorText.field) else { return false }
+            return element.map { !CFEqual($0, now) } ?? true
+        }
+    }
+
     static func isInField(_ pid: pid_t?) -> Bool {
         guard let pid, let field = field(pid) else { return false }
         return [kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(field, kAXRoleAttribute))
@@ -23,6 +36,12 @@ enum CursorText {
     /// A box that belongs to no window, such as the one a file's name is edited in.
     static func isFloating(_ field: AXUIElement, over app: AXUIElement) -> Bool {
         AXQuery.element(app, kAXFocusedWindowAttribute) == nil && AXQuery.element(field, kAXParentAttribute).map { CFEqual($0, app) } == true
+    }
+
+    /// The controls of a sheet name the window behind it as theirs.
+    static func isInSheet(_ field: AXUIElement, _ window: AXUIElement) -> Bool {
+        guard AXQuery.string(window, kAXRoleAttribute) == kAXSheetRole || AXQuery.string(window, kAXSubroleAttribute) == kAXDialogSubrole else { return false }
+        return sequence(first: field) { AXQuery.element($0, kAXParentAttribute) }.prefix(25).contains { CFEqual($0, window) }
     }
 
     /// What the box says while a name is edited in place.

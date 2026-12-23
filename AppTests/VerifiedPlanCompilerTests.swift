@@ -231,7 +231,7 @@ final class VerifiedPlanCompilerTests: XCTestCase {
     func testFillWireIsStrict() {
         for json in [#"{"steps":[["fill","City"]]}"#, #"{"steps":[["fill","City",""]]}"#, #"{"steps":[["fill","City","a","b"]]}"#,
                      #"{"steps":[["fill","","a"]]}"#, #"{"steps":[["fill","City","a\nb"]]}"#, #"{"steps":[["fill","City",3]]}"#,
-                     #"{"steps":[["fill","Password","x"]]}"#, #"{"steps":[["fill","Send","x"]]}"#,
+                     #"{"steps":[["fill","Password","x"]]}"#, #"{"steps":[["fill","Password","x"]]}"#,
                      "{\"steps\":[[\"fill\",\"City\",\"\(String(repeating: "v", count: 2001))\"]]}"] {
             XCTAssertThrowsError(try plan(json), json) { XCTAssertNotNil($0 as? VerifiedPlanError, json) }
         }

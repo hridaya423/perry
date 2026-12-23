@@ -85,7 +85,7 @@ enum NativeDocumentInput {
 
         let windowNames = [kAXTitleAttribute, kAXDocumentAttribute, kAXMinimizedAttribute, "AXModal", kAXChildrenAttribute]
         guard let info = AXQuery.batch(window, windowNames), (info[0] as? String ?? "") == target.title,
-              info[2] as? Bool == false, info[3] as? Bool != true,
+              info[2] as? Bool != true, info[3] as? Bool != true,
               let children = info[4] as? [AXUIElement] else { return nil }
 
         let path = info[1] as? String
@@ -99,7 +99,7 @@ enum NativeDocumentInput {
         let insertion: String?
         switch operation {
         case .typeText(let text, nil) where !text.isEmpty:
-            guard text.utf16.count <= NativeInputPlan.limit, role == kAXTextAreaRole || !PreparedText.isSensitive(text), text.unicodeScalars.allSatisfy({
+            guard text.utf16.count <= NativeInputPlan.limit, role == kAXTextAreaRole || ![kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].contains(where: { AXQuery.string(field, $0).map(PreparedText.isSecret) == true }), text.unicodeScalars.allSatisfy({
                 !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" || $0 == "\u{200D}"
             }) else { return nil }
             insertion = text
@@ -116,7 +116,7 @@ enum NativeDocumentInput {
               (attributes[4] as? Bool) != false,
               !(attributes[5] as? String ?? "").localizedCaseInsensitiveContains("terminal"),
               !terminals.contains(target.bundleID),
-              CursorText.isFloating(field, over: app) || AXQuery.element(attributes[2]).map({ CFEqual($0, window) }) == true,
+              CursorText.isFloating(field, over: app) || AXQuery.element(attributes[2]).map({ CFEqual($0, window) }) == true || CursorText.isInSheet(field, window),
               AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &editable) == .success,
               editable.boolValue,
               let before = AXQuery.string(field, kAXValueAttribute), before.utf8.count <= 65536 else { return nil }
@@ -152,7 +152,8 @@ enum NativeDocumentInput {
               let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return nil }
         let expected = before.replacingCharacters(in: range, with: insertion)
-        guard !expected.utf8.elementsEqual(before.utf8) else { return nil }
+        // Boxes such as Go to Folder open with the last words in them, selected.
+        guard !expected.utf8.elementsEqual(before.utf8) else { return "The same text was already there." }
         let units = Array(insertion.utf16)
         for event in [down, up] {
             event.flags = []
@@ -173,8 +174,7 @@ enum NativeDocumentInput {
         _ = try checkTarget()
         let mark = changes.changeCount
         PerfMark.write("editor.insert.dispatch")
-        down.postToPid(target.processID)
-        up.postToPid(target.processID)
+        Keys.post([down, up], to: target.processID)
         let landed = try await SettleWait.until(
             signals: signals, after: mark, limit: insertLimit, early: .milliseconds(6), late: .milliseconds(16)
         ) {

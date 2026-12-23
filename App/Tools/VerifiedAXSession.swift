@@ -366,8 +366,9 @@ actor VerifiedAXSession {
     static func clickEvents(at point: CGPoint, in target: ScreenWindowTarget, window: CGRect, hoverFirst: Bool = false, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil) -> [CGEvent]? {
         guard PerryReactionSession.windowTargetingAvailable, let id = CGWindowID(exactly: target.windowID),
               CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else { return nil }
-        let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
-        let address = PerryReactionWindow(processID: target.processID, windowID: id)
+        let there = FloatingPiece.at(point, over: target) ?? (id, window)
+        let local = CGPoint(x: point.x - there.frame.minX, y: point.y - there.frame.minY)
+        let address = PerryReactionWindow(processID: target.processID, windowID: there.id)
         let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
         let press: [CGEventType] = button == .right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         var types: [(CGEventType, Int64)] = hoverFirst ? [(.mouseMoved, 0)] : []
@@ -609,7 +610,7 @@ actor VerifiedAXSession {
         let list = WindowList.copy([.optionOnScreenAboveWindow, .optionIncludingWindow, .excludeDesktopElements], id)
         for window in list ?? [] {
             guard window[kCGWindowIsOnscreen as String] as? Bool == true,
-                  window[kCGWindowLayer as String] as? Int == 0,
+                  let layer = window[kCGWindowLayer as String] as? Int, layer == 0 || (EnvironmentProbe.layers.contains(layer) && window[kCGWindowNumber as String] as? Int64 == Int64(id)),
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = (window[kCGWindowBounds as String] as? NSDictionary)
                       .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),

@@ -2,7 +2,8 @@ import CoreGraphics
 import PerryCore
 import ScreenCaptureKit
 
-/// Photographs one window, never the desktop behind it. Asks for no permission it does not already hold.
+/// Photographs one window and the popovers and suggestions that hang from it, never the desktop behind it nor another window.
+/// Asks for no permission it does not already hold.
 struct WindowCamera: @unchecked Sendable {
     static let sizeTolerance = 1.5
 
@@ -11,15 +12,18 @@ struct WindowCamera: @unchecked Sendable {
     private let configuration: SCStreamConfiguration
     /// Chosen once, because a screenshot and a frame of the feed can differ a little, which would look like a change.
     private let feed: WindowFeed?
+    /// Whether what hangs from the window is in the picture. That picture comes a little later, so it is taken only when something does.
+    let hasPieces: Bool
 
     /// The window's metadata is checked again here because the target came from an earlier listing.
     static func open(_ target: ScreenWindowTarget, titleMustMatch: Bool = true) async throws -> WindowCamera? {
         guard !Task.isCancelled, CGWindowID(exactly: target.windowID) != nil,
               CGPreflightScreenCaptureAccess(), target.isOnScreen, target.isOnCurrentSpace,
               isShareable(target) else { return nil }
-        if !titleMustMatch, let feed = WindowFeed.live(for: target) {
+        let hasPieces = !titleMustMatch && FloatingPiece.hangs(over: target)
+        if !titleMustMatch, let feed = WindowFeed.live(for: target), feed.hasPieces || !hasPieces {
             guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)) else { throw ScreenDriverError.protectedTarget }
-            return WindowCamera(target: target, filter: nil, configuration: SCStreamConfiguration(), feed: feed)
+            return WindowCamera(target: target, filter: nil, configuration: SCStreamConfiguration(), feed: feed, hasPieces: feed.hasPieces)
         }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               let window = content.windows.first(where: { $0.windowID == CGWindowID(truncatingIfNeeded: target.windowID) }),
@@ -36,16 +40,15 @@ struct WindowCamera: @unchecked Sendable {
         }
         try Task.checkCancellation()
         guard !titleMustMatch || window.title == target.title else { return nil }
-        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let display = !hasPieces ? nil : content.displays.first { $0.frame.contains(window.frame) }
+        let filter = display.map { SCContentFilter(display: $0, including: [window]) } ?? SCContentFilter(desktopIndependentWindow: window)
         let scale = Double(filter.pointPixelScale)
-        let configuration = SCStreamConfiguration()
-        configuration.width = Int((window.frame.width * scale).rounded())
-        configuration.height = Int((window.frame.height * scale).rounded())
-        configuration.showsCursor = false
-        configuration.ignoreShadowsSingleWindow = true
-        guard configuration.width > 0, configuration.height > 0 else { return nil }
-        if !titleMustMatch { WindowFeed.begin(target, filter: filter, width: configuration.width, height: configuration.height) }
-        return WindowCamera(target: target, filter: filter, configuration: configuration, feed: nil)
+        let shape = WindowFeed.Shape(
+            size: window.frame.size, width: Int((window.frame.width * scale).rounded()), height: Int((window.frame.height * scale).rounded()),
+            source: display.map { window.frame.offsetBy(dx: -$0.frame.minX, dy: -$0.frame.minY) }, origin: window.frame.origin)
+        guard shape.width > 0, shape.height > 0 else { return nil }
+        if !titleMustMatch { WindowFeed.begin(target, filter: filter, shape: shape) }
+        return WindowCamera(target: target, filter: filter, configuration: shape.configuration, feed: nil, hasPieces: display != nil)
     }
 
     /// False once the window has moved or changed size, after which this camera sees nothing.
@@ -64,10 +67,8 @@ struct WindowCamera: @unchecked Sendable {
         let settings: SCStreamConfiguration
         if let width, width < configuration.width {
             settings = SCStreamConfiguration()
-            settings.width = width
-            settings.height = max(1, configuration.height * width / configuration.width)
-            settings.showsCursor = false
-            settings.ignoreShadowsSingleWindow = true
+            (settings.width, settings.height) = (width, max(1, configuration.height * width / configuration.width))
+            (settings.sourceRect, settings.showsCursor, settings.ignoreShadowsSingleWindow, settings.ignoreShadowsDisplay) = (configuration.sourceRect, false, true, true)
         } else {
             settings = configuration
         }

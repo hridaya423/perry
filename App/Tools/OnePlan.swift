@@ -160,7 +160,7 @@ struct OnePlan: Equatable, Sendable {
     }
 
     static func usable(_ controls: [VerifiedControl]) -> [VerifiedControl] {
-        QuickPick.pressable(controls) + controls.filter { VerifiedPlan.isField($0.role) && $0.enabled && !PreparedText.isSensitive($0.label) }
+        QuickPick.pressable(controls) + controls.filter { VerifiedPlan.isField($0.role) && $0.enabled && !PreparedText.isSecret($0.label) }
     }
 
     private static func prompt(_ goal: String, already: String, app: String, controls: [VerifiedControl], everything: [VerifiedControl], menus: [MenuCommand.Entry], isInDocument: Bool) -> String {
@@ -298,7 +298,7 @@ struct OnePlan: Equatable, Sendable {
             guard alike.count == 1 else { return nil }
             found = alike[0]
         }
-        guard controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !PreparedText.isSensitive(found.label),
+        guard controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isField(found.role) ? PreparedText.isSecret(found.label) : PreparedText.isSensitive(found.label)),
               !words(found.label).split(separator: " ").contains("back") || words(goal).split(separator: " ").contains("back") else { return nil }
         return !SpokenSteps.isConsequential(found.label) || wasSaid(found.label, in: goal) ? found : nil
     }

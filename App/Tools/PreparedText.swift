@@ -24,4 +24,9 @@ enum PreparedText {
         if sensitivePhrases.contains(where: spaced.contains) { return true }
         return words.contains { word in sensitiveWords.contains(word) || sensitiveStems.contains { word.hasPrefix($0) } }
     }
+
+    /// The name of a box that Perry neither reads nor fills in. Typing into "Order number" or "Send to" orders and sends nothing.
+    static func isSecret(_ name: String) -> Bool {
+        name.firstMatch(of: #/(?i)pass(?:w|code|phrase|key)|credential|secret|\btokens?\b|\bpin\b|\bcv[cv]\b|card number|security code/#) != nil
+    }
 }

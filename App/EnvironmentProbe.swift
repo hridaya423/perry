@@ -146,26 +146,28 @@ final class EnvironmentProbe {
         return targets + applications
     }
 
-    /// macOS floats two things over an app's window that belong to the app and sit on the normal layer: a 66 by 20 pill while
-    /// the window is recorded or shared, and the Siri button beside the text cursor.
-    nonisolated static func isAdornment(_ window: [String: Any], isSiri: (pid_t, Int64) -> Bool = SiriButton.isWindow) -> Bool {
+    /// What floats over an app's window on the normal layer and is no window to work in: a 66 by 20 pill while the window is recorded
+    /// or shared, and everything `FloatingPiece` knows.
+    nonisolated static func isAdornment(_ window: [String: Any], isPiece: (pid_t, Int64) -> Bool = FloatingPiece.isWindow) -> Bool {
         guard let dict = window[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary) else { return false }
         if bounds.width <= 100 && bounds.height <= 24 { return true }
-        guard (window[kCGWindowName as String] as? String ?? "").isEmpty, bounds.width <= 400, bounds.height <= 300,
+        guard (window[kCGWindowName as String] as? String ?? "").isEmpty,
               let pid = window[kCGWindowOwnerPID as String] as? pid_t, let id = window[kCGWindowNumber as String] as? Int64 else { return false }
-        return isSiri(pid, id)
+        return isPiece(pid, id)
     }
+
+    /// Where windows that can be worked in are drawn: ordinary ones, and above them palettes, welcome windows and questions that block the app.
+    nonisolated static let layers = 0...Int(CGWindowLevelForKey(.modalPanelWindow))
 
     static func frontmostTarget() -> ScreenTargetHint {
         let application = NSWorkspace.shared.frontmostApplication
         let windows = WindowList.copy([.optionOnScreenOnly])
         let own = windows?.filter {
-            ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier
-                && ($0[kCGWindowLayer as String] as? Int) == 0 && !isAdornment($0)
+            ($0[kCGWindowOwnerPID as String] as? Int32) == application?.processIdentifier && layers.contains($0[kCGWindowLayer as String] as? Int ?? -1) && !isAdornment($0)
         } ?? []
         // Menu commands and keys go to the focused window, which is not always the one on top.
-        var window = own.first
+        var window = own.first { ($0[kCGWindowLayer as String] as? Int) == 0 } ?? own.first
         if own.count > 1, let pid = application?.processIdentifier, let focused = focusedWindow(pid).flatMap(AXQuery.windowID) {
             window = own.first { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value == focused } ?? window
         }
@@ -180,7 +182,7 @@ final class EnvironmentProbe {
     /// Puts the window that takes keys and commands on top, so that what Perry reads and what it changes are the same window.
     static func raiseFocusedWindow(_ target: ScreenTargetHint) {
         guard let pid = target.processID, let id = target.windowID, let windows = WindowList.copy([.optionOnScreenOnly]) else { return }
-        let top = windows.first { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 && !isAdornment($0) }
+        let top = windows.first { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && layers.contains($0[kCGWindowLayer as String] as? Int ?? -1) && !isAdornment($0) }
         guard (top?[kCGWindowNumber as String] as? NSNumber)?.int64Value != id, let window = focusedWindow(pid), AXQuery.windowID(window) == id else { return }
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     }
@@ -203,21 +205,52 @@ final class EnvironmentProbe {
     }
 }
 
-/// The button macOS 27 shows beside the text cursor. Its window has no title and looks like a dialog of the app being typed into.
-enum SiriButton {
-    private static let known = OSAllocatedUnfairLock<Set<Int64>>(initialState: [])
+/// Something that floats above a window and is a part of it: a popover, a spelling suggestion, or the button macOS 27 shows beside the text cursor.
+/// macOS lists each as a window without a title, which looks like a dialog of the app being typed into.
+enum FloatingPiece {
+    private static let answers = OSAllocatedUnfairLock<[Int64: (isPiece: Bool, at: ContinuousClock.Instant)]>(initialState: [:])
+    /// An app can take a moment to say what a window that has just opened is.
+    private static let life: Duration = .milliseconds(500)
+
+    /// What floats over this window, from the top down, and a picture of the window alone would leave out. A button beside the text cursor doesn't count.
+    private static func over(_ target: ScreenWindowTarget) -> some Sequence<(id: CGWindowID, frame: CGRect)> {
+        let frame = CGRect(x: target.x, y: target.y, width: target.width, height: target.height)
+        return (CGWindowID(exactly: target.windowID).flatMap { WindowList.copy([.optionOnScreenAboveWindow, .excludeDesktopElements], $0) } ?? []).lazy.compactMap { window in
+            guard window[kCGWindowOwnerPID as String] as? pid_t == target.processID, (window[kCGWindowLayer as String] as? Int ?? 0) < CGWindowLevelForKey(.popUpMenuWindow),
+                  let id = window[kCGWindowNumber as String] as? Int64, (window[kCGWindowAlpha as String] as? Double ?? 1) > 0, (window[kCGWindowName as String] as? String ?? "").isEmpty,
+                  let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  bounds.width * bounds.height > 2_500, bounds.intersects(frame), isWindow(pid: target.processID, id: id) else { return nil }
+            return (CGWindowID(id), bounds)
+        }
+    }
+
+    static func hangs(over target: ScreenWindowTarget) -> Bool { over(target).contains { _ in true } }
+
+    /// A click on a popover that is addressed to the window under it only closes the popover.
+    static func at(_ point: CGPoint, over target: ScreenWindowTarget) -> (id: CGWindowID, frame: CGRect)? { over(target).first { $0.frame.contains(point) } }
 
     static func isWindow(pid: pid_t, id: Int64) -> Bool {
-        if known.withLock({ $0.contains(id) }) { return true }
         guard pid != ProcessInfo.processInfo.processIdentifier else { return false }
+        if let answer = answers.withLock({ $0[id] }), answer.at.duration(to: .now) < life { return answer.isPiece }
+        let isPiece = ask(pid, id)
+        answers.withLock {
+            if $0.count > 50 { $0 = [:] }
+            $0[id] = (isPiece, .now)
+        }
+        return isPiece
+    }
+
+    private static func ask(_ pid: pid_t, _ id: Int64) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
-        guard let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: { AXQuery.windowID($0) == id }) else { return false }
-        // The box a file's name is edited in is a window of its own.
-        if AXQuery.string(window, kAXRoleAttribute) == kAXTextFieldRole { return true }
+        // A sheet is listed nowhere either, but it has the focus.
+        guard let front = AXQuery.frontWindow(app).flatMap(AXQuery.windowID), front != id else { return false }
+        let windows = AXQuery.elements(app, kAXWindowsAttribute)
+        // An app names its dialogs as windows, and not its popovers and suggestions.
+        guard let window = windows.first(where: { AXQuery.windowID($0) == id }) else { return !windows.isEmpty }
+        // So are the box a file's name is edited in, and the suggestions under a search box, which never take the focus from the window.
+        if ![kAXWindowRole, kAXSheetRole].contains(AXQuery.string(window, kAXRoleAttribute)) || AXQuery.string(window, kAXSubroleAttribute) == kAXUnknownSubrole { return true }
         let content = AXQuery.elements(window, kAXChildrenAttribute)
-        guard content.count == 1, AXQuery.elements(content[0], kAXChildrenAttribute).contains(where: { AXQuery.string($0, kAXIdentifierAttribute) == "siri" }) else { return false }
-        known.withLock { _ = $0.insert(id) }
-        return true
+        return content.count == 1 && AXQuery.elements(content[0], kAXChildrenAttribute).contains { AXQuery.string($0, kAXIdentifierAttribute) == "siri" }
     }
 }

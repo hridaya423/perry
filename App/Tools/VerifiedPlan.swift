@@ -210,7 +210,7 @@ struct VerifiedPlan: Sendable {
         }
         let label = try text(1, label: true)
         if action == "wait", row.count == 2 { return .wait(label: label) }
-        guard !PreparedText.isSensitive(label) || (action == "press" && isHarmlessClear(label)) else {
+        guard ["set", "fill"].contains(action) ? !PreparedText.isSecret(label) : !PreparedText.isSensitive(label) || (action == "press" && isHarmlessClear(label)) else {
             throw VerifiedPlanError(reason: .sensitiveTarget, step: index, verified: 0, possibleSideEffect: false, detail: nil)
         }
         switch (action, row.count) {

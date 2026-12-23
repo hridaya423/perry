@@ -153,7 +153,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         var receipts: [String] = [], isProven = true, screenIsChanging = wasChanging, watch: WindowEyes.Watch?
         let target = await EnvironmentProbe.frontmostTarget(), began = target.windowID
         if wasAsked { await EnvironmentProbe.raiseFocusedWindow(target) }
-        var lastWindow = began, isDrawn = false, written: [Written?] = []
+        var lastWindow = began, place: CursorText.Place?, isDrawn = false, written: [Written?] = []
         let readsBack = (feed.isOpen || FinishClaim.sentence(call.arguments) != nil) && !Self.namesPlace(worker.observations.errand(runID: runID).request)
         PerfMark.write(feed.isOpen ? "do.begin_drafted" : "do.begin", runID: runID)
         defer { PerfMark.write("do.end", runID: runID) }
@@ -198,8 +198,9 @@ struct NamedStepsTool: DraftedToolExecutor {
                     watch = await WindowEyes.Watch.begin(window)
                 }
                 defer { if receipts.count > count { worker.observations.did(receipts[count], runID: runID) } }
-                let pressedIn = lastWindow
-                lastWindow = await EnvironmentProbe.frontmostTarget().windowID
+                let pressedIn = lastWindow, now = await EnvironmentProbe.frontmostTarget()
+                lastWindow = now.windowID
+                if Self.types(feed.steps.dropFirst().prefix(1)) { place = CursorText.Place(now.processID) }
                 do {
                     switch step {
                     case .menu(let path):
@@ -246,7 +247,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), spots.last?.action != .scroll)
                     case .press, .type:
                         let named = feed.steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key, .spot: false } }
-                        let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor && Self.types(named.prefix(1)), since: pressedIn, mayReplace: mayReplace, readsBack: readsBack, context: context)
+                        let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor && Self.types(named.prefix(1)), since: pressedIn, from: place, mayReplace: mayReplace, readsBack: readsBack, context: context)
                         if case .type = feed.steps[count - 1], !checked { written.append(typed) }
                         receipts.append(receipt)
                         isProven = checked
@@ -269,8 +270,11 @@ struct NamedStepsTool: DraftedToolExecutor {
             if feed.isCut { return .text(call.id, "Done: \(receipts.joined(separator: " ")) The rest of these steps never arrived, so they were not done.", isError: true) }
         } catch let stopped as Stopped {
             let done = receipts.isEmpty ? (stopped.hasActed ? "" : "Nothing was done.\n") : "Done: \(receipts.joined(separator: " "))\n"
-            let view = await Self.look(observations: worker.observations, runID: runID, screenIsChanging: !stopped.isWithoutWindow && (!receipts.isEmpty || stopped.hasActed))
-            return await answer("\(done)\(done.isEmpty ? "It" : "Then it") stopped: \(stopped.reason)\n\n", view, needsPicture: stopped.needsPicture || isAtCursor, isError: true, call: call, context: context)
+            let told = "\(done)\(done.isEmpty ? "It" : "Then it") stopped: \(stopped.reason)\n\n", needsPicture = stopped.needsPicture || isAtCursor
+            let early = needsPicture && !stopped.isWithoutWindow && worker.observations.errand(runID: runID).seesPictures ? expose(runID) : nil
+            let first = previewing(told, early: early, isError: true, call: call, context: context) { _ in needsPicture }
+            let view = await Self.look(observations: worker.observations, runID: runID, screenIsChanging: !stopped.isWithoutWindow && (!receipts.isEmpty || stopped.hasActed), first: first)
+            return await answer(told, view, needsPicture: needsPicture, early: early, isError: true, call: call, context: context)
         }
         // More steps follow, and the last of them brings the window.
         if isMidway { return .text(call.id, receipts.joined(separator: " ")) }
@@ -304,24 +308,43 @@ struct NamedStepsTool: DraftedToolExecutor {
         let willShow = wasAsked && nowInFront != nil && worker.observations.errand(runID: runID).seesPictures
         let early = willShow && (isAtCursor || !isProven || isCanvas || nowInFront != began) ? expose(runID) : nil
         // The picture comes with a list of the controls, and nothing else in a canvas has a name.
-        let view = wasAsked && isCanvas && nowInFront != nil && worker.observations.errand(runID: runID).seesPictures ? View(text: "", isReadable: false)
-            : await Self.look(observations: worker.observations, runID: runID, screenIsChanging: wasAsked)
+        let told = (wasAsked ? "Done: \(receipts.joined(separator: " "))\n\n" : "") + objection
         // The names in a new window seldom say enough to go on: its documents, templates and drawings mostly have none.
-        let isNew = wasAsked && (view.window.map { $0.windowID != began } ?? false || isCanvas)
-        let commands = wasOpened ? MenuCommand.listing(await MenuCommand.entries(await front(runID)?.processID), maxBytes: 2500) : ""
-        return await answer((wasAsked ? "Done: \(receipts.joined(separator: " "))\n\n" : "") + objection, view,
-                            commands: commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)", needsPicture: isAtCursor || !isProven || isNew, early: early,
+        let needsPicture: @Sendable (View) -> Bool = { [isUnsure = isAtCursor || !isProven] view in isUnsure || wasAsked && (view.window.map { $0.windowID != began } ?? false || isCanvas) }
+        let first = wasAsked ? previewing(told, wasOpened: wasOpened, early: early, isError: false, call: call, context: context, needsPicture: needsPicture) : nil
+        let view = wasAsked && isCanvas && nowInFront != nil && worker.observations.errand(runID: runID).seesPictures ? .undescribed(first)
+            : await Self.look(observations: worker.observations, runID: runID, screenIsChanging: wasAsked, first: first)
+        return await answer(told, view, commands: wasOpened ? await Self.commands(of: await front(runID)?.processID) : "", needsPicture: needsPicture(view), early: early,
                             isError: !wasAsked && !view.isReadable, call: call, context: context)
     }
 
     /// The window as it is now: its picture, and its names where it has any.
-    func show(_ told: String, isError: Bool, wantsNames: Bool = false, isLooking: Bool = false, call: ToolCall, context: ToolContext) async -> ToolResult {
+    func show(_ told: String, isError: Bool, wantsNames: Bool = false, isLooking: Bool = false, glance: Glance? = nil, call: ToolCall, context: ToolContext) async -> ToolResult {
         // The window behind an open menu can't be read, and doesn't show it either. What the menu offers has been told.
         if !isLooking, worker.observations.errand(runID: context.runID).menuAt != nil { return .text(call.id, told.trimmingCharacters(in: .newlines), isError: isError) }
+        let glance = glance ?? self.glance(told, isError: isError, wantsNames: wantsNames, isLooking: isLooking, call: call, context: context)
+        let view = await withTaskCancellationHandler { await glance.view.value } onCancel: { glance.cancel() }
+        return await answer(told, view, needsPicture: true, early: glance.early, isError: isError, call: call, context: context)
+    }
+
+    /// A look at the window that can begin before it is certain what will be told with it.
+    struct Glance {
+        fileprivate let early: Exposure?
+        fileprivate let view: Task<View, Never>
+
+        func cancel() {
+            early?.shot.cancel()
+            view.cancel()
+        }
+    }
+
+    func glance(_ told: String, isError: Bool, wantsNames: Bool, isLooking: Bool = false, call: ToolCall, context: ToolContext) -> Glance {
         let isUnnamed = isDrawn(context.runID) && !(wantsNames && !WindowEyes.isBlind(worker.observations.target(runID: context.runID)?.bundleID))
         let early = !isUnnamed && worker.observations.errand(runID: context.runID).seesPictures ? expose(context.runID) : nil
-        let view = isUnnamed ? View(text: "", isReadable: false) : await Self.look(observations: worker.observations, runID: context.runID, screenIsChanging: !isLooking, isThorough: isLooking)
-        return await answer(told, view, needsPicture: true, early: early, isError: isError, call: call, context: context)
+        let first = previewing(told, early: early, isError: isError, call: call, context: context) { _ in true }
+        return Glance(early: early, view: Task {
+            isUnnamed ? .undescribed(first) : await Self.look(observations: worker.observations, runID: context.runID, screenIsChanging: !isLooking, isThorough: isLooking, first: first)
+        })
     }
 
     /// Everything that matters in such a window is in its picture, and listing its controls can take seconds.
@@ -335,10 +358,6 @@ struct NamedStepsTool: DraftedToolExecutor {
         _ told: String, _ view: View, commands: String = "", needsPicture: Bool = false, early: Exposure? = nil, isError: Bool, call: ToolCall, context: ToolContext
     ) async -> ToolResult {
         defer { early?.shot.cancel() }
-        func result(_ told: String, _ seen: [ModelContentPart]) -> ToolResult {
-            let told = told.replacing("\(Self.unread) check with screen.observe.", with: "\(Self.unread) check it in the picture below.")
-            return ToolResult(callID: call.id, content: [.text(told + (view.isReadable || view.isFrozen ? view.text + commands + "\n\nAlso," : "The window now:" + commands))] + seen, isError: isError && !told.isEmpty)
-        }
         var told = told, seen: [ModelContentPart]?, isUnchanged = false
         let head = told
         if view.isReadable, view.hasWindow, told.hasPrefix("Done: "), worker.observations.isGoingRound(view.text, runID: context.runID) {
@@ -347,19 +366,7 @@ struct NamedStepsTool: DraftedToolExecutor {
             told += "The window is back to exactly how it was twice before, so these steps undo each other. Don't change it back again. Do the part that is left another way, or if this app can't do all of it, tell the user what is done and what isn't.\n\n"
         }
         if needsPicture || !view.isReadable, view.hasWindow, worker.observations.errand(runID: context.runID).seesPictures {
-            var asking: Task<Void, Never>?
-            if let preview = context.preview, let first = early?.first {
-                let told = told
-                asking = Task {
-                    for await shot in first where shot.taken >= view.steadySince {
-                        PerfMark.write("do.previewed", runID: context.runID)
-                        let seen = await show(shot, runID: context.runID)
-                        preview(result(told, seen))
-                    }
-                }
-            }
             var shot = await early?.shot.value
-            asking?.cancel()
             // Taken while the window was still changing, or of the one before it.
             let front = await EnvironmentProbe.frontmostTarget().windowID
             if let taken = shot, taken.taken < view.steadySince || taken.snapshot.window?.windowID != front {
@@ -386,11 +393,37 @@ struct NamedStepsTool: DraftedToolExecutor {
             PerfMark.write("do.gave_up", runID: context.runID)
             told = head + "Perry has ended the steps for this task, because they keep coming back to the same place. Nothing more will be done. Read the window below, then tell the user in one sentence what is done, what isn't, and what stands in the way, without a tool.\n\n"
         }
-        if let seen {
-            PerfMark.write("do.pictured", runID: context.runID)
-            return result(told, seen)
+        if seen != nil { PerfMark.write("do.pictured", runID: context.runID) }
+        return Self.result(told, view, commands: commands, seen: seen, isError: isError, call: call)
+    }
+
+    private static func result(_ told: String, _ view: View, commands: String, seen: [ModelContentPart]?, isError: Bool, call: ToolCall) -> ToolResult {
+        guard let seen else { return .text(call.id, told + view.text + commands, isError: isError) }
+        let told = told.replacing("\(unread) check with screen.observe.", with: "\(unread) check it in the picture below.")
+        return ToolResult(callID: call.id, content: [.text(told + (view.isReadable || view.isFrozen ? view.text + commands + "\n\nAlso," : "The window now:" + commands))] + seen, isError: isError && !told.isEmpty)
+    }
+
+    private static func commands(of pid: pid_t?) async -> String {
+        let commands = MenuCommand.listing(await MenuCommand.entries(pid), maxBytes: 2500)
+        return commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)"
+    }
+
+    /// Passes on the answer as it stands when the window is first seen, so the model can think while Perry makes sure of it.
+    private func previewing(_ told: String, wasOpened: Bool = false, early: Exposure?, isError: Bool, call: ToolCall, context: ToolContext, needsPicture: @escaping @Sendable (View) -> Bool) -> (@Sendable (View) -> Void)? {
+        guard let preview = context.preview else { return nil }
+        let seesPictures = worker.observations.errand(runID: context.runID).seesPictures, pid = worker.observations.target(runID: context.runID)?.processID
+        return { view in
+            Task {
+                var seen: [ModelContentPart]?
+                if seesPictures, view.hasWindow, needsPicture(view) || !view.isReadable {
+                    guard let shot = await early?.first.first(where: { _ in true }) else { return }
+                    seen = parts(shot, runID: context.runID)
+                }
+                let commands = wasOpened ? await Self.commands(of: pid) : ""
+                PerfMark.write("do.previewed", runID: context.runID)
+                preview(Self.result(told, view, commands: commands, seen: seen, isError: isError, call: call))
+            }
         }
-        return .text(call.id, told + view.text + commands, isError: isError)
     }
 
     /// A window that is still opening moves under the camera.
@@ -408,7 +441,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     /// The driver lists every control along with its picture, which takes a sheet seconds. To see that the work is done, the picture will do.
-    private struct Shot: Sendable {
+    fileprivate struct Shot: Sendable {
         let snapshot: AgentObservationStore.Snapshot
         let taken: ContinuousClock.Instant
         let sent: Data
@@ -416,7 +449,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     /// The picture as it was at once, and as it was when the window had stopped changing. They are the same one where nothing changed.
-    private struct Exposure {
+    fileprivate struct Exposure {
         let first: AsyncStream<Shot>
         let shot: Task<Shot?, Never>
     }
@@ -470,7 +503,11 @@ struct NamedStepsTool: DraftedToolExecutor {
         var snapshot = shot.snapshot
         snapshot.index = ElementIndex(elements: [], prefix: worker.observations.nextIDPrefix(runID: runID))
         worker.observations.store(snapshot, runID: runID)
-        return [.text("this is its picture, taken \(worker.observations.age(at: shot.taken, runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes pixels from it."), .image(data: shot.sent, mimeType: "image/jpeg")]
+        return parts(shot, runID: runID)
+    }
+
+    private func parts(_ shot: Shot, runID: UUID) -> [ModelContentPart] {
+        [.text("this is its picture, taken \(worker.observations.age(at: shot.taken, runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes pixels from it."), .image(data: shot.sent, mimeType: "image/jpeg")]
     }
 
     private func chase(_ spot: Spot, context: ToolContext) async throws -> String {
@@ -744,7 +781,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     /// `isAtCursor` when the model has already put the cursor where the words go, so there is no box to look for by name.
-    private func act(_ steps: [OnePlan.Step], screenIsChanging: Bool, isAtCursor: Bool = false, since window: Int64? = nil, mayReplace: Bool, readsBack: Bool, context: ToolContext) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?) {
+    private func act(_ steps: [OnePlan.Step], screenIsChanging: Bool, isAtCursor: Bool = false, since window: Int64? = nil, from place: CursorText.Place? = nil, mayReplace: Bool, readsBack: Bool, context: ToolContext) async throws -> (receipt: String, count: Int, isChecked: Bool, writing: Written?) {
         let runID = context.runID, clock = ContinuousClock(), goal = Self.goal(steps), busyUntil = clock.now + Keys.patience(worker.observations.target(runID: runID)?.processID, Self.busyLimit)
         var started = clock.now, writing: Task<WindowEyes.Writing?, Never>?
         func photograph(_ front: ScreenTargetHint) -> Task<WindowEyes.Writing?, Never>? {
@@ -761,6 +798,8 @@ struct NamedStepsTool: DraftedToolExecutor {
             if case .type(let text) = steps[0], let receipt = try await write(text, mayReplace: mayReplace, context: context) { return (receipt, 1, true, nil) }
             if case .type(let text) = steps[0], isAtCursor, let pid = front.processID, Keys.isInList(pid), let receipt = try await typeUnchecked(text, isAtCursor: true, context: context) { return (receipt, 1, false, nil) }
             if case .type(let text) = steps[0], CursorText.floating(front.processID) != nil, let receipt = try await write(text, isInField: true, context: context) { return (receipt, 1, true, nil) }
+            // The last step put the cursor in a box for the words, as Find and Go to Folder do.
+            if case .type(let text) = steps[0], screenIsChanging, place?.hasLeft(forBoxIn: front.processID) == true, let receipt = try await write(text, isInField: true, context: context) { return (receipt, 1, true, nil) }
             // A sheet or a page that has just opened with the cursor in it. Reading its names first can take seconds and says nothing about the cursor.
             let isNewCanvas = if !isAtCursor, screenIsChanging, case .type = steps[0], front.windowID != window, let pid = front.processID { Keys.isInCanvas(pid) } else { false }
             if !isAtCursor, !isNewCanvas, case .controls(let controls, let session, let window, _) = await SharedLook.open(front, runID: runID) {
@@ -781,8 +820,8 @@ struct NamedStepsTool: DraftedToolExecutor {
                     worker.observations.store(.init(index: ElementIndex(elements: []), window: window, localPlan: preparation), runID: runID)
                     let result: ToolResult
                     do { result = try await VerifiedPlanTool(worker: worker, trustsPicture: batch.count == steps.count).run(call, context: context) } catch let error as VerifiedPlanError {
-                        // An app that is opening a window can miss a question, and nothing was sent.
-                        if error.reason == .actionFailed, error.verified == 0, !error.possibleSideEffect, clock.now - started < Self.settleLimit {
+                        // An app that is opening something can miss a question or move a box about, and nothing was sent.
+                        if [.actionFailed, .valueMismatch, .readFailed, .labelMissing].contains(error.reason), error.verified == 0, !error.possibleSideEffect, clock.now - started < Self.settleLimit {
                             PerfMark.write("do.again", runID: runID)
                             SharedLook.forget()
                             try await Task.sleep(for: .milliseconds(30))
@@ -915,6 +954,13 @@ struct NamedStepsTool: DraftedToolExecutor {
         /// When what the window says last changed.
         var steadySince = ContinuousClock.now - .seconds(3600)
 
+        /// For a window that is only looked at.
+        static func undescribed(_ first: (@Sendable (View) -> Void)?) -> View {
+            let view = View(text: "", isReadable: false)
+            first?(view)
+            return view
+        }
+
         /// A picture adds about 200 ms to an answer, so it stays behind when the words on screen will do.
         func willDo(for goal: String) -> Bool {
             isReadable && text.utf8.count >= 300 && goal.firstMatch(of: Self.appearance) == nil
@@ -923,12 +969,16 @@ struct NamedStepsTool: DraftedToolExecutor {
         private static let appearance = #/(?i)\b(?:looks?|looking|see|seeing|pictures?|images?|photos?|colou?rs?|icons?|logos?|shapes?|drawings?|charts?|graphs?|maps?|diagrams?|design|layout|screenshots?|wearing|faces?|visible|video|describe|this|these)\b/#
     }
 
-    /// What the window holds, once it has stopped changing.
-    static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false) async -> View {
+    /// What the window holds, once it has stopped changing. `first` is told what it held to begin with.
+    static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false, first: (@Sendable (View) -> Void)? = nil) async -> View {
         let clock = ContinuousClock(), listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .seconds(1))
         var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
-        var last: [String]?, steadySince = clock.now, still = Stillness()
+        var last: [String]?, steadySince = clock.now, still = Stillness(), first = first
         while true {
+            if screenIsChanging, let tell = first, case let hint = await EnvironmentProbe.frontmostTarget(), hint.windowID == nil, let pid = hint.processID, Keys.isAnswering(pid) {
+                first = nil
+                tell(await withoutWindow())
+            }
             guard let front = await front(observations, runID, within: screenIsChanging ? settleLimit : .zero) else { return await withoutWindow() }
             if let pid = front.processID, !Keys.isAnswering(pid) {
                 if clock.now < busyUntil, (try? await Task.sleep(for: .milliseconds(40))) != nil {
@@ -950,17 +1000,26 @@ struct NamedStepsTool: DraftedToolExecutor {
                 // Activity Monitor's rows never stop moving, so they don't count as the window changing.
                 let rows = ["\(front.windowID ?? 0) \(window.title)"] + OnePlan.rows(OnePlan.usable(controls).filter { $0.role != "AXRow" })
                 if rows != last { steadySince = clock.now }
-                if isLast || (rows == last && (clock.now - steadySince >= steadyFor || hasSettled(window, since: observations?.errand(runID: runID).actedAt))) {
+                func view() async -> (View, isEmptyList: Bool) {
                     let read = await session.withValues(controls, for: hasState)
                     let hasRows = read.contains { $0.role == "AXRow" }
                     let cells = hasRows ? await session.cells(maxRows: maxRows, budget: .milliseconds(120)) : .init(isEmptyList: await session.hasEmptyList())
-                    if cells.isEmptyList, !Task.isCancelled, clock.now < listDeadline {
+                    return (View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, cells: cells, isThorough: isThorough) + (document.map { "\n" + $0 } ?? ""),
+                                 shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), window: window, steadySince: steadySince), cells.isEmptyList)
+                }
+                if isLast || (rows == last && (clock.now - steadySince >= steadyFor || hasSettled(window, since: observations?.errand(runID: runID).actedAt))) {
+                    let (view, isEmptyList) = await view()
+                    if isEmptyList, !Task.isCancelled, clock.now < listDeadline {
                         PerfMark.write("do.look.empty_list", runID: runID)
                         try? await Task.sleep(for: .milliseconds(100))
                         continue
                     }
-                    return View(text: describe(read, app: QuickPick.appName(front.bundleID ?? ""), title: window.title, cells: cells, isThorough: isThorough) + (document.map { "\n" + $0 } ?? ""),
-                                shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), window: window, steadySince: steadySince)
+                    return view
+                }
+                if let tell = first {
+                    first = nil
+                    let (view, isEmptyList) = await view()
+                    if !isEmptyList { tell(view) }
                 }
                 last = rows
                 WindowEyes.remember(window.bundleID, isBlind: false)
@@ -1018,7 +1077,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     private static func hasState(_ control: VerifiedControl) -> Bool {
-        (VerifiedPlan.isField(control.role) || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(control.role)) && !PreparedText.isSensitive(control.label)
+        (VerifiedPlan.isField(control.role) || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(control.role)) && !PreparedText.isSecret(control.label)
     }
 
     private static let maxControls = 120, maxTexts = 60, maxShownBytes = 4000, maxRows = 30, maxCellBytes = 3000

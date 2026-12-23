@@ -173,16 +173,19 @@ final class VerifiedPlanTests: XCTestCase {
     }
 
     func testSensitiveTargetsAreRefusedAtValidation() {
-        for label in ["Delete", "Send", "Pay now", "Password", "Sign Out", "Empty Trash", "Confirm purchase"] {
-            for json in [
-                step(#"["click","\#(label)","Done"]"#),
-                step(#"["set","\#(label)","","x"]"#),
-            ] {
-                XCTAssertThrowsError(try plan(json), label) { error in
-                    XCTAssertEqual((error as? VerifiedPlanError)?.reason, .sensitiveTarget, label)
-                    XCTAssertEqual((error as? VerifiedPlanError)?.step, 0)
-                }
+        let clicks = ["Delete", "Send", "Pay now", "Password", "Sign Out", "Empty Trash", "Confirm purchase"].map { #"["click","\#($0)","Done"]"# }
+        let fields = ["Password", "New passcode", "Card number", "PIN", "API token", "Security code"].map { #"["set","\#($0)","","x"]"# }
+        for json in clicks + fields {
+            XCTAssertThrowsError(try plan(step(json)), json) { error in
+                XCTAssertEqual((error as? VerifiedPlanError)?.reason, .sensitiveTarget, json)
+                XCTAssertEqual((error as? VerifiedPlanError)?.step, 0)
             }
+        }
+    }
+
+    func testAFieldMayBeCalledAfterSomethingThatWouldBeRiskyToPress() throws {
+        for label in ["Order number", "Send to", "Format", "Replace with", "Invitees", "Shipping address"] {
+            _ = try plan(step(#"["set","\#(label)","","x"]"#))
         }
     }
 

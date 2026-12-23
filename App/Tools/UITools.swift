@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import PerryBrain
 import PerryCore
 import PerryGuide
@@ -1086,10 +1087,16 @@ struct UIStepsExecutor: ToolExecutor {
                         try? await Task.sleep(for: .milliseconds(10))
                     }
                 }
-                let spot = await target(point, isFirst: index == 0 && isFresh)
+                let spot = await target(point, isFirst: index == 0 && isFresh), unseen = "\(receipt), and nothing visible changed."
+                let glance = OSAllocatedUnfairLock<NamedStepsTool.Glance?>(initialState: nil), sofar = "Done: \((receipts + [unseen]).joined(separator: " "))\n\n"
                 do {
                     guard let spot else { throw VerifiedAXSession.Failure.windowChanged }
-                    try await press(spot, clicks: clicks, held: held, button: button, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
+                    try await press(spot, clicks: clicks, held: held, button: button, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context, whenUnseen: {
+                        guard isLast, !isMidway, !isBeforeKeys, button == .left else { return }
+                        let begun = tool.glance(sofar, isError: false, wantsNames: held.isEmpty, call: call, context: context)
+                        glance.withLock { $0 = begun }
+                    })
+                    glance.withLock { $0 }?.cancel()
                     receipts.append("\(receipt).")
                     if button == .right { await noteMenu() }
                 } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
@@ -1101,15 +1108,16 @@ struct UIStepsExecutor: ToolExecutor {
                             observations.missed(pixel, clicks: clicks, runID: runID)
                             hasMissed = true
                         }
-                        receipts.append(isBeforeKeys ? "\(receipt)." : "\(receipt), and nothing visible changed.")
+                        receipts.append(isBeforeKeys ? "\(receipt)." : unseen)
                     }
                 } catch let failure as VerifiedAXSession.Failure {
+                    glance.withLock { $0 }?.cancel()
                     PerfMark.write("steps.no_spot.\(spot == nil ? "stale" : "\(failure)")", runID: runID)
                     guard index > 0 else { return nil }
                     return await tool.show("Done: \(receipts.joined(separator: " "))\nThen it stopped, because the window changed. The steps after that were not sent.\n\n", isError: true, call: call, context: context)
                 }
                 if isLast, isMidway { return .text(call.id, receipts.joined(separator: " ")) }
-                if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, wantsNames: hasMissed, call: call, context: context) }
+                if isLast { return await tool.show("Done: \(receipts.joined(separator: " "))\n\n", isError: false, wantsNames: hasMissed, glance: receipts.last == unseen ? glance.withLock { $0 } : nil, call: call, context: context) }
             case .scroll(let pixel, let wheel):
                 let point = pixel.map { CGPoint(x: $0.x / size.width * window.width, y: $0.y / size.width * window.width) } ?? CGPoint(x: window.width / 2, y: window.height / 2)
                 do {
@@ -1247,7 +1255,7 @@ struct UIStepsExecutor: ToolExecutor {
         return "Chose \(choice.title)."
     }
 
-    private func press(_ spot: WindowEyes.Target, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil, within limit: Duration, context: ToolContext) async throws {
+    private func press(_ spot: WindowEyes.Target, clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: WindowEyes.Wheel? = nil, within limit: Duration, context: ToolContext, whenUnseen: (@Sendable () -> Void)? = nil) async throws {
         let window = spot.camera.target, runID = context.runID
         let panelItem = wheel == nil && held.isEmpty ? await PanelItem.at(spot.screenPoint, in: window, runID: runID) : nil
         try await worker.withWorker(runID: runID, resources: targetResources(window.bundleID)) { _ in
@@ -1256,7 +1264,7 @@ struct UIStepsExecutor: ToolExecutor {
                 if wheel == nil { AppActionJournal.shared.record(AppUndoCapture.planStep(.click, spot.control, pid: window.processID), run: runID) }
                 worker.observations.acted(runID: runID)
                 PerfMark.write("steps.spot", runID: runID)
-            })
+            }, whenUnseen: whenUnseen)
         }
         SharedLook.forget()
     }

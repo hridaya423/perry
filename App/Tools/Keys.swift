@@ -97,11 +97,24 @@ enum Keys {
               let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
-        for event in [down, up] {
-            event.flags = CGEventFlags(rawValue: press.flags).union(extra)
-            event.postToPid(pid)
-        }
+        for event in [down, up] { event.flags = CGEventFlags(rawValue: press.flags).union(extra) }
+        post([down, up], to: pid)
         return true
+    }
+
+    static func post(_ events: [CGEvent], to pid: pid_t) {
+        let isInPanel = isInPanel(pid)
+        if isInPanel { PerfMark.mark("keys.panel") }
+        for event in events { if isInPanel { event.post(tap: .cgSessionEventTap) } else { event.postToPid(pid) } }
+    }
+
+    /// A process of macOS runs the Open and Save panels, so keys sent to the app that shows one never reach it. Its cursor is in a window
+    /// that the app doesn't count as its own.
+    private static func isInPanel(_ pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        guard let focused = AXQuery.element(app, kAXFocusedUIElementAttribute).flatMap(AXQuery.windowID), let window = AXQuery.frontWindow(app).flatMap(AXQuery.windowID) else { return false }
+        return focused != window
     }
 
     /// Where typing goes in an editor that draws its own text. A list or a button would take each letter as a command.

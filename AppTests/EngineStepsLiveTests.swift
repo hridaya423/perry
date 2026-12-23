@@ -19,12 +19,17 @@ final class EngineStepsLiveTests: XCTestCase {
             if kind == "app" {
                 let url = try XCTUnwrap(NSWorkspace.shared.urlForApplication(withBundleIdentifier: String(rest))), configuration = NSWorkspace.OpenConfiguration()
                 configuration.activates = true
+                configuration.arguments = ["-ApplePersistenceIgnoreState", "YES"]
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
                 try await Task.sleep(for: .milliseconds(1500))
                 continue
             }
             if kind == "quit" { try await Self.quit(String(rest)) }
             if kind == "bounds" { await Self.bounds() }
+            if kind == "cursor" { Self.cursor() }
+            if kind == "windows" { await Self.windows() }
+            if kind == "shot" { try await Self.shot(String(rest)) }
+            if kind == "wait" { try await Task.sleep(for: .milliseconds(Int(rest) ?? 500)) }
             if kind == "frames" { try await FrameProbe().run() }
             if kind == "ax" { print("EYES AX \(Self.focus())") }
             if kind == "tree" { print("EYES TREE \(rest)\n\(Self.tree(around: String(rest)))") }
@@ -52,7 +57,46 @@ final class EngineStepsLiveTests: XCTestCase {
 
     private static func quit(_ bundle: String) async throws {
         for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundle) { app.terminate() }
-        for _ in 0..<40 where !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        for round in 0..<40 {
+            let left = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+            if left.isEmpty { return }
+            // A document nobody saved keeps the app open to ask about it.
+            if round == 15 { for app in left { app.forceTerminate() } }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// What decides whether Perry types into the place that has the cursor.
+    private static func cursor() {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        let app = AXUIElementCreateApplication(pid)
+        guard let window = AXQuery.frontWindow(app), let field = AXQuery.element(app, kAXFocusedUIElementAttribute) else { return print("EYES CURSOR none") }
+        var editable = DarwinBoolean(false)
+        let error = AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &editable)
+        print("EYES CURSOR window \(AXQuery.batch(window, [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDocumentAttribute, kAXMinimizedAttribute, "AXModal"]).map { "\($0)" } ?? "none") children \(AXQuery.elements(window, kAXChildrenAttribute).map { AXQuery.string($0, kAXRoleAttribute) ?? "?" }) target “\(VerifiedAXSession.frontTarget(EnvironmentProbe.frontmostTarget())?.title ?? "none")” field \(AXQuery.batch(field, [kAXRoleAttribute, kAXSubroleAttribute, kAXWindowAttribute, kAXSelectedTextRangeAttribute, kAXEnabledAttribute, kAXIdentifierAttribute, kAXValueAttribute]).map { "\($0)" } ?? "none") settable \(error.rawValue) \(editable) sheet \(CursorText.isInSheet(field, window))".replacing("\n", with: " "))
+    }
+
+    /// Every ordinary window of the front app from the top down, and what accessibility says is in it.
+    private static func windows() async {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        let app = AXUIElementCreateApplication(pid), known = AXQuery.elements(app, kAXWindowsAttribute)
+        func told(_ element: AXUIElement, _ depth: Int) -> String {
+            let children = AXQuery.elements(element, kAXChildrenAttribute)
+            return "\(AXQuery.string(element, kAXRoleAttribute) ?? "?")/\(AXQuery.string(element, kAXSubroleAttribute) ?? "")#\(AXQuery.string(element, kAXIdentifierAttribute) ?? "")“\(AXQuery.string(element, kAXTitleAttribute) ?? "")”" + (depth == 0 || children.isEmpty ? "" : "(" + children.prefix(6).map { told($0, depth - 1) }.joined(separator: ", ") + ")")
+        }
+        for row in (WindowList.copy([.optionOnScreenOnly]) ?? []).filter({ $0[kCGWindowOwnerPID as String] as? pid_t == pid }).prefix(5) {
+            let id = row[kCGWindowNumber as String] as? Int64 ?? 0
+            print("EYES WINDOW \(id) layer \(row[kCGWindowLayer as String] ?? "") alpha \(row[kCGWindowAlpha as String] ?? "") “\(row[kCGWindowName as String] ?? "-")” \((row[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero) adornment \(EnvironmentProbe.isAdornment(row)) ax \(known.first { AXQuery.windowID($0) == id }.map { told($0, 3) } ?? "none")")
+        }
+    }
+
+    /// Saves the picture Perry would send of the front window.
+    private static func shot(_ path: String) async throws {
+        let target = try XCTUnwrap(VerifiedAXSession.frontTarget(EnvironmentProbe.frontmostTarget())), start = ContinuousClock.now
+        let camera = try await WindowCamera.open(target, titleMustMatch: false), image = await camera?.shot()
+        print("EYES SHOT \(Int(start.duration(to: .now) / .milliseconds(1))) ms \(image.map { "\($0.width) by \($0.height)" } ?? "none")")
+        guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.7]) else { return }
+        try data.write(to: URL(filePath: path))
     }
 
     /// The size of the front window according to everybody who knows it, twice a second for four seconds.
@@ -70,13 +114,14 @@ final class EngineStepsLiveTests: XCTestCase {
     /// What macOS says is at a point of the screen, and which process owns it.
     private static func hit(_ point: String) {
         let at = point.split(separator: ",").compactMap { Float($0) }
-        guard at.count == 2, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        guard at.count >= 2, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
         for (name, root) in [("app", AXUIElementCreateApplication(pid)), ("screen", AXUIElementCreateSystemWide())] {
             var hit: AXUIElement?
             let error = AXUIElementCopyElementAtPosition(root, at[0], at[1], &hit)
             var owner: pid_t = 0, actions: CFArray?
             if let hit { AXUIElementGetPid(hit, &owner); AXUIElementCopyActionNames(hit, &actions) }
             print("EYES HIT \(name) \(error.rawValue) \(hit.flatMap { AXQuery.string($0, kAXRoleAttribute) } ?? "nothing") “\(hit.flatMap { AXQuery.string($0, kAXTitleAttribute) } ?? "")” pid \(owner) of \(pid) \(actions as? [String] ?? [])")
+            if at.count == 3, name == "app", let hit { print("EYES HIT press \(AXUIElementPerformAction(hit, kAXPressAction as CFString).rawValue)") }
         }
     }
 
@@ -156,7 +201,9 @@ final class EngineStepsLiveTests: XCTestCase {
         func told(_ element: AXUIElement?) -> String {
             guard let element else { return "none" }
             let role = AXQuery.string(element, kAXRoleAttribute) ?? "?", title = AXQuery.string(element, kAXTitleAttribute) ?? ""
-            return "\(role) “\(title)” window \(AXQuery.windowID(element).map(String.init) ?? "-")"
+            var owner: pid_t = 0
+            AXUIElementGetPid(element, &owner)
+            return "\(role) “\(title)” of \(owner) window \(AXQuery.windowID(element).map(String.init) ?? "-")"
         }
         let windows = AXQuery.elements(app, kAXWindowsAttribute).map(told).joined(separator: "; ")
         let focused = AXQuery.element(app, kAXFocusedUIElementAttribute)
