@@ -39,6 +39,7 @@ public actor AgentLoop {
     private var looks: Set<String> = [], looksAgain = 0
     private var answerTail: Character?
     private var toolCallsAtLastText = 0
+    private var menuCache = ToolMenu.Cache()
     private var menu: ToolMenu?
     private var ahead: Reply?
     private var previewed: ToolResult?
@@ -261,7 +262,7 @@ public actor AgentLoop {
 
     private func request(system: String, messages: [ModelMessage], context: ToolContext, tier: ModelTier) -> ModelRequest {
         let tools = usable(host.specs(for: context.surface))
-        return ModelRequest(system: system, messages: messages, tools: ToolMenu(tools)?.offered ?? tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID)
+        return ModelRequest(system: system, messages: messages, tools: menuCache.menu(for: tools)?.offered ?? tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID)
     }
 
     public func prepareConversation(
@@ -361,7 +362,7 @@ public actor AgentLoop {
             let epoch = steerCount
             nativeExchanges.removeAll()
 
-            menu = initialToolNames == nil ? ToolMenu(available) : nil
+            menu = initialToolNames == nil ? menuCache.menu(for: available) : nil
             let tools = initialToolNames.map { names in available.filter { names.contains($0.name) } } ?? menu?.offered ?? available
             let allowedTools = initialToolNames == nil ? availableNames.union(menu == nil ? [] : [ToolMenu.name]) : Set(tools.map(\.name))
             var text = ""
