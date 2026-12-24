@@ -65,6 +65,7 @@ enum MenuCommand {
     private struct Menus: @unchecked Sendable {
         var entries: [Entry] = []
         var elements: [String: AXUIElement] = [:]
+        var duplicates: Set<String> = []
     }
 
     private static let last = OSAllocatedUnfairLock<Taken?>(initialState: nil)
@@ -118,7 +119,7 @@ enum MenuCommand {
         }
         func add(_ path: String, _ item: Item) {
             menus.entries.append(Entry(path: path, isEnabled: item.isEnabled, isChecked: item.isChecked))
-            menus.elements[path] = item.element
+            if menus.elements.updateValue(item.element, forKey: path) != nil { menus.duplicates.insert(path) }
         }
         let isBrowser = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(AppTools.isBrowser) == true
         for (place, menu) in items(of: bar).enumerated() where menu.title != "Apple" && !personal.contains(key(menu.title)) {
@@ -331,8 +332,9 @@ enum MenuCommand {
         func press(_ item: Item) -> Outcome { MenuCommand.press(item, pid: pid) }
         // The list read while the user was talking already holds it. Its name is checked again in case the menu has changed.
         if let known = last.withLock({ $0 }), known.matches(pid),
-           let element = known.ready.withLock({ $0?.elements[path] }), let item = item(element),
-           path.hasSuffix(separator + item.title), item.isEnabled { return press(item) }
+           let menus = known.ready.withLock({ $0 }), !menus.duplicates.contains(path),
+           let element = menus.elements[path], let item = item(element),
+           path.hasSuffix(separator + item.title), item.isEnabled { return MenuCommand.press(item, pid: pid, snapshot: known) }
         let path = parts(path)
         let menus = items(of: bar)
         guard let first = path.first else { return .missing(menus.map(\.title)) }
@@ -362,10 +364,17 @@ enum MenuCommand {
         return AXQuery.bool(app, kAXFrontmostAttribute) ? AXQuery.element(app, kAXMenuBarAttribute) : nil
     }
 
-    private static func press(_ item: Item, pid: pid_t) -> Outcome {
+    private static func press(_ item: Item, pid: pid_t, snapshot: Taken? = nil) -> Outcome {
         guard item.isEnabled else { return .dimmed(item.title) }
+        guard !Task.isCancelled else { return .refused }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard AXQuery.bool(app, kAXFrontmostAttribute) else { return .refused }
+        if let snapshot {
+            guard last.withLock({ $0?.entries == snapshot.entries && snapshot.matches(pid) }) else { return .refused }
+        }
+        guard !Task.isCancelled else { return .refused }
         // A command that opens a dialog can answer only after the dialog closes.
-        guard AXQuery.bool(AXUIElementCreateApplication(pid), kAXFrontmostAttribute), !Task.isCancelled else { return .refused }
         let result = AXUIElementPerformAction(item.element, kAXPressAction as CFString)
         return result == .success || result == .cannotComplete ? .chosen(item.title) : .refused
     }
