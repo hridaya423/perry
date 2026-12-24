@@ -5,6 +5,7 @@ struct Errand: Sendable {
     var request = ""
     var seesPictures = false
     var places = Places.pixels
+    var aim: Aim?
     var done: [String] = []
     var typed: [String] = []
     /// What was asked about already. Only the model can tell a reworded part from a missed one, so each is asked about once.

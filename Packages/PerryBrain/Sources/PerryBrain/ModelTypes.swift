@@ -10,6 +10,8 @@ public struct ModelCapabilities: OptionSet, Sendable, Hashable {
     public static let local = Self(rawValue: 1 << 4)
     /// Says where something is in a picture on a scale of 0 to 1000 across and down. Asked for pixels it mixes the two up.
     public static let pointsInThousandths = Self(rawValue: 1 << 5)
+    /// Finds a thing in a picture well when that is all it is asked, and often misses it by far in a request that has tools.
+    public static let losesAimWithTools = Self(rawValue: 1 << 6)
 }
 
 public enum ModelTier: String, Sendable, Codable {

@@ -114,12 +114,17 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    func begin(_ request: String, for model: ModelCapabilities, runID: UUID) {
-        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model)) }
+    func begin(_ request: String, for model: ModelCapabilities, aim: Aim? = nil, runID: UUID) {
+        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model), aim: aim) }
     }
 
     /// Another model goes on with the task, from the next picture on in its own numbers.
-    func handOver(to model: ModelCapabilities, runID: UUID) { lock.withLock { errands[runID]?.places = .init(model) } }
+    func handOver(to provider: any ModelProvider, runID: UUID) {
+        lock.withLock {
+            errands[runID]?.places = .init(provider.capabilities)
+            errands[runID]?.aim = Aim(provider)
+        }
+    }
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
 

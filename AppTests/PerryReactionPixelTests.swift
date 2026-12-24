@@ -68,4 +68,24 @@ final class PerryReactionPixelTests: XCTestCase {
         let matcher = PerryPixelPatterns.uniqueBlob(color: magenta, tolerance: 10, minArea: 200, maxArea: 5_000)
         XCTAssertEqual(try XCTUnwrap(matcher(frame)).unique, false)
     }
+
+    func testATargetWithRingsIsFollowedAsOneThing() throws {
+        let blue: RGB = (43, 135, 209), light: RGB = (149, 195, 232), white: RGB = (255, 255, 255)
+        func target(_ p: inout [[RGB]], x: Int, y: Int) {
+            fill(&p, x: 0, y: 0, w: 640, h: 400, blue)
+            for (inset, color) in [(0, light), (12, white), (18, light), (30, white), (36, light)] {
+                fill(&p, x: x + inset, y: y + inset, w: 90 - inset * 2, h: 90 - inset * 2, color)
+            }
+        }
+        let first = try makeFrame(width: 640, height: 400) { target(&$0, x: 100, y: 100) }
+        let image = try XCTUnwrap(first.withBGRA { pixels in
+            CGContext(data: UnsafeMutableRawPointer(mutating: pixels.baseAddress), width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: first.bytesPerRow,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)?.makeImage()
+        })
+        let chase = try XCTUnwrap(Chase(at: CGPoint(x: 145, y: 145), in: image))
+        let next = try makeFrame(width: 640, height: 400) { target(&$0, x: 400, y: 220) }
+        let hit = try XCTUnwrap(chase.match(in: CGSize(width: 640, height: 400))(next))
+        XCTAssertTrue(hit.unique)
+        XCTAssertTrue(CGRect(x: 420, y: 240, width: 50, height: 50).contains(hit.point), "\(hit.point)")
+    }
 }

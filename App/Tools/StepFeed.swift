@@ -33,6 +33,9 @@ struct Spot: Equatable, Sendable {
             } else if let match = place.wholeMatch(of: #/(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)[\s,:;–—-]+(.*\p{L}.*)/#), let point = Self.point(String(match.1)) {
                 self.point = point
                 what = NamedStepsTool.plain(String(match.2).trimmingCharacters(in: CharacterSet(charactersIn: " ()")))
+            } else if let match = place.wholeMatch(of: #/(.*?\p{L}.*?)[\s,:;–—-]+(?:at\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)/#), let point = Self.point(String(match.2)) {
+                self.point = point
+                what = NamedStepsTool.plain(String(match.1).trimmingCharacters(in: CharacterSet(charactersIn: " ()")))
             } else if action != .click || !held.isEmpty {
                 control = NamedStepsTool.plain(place)
             } else { return nil }
@@ -44,10 +47,9 @@ struct Spot: Equatable, Sendable {
             if let place = match.5 {
                 if let point = Self.point(String(place)) { self.point = point } else { control = NamedStepsTool.plain(String(place)) }
             }
-        } else if let match = text.wholeMatch(of: #/(?i)chase\s+(?:at\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)(?:\s+(\d{1,4})(?:\s+times)?)?/#) {
-            guard let point = Self.point(String(match.1)) else { return nil }
+        } else if let match = text.wholeMatch(of: #/(?i)chase\s+(.*?\d\s*,\s*\d+(?:\.\d+)?.*?)(?:[\s,]+(\d{1,4})(?:\s+times)?)?/#), let spot = Spot("doubleclick \(match.1)"), let point = spot.point {
             action = .chase
-            self.point = point
+            (self.point, what) = (point, spot.what)
             amount = match.2.flatMap { Int($0) }
         } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)\s*(?:to|->|→)\s*(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)/#) {
             guard let start = Self.point(String(match.2)), let end = Self.point(String(match.3)), start != end else { return nil }

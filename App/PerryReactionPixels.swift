@@ -5,15 +5,16 @@ import Foundation
 enum PerryPixelPatterns {
     /// Exactly one connected region of near-`color` pixels with area in `minArea...maxArea` (pixels) whose centroid
     /// lies on a matching pixel. More than one qualifying region yields `unique: false`. Scans the frame (or `mask`,
-    /// in window points) at stride 2. Invalid limits never match.
+    /// in window points) at stride 2. Invalid limits never match. With `standsOut`, `color` is the background and the
+    /// region is whatever isn't it.
     static func uniqueBlob(
-        color: (r: Int, g: Int, b: Int), tolerance: Int, minArea: Int, maxArea: Int, mask: CGRect? = nil
+        color: (r: Int, g: Int, b: Int), tolerance: Int, minArea: Int, maxArea: Int, mask: CGRect? = nil, standsOut: Bool = false
     ) -> PerryPixelMatcher {
         let channels = [color.r, color.g, color.b]
         guard channels.allSatisfy({ (0...255).contains($0) }), tolerance >= 0, minArea >= 1, maxArea >= minArea,
               mask.map({ !$0.isNull && $0.minX.isFinite && $0.maxX.isFinite && $0.minY.isFinite && $0.maxY.isFinite }) ?? true
         else { return { _ in nil } }
-        let scanner = BlobScanner(color: color, tolerance: tolerance, minArea: minArea, maxArea: maxArea, mask: mask)
+        let scanner = BlobScanner(color: color, tolerance: tolerance, minArea: minArea, maxArea: maxArea, mask: mask, standsOut: standsOut)
         return { scanner.scan($0) }
     }
 }
@@ -74,7 +75,7 @@ private struct RunSet {
 }
 
 /// Hit mask by vImage: per-channel table lookups map in-tolerance bytes to 255, then a matrix multiply (sum - 510,
-/// saturated) keeps 255 only where blue, green and red all hit. Every other source row is read, so the mask holds
+/// saturated) keeps 255 only where blue, green and red all hit, or 765 - sum only where one doesn't. Every other source row is read, so the mask holds
 /// exactly the rows the stride-2 scan samples.
 private final class BlobScanner: @unchecked Sendable {
     struct Scratch { var runs: [RunSet.Run] = []; var mapped: [UInt8] = []; var hits: [UInt8] = []; var empty: [UInt8] = [] }
@@ -82,16 +83,18 @@ private final class BlobScanner: @unchecked Sendable {
     let color: (r: Int, g: Int, b: Int)
     let tolerance: Int, minArea: Int, maxArea: Int
     let mask: CGRect?
+    let standsOut: Bool
     private let tables: (b: [UInt8], g: [UInt8], r: [UInt8], a: [UInt8])
     private let lock = NSLock()
     private var spare = Scratch()
 
-    init(color: (r: Int, g: Int, b: Int), tolerance: Int, minArea: Int, maxArea: Int, mask: CGRect?) {
+    init(color: (r: Int, g: Int, b: Int), tolerance: Int, minArea: Int, maxArea: Int, mask: CGRect?, standsOut: Bool) {
         self.color = color
         self.tolerance = tolerance
         self.minArea = minArea
         self.maxArea = maxArea
         self.mask = mask
+        self.standsOut = standsOut
         func table(_ c: Int) -> [UInt8] { (0..<256).map { abs($0 - c) <= tolerance ? 255 : 0 } }
         tables = (table(color.b), table(color.g), table(color.r), [UInt8](repeating: 255, count: 256))
     }
@@ -141,10 +144,10 @@ private final class BlobScanner: @unchecked Sendable {
                         data: mapped.baseAddress, height: vImagePixelCount(rows), width: vImagePixelCount(width), rowBytes: width * 4)
                     var out = vImage_Buffer(
                         data: hits.baseAddress, height: vImagePixelCount(rows), width: vImagePixelCount(width), rowBytes: hitStride)
-                    let sum: [Int16] = [1, 1, 1, 0]
+                    let sum: [Int16] = standsOut ? [-1, -1, -1, 0] : [1, 1, 1, 0]
                     // Memory order is B, G, R, A; vImage's ARGB8888 entry points read the four bytes in memory order.
                     return vImageTableLookUp_ARGB8888(&src, &mid, tables.b, tables.g, tables.r, tables.a, vImage_Flags(kvImageNoFlags)) == kvImageNoError
-                        && vImageMatrixMultiply_ARGB8888ToPlanar8(&mid, &out, sum, 1, nil, -510, vImage_Flags(kvImageNoFlags)) == kvImageNoError
+                        && vImageMatrixMultiply_ARGB8888ToPlanar8(&mid, &out, sum, 1, nil, standsOut ? 765 : -510, vImage_Flags(kvImageNoFlags)) == kvImageNoError
                 }
             }
             guard matched else { return nil }
@@ -211,8 +214,8 @@ private final class BlobScanner: @unchecked Sendable {
             if unique {
                 let px = min(max(Int(cx), 0), frame.pixelWidth - 1), py = min(max(Int(cy), 0), frame.pixelHeight - 1)
                 let i = py * frame.bytesPerRow + px * 4
-                guard abs(Int(p[i + 2]) - color.r) <= tolerance, abs(Int(p[i + 1]) - color.g) <= tolerance,
-                      abs(Int(p[i]) - color.b) <= tolerance else { return nil }
+                let isColor = abs(Int(p[i + 2]) - color.r) <= tolerance && abs(Int(p[i + 1]) - color.g) <= tolerance && abs(Int(p[i]) - color.b) <= tolerance
+                guard isColor != standsOut else { return nil }
             }
             return PerryReactionDecision(point: CGPoint(x: cx / frame.scale, y: cy / frame.scale), unique: unique)
         }

@@ -533,7 +533,7 @@ final class AgentCoordinator: ObservableObject {
         }
         try Task.checkCancellation()
         PerfMark.write("agent.provided", runID: runID)
-        observations.begin(goal, for: selected.capabilities, runID: runID)
+        observations.begin(goal, for: selected.capabilities, aim: Aim(selected), runID: runID)
         observations.remember(in: spokenRun.planMemory())
         let foregroundDoTask = kind.isDoTask && thread.perryID == nil
         let tier: ModelTier = foregroundDoTask && selected.id == .codex && FirstEvidence.simpleClick(goal)
@@ -700,7 +700,7 @@ final class AgentCoordinator: ObservableObject {
         let helper: AgentLoop.Helper = { [observations] in
             guard let found = await findHelper(), found.provider.capabilities.contains(.tools), !mustSee || found.provider.capabilities.contains(.vision) else { return nil }
             PerfMark.write("agent.handed_over", runID: runID)
-            observations.handOver(to: found.provider.capabilities, runID: runID)
+            observations.handOver(to: found.provider, runID: runID)
             return found
         }
         let loop = AgentLoop(provider: brain, host: host, paused: pausedThreads.contains(threadID),

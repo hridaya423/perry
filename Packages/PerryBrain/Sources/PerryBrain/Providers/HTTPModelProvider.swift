@@ -74,6 +74,7 @@ public struct HTTPModelProvider: ModelProvider {
         var resolved = format.fixedCapabilities ?? capabilities
         if baseURL.isLoopback { resolved.insert(.local) }
         if models.pointsInThousandths { resolved.insert(.pointsInThousandths) }
+        if models.losesAimWithTools { resolved.insert(.losesAimWithTools) }
         self.capabilities = resolved
         self.transport = transport
         self.readContextWindow = contextWindow

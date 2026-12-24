@@ -28,7 +28,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         type <text> into <field name> (replaces what is there; a search or address field also runs it; into a slider, type a number; into a date box, all of it at once, as in 1 January 2027, 10:45)
         menu <menu> > <command>
         key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands; key down 3 times repeats it, hold w 2 seconds keeps it down>
-        click <x>,<y> <what is there, in a word or two> (a place in the latest picture, only for what has no name; also doubleclick, tripleclick, rightclick, hover, and shift click or cmd click to select more)
+        click <the words on it exactly as shown, or what it is if it has none> at <x>,<y> (a place in the latest picture, only for what has no name; also doubleclick, tripleclick, rightclick, hover, and shift click or cmd click to select more)
         drag <x>,<y> to <x>,<y> (in the latest picture, or by name as in drag Notes.txt to Archive: moves, resizes, draws or selects what is between; also shift drag)
         scroll down 5 (also at a place or in a named list)
         wait for <text>, 20 seconds (goes on as soon as that text is in the window; wait 2 just waits)
@@ -36,7 +36,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         copy file <path> to <path>, move file <path> to <path>, make folder <path>, bin file <path> (at once and exact, so always use these and not Finder. A file in the open Finder window needs no more than its name. Move also renames, * stands for any name as in move file ~/Downloads/*.pdf to ~/Bills, and a folder that isn't there yet is made)
         attach file <path> (puts a picture or file in where the cursor is, in a document, an email or a message. Never drag one there from Finder)
         work out <sum, or dates as in 14 March 1990 + 10000 days or days until 1 May 2027> (exact, where a long sum or a date done in your head goes wrong; written as {=today + 6 weeks} inside any other step, the answer goes there at once)
-        chase <x>,<y> 30 times (clicks that thing, then again at once wherever it turns up next, as in a reaction game)
+        chase <what it is> at <x>,<y> 30 times (clicks that thing, then again at once wherever it turns up next, as in a reaction game)
         press and click take 10 times at the end as well. Before sending, paying or deleting what the user didn't ask for, Perry asks them itself, so give the step.
         No steps reads the window. Stops at the first step it can't do and says what is there instead. If the steps finish \
         everything the user asked, put one short sentence for them in say and the task ends: say what is done, never what comes \
@@ -545,8 +545,8 @@ struct NamedStepsTool: DraftedToolExecutor {
         return (changed ? given.receipt : "\(given.receipt.dropLast()), and \(SpotRunner.unchanged).\(otherWay)", changed)
     }
 
-    private func chase(_ spot: Spot, context: ToolContext) async throws -> String {
-        let observations = worker.observations, runID = context.runID
+    private func chase(_ given: Spot, context: ToolContext) async throws -> String {
+        let observations = worker.observations, runID = context.runID, spot = await spots.aimed([given], runID: runID)[0]
         if let screen = observations.errand(runID: runID).wholeScreen { return try await screen.run(spot, worker: worker, onActuation: onActuation, context: context) }
         guard let point = spot.point, let seen = observations.snapshot(runID: runID), !seen.isWide, let size = seen.imageSize, size.width > 0,
               let front = await front(runID), seen.window.map({ $0.windowID == front.windowID }) ?? true, let (camera, image) = await Self.camera(front, runID: runID) else {

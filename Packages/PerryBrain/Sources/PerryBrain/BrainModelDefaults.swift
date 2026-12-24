@@ -12,6 +12,8 @@ public struct BrainModelDefaults: Sendable, Equatable {
     /// The model families that were trained to.
     var pointsInThousandths: Bool { [fast, deep].allSatisfy { $0.contains(#/(?i)deepseek|qwen|gemini|hunyuan|\bhy\d/#) } }
 
+    var losesAimWithTools: Bool { [fast, deep].contains { $0.contains(#/(?i)deepseek/#) } }
+
     public func model(for tier: ModelTier) -> String {
         switch tier {
         case .fast: return fast

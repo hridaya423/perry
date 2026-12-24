@@ -35,7 +35,7 @@ struct SpotRunner {
         }
         // What a click changes is seen in pictures, and there are none until then.
         await WindowFlight.landed()
-        let (spots, placedIn) = try await placed(given, context: context)
+        let (spots, placedIn) = try await placed(aimed(given, runID: runID), context: context)
         let seen = placedIn == nil ? observations.snapshot(runID: runID) : nil, front = EnvironmentProbe.frontmostTarget()
         let usesPlaces = spots.contains { $0.point != nil }
         var found = placedIn
@@ -339,6 +339,37 @@ struct SpotRunner {
         guard let bounds = seen?.windowBoundsAX, let front = VerifiedAXSession.frontTarget(EnvironmentProbe.frontmostTarget()) else { return nil }
         let edge = WindowCamera.sizeTolerance
         return abs(front.x - bounds.minX) <= edge && abs(front.y - bounds.minY) <= edge && abs(front.width - bounds.width) <= edge && abs(front.height - bounds.height) <= edge ? front : nil
+    }
+
+    // MARK: Aiming
+
+    /// The same steps, each at the place its thing really has in the picture the model took it from.
+    func aimed(_ spots: [Spot], runID: UUID) async -> [Spot] {
+        let errand = worker.observations.errand(runID: runID)
+        guard let aim = errand.aim, spots.contains(where: { $0.point != nil && $0.what != nil }), let seen = worker.observations.snapshot(runID: runID),
+              let picture = seen.screenshotData, let size = seen.imageSize, size.width > 0 else { return spots }
+        let whole = CGRect(origin: .zero, size: size)
+        let texts = await Task.detached { () -> [WindowEyes.SeenText] in
+            guard let source = CGImageSourceCreateWithData(picture as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return [] }
+            let full = CGSize(width: image.width, height: image.height)
+            return WindowEyes.readText(image, size: full).map { WindowEyes.SeenText(text: $0.text, box: $0.box.moved(from: CGRect(origin: .zero, size: full), to: whole)) }
+        }.value
+        return await withTaskGroup(of: (Int, CGPoint?).self) { group in
+            for (index, spot) in spots.enumerated() {
+                guard let what = spot.what, let point = spot.point else { continue }
+                let said = texts.filter { PreparedText.key($0.text) == PreparedText.key(what) }.map(\.box)
+                if said.contains(where: { $0.contains(point) }) { continue }
+                if said.count == 1 {
+                    PerfMark.write("aim.read", runID: runID)
+                    group.addTask { (index, CGPoint(x: said[0].midX, y: said[0].midY)) }
+                } else {
+                    group.addTask { (index, await aim.place(of: what, for: errand.request, in: picture)?.moved(from: CGRect(x: 0, y: 0, width: 1000, height: 1000), to: whole)) }
+                }
+            }
+            var spots = spots
+            for await (index, place) in group { if let place { spots[index].point = CGPoint(x: place.x.rounded(), y: place.y.rounded()) } }
+            return spots
+        }
     }
 
     // MARK: Things with a name

@@ -4,47 +4,79 @@ import os
 import PerryBrain
 
 /// Clicks one thing again wherever it turns up next, faster than a model could look. The model says what to click once, with a place in
-/// its picture, and Perry knows it again by its color and size.
+/// its picture, and Perry knows it again by how it stands out from the background, or else by its own color, and by its size.
 struct Chase: Sendable {
     /// Nothing to click for this long means the thing is gone for good.
     static let patience: Duration = .seconds(2)
     static let maxClicks = 2000
-
-    let color: (r: Int, g: Int, b: Int)
-    /// In pixels of a full-size picture.
-    let area: Int
     static let tolerance = 28
 
-    var match: PerryPixelMatcher {
-        PerryPixelPatterns.uniqueBlob(color: color, tolerance: Self.tolerance, minArea: max(area * 6 / 10, 40), maxArea: max(area * 16 / 10, 80))
+    /// The background when `standsOut`, else the thing's own.
+    let color: (r: Int, g: Int, b: Int)
+    let standsOut: Bool
+    /// In pixels of a full-size picture.
+    let area: Int
+    /// As far as the background reaches, in parts of the picture.
+    let field: CGRect
+
+    func match(in size: CGSize) -> PerryPixelMatcher {
+        PerryPixelPatterns.uniqueBlob(
+            color: color, tolerance: Self.tolerance, minArea: max(area * 6 / 10, 40), maxArea: max(area * 16 / 10, 80),
+            mask: CGRect(x: field.minX * size.width, y: field.minY * size.height, width: field.width * size.width, height: field.height * size.height), standsOut: standsOut
+        )
     }
 
-    /// The patch of one color under a point. Nil when it is a speck, or so large that it must be the background.
+    /// The thing under a point. Nil when it is a speck, or so large that it must be the background.
     init?(at point: CGPoint, in image: CGImage) {
-        let width = image.width, height = image.height
-        guard let pixels = Self.bgra(image) else { return nil }
-        func color(_ x: Int, _ y: Int) -> (r: Int, g: Int, b: Int) {
-            let index = (y * width + x) * 4
-            return (Int(pixels[index + 2]), Int(pixels[index + 1]), Int(pixels[index]))
+        let width = image.width, height = image.height, x = Int(point.x), y = Int(point.y)
+        guard (0..<width).contains(x), (0..<height).contains(y), let pixels = Self.bgra(image) else { return nil }
+        typealias Color = (r: Int, g: Int, b: Int)
+        func color(_ index: Int) -> Color { (Int(pixels[index * 4 + 2]), Int(pixels[index * 4 + 1]), Int(pixels[index * 4])) }
+        func isLike(_ one: Color, _ other: Color) -> Bool {
+            abs(one.r - other.r) <= Self.tolerance && abs(one.g - other.g) <= Self.tolerance && abs(one.b - other.b) <= Self.tolerance
         }
-        let x = Int(point.x), y = Int(point.y)
-        guard (0..<width).contains(x), (0..<height).contains(y) else { return nil }
-        let seed = color(x, y), limit = width * height / 20
-        var seen = Set([y * width + x]), open = [y * width + x]
-        while let index = open.popLast() {
-            guard seen.count <= limit else { return nil }
-            let (x, y) = (index % width, index / width)
-            for (x, y) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] where (0..<width).contains(x) && (0..<height).contains(y) {
-                let next = y * width + x
-                guard !seen.contains(next) else { continue }
-                let other = color(x, y)
-                guard abs(other.r - seed.r) <= Self.tolerance, abs(other.g - seed.g) <= Self.tolerance, abs(other.b - seed.b) <= Self.tolerance else { continue }
-                seen.insert(next)
-                open.append(next)
+        /// Everything joined to a place that passes, one pixel in `step` each way. Nil past the limit.
+        func patch(from start: (x: Int, y: Int), step: Int = 1, limit: Int, where passes: (Color) -> Bool) -> (count: Int, box: CGRect, touchesEdge: Bool)? {
+            let across = width / step, down = height / step
+            var seen = [Bool](repeating: false, count: across * down), open = [(start.y / step) * across + start.x / step]
+            guard open[0] < seen.count else { return nil }
+            seen[open[0]] = true
+            var count = 0, low = (x: across, y: down), high = (x: 0, y: 0)
+            while let index = open.popLast() {
+                count += 1
+                guard count <= limit else { return nil }
+                let (x, y) = (index % across, index / across)
+                (low, high) = ((min(low.x, x), min(low.y, y)), (max(high.x, x), max(high.y, y)))
+                for (x, y) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] where (0..<across).contains(x) && (0..<down).contains(y) {
+                    let next = y * across + x
+                    guard !seen[next], passes(color(y * step * width + x * step)) else { continue }
+                    seen[next] = true
+                    open.append(next)
+                }
+            }
+            return (count, CGRect(x: low.x * step, y: low.y * step, width: (high.x - low.x + 1) * step, height: (high.y - low.y + 1) * step),
+                    low.x == 0 || low.y == 0 || high.x == across - 1 || high.y == down - 1)
+        }
+        let seed = color(y * width + x), limit = width * height / 20
+        // What the thing lies on is the color there is most of around it, and a target with rings has several of its own.
+        var tally: [Int: (count: Int, index: Int)] = [:]
+        let reach = min(width, height) / 5
+        for row in stride(from: max(0, y - reach), to: min(height, y + reach), by: 4) {
+            for column in stride(from: max(0, x - reach), to: min(width, x + reach), by: 4) {
+                let index = row * width + column, (r, g, b) = color(index)
+                tally[(r >> 4) << 8 | (g >> 4) << 4 | b >> 4, default: (0, index)].count += 1
             }
         }
-        guard seen.count >= 64 else { return nil }
-        (self.color, area) = (seed, seen.count)
+        for (_, index) in tally.values.sorted(by: { ($0.count, $1.index) > ($1.count, $0.index) }).prefix(3) {
+            let background = color(index)
+            guard !isLike(seed, background), let thing = patch(from: (x, y), limit: limit, where: { !isLike($0, background) }), !thing.touchesEdge, thing.count >= 64,
+                  let field = patch(from: (index % width, index / width), step: 4, limit: .max, where: { isLike($0, background) })?.box, field.contains(thing.box) else { continue }
+            (self.color, standsOut, area) = (background, true, thing.count)
+            self.field = CGRect(x: field.minX / CGFloat(width), y: field.minY / CGFloat(height), width: field.width / CGFloat(width), height: field.height / CGFloat(height))
+            return
+        }
+        guard let thing = patch(from: (x, y), limit: limit, where: { isLike($0, seed) }), thing.count >= 64 else { return nil }
+        (self.color, standsOut, area, field) = (seed, false, thing.count, CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     private static func bgra(_ image: CGImage) -> [UInt8]? {
@@ -67,7 +99,7 @@ struct Chase: Sendable {
         try await context.checkContinuation()
         let tookOver = OSAllocatedUnfairLock(initialState: false)
         let session = try await PerryReactionEngine().arm(PerryReactionPlan(
-            runID: runID, window: PerryReactionWindow(processID: window.processID, windowID: CGWindowID(truncatingIfNeeded: window.windowID)), match: match,
+            runID: runID, window: PerryReactionWindow(processID: window.processID, windowID: CGWindowID(truncatingIfNeeded: window.windowID)), match: match(in: window.frame.size),
             policy: PerryReactionPolicy(maxActions: times, expiresAfter: .seconds(max(60, times)), effectDeadline: .seconds(1), mindsOtherApps: false),
             consent: {
                 if VerifiedAXSession.userIsPressing { tookOver.withLock { $0 = true } }
