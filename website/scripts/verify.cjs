@@ -185,7 +185,7 @@ async function checkProvider(page) {
 
 async function checkRaceArtwork(page) {
   await page.waitForFunction(() =>
-    [...document.querySelectorAll('#compare .finish-flag, #compare li:not([aria-hidden]) canvas')].every(
+    [...document.querySelectorAll('#compare .finish-flag, #compare li canvas')].every(
       (c) =>
         c
           .getContext('2d')
@@ -195,145 +195,24 @@ async function checkRaceArtwork(page) {
   );
 }
 
-async function checkBenchmarks(page, reduce) {
+async function checkBenchmarks(page) {
   const section = page.locator('#compare');
-  const tabs = section.locator('.events button');
-  const metric = section.getByRole('group', { name: 'Time per task' }).getByRole('button');
-  const score = () => section.locator('.entrant b:not([aria-hidden] *)').allTextContents();
-  const times = () => section.locator('.finish:not([aria-hidden] *)').allTextContents();
-  const go = async (position) => {
-    await section.evaluate((root, p) => {
-      const board = root.querySelector('.standings');
-      const start = root.getBoundingClientRect().top + scrollY - parseFloat(getComputedStyle(board).top);
-      const distance = root.offsetHeight - board.offsetHeight;
-      window.scrollTo({ top: start + distance * p, behavior: 'instant' });
-    }, position);
-  };
-  const onView = async (index) => {
-    await page.waitForFunction(
-      (i) =>
-        document.querySelectorAll('#compare .events button')[i].getAttribute('aria-pressed') === 'true' &&
-        !document.querySelector('#compare .standings[data-moving]'),
-      index,
-    );
-    const box = await section.locator('.events').boundingBox();
-    const note = await section.locator('.timing-notes > button').boundingBox();
-    if (!reduce) {
-      assert(box.y >= 0 && note.y + note.height <= page.viewportSize().height + 1, 'Pinned results must fit');
-    }
-    assert.equal(await section.getByRole('listitem').count(), index === 0 ? 4 : 3);
-    assert.equal(await section.locator('li:last-child canvas').count(), 0);
-    assert.equal(await section.locator('li:last-child .finish').textContent(), '—');
-    return box.y;
-  };
-  assert.equal(await section.locator('table,.task-picker,.race-toggle').count(), 0);
-  assert.deepEqual(await tabs.allTextContents(), ['OSWorld-50', 'Aim Trainer']);
-  await go(0);
-  const y = await onView(0);
-  assert.deepEqual(await section.locator('.entrant strong:not([aria-hidden] *)').allTextContents(), [
-    'FlashCUA',
-    'Skydive',
-    'Skydive',
-    'Perry',
-  ]);
-  assert.deepEqual(await times(), ['6.36s', '7.98s', '13.40s', '—']);
-  assert.deepEqual(await score(), ['75.8%', '88.3%', '87.6%']);
+  await section.scrollIntoViewIfNeeded();
+  await section.locator('.elapsed-chart').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  assert.deepEqual(await section.locator('.entrant strong').allTextContents(), ['FlashCUA', 'Skydive', 'Perry']);
+  assert.deepEqual(await section.locator('.finish').allTextContents(), ['219ms', '504ms', '—']);
+  assert.equal(await section.locator('li:last-child canvas').count(), 0);
   assert.equal(await section.locator('a[download]').count(), 0);
   assert.equal(
     await section.locator('.timing-notes > p a').getAttribute('href'),
     'https://cmu-l3.github.io/blog/2026/flashcua/',
   );
   await checkRaceArtwork(page);
-  const tails = await section.locator('li:not([aria-hidden]) .elapsed canvas').evaluateAll((canvases) =>
-    canvases.map((canvas) => {
-      const ctx = canvas.getContext('2d');
-      const lit = (x) =>
-        ctx.getImageData(x, 0, 1, canvas.height).data.filter((v, i) => i % 4 === 3 && v > 15).length;
-      return lit(canvas.width * 0.85) > lit(canvas.width * 0.96) && lit(canvas.width - 1) === 0;
-    }),
-  );
-  assert.deepEqual(tails, [true, true, true], 'All wakes should narrow before the tip');
-  if (!reduce && page.viewportSize().width === 1440) {
-    const motion = await section.evaluate(async (root) => {
-      const board = root.querySelector('.standings');
-      const start = root.getBoundingClientRect().top + scrollY - parseFloat(getComputedStyle(board).top);
-      const step = root.offsetHeight - board.offsetHeight;
-      const first = root.querySelector('li');
-      const last = root.querySelector('li:last-child');
-      const marker = root.querySelector('.events i');
-      const positions = new Set();
-      const heights = new Set();
-      const tips = [...root.querySelectorAll('.elapsed svg')].slice(0, 2);
-      for (let i = 1; i <= 36; i++) {
-        scrollTo({ top: start + (step * i) / 36, behavior: 'instant' });
-        await new Promise(requestAnimationFrame);
-        positions.add(Math.round(marker.getBoundingClientRect().left));
-        heights.add(first.offsetHeight);
-        const [a, b] = tips.map((tip) => tip.getBoundingClientRect());
-        if (Math.abs(a.x - b.x) < a.width && Math.abs(a.y - b.y) < a.height) throw Error('Arrows collided');
-      }
-      return {
-        continuous: first.isConnected && last.isConnected,
-        steps: positions.size,
-        sizes: heights.size,
-      };
-    });
-    assert(motion.continuous, 'Keep the same lanes while switching benchmarks');
-    assert(
-      motion.steps > 6 && motion.sizes > 6,
-      'The marker and lanes should move through intermediate positions',
-    );
-    await onView(1);
-    await go(0.24);
-    await onView(0);
-    await go(0.2);
-    const drift = await section.locator('.events i').evaluate(async (line) => {
-      const start = line.getBoundingClientRect().left;
-      let max = 0;
-      for (let i = 0; i < 8; i++) {
-        await new Promise(requestAnimationFrame);
-        max = Math.max(max, Math.abs(line.getBoundingClientRect().left - start));
-      }
-      return max;
-    });
-    assert(drift < 1, 'Resuming the same scroll direction should keep the selected marker in place');
-    await go(0);
-  }
   const method = section.getByRole('button', { name: 'How timing works' });
-  await method.click();
-  assert.match(await section.locator('dialog[open]').innerText(), /50 OSWorld tasks/);
-  await page.keyboard.press('Escape');
-  assert(await method.evaluate((el) => document.activeElement === el));
-  await metric.last().click();
-  assert.deepEqual(await times(), ['13.0s', '16.1s', '20.7s', '—']);
-  assert.deepEqual(await score(), ['88.3%', '75.8%', '87.6%']);
-  if (!reduce) {
-    for (const i of [1, 0]) {
-      await go(i);
-      assert(Math.abs((await onView(i)) - y) < 2, 'The benchmark buttons must stay in place');
-      if (i === 0) assert.deepEqual(await times(), ['13.0s', '16.1s', '20.7s', '—']);
-      if (i === 1) assert.deepEqual(await times(), ['219ms', '504ms', '—']);
-    }
-    if (page.viewportSize().width === 1440) {
-      await tabs.first().press('PageDown');
-      await page.waitForTimeout(600);
-      await onView(1);
-      await go(0);
-      await onView(0);
-    }
-  } else {
-    assert(await section.evaluate((el) => el.offsetHeight === el.querySelector('.standings').offsetHeight));
-  }
-  await tabs.last().press('Enter');
-  await onView(1);
-  assert.deepEqual(await times(), ['219ms', '504ms', '—']);
-  assert.equal(await metric.count(), 0);
   await method.click();
   assert.match(await section.locator('dialog[open]').innerText(), /Aim Trainer/);
   await page.keyboard.press('Escape');
-  await tabs.first().click();
-  await onView(0);
-  assert.deepEqual(await times(), ['13.0s', '16.1s', '20.7s', '—']);
+  assert(await method.evaluate((el) => document.activeElement === el));
 }
 
 async function verify(browser, root, width, height, reduce) {
@@ -512,7 +391,7 @@ async function verify(browser, root, width, height, reduce) {
   await page.waitForTimeout(120);
   assert.equal(await page.inputValue('textarea'), 'My version');
   assert.equal(await page.locator('a').filter({ hasText: /[↗↑→]/ }).count(), 0);
-  await checkBenchmarks(page, reduce);
+  await checkBenchmarks(page);
   for (const region of ['header', 'footer']) {
     const links = page.locator(region + ' .support a');
     assert.equal(await links.count(), 2);

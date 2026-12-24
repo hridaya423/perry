@@ -32,22 +32,20 @@ function weave() {
   return cloth;
 }
 
-export default function FinishFlag({ still, progress }) {
+export default function FinishFlag({ still }) {
   const canvas = useRef(null);
   useEffect(() => {
     const el = canvas.current;
     let ctx,
       cloth,
       frame,
-      wind = progress.current,
       last = -100;
     function draw(now) {
       if (!still) frame = requestAnimationFrame(draw);
       const elapsed = now - last;
       if (elapsed < 1000 / 32) return;
-      wind += (progress.current - wind) * (1 - Math.exp(-elapsed / 110));
       last = now;
-      const t = still ? 0 : now * 0.0016 + 1.8 * wind;
+      const t = still ? 0 : now * 0.0016;
       ctx.clearRect(0, 0, 1200, 540);
       for (let x = 0; x < 1200; x += 2) {
         const u = x / 1200;
@@ -73,6 +71,6 @@ export default function FinishFlag({ still, progress }) {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [still, progress]);
+  }, [still]);
   return <canvas className="finish-flag" width="1200" height="540" ref={canvas} aria-hidden="true" />;
 }

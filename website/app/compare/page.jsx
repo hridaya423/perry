@@ -57,7 +57,8 @@ export default function Page() {
         </tbody>
       </table>
       <p>
-        For speed, see <a href="/#compare">who finished first</a>. Perry hasn’t been timed in those tests yet.
+        For reaction speed, see <a href="/#compare">who finished first</a>. The Perry you can download hasn’t
+        been timed in that test yet.
       </p>
       <Sources
         links={[
