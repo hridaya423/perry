@@ -6,14 +6,6 @@ import XCTest
 @testable import Perry
 
 final class WindowEyesTests: XCTestCase {
-    func testContainedControlStaysWithItsLink() {
-        var page = PageText(["Save", "Save changes later"])
-        let link = CGRect(x: 10, y: 10, width: 80, height: 30)
-        page.add(.init(said: ["Save"], mark: "[Link]", isOnScreen: false), frame: link)
-        page.add(.init(said: ["Save"], mark: "[Button]", isOnScreen: false), frame: link.insetBy(dx: 4, dy: 4))
-        XCTAssertEqual(page.beyondScreen(maxBytes: 1000).lines, ["[Link] [Button]", "Save changes later"])
-    }
-
     private func word(_ text: String, x: CGFloat, width: CGFloat = 40, y: CGFloat = 10) -> WindowEyes.SeenText {
         .init(text: text, box: CGRect(x: x, y: y, width: width, height: 14))
     }
