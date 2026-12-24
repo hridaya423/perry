@@ -245,7 +245,8 @@ struct CompanionFollower: View {
                     mood: PerryMood(voice: cursorState.voiceState, buddy: cursorState.buddyState),
                     position: position,
                     micLevel: Double(cursorState.currentAudioPowerLevel),
-                    size: 24
+                    size: 24,
+                    pointing: true
                 )
             }
         }

@@ -94,7 +94,7 @@ struct PerryCaptionBubble: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(caption)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(PerryOverlayTheme.Colors.captionText)
                 .lineLimit(5)
                 .multilineTextAlignment(.leading)
@@ -104,6 +104,7 @@ struct PerryCaptionBubble: View {
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(PerryOverlayTheme.Colors.captionSurface.opacity(normalizedOpacity))
+                .strokeBorder(PerryOverlayTheme.Colors.captionEdge)
                 .shadow(color: PerryOverlayTheme.Colors.shadow.opacity(normalizedOpacity), radius: 8, x: 0, y: 2)
         )
         .frame(maxWidth: 340)
@@ -169,6 +170,7 @@ struct TaskBubbleLayer: View {
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(PerryOverlayTheme.Colors.captionSurface)
+                        .strokeBorder(PerryOverlayTheme.Colors.captionEdge)
                         .shadow(color: PerryOverlayTheme.Colors.shadow, radius: 8, x: 0, y: 2)
                 )
                 .frame(maxWidth: 300)

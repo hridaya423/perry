@@ -75,7 +75,7 @@ struct InkLayer: View {
     private func circleSelectLiveTrail(_ localPoints: [CGPoint], dimmed: Bool) -> some View {
         PerryFadingTrailView(
             points: localPoints,
-            color: PerryOverlayTheme.Colors.selection,
+            color: PerryOverlayTheme.Colors.accent,
             reduceMotion: accessibilityReduceMotion,
             overallOpacity: dimmed ? 0.35 : 1.0
         )
@@ -86,7 +86,7 @@ struct InkLayer: View {
     @ViewBuilder
     private func circleSelectSnappedHighlight(_ screenRect: CGRect, label: String?) -> some View {
         let localRect = PerryOverlaySpace.localRect(screenRect, in: screenFrame)
-        let trailColor = PerryOverlayTheme.Colors.selection
+        let trailColor = PerryOverlayTheme.Colors.accent
         ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(trailColor.opacity(0.10))
@@ -97,12 +97,12 @@ struct InkLayer: View {
             if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
                 Text(label)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(PerryOverlayTheme.Colors.labelForeground)
+                    .foregroundColor(PerryOverlayTheme.Colors.captionText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(PerryOverlayTheme.Colors.labelBackground)
+                            .fill(PerryOverlayTheme.Colors.captionSurface)
                     )
                     .position(x: localRect.midX, y: max(14, localRect.minY - 14))
             }
@@ -249,7 +249,7 @@ private struct PerryGuidanceScribbleView: View {
             if !reduceMotion,
                let cursorPoint = InkStroke.point(on: samples, progress: clampedProgress),
                clampedProgress < 0.995 {
-                PerryCharacter(mood: .working, size: 24)
+                PerryCharacter(mood: .working, size: 24, pointing: true)
                     .shadow(color: color.opacity(0.65), radius: 6, x: 0, y: 0)
                     .position(cursorPoint)
             }
@@ -381,7 +381,7 @@ private struct PerryGuidanceRectangleView: View {
             let inkRect = CGRect(origin: .zero, size: size)
                 .insetBy(dx: lineWidth, dy: lineWidth)
             let samples = ellipse ? InkStroke.ellipse(in: inkRect) : InkStroke.rectangle(in: inkRect)
-            let widths = InkStroke.widths(count: samples.count, baseWidth: lineWidth)
+            let widths = InkStroke.widths(count: samples.count, baseWidth: lineWidth, closed: true)
 
             ZStack(alignment: .topLeading) {
                 (ellipse ? AnyShape(Ellipse()) : AnyShape(Rectangle()))
@@ -398,7 +398,7 @@ private struct PerryGuidanceRectangleView: View {
 
                 if !reduceMotion && clampedProgress < 0.995,
                    let tip = InkStroke.point(on: samples, progress: clampedProgress) {
-                    PerryCharacter(mood: .working, size: 24)
+                    PerryCharacter(mood: .working, size: 24, pointing: true)
                         .shadow(color: color.opacity(0.65), radius: 6, x: 0, y: 0)
                         .position(tip)
                 }

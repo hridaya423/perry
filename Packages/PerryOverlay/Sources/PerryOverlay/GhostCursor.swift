@@ -22,8 +22,8 @@ struct GhostCursorLayer: View {
         let position = PerryOverlaySpace.characterCenter(pointingAt: local, size: 30)
         let color = perryAccentColor(cursor.accentHex)
         ZStack {
-            PerryCharacter(mood: .working, size: 30)
-                .shadow(color: color.opacity(0.90), radius: 10, x: 0, y: 0)
+            PerryCharacter(mood: .working, size: 30, pointing: true)
+                .shadow(color: color.opacity(0.55), radius: 8, x: 0, y: 0)
                 .position(position)
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
 

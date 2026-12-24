@@ -2,19 +2,17 @@ import SwiftUI
 
 public enum PerryOverlayTheme {
     public enum Colors {
-        public static let accentRGB = 0x9CCBB6
+        public static let accentRGB = 0xFF812C
         public static let accent = Color(
             red: Double((accentRGB >> 16) & 0xFF) / 255,
             green: Double((accentRGB >> 8) & 0xFF) / 255,
             blue: Double(accentRGB & 0xFF) / 255
         )
-        public static let ink = Color(white: 0.16)
-        public static let selection = Color(red: 0.86, green: 0.28, blue: 0.24)
-        public static let amber = Color(red: 0.96, green: 0.62, blue: 0.04)
-        public static let labelForeground = Color.white
-        public static let labelBackground = Color.black.opacity(0.72)
-        public static let captionSurface = Color.white
-        public static let captionText = Color.black
+        public static let caution = Color(red: 1, green: 0.84, blue: 0.04)
+        public static let success = Color(red: 0.19, green: 0.82, blue: 0.35)
+        public static let captionSurface = Color.black
+        public static let captionText = Color(red: 1, green: 0.976, blue: 0.937)
+        public static let captionEdge = Color.white.opacity(0.18)
         public static let shadow = Color.black.opacity(0.22)
     }
 

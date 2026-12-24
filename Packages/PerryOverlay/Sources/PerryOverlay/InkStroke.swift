@@ -2,30 +2,13 @@ import SwiftUI
 
 public enum InkStroke {
     public static let defaultStep: CGFloat = 2.5
-    public static let defaultJitter: CGFloat = 0.6
-
-    struct SplitMix64 {
-        private var state: UInt64
-        init(seed: UInt64) { state = seed &* 0x9E3779B97F4A7C15 }
-        mutating func next() -> UInt64 {
-            state &+= 0x9E3779B97F4A7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
-            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
-            return z ^ (z >> 31)
-        }
-        mutating func unit() -> Double { Double(next() >> 11) / Double(1 << 53) }
-    }
 
     public static func sampled(
         through points: [CGPoint],
-        step: CGFloat = defaultStep,
-        jitter: CGFloat = defaultJitter,
-        seed: UInt64 = 0
+        step: CGFloat = defaultStep
     ) -> [CGPoint] {
         guard points.count > 1 else { return points }
         var output: [CGPoint] = []
-        var rng = SplitMix64(seed: seed)
         let alpha: CGFloat = 0.5
 
         func knot(_ index: Int) -> CGPoint {
@@ -53,18 +36,6 @@ public enum InkStroke {
         }
         output.append(points[points.count - 1])
 
-        guard jitter > 0, output.count > 2 else { return output }
-        for i in 1..<(output.count - 1) {
-            let prev = output[i - 1]
-            let next = output[i + 1]
-            let dx = next.x - prev.x
-            let dy = next.y - prev.y
-            let length = max(hypot(dx, dy), 1e-4)
-            let normal = CGPoint(x: -dy / length, y: dx / length)
-            let amount = CGFloat(rng.unit() * 2 - 1) * jitter
-            output[i] = CGPoint(x: output[i].x + normal.x * amount,
-                                y: output[i].y + normal.y * amount)
-        }
         return output
     }
 
@@ -84,43 +55,42 @@ public enum InkStroke {
         return lerp(b1, b2, t1, t2)
     }
 
-    public static func widths(count: Int, baseWidth: CGFloat, seed: UInt64 = 0) -> [CGFloat] {
+    /// Open strokes start thin and widen toward the pen, like the swift's wake. Closed ones keep one width.
+    public static func widths(count: Int, baseWidth: CGFloat, closed: Bool = false) -> [CGFloat] {
         guard count > 0, baseWidth > 0 else { return [] }
-        var rng = SplitMix64(seed: seed ^ 0xA5A5A5A5)
         return (0..<count).map { i in
             let progress = CGFloat(i) / CGFloat(max(count - 1, 1))
-            let end = min(1, min(progress, 1 - progress) / 0.15)
-            let taper = 0.35 + 0.65 * end
-            let wobble = 0.82 + 0.36 * rng.unit()
-            return max(0.5, baseWidth * taper * wobble)
+            return closed ? baseWidth : max(0.5, baseWidth * (0.25 + 0.75 * min(1, progress / 0.4)))
         }
     }
 
-    public static func rectangle(in rect: CGRect) -> [CGPoint] {
-        sampled(through: [
-            CGPoint(x: rect.minX, y: rect.minY),
-            CGPoint(x: rect.midX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.midY),
-            CGPoint(x: rect.maxX, y: rect.maxY),
-            CGPoint(x: rect.midX, y: rect.maxY),
-            CGPoint(x: rect.minX, y: rect.maxY),
-            CGPoint(x: rect.minX, y: rect.midY),
-            CGPoint(x: rect.minX, y: rect.minY),
-        ])
-    }
-
-    public static func ellipse(in rect: CGRect, controlPoints count: Int = 14, seed: UInt64 = 1) -> [CGPoint] {
-        guard count > 2, rect.width > 0, rect.height > 0 else { return [] }
-        let rx = rect.width / 2
-        let ry = rect.height / 2
-        var control = (0..<count).map { i -> CGPoint in
-            let theta = CGFloat(i) / CGFloat(count) * 2 * .pi + 0.35
-            return CGPoint(x: rect.midX + rx * cos(theta),
-                           y: rect.midY + ry * sin(theta))
+    public static func rectangle(in rect: CGRect, cornerRadius: CGFloat = 8) -> [CGPoint] {
+        guard rect.width > 0, rect.height > 0 else { return [] }
+        let r = min(cornerRadius, rect.width / 2, rect.height / 2)
+        let corners: [(CGPoint, CGFloat)] = [
+            (CGPoint(x: rect.maxX - r, y: rect.minY + r), -.pi / 2),
+            (CGPoint(x: rect.maxX - r, y: rect.maxY - r), 0),
+            (CGPoint(x: rect.minX + r, y: rect.maxY - r), .pi / 2),
+            (CGPoint(x: rect.minX + r, y: rect.minY + r), .pi),
+        ]
+        var control = corners.flatMap { center, start in
+            (0...6).map { step -> CGPoint in
+                let angle = start + CGFloat(step) / 6 * .pi / 2
+                return CGPoint(x: center.x + r * cos(angle), y: center.y + r * sin(angle))
+            }
         }
         control.append(control[0])
-        return sampled(through: control, seed: seed)
+        return sampled(through: control)
+    }
+
+    public static func ellipse(in rect: CGRect, controlPoints count: Int = 32) -> [CGPoint] {
+        guard count > 2, rect.width > 0, rect.height > 0 else { return [] }
+        var control = (0..<count).map { i -> CGPoint in
+            let theta = CGFloat(i) / CGFloat(count) * 2 * .pi - .pi / 2
+            return CGPoint(x: rect.midX + rect.width / 2 * cos(theta), y: rect.midY + rect.height / 2 * sin(theta))
+        }
+        control.append(control[0])
+        return sampled(through: control)
     }
 
     public static func point(on samples: [CGPoint], progress: CGFloat) -> CGPoint? {
@@ -197,7 +167,7 @@ public struct InkStrokeShape: Shape {
 
 public enum InkColor {
     public static let onDarkHex = String(PerryOverlayTheme.Colors.accentRGB, radix: 16, uppercase: true)
-    public static let onLightHex = "3C7765"
+    public static let onLightHex = "B84300"
     public static let threshold: Double = 0.45
 
     public static func luminance(of rgba: UnsafeBufferPointer<UInt8>) -> Double? {
