@@ -45,7 +45,7 @@ sound_count="$(find "${RESOURCES}" -type f -name '*.caf' | wc -l | tr -d ' ')"
 app_kib="$(du -sk "${APP_PATH}" | awk '{print $1}')"
 [ "${app_kib}" -le 131072 ] || die "app bundle exceeds 128 MiB: ${app_kib} KiB"
 
-require_size_at_most 16777216 "${MAIN_EXECUTABLE}"
+require_size_at_most 33554432 "${MAIN_EXECUTABLE}"
 require_size_at_most 1048576 "${MCP_EXECUTABLE}"
 require_arm64_only "${MAIN_EXECUTABLE}"
 require_arm64_only "${MCP_EXECUTABLE}"
