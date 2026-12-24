@@ -44,7 +44,8 @@ public enum PersonalDetails {
 
     private static let patterns: [(PersonalDetailKind, String, (String) -> Bool)] = [
         (.secret, #"(?<![A-Za-z0-9])(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|sk_[A-Za-z0-9_]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"#, { _ in true }),
-        (.email, #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, { _ in true }),
+        // Try each local-part run once. \G also permits adjacent matches like a@b.co+x@y.co.
+        (.email, #"(?:\G|(?<![A-Za-z0-9._%+-]))[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, { _ in true }),
         (.card, #"(?<![\d])\d(?:[ -]?\d){12,18}(?![\d])"#, { luhn($0) }),
         (.iban, #"(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Z0-9])"#, { ibanChecksum($0) }),
         (.phone, #"(?<![\w+])\+?(?:\(\d{1,4}\)|\d{1,4})(?:[ .-]?(?:\(\d{1,4}\)|\d{2,5})){2,4}(?![\w])"#, { phoneLike($0) }),
