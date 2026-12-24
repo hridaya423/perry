@@ -206,8 +206,9 @@ public enum ConversationContext {
         var ranked: [(index: Int, score: Double)] = []
         for index in turns.indices {
             var score = 0.0
-            for word in matches[index - turns.startIndex] {
-                let count: Int = frequency[word, default: 0]
+            // Set iteration can round identical sums differently and defeat the recency tie-breaker.
+            let counts = matches[index - turns.startIndex].map { frequency[$0, default: 0] }
+            for count in counts.sorted(by: >) {
                 score += log(1 + Double(turns.count + 1) / Double(count + 1))
             }
             if score > 0 { ranked.append((index, score)) }
