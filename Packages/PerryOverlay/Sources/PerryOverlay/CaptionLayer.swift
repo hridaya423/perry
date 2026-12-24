@@ -11,7 +11,6 @@ struct AgentTaskBubbleSizePreferenceKey: PreferenceKey {
 func perryAccentColor(_ rawHex: String?) -> Color {
     guard let hex = rawHex?.trimmingCharacters(in: .whitespacesAndNewlines),
           !hex.isEmpty,
-          hex.uppercased() != "#9CCBB6",
           let color = Color(optionalHex: hex) else {
         return PerryOverlayTheme.Colors.accent
     }
