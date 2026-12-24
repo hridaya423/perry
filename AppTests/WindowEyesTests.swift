@@ -6,6 +6,14 @@ import XCTest
 @testable import Perry
 
 final class WindowEyesTests: XCTestCase {
+    func testRepeatedControlsStayWithTheirRows() {
+        var page = PageText(["Item 1 Review.", "Item 2 Review."])
+        for id in 1...2 {
+            page.add(.init(said: ["Review"], mark: "[\(id)]", isOnScreen: false))
+        }
+        XCTAssertEqual(page.beyondScreen(maxBytes: 10_000_000).lines, ["Item 1 [1].", "Item 2 [2]."])
+    }
+
     private func word(_ text: String, x: CGFloat, width: CGFloat = 40, y: CGFloat = 10) -> WindowEyes.SeenText {
         .init(text: text, box: CGRect(x: x, y: y, width: width, height: 14))
     }
