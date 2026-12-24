@@ -17,7 +17,7 @@ extension OnePlan {
 
     /// The words after "search for", if they are plainly one thing to look for.
     static func search(in goal: String) -> String? {
-        guard let match = said(goal).wholeMatch(of: #/(?i)(?:please )?(?:search(?: for)?|look up) (?:the word )?(.{2,60}?)(?: please| for me)?/#) else { return nil }
+        guard let match = said(goal).wholeMatch(of: #/(?i)(?:(?:hey )?perry,? )?(?:(?:can|could|would|will) you )?(?:please )?(?:search(?: for)?|look up) (?:the word )?(.{2,60}?)(?: please| for me)?/#) else { return nil }
         let text = String(match.1), words = text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
         return words.isEmpty || !unclear.isDisjoint(with: words) || text.contains(where: { ",;:\"“”".contains($0) }) ? nil : text
     }
