@@ -156,11 +156,12 @@ public final class Redactor: @unchecked Sendable {
     /// For text that is still written as JSON.
     func restoreJSON(_ json: String) -> String {
         guard json.contains("⟨") else { return json }
-        return lock.withLock {
-            originals.reduce(json) { json, pair in
-                let quoted = (try? JSONValue.string(pair.value).data()).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
-                return json.replacingOccurrences(of: pair.key, with: quoted.dropFirst().dropLast())
-            }
+        let snapshot = lock.withLock { originals }
+        return json.replacing(#/⟨[A-Z]+_[0-9]+⟩/#.matchingSemantics(.unicodeScalar)) { match in
+            let token = String(match.output)
+            guard let original = snapshot[token] else { return token }
+            let quoted = (try? JSONValue.string(original).data()).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+            return String(quoted.dropFirst().dropLast())
         }
     }
 
@@ -217,10 +218,13 @@ struct RestoringArguments {
 
     mutating func feed(_ chunk: String) -> String {
         pending += chunk
-        pending.replace(#/\\\\|\\u27(?i:e)([89])/#) { $0.1.map { $0 == "8" ? "⟨" : "⟩" } ?? "\\\\" }
+        let hasEscape = pending.utf8.contains(UInt8(ascii: "\\"))
+        if hasEscape {
+            pending.replace(#/\\\\|\\u27(?i:e)([89])/#) { $0.1.map { $0 == "8" ? "⟨" : "⟩" } ?? "\\\\" }
+        }
         var ready = pending.endIndex
         if let open = pending.lastIndex(of: "⟨"), !pending[open...].contains("⟩"), pending.distance(from: open, to: pending.endIndex) < 24 { ready = open }
-        if let escape = pending[..<ready].firstMatch(of: #/\\(?:u[0-9a-fA-F]{0,3})?$/#) { ready = escape.range.lowerBound }
+        if hasEscape, let escape = pending[..<ready].firstMatch(of: #/\\(?:u[0-9a-fA-F]{0,3})?$/#) { ready = escape.range.lowerBound }
         defer { pending = String(pending[ready...]) }
         return redactor.restoreJSON(String(pending[..<ready]))
     }
