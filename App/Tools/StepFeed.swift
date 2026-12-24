@@ -16,6 +16,8 @@ struct Spot: Equatable, Sendable {
     var endControl: String?
     /// What the model says is there.
     var what: String?
+    /// "click the red square at the bottom left" describes what is seen, where "press Save" gives a name.
+    var isDescribed = false
     /// The same places in pixels of the picture they came from, for telling the model.
     var seen: (point: CGPoint?, end: CGPoint?)?
     var held: [String] = []
@@ -38,6 +40,8 @@ struct Spot: Equatable, Sendable {
                 what = NamedStepsTool.plain(String(match.1).trimmingCharacters(in: CharacterSet(charactersIn: " ()")))
             } else if action != .click || !held.isEmpty {
                 control = NamedStepsTool.plain(place)
+            } else if verb == "click", place.contains(#/^(?i)(?:the|an?)\s+\S/#), !place.contains(#/\d\s+times$/#) {
+                (control, isDescribed) = (place, true)
             } else { return nil }
         } else if let match = text.wholeMatch(of: #/(?i)scroll\s+(up|down|left|right)(?:\s+(?:by\s+)?(\d{1,5}(?:\.\d+)?)|(\s+(?:all the way|(?:all the way )?to the (?:top|bottom|end|very \w+)))|\s+a (?:bit|little))?(?:\s*(lines?|times|clicks?|ticks?|notches|px|pixels|pages?|screens?))?(?:\s+(?:at|in|over)\s+(.+))?/#) {
             action = .scroll
@@ -51,6 +55,8 @@ struct Spot: Equatable, Sendable {
             action = .chase
             (self.point, what) = (point, spot.what)
             amount = match.2.flatMap { Int($0) }
+        } else if let match = text.wholeMatch(of: #/(?i)chase\s+(\D+?)(?:[\s,]+(\d{1,4})(?:\s+times)?)?/#) {
+            (action, control, amount) = (.chase, NamedStepsTool.plain(String(match.1)), match.2.flatMap { Int($0) })
         } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)\s*(?:to|->|→)\s*(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)/#) {
             guard let start = Self.point(String(match.2)), let end = Self.point(String(match.3)), start != end else { return nil }
             action = .drag
@@ -89,7 +95,7 @@ struct Spot: Equatable, Sendable {
     }
 
     var receipt: String {
-        let place = (seen?.point ?? point).map { "at \(Int($0.x)), \(Int($0.y))" } ?? control ?? ""
+        let place = isDescribed ? what ?? control ?? "" : (seen?.point ?? point).map { "at \(Int($0.x)), \(Int($0.y))" } ?? control ?? ""
         let verb = switch action { case .click: "Clicked"; case .doubleclick: "Double-clicked"; case .tripleclick: "Triple-clicked"; case .rightclick: "Right-clicked"; case .hover: "Pointed"; case .scroll: "Scrolled \(direction ?? "down")"; case .chase: "Chased the thing"; case .drag: "Dragged" }
         if action == .drag, let end = seen?.end ?? end { return "Dragged from \(place.dropFirst(3)) to \(Int(end.x)), \(Int(end.y))." }
         if action == .drag, let endControl { return "Dragged \(place) to \(endControl)." }
@@ -130,7 +136,18 @@ struct StepFeed {
     /// What the user asked for, in the words as they were finally heard. The steps can be from before that.
     var request = "" { didSet { steps = steps.map(asSaid) } }
 
-    private func asSaid(_ step: OnePlan.Step) -> OnePlan.Step { if case .type(let text) = step { .type(Errand.asSaid(text, in: request)) } else { step } }
+    /// The model has things looked up that it describes. For any other, what it describes is a name.
+    var looksUp = false { didSet { steps = steps.map(asSaid) } }
+
+    private func asSaid(_ step: OnePlan.Step) -> OnePlan.Step {
+        switch step {
+        case .type(let text): .type(Errand.asSaid(text, in: request))
+        case .spot(let spot) where spot.isDescribed && !looksUp: Self.named(spot)
+        default: step
+        }
+    }
+
+    static func named(_ spot: Spot) -> OnePlan.Step { spot.isDescribed ? .press(spot.control ?? "") : .spot(spot) }
 
     mutating func removeFirst(_ count: Int = 1) { steps.removeFirst(count) }
     mutating func replaceFirst(with others: [OnePlan.Step]) { steps.replaceSubrange(..<1, with: others) }

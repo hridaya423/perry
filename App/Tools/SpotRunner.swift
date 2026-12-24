@@ -17,7 +17,10 @@ struct SpotRunner {
     /// `beforeKeys` when keys come next. They wait their turn behind the clicks in the app, so what the last click did needn't be seen first.
     func run(_ given: [Spot], isFresh: Bool, beforeKeys: Bool = false, context: ToolContext) async throws -> [String] {
         let observations = worker.observations, runID = context.runID
-        if let screen = observations.errand(runID: runID).wholeScreen, given.allSatisfy({ $0.point != nil }) {
+        if observations.errand(runID: runID).aim != nil, let blind = given.first(where: { $0.point != nil && $0.what == nil && $0.action != .scroll && $0.action != .hover }) {
+            throw Stopped(reason: "your numbers are often beside the thing you mean, so “\(blind.told)” wasn't sent. Say what you see there, and Perry finds it: \(blind.action.rawValue) the <what it is and where>, as in click the red square at the bottom left.", needsPicture: false)
+        }
+        if let screen = observations.errand(runID: runID).wholeScreen, case let given = await aimed(given, on: screen, runID: runID), given.allSatisfy({ $0.point != nil }) {
             var receipts: [String] = []
             for var spot in given {
                 var note = ""
@@ -100,7 +103,7 @@ struct SpotRunner {
                 point = CGPoint(x: onScreen.x - window.x, y: onScreen.y - window.y)
                 what = " (Perry pressed “\(beside.label.prefix(60))” right beside it.)"
             }
-            let verb = isRight ? "Right-clicked" : ["Clicked", "Double-clicked", "Triple-clicked"][clicks - 1], receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(verb) at \(Int(place.x)), \(Int(place.y))"
+            let verb = isRight ? "Right-clicked" : ["Clicked", "Double-clicked", "Triple-clicked"][clicks - 1], receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(verb) \(spot.isDescribed ? spot.what ?? "" : "at \(Int(place.x)), \(Int(place.y))")"
             if !isBeforeKeys, held.isEmpty, !isRight, observations.errand(runID: runID).isDead(place, clicks: clicks) {
                 PerfMark.write("steps.dead_spot", runID: runID)
                 let watch = await WindowEyes.Watch.begin(window)
@@ -372,6 +375,26 @@ struct SpotRunner {
         }
     }
 
+    private func aimed(_ spots: [Spot], on screen: WholeScreen, runID: UUID) async -> [Spot] {
+        let errand = worker.observations.errand(runID: runID)
+        guard let aim = errand.aim, spots.contains(where: \.isDescribed), let look = try? await WholeScreen.look(at: screen, places: errand.places), let picture = await ModelImage.encoded(ModelImage.limitingLongEdge(look.image), quality: 0.8) else { return spots }
+        var spots = spots
+        for index in spots.indices where spots[index].isDescribed {
+            guard let thing = spots[index].control, let place = await aim.place(of: thing, for: errand.request, in: picture) else { continue }
+            spots[index].point = place.moved(from: CGRect(x: 0, y: 0, width: 1000, height: 1000), to: CGRect(origin: .zero, size: screen.size))
+            (spots[index].what, spots[index].control) = (thing, nil)
+        }
+        return spots
+    }
+
+    /// On the screen, for a model that says what it means and not where that is.
+    private func sighted(_ thing: String, in window: ScreenWindowTarget, runID: UUID) async -> CGPoint? {
+        let errand = worker.observations.errand(runID: runID)
+        guard let aim = errand.aim, let (image, frame) = if let wide = await WindowCamera.wide(window) { wide } else { await WindowEyes.glimpse(window).map { ($0.image, window.frame) } },
+              let picture = await ModelImage.encoded(ModelImage.limitingLongEdge(image), quality: 0.8) else { return nil }
+        return await aim.place(of: thing, for: errand.request, in: picture)?.moved(from: CGRect(x: 0, y: 0, width: 1000, height: 1000), to: frame)
+    }
+
     // MARK: Things with a name
 
     /// Files, pictures and words can be double-clicked and right-clicked by name too, wherever the window says they are.
@@ -386,6 +409,7 @@ struct SpotRunner {
             wideOf = window
         }
         guard !names.isEmpty else { return (spots, wideOf) }
+        let things = names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let front = EnvironmentProbe.frontmostTarget()
         var picture: (window: ScreenWindowTarget, size: CGSize)?
         if wideOf == nil, let size = seen?.imageSize, size.width > 0, let window = await window(of: seen), window.windowID == front.windowID { picture = (window, size) }
@@ -399,19 +423,28 @@ struct SpotRunner {
             let controls: [VerifiedControl]
             if case .controls(let read, _, _, _) = await SharedLook.open(front, runID: runID) { controls = read } else { controls = [] }
             var found: [(control: VerifiedControl?, frame: CGRect)] = []
-            for name in names {
+            var unnamed: [Int] = []
+            for name in things {
                 if let control = Self.place(of: name, in: controls, window: window) { found.append((control, control.frame)) }
                 else if case let places = await Self.places(of: name, in: window), places.count == 1 { found.append((nil, places[0])) }
-                else { throw Stopped(reason: "nothing here is called “\(name)”. Take its place from the picture.", needsPicture: true) }
+                else {
+                    unnamed.append(found.count)
+                    found.append((nil, .null))
+                }
             }
+            await withTaskGroup(of: (Int, CGPoint?).self) { group in
+                for index in unnamed { group.addTask { (index, await sighted(things[index], in: window, runID: runID)) } }
+                for await (index, place) in group { if let place { found[index].frame = CGRect(origin: place, size: .zero) } }
+            }
+            if let missing = found.firstIndex(where: \.frame.isNull) { throw Stopped(reason: "nothing here is called “\(things[missing])”. Take its place from the picture.", needsPicture: true) }
             guard attempt == 2 || found.allSatisfy({ $0.control.map { Self.isStill($0, pid: window.processID) } ?? true }) else { continue }
             PerfMark.write("steps.placed", runID: runID)
             let size = CGRect(origin: .zero, size: picture?.size ?? window.frame.size)
-            var places = found.map(\.frame).makeIterator()
+            var places = names.map { found[things.firstIndex(of: $0)!].frame }.makeIterator()
             return (spots.map { spot in
                 func next() -> CGPoint? { places.next().map { CGPoint(x: $0.midX, y: $0.midY).moved(from: window.frame, to: size) }.map { CGPoint(x: $0.x.rounded(), y: $0.y.rounded()) } }
                 var spot = spot
-                if spot.control != nil { (spot.point, spot.control) = (next(), nil) }
+                if let control = spot.control { (spot.point, spot.what, spot.control) = (next(), control, nil) }
                 if spot.endControl != nil { (spot.end, spot.endControl) = (next(), nil) }
                 return spot
             }, picture == nil ? window : nil)

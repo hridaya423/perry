@@ -207,7 +207,7 @@ public actor AgentLoop {
     private func usable(_ offered: [ToolSpec]) -> [ToolSpec] { Self.usable(offered, by: provider) }
 
     private static func usable(_ offered: [ToolSpec], by provider: any ModelProvider) -> [ToolSpec] {
-        offered.filter { provider.capabilities.isSuperset(of: $0.requiredCapabilities) }
+        offered.filter { provider.capabilities.isSuperset(of: $0.requiredCapabilities) }.map { $0.told(to: provider.capabilities) }
     }
 
     /// How a task's first request will open, for `ModelProvider.prepare(for:)` to get ready before the task is known.

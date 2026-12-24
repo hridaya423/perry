@@ -89,6 +89,11 @@ struct Errand: Sendable {
         (canvas, awaitsNew) = (window, false)
     }
 
+    /// What a box that was empty made of the words Perry typed there, as when sin(x) becomes a formula.
+    private var made: [String] = []
+
+    mutating func filled(_ text: String) { made.append(text) }
+
     /// Whether this window is a document that Perry made for this task, so nothing in it is the user's.
     func isOwn(_ window: Int64?) -> Bool {
         guard let window, !own.contains(window) else { return window != nil }
@@ -442,7 +447,7 @@ struct Errand: Sendable {
     /// What Perry says instead of typing over the user's own words. Nil when it may go ahead.
     func objection(toLosing text: String?) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !Self.asksToChangeText(request),
-              !Self.bare(typed.joined()).contains(Self.bare(text)) else { return nil }
+              !([typed.joined()] + made).contains(where: { Self.bare($0).contains(Self.bare(text)) }) else { return nil }
         return "that would erase words the user already has there (“\(text.prefix(60))\(text.count > 60 ? "…" : "")”), and they didn't ask for that. Make a new document or note, or put the cursor after them with key cmd+down. If the user does want them changed, repeat the step with replaces set to true."
     }
 

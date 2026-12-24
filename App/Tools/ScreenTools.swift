@@ -115,6 +115,7 @@ private struct ScreenZoomExecutor: ToolExecutor {
         ToolSpec(
             name: "screen.zoom",
             description: "Capture a window, cropped to a rect (x, y, w, h in the numbers of the latest picture).",
+            descriptionInWords: "Capture part of a window larger (x, y, w, h from 0 to 1000 across and down the latest picture), to read what is too small in it. Not for finding where something is: ui.do finds that itself from what you say you see.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -344,7 +345,7 @@ func observeWindow(worker: ScreenWorkerHandle, hint: ScreenTargetHint, observati
         "app": .string(captured.target.bundleID),
         "window": .string(captured.target.title),
         "onScreen": .bool(captured.target.isOnScreen),
-        "coordinates": .string("x, y, w, h are \(places == .pixels ? "pixels in the screenshot below" : "from 0 to 1000 across and down the screenshot below"), from its top-left corner; ui.do and screen.zoom take the same"),
+        "coordinates": .string("x, y, w, h are \(places == .pixels ? "pixels in the screenshot below" : "from 0 to 1000 across and down the screenshot below"), from its top-left corner; \(places == .words ? "screen.zoom takes the same, and ui.do takes names or \(places.told)" : "ui.do and screen.zoom take the same")"),
         "elements": .array(index.entries.map { entry in
             var fields: [String: JSONValue] = ["role": .string(entry.element.role), "label": .string(entry.element.label)]
             if !isAside {

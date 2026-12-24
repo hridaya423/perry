@@ -26,7 +26,10 @@ struct Aim: Sendable {
     }
 
     static func question(_ thing: String, for request: String) -> String {
-        "The user asked: \(request.prefix(400)). Click the “\(thing)”. Reply with only: click x,y, where x,y is the middle of it, from 0 to 1000 across and down the picture."
+        """
+        The user asked: \(request.prefix(400)). Click this: \(thing). Reply with only: click x,y, where x,y is the middle of it, \
+        from 0 to 1000 across and down the picture. If it is not in the picture, reply only: none.
+        """
     }
 
     static func place(_ reply: String) -> CGPoint? {

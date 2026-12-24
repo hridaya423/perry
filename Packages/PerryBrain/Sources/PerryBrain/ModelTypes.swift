@@ -59,7 +59,9 @@ public enum ModelMessage: Sendable, Equatable {
 
 public struct ToolSpec: Sendable, Equatable {
     public let name: String
-    public let description: String
+    public private(set) var description: String
+    /// For a model that `losesAimWithTools`.
+    private let descriptionInWords: String?
     public let inputSchema: JSONValue
     public let tier: TrustTier
     public let surfaces: Set<ToolSurface>
@@ -68,6 +70,7 @@ public struct ToolSpec: Sendable, Equatable {
     public init(
         name: String,
         description: String,
+        descriptionInWords: String? = nil,
         inputSchema: JSONValue,
         tier: TrustTier = .green,
         surfaces: Set<ToolSurface> = [.talk, .guide, .agent],
@@ -76,11 +79,19 @@ public struct ToolSpec: Sendable, Equatable {
     ) {
         self.name = name
         self.description = description
+        self.descriptionInWords = descriptionInWords
         self.inputSchema = inputSchema
         self.tier = tier
         self.surfaces = surfaces
         self.readOnly = readOnly
         self.requiredCapabilities = requiredCapabilities.union(.tools)
+    }
+
+    func told(to capabilities: ModelCapabilities) -> Self {
+        guard capabilities.contains(.losesAimWithTools), let descriptionInWords else { return self }
+        var spec = self
+        spec.description = descriptionInWords
+        return spec
     }
 }
 

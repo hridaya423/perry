@@ -14,9 +14,16 @@ struct NamedStepsTool: DraftedToolExecutor {
 
     var spec: ToolSpec { Self.schema }
 
-    static let schema = ToolSpec(
-        name: Self.name,
-        description: """
+    private static func description(inWords: Bool) -> String {
+        let more = "also doubleclick, tripleclick, rightclick, hover, and shift click or cmd click to select more"
+        let click = inWords
+            ? "click the <what you see and where, as in click the red square at the bottom left> (only for what has no name: Perry looks for it in the window as it is then, so never work out numbers for it; \(more))"
+            : "click <x>,<y> <what is there, in a word or two> (a place in the latest picture, only for what has no name; \(more))"
+        let drag = inWords
+            ? "drag the <what you see> to the <what you see> (or by name as in drag Notes.txt to Archive, or <x>,<y> to <x>,<y> from 0 to 1000 across and down the latest picture where there is nothing to see yet, as on an empty canvas: moves, resizes, draws or selects what is between; also shift drag)"
+            : "drag <x>,<y> to <x>,<y> (in the latest picture, or by name as in drag Notes.txt to Archive: moves, resizes, draws or selects what is between; also shift drag)"
+        let chase = inWords ? "chase the <what you see> 30 times" : "chase <x>,<y> <what it is>, 30 times"
+        return """
         The way to act on this Mac. Give the whole request in one call, with the steps for windows that open on the way: guess the \
         names those usually have, such as Create, Choose or OK. A name that isn't there does no harm. Each step is found and checked as it \
         runs, and the names now in the window come back as text. Steps:
@@ -28,20 +35,26 @@ struct NamedStepsTool: DraftedToolExecutor {
         type <text> into <field name> (replaces what is there; a search or address field also runs it; into a slider, type a number; into a date box, all of it at once, as in 1 January 2027, 10:45)
         menu <menu> > <command>
         key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands; key down 3 times repeats it, hold w 2 seconds keeps it down>
-        click <the words on it exactly as shown, or what it is if it has none> at <x>,<y> (a place in the latest picture, only for what has no name; also doubleclick, tripleclick, rightclick, hover, and shift click or cmd click to select more)
-        drag <x>,<y> to <x>,<y> (in the latest picture, or by name as in drag Notes.txt to Archive: moves, resizes, draws or selects what is between; also shift drag)
+        \(click)
+        \(drag)
         scroll down 5 (also at a place or in a named list)
         wait for <text>, 20 seconds (goes on as soon as that text is in the window; wait 2 just waits)
         find file <words of its name, or its kind> in <folder> (says at once where it is, as in find file budget pdf in Downloads; then open <its path>. Quicker than looking through Finder. Without a folder it looks everywhere, and without words it lists the newest)
         copy file <path> to <path>, move file <path> to <path>, make folder <path>, bin file <path> (at once and exact, so always use these and not Finder. A file in the open Finder window needs no more than its name. Move also renames, * stands for any name as in move file ~/Downloads/*.pdf to ~/Bills, and a folder that isn't there yet is made)
         attach file <path> (puts a picture or file in where the cursor is, in a document, an email or a message. Never drag one there from Finder)
         work out <sum, or dates as in 14 March 1990 + 10000 days or days until 1 May 2027> (exact, where a long sum or a date done in your head goes wrong; written as {=today + 6 weeks} inside any other step, the answer goes there at once)
-        chase <what it is> at <x>,<y> 30 times (clicks that thing, then again at once wherever it turns up next, as in a reaction game)
-        press and click take 10 times at the end as well. Before sending, paying or deleting what the user didn't ask for, Perry asks them itself, so give the step.
+        \(chase) (clicks that thing, then again at once wherever it turns up next, as in a reaction game)
+        press and click take 10 times at the end as well. Before sending, paying or deleting what the user didn't ask for, Perry asks them itself, so give the step. Reject or close a cookie notice; accepting is for the user.
         No steps reads the window. Stops at the first step it can't do and says what is there instead. If the steps finish \
         everything the user asked, put one short sentence for them in say and the task ends: say what is done, never what comes \
         next. say is "" if any part of the request is left, or if they asked something you haven't read yet.
-        """,
+        """
+    }
+
+    static let schema = ToolSpec(
+        name: Self.name,
+        description: description(inWords: false),
+        descriptionInWords: description(inWords: true),
         inputSchema: .object([
             "type": .string("object"),
             "properties": .object([
@@ -82,12 +95,16 @@ struct NamedStepsTool: DraftedToolExecutor {
             guard let step = Self.parse(text) else { return .text(call.id, "ui.do: \(Self.unreadable(text)) Nothing was done.", isError: true) }
             steps += step
         }
-        if context.unattended { return try await StepsBehind(worker: worker).run(steps, call: call, context: context) }
+        if context.unattended {
+            steps = steps.map { if case .spot(let spot) = $0 { StepFeed.named(spot) } else { $0 } }
+            return try await StepsBehind(worker: worker).run(steps, call: call, context: context)
+        }
         return try await run(StepFeed(steps, call: call), context: context)
     }
 
     func run(_ given: StepFeed, context: ToolContext, screenIsChanging wasChanging: Bool = false) async throws -> ToolResult {
         var feed = given, isAtCursor = false
+        feed.looksUp = worker.observations.errand(runID: context.runID).aim != nil
         feed.request = worker.observations.errand(runID: context.runID).request
         let call = given.call, runID = context.runID, wasAsked = feed.isOpen || !feed.steps.isEmpty
         var mayReplace = feed.call.arguments["replaces"]?.boolValue == true, wasOpened = false, last: OnePlan.Step?
@@ -238,7 +255,9 @@ struct NamedStepsTool: DraftedToolExecutor {
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), changed)
                         feed.removeFirst()
                     case .spot:
-                        let group = feed.steps.prefix(feed.isLooping ? 4 : SpotRunner.most).prefix { if case .spot(let spot) = $0 { ![.chase, .drag].contains(spot.action) } else { false } }.compactMap { if case .spot(let spot) = $0 { spot } else { nil } }
+                        // What it describes may show only once the click before it is done.
+                        let most = if case .spot(let spot) = step, spot.isDescribed { min(feed.steps.prefix { $0 == step }.count, SpotRunner.most) } else { feed.isLooping ? 4 : SpotRunner.most }
+                        let group = feed.steps.prefix(most).prefix { if case .spot(let spot) = $0 { ![.chase, .drag].contains(spot.action) } else { false } }.compactMap { if case .spot(let spot) = $0 { spot } else { nil } }
                         receipts += try await spots.run(group, isFresh: receipts.isEmpty, beforeKeys: Self.isKeys(feed.steps.dropFirst(group.count).first), context: context)
                         feed.removeFirst(group.count)
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), ![.scroll, .hover].contains(group.last?.action))
@@ -546,10 +565,16 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     private func chase(_ given: Spot, context: ToolContext) async throws -> String {
-        let observations = worker.observations, runID = context.runID, spot = await spots.aimed([given], runID: runID)[0]
+        let observations = worker.observations, runID = context.runID
+        var spot = await spots.aimed([given], runID: runID)[0], isInWindow = false
         if let screen = observations.errand(runID: runID).wholeScreen { return try await screen.run(spot, worker: worker, onActuation: onActuation, context: context) }
-        guard let point = spot.point, let seen = observations.snapshot(runID: runID), !seen.isWide, let size = seen.imageSize, size.width > 0,
-              let front = await front(runID), seen.window.map({ $0.windowID == front.windowID }) ?? true, let (camera, image) = await Self.camera(front, runID: runID) else {
+        if spot.control != nil {
+            let (placed, window) = try await spots.placed([spot], context: context)
+            (spot, isInWindow) = (placed[0], window != nil)
+        }
+        let seen = observations.snapshot(runID: runID)
+        guard let point = spot.point, let front = await front(runID), let size = isInWindow ? VerifiedAXSession.frontTarget(front)?.frame.size : seen?.isWide == false ? seen?.imageSize : nil, size.width > 0,
+              isInWindow || seen?.window.map({ $0.windowID == front.windowID }) ?? true, let (camera, image) = await Self.camera(front, runID: runID) else {
             throw Stopped(reason: "chase needs a place in a picture of the window in front.", needsPicture: true)
         }
         let window = camera.target, picture = CGRect(origin: .zero, size: size), times = min(max(spot.amount ?? 20, 1), Chase.maxClicks)
@@ -1020,11 +1045,14 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let front = await front(context.runID), isInField || CursorText.document(front.processID) != nil, let window = VerifiedAXSession.frontTarget(front) else { return nil }
         try mayLose(CursorText.selection(front.processID), mayReplace: mayReplace, runID: context.runID)
         try await context.checkContinuation()
+        let isUsers = worker.observations.errand(runID: context.runID).objection(toLosing: CursorText.contents(window.processID)) != nil
+        defer { if !isUsers, let made = CursorText.contents(window.processID) { worker.observations.filled(made, runID: context.runID) } }
         do {
             let isListed = !isInField && text.contains("\n") && (CursorText.isInList(front.processID) || CursorText.startsWithTitle(text, front.processID))
             guard try await isListed ? CursorText.typeLines(text, into: window, runID: context.runID) : CursorText.type(text, into: window, runID: context.runID) else { return nil }
         } catch let error as ScreenError {
-            throw Stopped(reason: "the words may not all have gone in. \(error.localizedDescription)")
+            let shown = CursorText.contents(window.processID).map { " The box says “\($0.suffix(200))” now." } ?? ""
+            throw Stopped(reason: "the words may not all have gone in. \(error.localizedDescription)\(shown)")
         }
         PerfMark.write("do.wrote", runID: context.runID)
         worker.observations.wrote(text, runID: context.runID)

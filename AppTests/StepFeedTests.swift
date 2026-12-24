@@ -29,4 +29,13 @@ final class StepFeedTests: XCTestCase {
             XCTAssertEqual(feed.isRunaway, isRunaway, steps[0])
         }
     }
+
+    func testStepsInPlainWordsAreTakenAsTheyWereMeant() {
+        for (reply, meant) in [
+            ("click the red square\n2. write \"a \\\"b\\\"\\nc\"\ndone Drawn.", SightProvider.Reply.steps(["click the red square", "write a \"b\"\nc"], say: "Drawn.", replaces: false)),
+            ("write \"1. e4 e5\" replaces true", .steps(["write 1. e4 e5"], say: "", replaces: true)),
+            ("<step>key cmd+s</step>", .steps(["key cmd+s"], say: "", replaces: false)),
+            ("done: It is 18.", .done("It is 18.")), ("done", .needsTools), ("I would look in the calendar.", .needsTools), ("tools", .needsTools),
+        ] { XCTAssertEqual(SightProvider.Reply(reply), meant, reply) }
+    }
 }

@@ -679,8 +679,8 @@ final class AgentCoordinator: ObservableObject {
                 initialTools = inspection.union([NamedStepsTool.name])
             }
         }
-        let selectedBrain = selected
-        var brain: any ModelProvider = ahead.map { EarlyTurnProvider(base: selectedBrain, turn: $0) } ?? selected
+        let selectedBrain: any ModelProvider = SightProvider(selected) ?? selected
+        var brain: any ModelProvider = ahead.map { EarlyTurnProvider(base: selectedBrain, turn: $0) } ?? selectedBrain
         if let steps, quick != nil || searching != nil {
             PerfMark.write("steps.begin", runID: runID)
             steps.first = quick

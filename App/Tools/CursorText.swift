@@ -352,6 +352,9 @@ enum CursorText {
         return true
     }
 
+    /// All that is in the box the cursor is in.
+    static func contents(_ pid: pid_t) -> String? { field(pid).flatMap { AXQuery.string($0, kAXValueAttribute) } }
+
     private static func field(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)

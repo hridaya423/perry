@@ -7,13 +7,21 @@ import PerryGuide
 /// The numbers a model gives places in a picture in.
 enum Places: Sendable {
     case pixels, thousandths
+    /// In thousandths as well, but the model is better at saying what it means.
+    case words
 
-    init(_ model: ModelCapabilities) { self = model.contains(.pointsInThousandths) ? .thousandths : .pixels }
+    init(_ model: ModelCapabilities) { self = model.contains(.losesAimWithTools) ? .words : model.contains(.pointsInThousandths) ? .thousandths : .pixels }
 
     func size(of picture: CGSize) -> CGSize { self == .pixels ? picture : CGSize(width: 1000, height: 1000) }
 
     /// Goes on from "click takes".
-    var told: String { self == .pixels ? "pixels from it" : "x,y from it, each from 0 to 1000 across and down the picture" }
+    var told: String {
+        switch self {
+        case .pixels: "pixels from it"
+        case .thousandths: "x,y from it, each from 0 to 1000 across and down the picture"
+        case .words: "what you see in it, as in click the red square at the bottom left"
+        }
+    }
 }
 
 extension CGPoint {
@@ -186,6 +194,8 @@ final class AgentObservationStore: @unchecked Sendable {
         let passed = actedAt.duration(to: taken) / .seconds(1)
         return "\(max(passed, 0).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_US_POSIX")).grouping(.never))) s after your last step"
     }
+
+    func filled(_ text: String, runID: UUID) { lock.withLock { errands[runID]?.filled(text) } }
 
     func wrote(_ text: String, onCanvas window: Int64? = nil, runID: UUID) {
         lock.withLock { errands[runID]?.wrote(text, onCanvas: window) }
