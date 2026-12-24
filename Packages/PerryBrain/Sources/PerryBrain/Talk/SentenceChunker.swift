@@ -11,8 +11,12 @@ public struct SentenceChunker: Sendable {
     private static let firstClauseMinimum = 28
 
     public mutating func feed(_ text: String) -> [String] {
+        // Appending can extend the final grapheme and change the preceding mark's lookahead.
+        let tail = buffer.index(buffer.endIndex, offsetBy: -2, limitedBy: buffer.startIndex) ?? buffer.startIndex
+        let offset = buffer.utf8.distance(from: buffer.startIndex, to: tail)
         buffer += text
-        guard let cut = lastBoundary(in: buffer) ?? firstClauseCut() else { return [] }
+        let scanStart = buffer.utf8.index(buffer.startIndex, offsetBy: offset)
+        guard let cut = cutPoint(from: scanStart) else { return [] }
         started = true
         var sentences: [String] = []
         var start = buffer.startIndex
@@ -36,33 +40,23 @@ public struct SentenceChunker: Sendable {
         return rest.isEmpty ? nil : rest
     }
 
-    private func firstClauseCut() -> String.Index? {
-        guard !started else { return nil }
-        var count = 0
-        var index = buffer.startIndex
+    private func cutPoint(from start: String.Index) -> String.Index? {
+        var lastBoundary: String.Index?
+        var firstClause: String.Index?
+        var index = start
         while index < buffer.endIndex {
             let next = buffer.index(after: index)
-            count += 1
-            if count >= Self.firstClauseMinimum, Self.clauseMarks.contains(buffer[index]),
-               next < buffer.endIndex, buffer[next].isWhitespace {
-                return next
+            if isBoundary(in: buffer, at: index, next: next) {
+                lastBoundary = next
+            } else if !started, lastBoundary == nil, firstClause == nil,
+                      Self.clauseMarks.contains(buffer[index]),
+                      next < buffer.endIndex, buffer[next].isWhitespace,
+                      buffer.index(buffer.startIndex, offsetBy: Self.firstClauseMinimum, limitedBy: next) != nil {
+                firstClause = next
             }
             index = next
         }
-        return nil
-    }
-
-    private func lastBoundary(in text: String) -> String.Index? {
-        var last: String.Index?
-        var index = text.startIndex
-        while index < text.endIndex {
-            let next = text.index(after: index)
-            if isBoundary(in: text, at: index, next: next) {
-                last = next
-            }
-            index = next
-        }
-        return last
+        return lastBoundary ?? firstClause
     }
 
     private func isBoundary(in text: String, at index: String.Index, next: String.Index) -> Bool {
