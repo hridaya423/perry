@@ -731,8 +731,8 @@ public actor AgentLoop {
         }
     }
 
-    /// Only the newest picture matters. What older views said does too: a price read ten steps ago is still the answer. Those stay until
-    /// they grow too long, and then many go at once, so whatever a provider has cached still counts.
+    /// Keep pictures from the latest comparison. Older text can still answer a question, so trim it
+    /// in batches only when it grows too long, preserving the provider's cached prefix.
     static func trimStaleObservations(_ messages: inout [ModelMessage]) {
         var screens = Set<String>()
         var observed = [Int]()
@@ -763,15 +763,20 @@ public actor AgentLoop {
             guard bytes <= limit else { break }
             if isWords(index) { kept.insert(index) }
         }
+        let fresh = ModelMessage.freshObservationImages(in: messages)
         for (age, index) in observed.reversed().enumerated().dropFirst() {
             guard case .toolResult(let callID, let content, let isError) = messages[index] else { continue }
             let old = text(in: content)
             guard age > 1, !kept.contains(index) else {
+                if fresh.contains(index) { continue }
                 let kept = content.filter { if case .image = $0 { false } else { true } }
                 if kept.count < content.count { messages[index] = .toolResult(callID: callID, content: kept.isEmpty ? [.text("[Older picture removed.]")] : kept, isError: isError) }
                 continue
             }
-            messages[index] = .toolResult(callID: callID, content: [.text("\(old.prefix(staleHead))\n[Older screen removed. Its element ids are stale.]")], isError: isError)
+            let pictures = fresh.contains(index) ? content.filter { if case .image = $0 { true } else { false } } : []
+            let note = pictures.isEmpty ? "Older screen removed." : "Screen text shortened."
+            let summary = "\(old.prefix(staleHead))\n[\(note) Its element ids are stale.]"
+            messages[index] = .toolResult(callID: callID, content: [.text(summary)] + pictures, isError: isError)
         }
     }
 
