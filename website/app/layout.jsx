@@ -1,5 +1,5 @@
 import localFont from 'next/font/local';
-import { SITE, title, description } from './release';
+import { SITE, title, description, socialImage } from './release';
 import './site.css';
 
 const display = localFont({
@@ -11,14 +11,7 @@ const display = localFont({
 const card = {
   title,
   description,
-  images: [
-    {
-      url: '/og.png',
-      width: 1200,
-      height: 630,
-      alt: 'A swift becomes a cursor in a trail of orange and blue light.',
-    },
-  ],
+  images: [socialImage],
 };
 export const metadata = {
   metadataBase: new URL(SITE),

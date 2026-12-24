@@ -1,4 +1,4 @@
-import { getRelease, GITHUB, SITE, LICENSE, firstBetaLicense } from './release';
+import { getRelease, GITHUB, SITE, socialImage, LICENSE, firstBetaLicense } from './release';
 import { guide, guides } from './guides';
 import { guideData } from './structured-data';
 import { Wordmark, Download, Swift } from './marks';
@@ -8,7 +8,7 @@ import { Burn } from './versus';
 export function guideMetadata(path) {
   const { title, description } = guide(path);
   const url = SITE + path;
-  const images = ['/og.png'];
+  const images = [socialImage];
   return {
     title,
     description,

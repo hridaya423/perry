@@ -1,4 +1,10 @@
 export const SITE = 'https://perry.hridya.tech/';
+export const socialImage = {
+  url: '/og.png?v=flight',
+  width: 1200,
+  height: 630,
+  alt: 'Perry. Control your Mac as you speak. A cursor leaves a trail of orange and blue light.',
+};
 export const REPO = 'hridaya423/perry';
 export const GITHUB = 'https://github.com/' + REPO;
 export const WRITEUP = 'https://www.hridya.tech/projects/perry';
