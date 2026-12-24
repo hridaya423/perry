@@ -38,7 +38,7 @@ export default function Page() {
       <h2>When to use something else</h2>
       <ul>
         <li>
-          <b>Banking and passwords.</b> Perry refuses those windows.
+          <b>Banking and passwords.</b> Close sensitive windows first. Perry’s <a href="/privacy">window checks</a> can miss unusual titles or other languages.
         </li>
         <li>
           <b>Jobs that must be right every time.</b> Use Shortcuts or a script. AI can misread a screen.

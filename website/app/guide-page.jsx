@@ -1,4 +1,4 @@
-import { getRelease, GITHUB, SITE } from './release';
+import { getRelease, GITHUB, SITE, LICENSE, firstBetaLicense } from './release';
 import { guide, guides } from './guides';
 import { guideData } from './structured-data';
 import { Wordmark, Download, Swift } from './marks';
@@ -63,6 +63,32 @@ function Wake() {
       </svg>
       <Swift />
     </div>
+  );
+}
+
+export function SourceLicenses() {
+  return (
+    <>
+      <a href={LICENSE.url}>{LICENSE.name}</a> on main.{' '}
+      <a href={firstBetaLicense.url}>{firstBetaLicense.name}</a> in the v0.1.0 source tag.
+    </>
+  );
+}
+
+export function SkydiveAccess() {
+  return (
+    <p>
+      Regular Skydive access requires an eligible ChatGPT Pro plan or Business Premium seat.{' '}
+      {Date.now() < Date.parse('2027-01-02T18:00:00Z') && (
+        <>
+          Eligible Plus and Business Standard users can try it for up to 60 minutes a week until January 2,
+          2027 at 10 a.m. Pacific. The Plus offer excludes the UK, EEA and Switzerland.{' '}
+        </>
+      )}
+      <a href="https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows">
+        Check current eligibility
+      </a>.
+    </p>
   );
 }
 

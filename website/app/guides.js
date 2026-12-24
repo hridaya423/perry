@@ -1,12 +1,12 @@
-const updated = '2026-12-23';
+const updated = '2026-12-24';
 export const guides = [
   {
     path: 'compare',
     trail: 'Compare',
     title: 'Perry vs Skydive, HeyClicky and Freefall | Perry',
-    heading: 'Which one is for you?',
+    heading: 'Which Mac assistant fits your setup?',
     description:
-      'Four AI apps that control your computer: Perry, OpenAI Skydive, HeyClicky and Freefall. Pick what you need and see which ones fit.',
+      'Compare Perry, OpenAI Skydive, HeyClicky and Freefall by Mac compatibility, AI plans, local models and price.',
     updated,
   },
   {
@@ -33,7 +33,7 @@ export const guides = [
     path: 'freefall-alternative',
     trail: 'Freefall alternative',
     under: 'compare',
-    title: 'Freefall alternative for Mac with any AI plan | Perry',
+    title: 'Freefall alternative for Mac with Claude or Google | Perry',
     heading: 'Perry or Freefall?',
     description:
       'Two free, open-source apps that control a Mac by voice. Compare installation, AI plans, guidance, privacy and platforms.',

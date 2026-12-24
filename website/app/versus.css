@@ -120,6 +120,10 @@
     font-weight: 600;
     line-height: 1.02;
   }
+  a {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
   .number {
     position: relative;
     display: block;

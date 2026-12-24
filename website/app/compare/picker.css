@@ -2,6 +2,20 @@
   h1 {
     font-size: clamp(42px, 6.4vw, 118px);
   }
+  .choice {
+    max-width: 72ch;
+    margin-top: 1em;
+    color: #d3d0cc;
+    font-size: clamp(17px, 1.45vw, 23px);
+    line-height: 1.45;
+    letter-spacing: -0.02em;
+    text-wrap: pretty;
+  }
+  .choice a {
+    text-decoration: underline;
+    text-decoration-color: #7d5133;
+    text-underline-offset: 0.2em;
+  }
   .needs {
     display: flex;
     flex-wrap: wrap;
@@ -26,7 +40,7 @@
     align-items: baseline;
     gap: 1.2em;
     min-height: 2.3em;
-    margin-top: 0.7em;
+    margin-top: 1em;
     font-size: clamp(20px, 2.1vw, 36px);
     letter-spacing: -0.03em;
   }

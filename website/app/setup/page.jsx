@@ -24,10 +24,11 @@ export default async function Page() {
           Open <b>Settings → Brain</b> and connect one of the options below.
         </li>
       </ol>
-      <h2>Use your Claude plan</h2>
+      <h2>Can I use my Claude plan with Perry for Mac?</h2>
       <p>
-        Install Claude Code and sign in with your Claude account. Perry finds it on your Mac. You don’t need an API
-        key.
+        Yes, if your plan includes Claude Code. Install Claude Code and sign in there. In Perry, open
+        <b> Settings → Brain</b> and choose <b>Claude Code</b>. You don’t need an API key or a separate Perry
+        subscription. Your Claude usage limits still apply.
       </p>
       <h2>Use your ChatGPT plan</h2>
       <p>
@@ -59,11 +60,11 @@ export default async function Page() {
         Together AI or Fireworks. Any other service with an OpenAI-compatible API works too. Keys are saved in the
         macOS Keychain, and the provider bills you directly.
       </p>
-      <h2>Use Ollama or another local model</h2>
+      <h2>Can I use Perry without a subscription?</h2>
       <p>
-        Start your model server and pick it in Perry. Ollama, LM Studio, llama.cpp, vLLM and Jan are listed, each at
-        its usual address, such as <code>http://127.0.0.1:11434</code> for Ollama. To work with your screen, choose
-        a model that can read images and call tools. Small models make more mistakes.
+        Yes. Start Ollama with a local model that can read images and call tools. Choose <b>Ollama</b> in
+        <b> Settings → Brain</b>. The usual address is <code>http://127.0.0.1:11434</code>. You can also use
+        LM Studio, llama.cpp, vLLM or Jan. Small models make more mistakes.
       </p>
       <h2>Give your first command</h2>
       <ul>

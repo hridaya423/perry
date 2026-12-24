@@ -5,7 +5,8 @@ export const WRITEUP = 'https://www.hridya.tech/projects/perry';
 export const title = 'Perry | Free AI that controls your Mac by voice';
 export const description =
   'Ask Perry how to do something and it points at each control. Or let it click and type for you. Free and open source for Apple silicon, macOS 14+.';
-export const LICENSE = { name: 'Apache 2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0' };
+export const LICENSE = { name: 'Apache 2.0', url: GITHUB + '/blob/main/LICENSE' };
+export const firstBetaLicense = { name: 'AGPL v3', url: GITHUB + '/blob/v0.1.0/LICENSE' };
 export const updated = '2026-12-24';
 
 export async function getRelease() {
@@ -33,7 +34,7 @@ function questions(version) {
   return [
     {
       q: 'What is Perry?',
-      a: `Perry is a free, open-source AI helper that lives in your Mac’s notch. Ask how to do something in any app, and Perry points at each control in turn. Ask it to do the task, and it does the work while you watch, with a stop button always in reach.`,
+      a: `Perry for Mac is a free, open-source AI assistant by Hridya Agrawal. It lives in your Mac’s notch. Ask how to do something in any app, and Perry points at each control in turn. Ask it to do the task, and it does the work while you watch, with a stop button always in reach.`,
     },
     {
       q: 'How do I ask Perry something?',
@@ -41,11 +42,15 @@ function questions(version) {
     },
     {
       q: 'What does it cost?',
-      a: `Perry is free and open source under ${LICENSE.name}. You don’t need a Perry account or subscription. Your AI provider may charge for a plan or API use.`,
+      a: `Perry is free. You don’t need a Perry account or subscription. Your AI provider may charge for a plan or API use.`,
+    },
+    {
+      q: 'Which license does Perry use?',
+      a: `The current source uses ${LICENSE.name}. The v0.1.0 source tag contains ${firstBetaLicense.name}.`,
     },
     {
       q: 'Which AI plans can I use?',
-      a: `Claude and ChatGPT connect directly. Google AI Pro and Ultra, GitHub Copilot, Cursor, Grok, Mistral, Kimi and others connect through their own coding agents, which you can add in Perry’s settings. You can also use an API key or a local model.`,
+      a: `Connect Claude through Claude Code or ChatGPT through Codex. Google AI Pro and Ultra, GitHub Copilot, Cursor, Grok, Mistral, Kimi and others connect through their own coding agents, which you can add in Perry’s settings. You can also use an API key or a local model.`,
     },
     {
       q: 'Which Macs does it run on?',
@@ -53,7 +58,7 @@ function questions(version) {
     },
     {
       q: 'What can it see?',
-      a: `Only the window you’re working in, and only during a session you start. Perry never reads or acts in banking, password manager or checkout windows. It explains Accessibility, Screen Recording and Microphone access before macOS asks for each one.`,
+      a: `Only the window you’re working in, and only during a session you start. Perry blocks known password managers and checks window titles for English words related to banking, sign-in and payment. It can miss unusual titles and other languages. Close sensitive windows before starting.`,
     },
     {
       q: 'Does it keep my screenshots?',
@@ -69,7 +74,7 @@ function questions(version) {
     },
     {
       q: 'Is there a free alternative to OpenAI Skydive?',
-      a: `Yes, Perry is one. Skydive comes with ChatGPT Pro, from $100 a month, and needs macOS 26. Perry is free, runs on macOS 14 or later, and works with the AI plan or API key you already have.`,
+      a: `Yes, Perry is one. Regular Skydive access requires an eligible ChatGPT Pro plan or Business Premium seat and macOS 26 or later on a Mac. Perry is free, runs on macOS 14 or later, and works with the AI plan or API key you already have.`,
     },
     {
       q: 'Is it out yet?',

@@ -37,7 +37,7 @@ export default async function Home() {
           <Flight />
           <div className="hero-bottom">
             <p>
-              Talk to Perry. It points, clicks and types as you speak.
+              Talk to Perry. It points, clicks and types for you.
               <br />
               <span>Free and open source.</span>
             </p>
@@ -46,6 +46,12 @@ export default async function Home() {
         </section>
         <Examples />
         <Compare />
+        <nav className="more rivals" aria-label="Compare Perry with other assistants">
+          <a href="/compare">Compare all four</a>
+          <a href="/skydive-alternative">Skydive</a>
+          <a href="/heyclicky-alternative">HeyClicky</a>
+          <a href="/freefall-alternative">Freefall</a>
+        </nav>
         <Models />
         <Routine />
       </main>

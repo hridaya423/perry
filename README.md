@@ -7,7 +7,7 @@
 
 <h3 align="center">Ask how to do anything on your Mac.<br>Perry points at the button, or clicks it for you.</h3>
 
-<p align="center">Free and open source. No account. Use the ChatGPT or Claude plan you already pay for, or any API key.</p>
+<p align="center">Free and open source. Use your Claude, ChatGPT, Google or Copilot plan, an API key or a local model.</p>
 
 <p align="center">
   <a href="https://github.com/hridaya423/perry/releases/latest"><img alt="Download Perry for macOS" src="https://img.shields.io/badge/Download_for_macOS-0.1.0_beta-202420?style=for-the-badge&logo=apple&logoColor=F3F0E8&labelColor=3C7765" height="40"></a>
@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> · <a href="#what-perry-does">Features</a> · <a href="#bring-your-own-brain">Brains</a> · <a href="App/Resources/CHANGELOG.md">Changelog</a> · <a href="https://github.com/hridaya423/perry/issues">Issues</a>
+  <a href="https://perry.hridya.tech">Website</a> · <a href="#install">Install</a> · <a href="#what-perry-does">Features</a> · <a href="#bring-your-own-brain">Brains</a> · <a href="App/Resources/CHANGELOG.md">Changelog</a> · <a href="https://github.com/hridaya423/perry/issues">Issues</a>
 </p>
 
 <br>
@@ -32,7 +32,13 @@
   <sub>Real screen recording, sped up in places. Perry points at Appearance, then at Dark, then does the last step.</sub>
 </p>
 
-Perry opens from the notch at the top of your screen. Hold <kbd>⌃</kbd><kbd>⌥</kbd> and talk, or type. Ask how to do something, and Perry points at each control in the app you have open. Ask Perry to do the task, and it does the work while you watch, with a stop button always in reach.
+Perry for Mac by Hridya Agrawal is a free, open-source alternative to [OpenAI Skydive](https://perry.hridya.tech/skydive-alternative) and [HeyClicky](https://perry.hridya.tech/heyclicky-alternative) for Apple silicon Macs running macOS 14 Sonoma or later.
+
+Perry opens from the notch at the top of your screen. Hold <kbd>⌃</kbd><kbd>⌥</kbd> to talk, or double-tap <kbd>⌃</kbd> to type. Ask “How do I turn on dark mode?” and Perry points to each control. Say “Turn on dark mode” and Perry clicks for you. You can stop it at any step.
+
+[Download the signed and notarized beta](https://github.com/hridaya423/perry/releases/latest) and [connect your AI](https://perry.hridya.tech/setup). Choose Claude Code, ChatGPT through Codex, a supported Google or Copilot agent, an API key or Ollama. Your provider’s fees and limits still apply.
+
+[Compare Perry with Freefall](https://perry.hridya.tech/freefall-alternative) · [Compare all four apps](https://perry.hridya.tech/compare) · [Check screen access](https://perry.hridya.tech/privacy)
 
 > [!NOTE]
 > Perry is in public beta. Report problems through [Issues](https://github.com/hridaya423/perry/issues).
@@ -78,7 +84,7 @@ Perry has no account and no subscription. Pick the model that does the thinking 
 | Claude Code | A Claude plan and the Claude Code CLI. |
 | API key | A key for OpenAI, Anthropic, Gemini, OpenRouter, xAI, Groq, Cerebras, Mistral, DeepSeek, Together, Fireworks, or any OpenAI-compatible endpoint. |
 | On this Mac | Nothing. Perry answers in text until you set up a brain. Local servers such as Ollama also work. |
-| ACP agent | Any agent from the Agent Client Protocol registry, such as Gemini CLI or Goose. |
+| ACP agent | Any agent from the Agent Client Protocol registry, such as Google Antigravity with a Google AI plan, GitHub Copilot, Cursor or Goose. |
 
 Perry stores API keys in the macOS Keychain.
 
@@ -103,7 +109,7 @@ The server uses the `perry-mcp` helper bundled with Perry. If you installed Perr
 ## Privacy
 
 - Screen capture runs only during a session that you start.
-- Perry never reads or acts in a password manager, and it asks before it looks at a banking, sign-in or checkout window.
+- Perry blocks known password managers and checks window titles for English words related to banking, sign-in and payment. Unusual titles and other languages can slip through. Close sensitive windows before starting.
 - Perry asks before it sends, pays or deletes something you didn’t ask for.
 - Memory starts only after you agree during onboarding. Erase it by category or in full.
 - Perry has no server and no telemetry. Requests go only to the brain and the integrations that you choose.
@@ -167,4 +173,4 @@ swift test --package-path Packages/PerryCore
 
 ## License
 
-[Apache-2.0](LICENSE)
+The current source uses [Apache 2.0](LICENSE). The [v0.1.0 source tag](https://github.com/hridaya423/perry/blob/v0.1.0/LICENSE) contains AGPL v3.

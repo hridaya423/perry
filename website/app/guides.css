@@ -12,6 +12,16 @@
 .more a {
   padding: 0.5em 0;
 }
+.rivals {
+  justify-content: center;
+  padding-block: 1em;
+  white-space: nowrap;
+}
+.rivals a {
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+  text-decoration-color: #7d5133;
+}
 .more [aria-current] {
   color: var(--paper);
 }

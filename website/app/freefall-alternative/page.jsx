@@ -1,6 +1,5 @@
-import { GuidePage, Versus, Sources, guideMetadata } from '../guide-page';
+import { GuidePage, SourceLicenses, Versus, Sources, guideMetadata } from '../guide-page';
 import Models from '../models';
-import { LICENSE } from '../release';
 const path = 'freefall-alternative';
 export const metadata = guideMetadata(path);
 
@@ -53,7 +52,7 @@ export default function Page() {
           ],
           ['API keys and local models', 'Yes', 'Yes'],
           ['Asks before it sends or deletes', 'Yes', 'Yes'],
-          ['License', LICENSE.name, 'MIT'],
+          ['License', <SourceLicenses />, 'MIT'],
         ]}
       />
       <h2>When to choose Freefall</h2>

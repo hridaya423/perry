@@ -48,8 +48,8 @@ export default function Page() {
       </p>
       <h2>Check it yourself</h2>
       <p>
-        The code is public. The list of refused windows and the approval rules are in{' '}
-        <a href="https://github.com/hridaya423/perry/blob/main/Packages/PerryCore/Sources/PerryCore/TrustGuard.swift">
+        For the v0.1.0 beta, see the blocked apps, title checks and approval rules in{' '}
+        <a href="https://github.com/hridaya423/perry/blob/v0.1.0/Packages/PerryCore/Sources/PerryCore/TrustGuard.swift">
           TrustGuard.swift
         </a>
         .

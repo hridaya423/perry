@@ -1,5 +1,5 @@
 import { guide } from './guides';
-import { SITE, REPO, WRITEUP, title, description, updated, LICENSE } from './release';
+import { SITE, REPO, WRITEUP, title, description, updated } from './release';
 const AUTHOR = 'https://www.hridya.tech/#person';
 export function structuredData({ version, dmg, release, faq }) {
   const shot = (file, caption) => ({
@@ -59,7 +59,6 @@ export function structuredData({ version, dmg, release, faq }) {
         downloadUrl: dmg.browser_download_url,
         installUrl: dmg.browser_download_url,
         fileSize: `${Math.round(dmg.size / 1048576)} MB`,
-        license: LICENSE.url,
         isAccessibleForFree: true,
         offers: {
           '@type': 'Offer',

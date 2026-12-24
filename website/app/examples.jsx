@@ -410,7 +410,7 @@ export default function Examples() {
         <h2>
           {
             [
-              'Perry can start before you finish speaking.',
+              'Start a stopwatch with your voice.',
               'Perry can show you where to click.',
               'Perry can type in the app you’re using.',
             ][sample]
@@ -496,8 +496,7 @@ export default function Examples() {
             </button>
           </div>
           <p className="caption">
-            Hold <kbd aria-label="Control">⌃</kbd> <kbd aria-label="Option">⌥</kbd> and talk. Clock opens
-            while you speak. Start waits for you to let go.
+            Hold <kbd aria-label="Control">⌃</kbd> <kbd aria-label="Option">⌥</kbd> and ask Perry to open Clock and start the stopwatch. Then let go.
           </p>
         </>
       ) : sample === 1 ? (

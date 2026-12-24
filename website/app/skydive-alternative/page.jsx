@@ -1,7 +1,6 @@
-import { GuidePage, Versus, Sources, guideMetadata } from '../guide-page';
+import { GuidePage, SourceLicenses, SkydiveAccess, Versus, Sources, guideMetadata } from '../guide-page';
 import Models from '../models';
 import { Tally } from '../versus';
-import { LICENSE } from '../release';
 const path = 'skydive-alternative';
 export const metadata = guideMetadata(path);
 
@@ -19,13 +18,13 @@ const rounds = [
     them: 'OpenAI',
     their: 'and nothing else.',
     we: 'Perry runs on',
-    us: 'Any AI',
+    us: 'Your AI',
     ours: 'Claude, ChatGPT, Google, Copilot or a model on your Mac.',
   },
   {
-    who: 'Skydive stops after',
+    who: 'Skydive includes about',
     them: '5 hours',
-    their: 'a week, roughly, on the $100 plan.',
+    their: 'a week on the $100 plan. Usage is shared with Work and Codex.',
     we: 'Perry has',
     us: 'No cap',
     ours: 'Only your AI provider’s own limits apply.',
@@ -43,9 +42,13 @@ const rounds = [
 const show = (
   <>
     <Tally count={17719} label="moving targets hit. One got away.">
-      We ran a development build of Perry’s click engine for ten minutes on a Mac mini, with lookalike decoys
-      on screen. Each bird is one hit. It clicked nothing by mistake. This tests Perry’s hands, with no AI
-      model involved, so it can’t be compared with Skydive’s published times.
+      Each bird marks a hit in ten one-minute trials on a Mac mini. An earlier development build faced four
+      lookalike decoys per trial. One target timed out. There were no wrong clicks. We tested the click
+      driver alone, without speech or AI reasoning. The result can’t tell you which app finishes a task
+      faster.{' '}
+      <a href="https://github.com/hridaya423/perry/blob/515ca965468eb3465316577a71284026ed993d6c/docs/perry-latency.md#L56">
+        Read the method and results
+      </a>.
     </Tally>
     <Models />
   </>
@@ -72,8 +75,8 @@ export default function Page() {
           ['Local models', 'Yes, through Ollama, LM Studio and others', 'No'],
           ['Points at the screen', 'Yes. It waits for your click, then shows the next step.', 'Yes'],
           ['Learns a task you show it', 'Yes, as a routine', 'Not described in its help pages'],
-          ['UK, EEA and Switzer\u00adland', 'Yes', 'Business Premium only'],
-          ['Source code', `Open, ${LICENSE.name}`, 'Closed'],
+          ['UK, EEA and Switzer\u00adland', 'Yes', 'Business Premium for regular access'],
+          ['Source code', <SourceLicenses />, 'Closed'],
         ]}
       />
       <h2>If you can’t get Skydive</h2>
@@ -82,11 +85,11 @@ export default function Page() {
         also needs macOS 26. Perry runs on any Apple silicon Mac with macOS 14 or later, and sets no country
         limits. Check that the AI you choose works where you live.
       </p>
-      <h2>Trying Skydive without Pro</h2>
+      <h2>Which ChatGPT plans work?</h2>
+      <SkydiveAccess />
       <p>
-        ChatGPT Plus subscribers outside those regions can try Skydive for up to 60 minutes a week until
-        January 2, 2027. After that it needs Pro or Business Premium. Perry works with Plus through Codex, and
-        that doesn’t have an end date.
+        The five-hour estimate for Pro varies with usage. Available credits can extend a task.
+        Perry works with ChatGPT Plus through Codex, subject to your plan’s limits.
       </p>
       <h2>When to choose Skydive</h2>
       <p>

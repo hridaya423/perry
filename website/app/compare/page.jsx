@@ -1,6 +1,5 @@
-import { GuidePage, Sources, guideMetadata } from '../guide-page';
+import { GuidePage, SourceLicenses, SkydiveAccess, Sources, guideMetadata } from '../guide-page';
 import { guide } from '../guides';
-import { LICENSE } from '../release';
 import Picker from './picker';
 import './picker.css';
 const path = 'compare';
@@ -11,7 +10,7 @@ const rows = [
   [
     'Price',
     'Free',
-    'From $100 a month, with ChatGPT Pro',
+    'Pro from $100 a month, or Business Premium',
     'Free with a daily limit, then $20 or $100 a month',
     'Free',
   ],
@@ -25,13 +24,14 @@ const rows = [
   ['Mac', 'macOS 14, Apple silicon', 'macOS 26', 'macOS 14.2', 'macOS 14, Apple silicon'],
   ['Windows', 'No', 'Yes', 'Yes', 'Early preview'],
   ['Points at the screen', 'Yes, and can take over at any step', 'Yes', 'Yes', 'Yes, in Guide mode'],
-  ['Source code', `Open, ${LICENSE.name}`, 'Closed', 'Closed', 'Open, MIT'],
+  ['Source code', <SourceLicenses />, 'Closed', 'Closed', 'Open, MIT'],
 ];
 
 export default function Page() {
   return (
     <GuidePage path={path} hero={<Picker heading={guide(path).heading} />}>
       <h2>All four, side by side</h2>
+      <SkydiveAccess />
       <table className="four">
         <thead>
           <tr>
@@ -57,9 +57,7 @@ export default function Page() {
         </tbody>
       </table>
       <p>
-        Read more about Perry and <a href="/skydive-alternative">Skydive</a>,{' '}
-        <a href="/heyclicky-alternative">HeyClicky</a> or <a href="/freefall-alternative">Freefall</a>. For
-        speed, see <a href="/#compare">who finished first</a>. Perry hasn’t been timed in those tests yet.
+        For speed, see <a href="/#compare">who finished first</a>. Perry hasn’t been timed in those tests yet.
       </p>
       <Sources
         links={[

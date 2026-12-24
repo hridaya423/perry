@@ -1,7 +1,6 @@
-import { GuidePage, Versus, Sources, guideMetadata } from '../guide-page';
+import { GuidePage, SourceLicenses, Versus, Sources, guideMetadata } from '../guide-page';
 import Models from '../models';
 import { Ask } from '../versus';
-import { LICENSE } from '../release';
 const path = 'heyclicky-alternative';
 export const metadata = guideMetadata(path);
 
@@ -77,7 +76,7 @@ export default function Page() {
           ['Local models', 'Yes', 'No'],
           ['Account', 'None', 'Required'],
           ['Your conver\u00adsations', 'Kept on your Mac', 'Kept by HeyClicky so it can remember'],
-          ['Source code', `Open, ${LICENSE.name}`, 'Closed. The original Clicky project is open.'],
+          ['Source code', <SourceLicenses />, 'Closed. The original Clicky project is open.'],
         ]}
       />
       <h2>From “show me” to “do it”</h2>
