@@ -137,7 +137,7 @@ enum WindowLook {
                         for piece in pieces {
                             let isOnScreen = ids.contains(piece.id)
                             let shown = seen[piece.id] ?? far[piece.id]
-                            text.add(.init(said: shown.map { [$0] } ?? [piece.role == "AXStaticText" ? piece.value : nil, piece.label].compactMap(\.self), mark: isOnScreen ? nil : marked(piece, words: said, usable: usable), isOnScreen: isOnScreen))
+                            text.add(.init(said: shown.map { [$0] } ?? [piece.role == "AXStaticText" ? piece.value : nil, piece.label].compactMap(\.self), mark: isOnScreen ? nil : marked(piece, words: said, usable: usable), isOnScreen: isOnScreen), frame: piece.frame)
                         }
                         let (further, isCut) = text.beyondScreen(maxBytes: isThorough ? 40_000 : maxElsewhere)
                         more = further.isEmpty ? "" : "\nThe rest of the page, further down or up (press and type reach these by name as well, without scrolling):\n\(further.joined(separator: "\n"))" + (isCut ? "\n\(isThorough ? "(and more)" : seeAll)" : "")
