@@ -21,8 +21,9 @@ export default function Page() {
       </p>
       <h2>Handing over a task</h2>
       <p>
-        Say what you want and Perry clicks and types through it, listing each action as it goes. It asks once before
-        it sends, deletes, overwrites or buys. You can pause it, take over halfway or stop it.
+        Say what you want and Perry clicks and types through it, listing each action as it goes. “Send this
+        email” sends it. If a step would send, delete or buy something you didn’t ask for, Perry stops and shows you
+        first. You can pause it, take over halfway or stop it.
       </p>
       <h2>Repeating a task</h2>
       <p>
@@ -38,7 +39,8 @@ export default function Page() {
       <h2>When to use something else</h2>
       <ul>
         <li>
-          <b>Banking and passwords.</b> Close sensitive windows first. Perry’s <a href="/privacy">window checks</a> can miss unusual titles or other languages.
+          <b>Banking and passwords.</b> Close sensitive windows first. Perry never types into password
+          boxes, and its <a href="/privacy">window checks</a> can miss unusual titles or other languages.
         </li>
         <li>
           <b>Jobs that must be right every time.</b> Use Shortcuts or a script. AI can misread a screen.

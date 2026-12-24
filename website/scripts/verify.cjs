@@ -525,9 +525,8 @@ async function verify(browser, root, width, height, reduce) {
     await page.locator('a.skip').focus();
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.activeElement.id === 'examples');
-    if (app.softwareVersion === '0.1.0') assert.equal(app.license, undefined);
-    assert.ok(llms.includes('https://github.com/hridaya423/perry/blob/main/LICENSE'));
-    assert.ok(llms.includes('https://github.com/hridaya423/perry/blob/v0.1.0/LICENSE'));
+    assert.equal(app.license, 'https://github.com/hridaya423/perry/blob/main/LICENSE');
+    assert.ok(llms.includes(app.license));
     for (const [start, id] of [
       ['?jump=compare', 'compare'],
       ['?jump=examples', 'examples'],

@@ -17,7 +17,7 @@ export default async function Page() {
           notarized it, so it opens like any other app.
         </li>
         <li>
-          Open Perry. It asks for Accessibility to click and type, Screen Recording to see the window you’re using,
+          Open Perry. It asks for Accessibility to click and type, Screen Recording to see your apps,
           and Microphone to hear you.
         </li>
         <li>
@@ -32,7 +32,8 @@ export default async function Page() {
       </p>
       <h2>Use your ChatGPT plan</h2>
       <p>
-        Choose ChatGPT and sign in. Perry connects through Codex, so your normal ChatGPT plan limits apply.
+        Choose <b>ChatGPT</b> and sign in. Perry connects through Codex, OpenAI’s own tool, and installs it if your Mac
+        doesn’t have it. Your normal ChatGPT plan limits apply.
       </p>
       <h2>Use your Google, Copilot, Cursor or other plan</h2>
       <p>
@@ -81,6 +82,11 @@ export default async function Page() {
       <p>
         Open System Settings and ask “How do I turn on dark mode?” Perry points at each step. Ask “Turn on dark
         mode” and it does the clicking. You can pause, take over or stop at any time.
+      </p>
+      <p>
+        If English is your Mac’s main language, Perry can start before you finish the sentence. It only opens and
+        finds things early, and waits for you to let go of the keys before it does anything else. You can turn this
+        off in <b>Settings → Brain</b>.
       </p>
       <h2>If something doesn’t work</h2>
       <p>

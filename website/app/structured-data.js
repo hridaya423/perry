@@ -1,13 +1,7 @@
 import { guide } from './guides';
-import { SITE, REPO, WRITEUP, title, description, updated } from './release';
+import { SITE, REPO, WRITEUP, LICENSE, title, description, updated } from './release';
 const AUTHOR = 'https://www.hridya.tech/#person';
 export function structuredData({ version, dmg, release, faq }) {
-  const shot = (file, caption) => ({
-    '@type': 'ImageObject',
-    url: `https://raw.githubusercontent.com/${REPO}/main/.github/assets/${file}`,
-    caption,
-  });
-
   const graph = {
     '@context': 'https://schema.org',
     '@graph': [
@@ -60,6 +54,7 @@ export function structuredData({ version, dmg, release, faq }) {
         installUrl: dmg.browser_download_url,
         fileSize: `${Math.round(dmg.size / 1048576)} MB`,
         isAccessibleForFree: true,
+        license: LICENSE.url,
         offers: {
           '@type': 'Offer',
           price: '0',
@@ -68,17 +63,14 @@ export function structuredData({ version, dmg, release, faq }) {
         },
         author: { '@id': AUTHOR },
         image: `${SITE}og.png`,
-        screenshot: [
-          shot('guide.png', 'A guide step in the notch with Done and Do it for me buttons'),
-          shot('task.png', 'A running task in the notch with Pause, Take over and Stop'),
-        ],
         featureList: [
           'Points at each control in any Mac app, one step at a time',
           'Does the task for you while you watch, with a stop button in reach',
           'Answers questions about the window in front of you',
           'Saves a task you show it once as a routine',
           'Works with Claude, ChatGPT, Google, GitHub Copilot, Cursor and other AI plans, an API key, or a model on your Mac',
-          'Asks once before any action you cannot undo',
+          'Starts opening apps while you are still talking',
+          'Stops before it sends, pays for or deletes something you did not ask for',
         ],
         sameAs: [`https://github.com/${REPO}`, WRITEUP],
         subjectOf: { '@type': 'TechArticle', url: WRITEUP },

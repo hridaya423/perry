@@ -1,4 +1,4 @@
-import { getRelease, GITHUB, SITE, socialImage, LICENSE, firstBetaLicense } from './release';
+import { getRelease, GITHUB, SITE, socialImage, LICENSE } from './release';
 import { guide, guides } from './guides';
 import { guideData } from './structured-data';
 import { Wordmark, Download, Swift } from './marks';
@@ -67,12 +67,7 @@ function Wake() {
 }
 
 export function SourceLicenses() {
-  return (
-    <>
-      <a href={LICENSE.url}>{LICENSE.name}</a> on main.{' '}
-      <a href={firstBetaLicense.url}>{firstBetaLicense.name}</a> in the v0.1.0 source tag.
-    </>
-  );
+  return <>Open, <a href={LICENSE.url}>{LICENSE.name}</a></>;
 }
 
 export function SkydiveAccess() {

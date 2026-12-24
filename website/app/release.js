@@ -12,7 +12,6 @@ export const title = 'Perry | Free AI that controls your Mac by voice';
 export const description =
   'Ask Perry how to do something and it points at each control. Or let it click and type for you. Free and open source for Apple silicon, macOS 14+.';
 export const LICENSE = { name: 'Apache 2.0', url: GITHUB + '/blob/main/LICENSE' };
-export const firstBetaLicense = { name: 'AGPL v3', url: GITHUB + '/blob/v0.1.0/LICENSE' };
 export const updated = '2026-12-24';
 
 export async function getRelease() {
@@ -52,7 +51,7 @@ function questions(version) {
     },
     {
       q: 'Which license does Perry use?',
-      a: `The current source uses ${LICENSE.name}. The v0.1.0 source tag contains ${firstBetaLicense.name}.`,
+      a: `${LICENSE.name}, starting with version 0.2.0. The first beta, 0.1.0, was released under AGPL v3.`,
     },
     {
       q: 'Which AI plans can I use?',
@@ -64,7 +63,7 @@ function questions(version) {
     },
     {
       q: 'What can it see?',
-      a: `Only the window you’re working in, and only during a session you start. Perry blocks known password managers and checks window titles for English words related to banking, sign-in and payment. It can miss unusual titles and other languages. Close sensitive windows before starting.`,
+      a: `The window you’re working in, or your whole screen when a task needs more than one window, and only during a session you start. Perry stays out of known password managers. It asks before it looks at a window whose title mentions banking, sign-in or payment, unless your request is about that window. It checks for English words, so it can miss unusual titles and other languages. Close sensitive windows before starting.`,
     },
     {
       q: 'Does it keep my screenshots?',
@@ -76,7 +75,7 @@ function questions(version) {
     },
     {
       q: 'Will it act without asking?',
-      a: `Not on anything that can’t be undone. Sending, deleting, overwriting and buying wait for your click. Your voice alone is never enough.`,
+      a: `Asking is your approval. If you say “send this email”, Perry sends it. If a step would send, pay for or delete something you didn’t ask for, Perry stops and shows you first. It goes by the English names on buttons, so it can miss some. You can stop it at any time.`,
     },
     {
       q: 'Is there a free alternative to OpenAI Skydive?',

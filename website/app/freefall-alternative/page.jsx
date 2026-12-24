@@ -51,8 +51,8 @@ export default function Page() {
             'Yes, in Guide mode, which never clicks',
           ],
           ['API keys and local models', 'Yes', 'Yes'],
-          ['Asks before it sends or deletes', 'Yes', 'Yes'],
-          ['License', <SourceLicenses />, 'MIT'],
+          ['Asks before it sends or deletes', 'Yes, unless you asked for it', 'Yes'],
+          ['Source code', <SourceLicenses />, 'Open, MIT'],
         ]}
       />
       <h2>When to choose Freefall</h2>

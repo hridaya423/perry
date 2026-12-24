@@ -1,5 +1,6 @@
 import { GuidePage, SourceLicenses, SkydiveAccess, Sources, guideMetadata } from '../guide-page';
 import { guide } from '../guides';
+import { getRelease } from '../release';
 import Picker from './picker';
 import './picker.css';
 const path = 'compare';
@@ -27,7 +28,8 @@ const rows = [
   ['Source code', <SourceLicenses />, 'Closed', 'Closed', 'Open, MIT'],
 ];
 
-export default function Page() {
+export default async function Page() {
+  const { version } = await getRelease();
   return (
     <GuidePage path={path} hero={<Picker heading={guide(path).heading} />}>
       <h2>All four, side by side</h2>
@@ -57,8 +59,8 @@ export default function Page() {
         </tbody>
       </table>
       <p>
-        For reaction speed, see <a href="/#compare">who finished first</a>. The Perry you can download hasn’t
-        been timed in that test yet.
+        For reaction speed, see <a href="/#compare">who finished first</a>. Perry {version} hasn’t been timed in that
+        test yet.
       </p>
       <Sources
         links={[

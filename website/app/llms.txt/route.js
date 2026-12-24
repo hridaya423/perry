@@ -1,4 +1,4 @@
-import { getRelease, WRITEUP, REPO, SITE, LICENSE, firstBetaLicense, description } from '../release';
+import { getRelease, WRITEUP, REPO, SITE, LICENSE, description } from '../release';
 import { guides } from '../guides';
 export const dynamic = 'force-static';
 export async function GET() {
@@ -31,8 +31,7 @@ ${faq.map(({ q, a }) => `### ${q}\n\n${a}`).join('\n\n')}
 - [Release notes](${release.html_url}): what changed in ${version}
 - [Product contract](https://github.com/${REPO}/blob/main/PRD.md): architecture and trust tiers
 - [Source code](https://github.com/${REPO}): Swift and SwiftUI
-- [Current source license](${LICENSE.url}): ${LICENSE.name}
-- [v0.1.0 source license](${firstBetaLicense.url}): ${firstBetaLicense.name}
+- [License](${LICENSE.url}): ${LICENSE.name}
 `,
     { headers: { 'content-type': 'text/plain; charset=utf-8' } },
   );
