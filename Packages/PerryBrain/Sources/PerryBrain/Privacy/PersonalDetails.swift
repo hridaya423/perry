@@ -147,19 +147,22 @@ public final class Redactor: @unchecked Sendable {
     }
 
     public func restore(_ text: String) -> String {
-        guard text.contains("⟨") else { return text }
-        return lock.withLock {
-            originals.reduce(text) { $0.replacingOccurrences(of: $1.key, with: $1.value) }
-        }
+        restore(text, inJSON: false)
     }
 
     /// For text that is still written as JSON.
     func restoreJSON(_ json: String) -> String {
-        guard json.contains("⟨") else { return json }
+        restore(json, inJSON: true)
+    }
+
+    private func restore(_ text: String, inJSON: Bool) -> String {
+        guard text.contains("⟨") else { return text }
         let snapshot = lock.withLock { originals }
-        return json.replacing(#/⟨[A-Z]+_[0-9]+⟩/#.matchingSemantics(.unicodeScalar)) { match in
+        // Restored values can contain literal placeholders. Never expand them a second time.
+        return text.replacing(#/⟨[^⟨⟩]*⟩/#.matchingSemantics(.unicodeScalar)) { match in
             let token = String(match.output)
             guard let original = snapshot[token] else { return token }
+            guard inJSON else { return original }
             let quoted = (try? JSONValue.string(original).data()).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
             return String(quoted.dropFirst().dropLast())
         }
