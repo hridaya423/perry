@@ -56,6 +56,9 @@ enum MenuCommand {
         let pid: pid_t
         let at: ContinuousClock.Instant
         let entries: Task<Menus, Never>
+        let ready: OSAllocatedUnfairLock<Menus?>
+
+        func matches(_ pid: pid_t) -> Bool { self.pid == pid && at.duration(to: .now) < life }
     }
 
     /// An accessibility element is only a name for something in another app, and safe to use from any thread.
@@ -74,18 +77,23 @@ enum MenuCommand {
     static func take(_ pid: pid_t?) { _ = reading(pid) }
 
     static func entries(_ pid: pid_t?) async -> [Entry] {
-        guard let found = await within(readLimit, { await reading(pid)?.value.entries }) else { return [] }
-        if found.isEmpty { forget() }
+        guard let taken = reading(pid), let found = await within(readLimit, { await taken.entries.value.entries }) else { return [] }
+        if found.isEmpty { last.withLock { if $0?.entries == taken.entries { $0 = nil } } }
         return found
     }
 
-    private static func reading(_ pid: pid_t?) -> Task<Menus, Never>? {
+    private static func reading(_ pid: pid_t?) -> Taken? {
         guard let pid, !isBestLeft(pid) else { return nil }
         return last.withLock { taken in
-            if let taken, taken.pid == pid, taken.at.duration(to: .now) < life { return taken.entries }
-            let entries = Task.detached(priority: .userInitiated) { await read(pid) }
-            taken = Taken(pid: pid, at: .now, entries: entries)
-            return entries
+            if let taken, taken.matches(pid) { return taken }
+            let ready = OSAllocatedUnfairLock<Menus?>(initialState: nil)
+            let entries = Task.detached(priority: .userInitiated) {
+                let menus = await read(pid)
+                ready.withLock { $0 = menus }
+                return menus
+            }
+            taken = Taken(pid: pid, at: .now, entries: entries, ready: ready)
+            return taken
         }
     }
 
@@ -238,7 +246,7 @@ enum MenuCommand {
     }
 
     static func whereabouts(_ goal: String, app: String, pid: pid_t?) async -> String? {
-        guard QuickPick.languageSupported, let menus = await within(readLimit, { await reading(pid)?.value }), let entry = asked(goal, app: app, in: menus.entries) else { return nil }
+        guard QuickPick.languageSupported, let menus = await within(readLimit, { await reading(pid)?.entries.value }), let entry = asked(goal, app: app, in: menus.entries) else { return nil }
         let keys = menus.elements[entry.path].flatMap { element -> String? in
             guard let values = AXQuery.batch(element, [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute]) else { return nil }
             return shortcut(values[0] as? String, modifiers: values[1] as? Int ?? 0)
@@ -300,6 +308,7 @@ enum MenuCommand {
         let clock = ContinuousClock()
         var started = clock.now
         while true {
+            guard !Task.isCancelled else { return .refused }
             guard let bar = bar(pid) else {
                 if !Keys.isAnswering(pid) {
                     await Keys.awaken(pid)
@@ -309,7 +318,7 @@ enum MenuCommand {
                 guard clock.now - started < limit, await pause(40) else { return .refused }
                 continue
             }
-            let outcome = await choose(path, in: bar, pid: pid)
+            let outcome = choose(path, in: bar, pid: pid)
             guard case .dimmed = outcome, clock.now - started < min(limit, .milliseconds(500)), await pause(40) else { return outcome }
         }
     }
@@ -318,9 +327,11 @@ enum MenuCommand {
 
     private static func pause(_ milliseconds: Int) async -> Bool { (try? await Task.sleep(for: .milliseconds(milliseconds))) != nil }
 
-    private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t) async -> Outcome {
+    private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t) -> Outcome {
+        func press(_ item: Item) -> Outcome { MenuCommand.press(item, pid: pid) }
         // The list read while the user was talking already holds it. Its name is checked again in case the menu has changed.
-        if let known = last.withLock({ $0?.pid == pid ? $0?.entries : nil }), let element = await known.value.elements[path], let item = item(element),
+        if let known = last.withLock({ $0 }), known.matches(pid),
+           let element = known.ready.withLock({ $0?.elements[path] }), let item = item(element),
            path.hasSuffix(separator + item.title), item.isEnabled { return press(item) }
         let path = parts(path)
         let menus = items(of: bar)
@@ -351,9 +362,10 @@ enum MenuCommand {
         return AXQuery.bool(app, kAXFrontmostAttribute) ? AXQuery.element(app, kAXMenuBarAttribute) : nil
     }
 
-    private static func press(_ item: Item) -> Outcome {
+    private static func press(_ item: Item, pid: pid_t) -> Outcome {
         guard item.isEnabled else { return .dimmed(item.title) }
         // A command that opens a dialog can answer only after the dialog closes.
+        guard AXQuery.bool(AXUIElementCreateApplication(pid), kAXFrontmostAttribute), !Task.isCancelled else { return .refused }
         let result = AXUIElementPerformAction(item.element, kAXPressAction as CFString)
         return result == .success || result == .cannotComplete ? .chosen(item.title) : .refused
     }
