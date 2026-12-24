@@ -6,9 +6,9 @@ struct WhatsNewView: View {
     let onDone: () -> Void
 
     private let changes: [(symbol: String, title: String, detail: String)] = [
-        ("rectangle.topthird.inset.filled", "Perry lives in your notch", "Click it for conversations, tasks, routines and files."),
-        ("cursorarrow.rays", "Works next to your cursor", "I listen, point and work beside you in any app."),
-        ("puzzlepiece.extension", "Connect more apps", "Add your own connectors in Settings > Apps."),
+        ("waveform", "Starts while you’re talking", "Say a few steps in one go. Perry can open the first app before you finish."),
+        ("checkmark.circle", "Asking is enough", "Say “send it” and Perry sends it. It still checks before a send, delete or purchase you didn’t ask for."),
+        ("macwindow.on.rectangle", "Works in more places", "Perry can click by sight, use several windows and drag files between apps."),
     ]
 
     var body: some View {

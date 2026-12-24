@@ -36,8 +36,8 @@ targets:
     settings:
       base:
         SWIFT_OBJC_BRIDGING_HEADER: App/Perry-Bridging-Header.h
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
     sources:
       - path: App
         excludes:
