@@ -199,9 +199,9 @@ async function checkBenchmarks(page) {
   const section = page.locator('#compare');
   await section.scrollIntoViewIfNeeded();
   await section.locator('.elapsed-chart').evaluate((el) => el.scrollIntoView({ block: 'center' }));
-  assert.deepEqual(await section.locator('.entrant strong').allTextContents(), ['FlashCUA', 'Skydive', 'Perry']);
-  assert.deepEqual(await section.locator('.finish').allTextContents(), ['219ms', '504ms', '—']);
-  assert.equal(await section.locator('li:last-child canvas').count(), 0);
+  assert.deepEqual(await section.locator('.entrant strong').allTextContents(), ['Perry', 'FlashCUA', 'Skydive']);
+  assert.deepEqual(await section.locator('.finish').allTextContents(), ['98ms', '219ms', '504ms']);
+  assert.equal(await section.locator('li canvas').count(), 3);
   assert.equal(await section.locator('a[download]').count(), 0);
   assert.equal(
     await section.locator('.timing-notes > p a').getAttribute('href'),

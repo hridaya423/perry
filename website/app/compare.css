@@ -132,9 +132,6 @@
   letter-spacing: -0.025em;
   margin-left: 0.11em;
 }
-.elapsed-chart li[data-unmeasured] .finish {
-  color: inherit;
-}
 .spool {
   position: relative;
   align-self: stretch;

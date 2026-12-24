@@ -10,6 +10,7 @@ import './compare.css';
 const horizon = 600;
 const stamps = [0, 100, 200, 300, 400, 500, 600];
 const runs = [
+  { name: 'Perry', input: 'Version 0.2.0', time: 98, ink: '#ff8028' },
   { name: 'FlashCUA', input: 'Qwen4-35B-A3B', time: 219, ink: '#6397ff' },
   { name: 'Skydive', input: 'OpenAI', time: 504, ink: '#ffbb7b' },
 ];
@@ -49,7 +50,7 @@ function Timing() {
     <div className="timing-notes">
       <p>
         <a href="https://cmu-l3.github.io/blog/2026/flashcua/">FlashCUA study</a>
-        <span>{' · '}Each time is the average across 30 targets.</span>
+        <span>{' · '}Perry’s AI picks the target once, then Perry follows it on your Mac. The others ask their AI for every click.</span>
       </p>
       <button aria-haspopup="dialog" onClick={() => dialog.current.showModal()}>
         How timing works
@@ -66,8 +67,15 @@ function Timing() {
           <button aria-label="Close timing details">×</button>
         </form>
         <p>
-          Human Benchmark Aim Trainer displays a new target after each hit. The study measured the delay from
-          each target appearing to the click, including rendering. FlashCUA used Qwen4.
+          Human Benchmark Aim Trainer shows a new target after each hit. After 30 targets, the site gives the average
+          time per target.
+        </p>
+        <p>
+          We ran Perry 0.2.0’s code in Safari on a Mac mini. Three runs in a row scored 97, 106 and 92 ms, an average of 98 ms.
+        </p>
+        <p>
+          FlashCUA and Skydive’s times come from the FlashCUA study. We didn’t run them ourselves, and they used
+          different computers. FlashCUA used Qwen4.
         </p>
       </dialog>
     </div>
@@ -105,7 +113,16 @@ export default function Compare() {
           {runs.map((run) => (
             <li key={run.name} style={{ color: run.ink }}>
               <div className="entrant">
-                <strong>{run.name}</strong>
+                <strong>
+                  {run.name === 'Perry' ? (
+                    <>
+                      <Lettering withBird />
+                      <span className="brand-name">Perry</span>
+                    </>
+                  ) : (
+                    run.name
+                  )}
+                </strong>
                 <span>{run.input}</span>
               </div>
               <Trail run={run} />
@@ -115,17 +132,6 @@ export default function Compare() {
               </span>
             </li>
           ))}
-          <li data-unmeasured style={{ color: '#ff8028' }}>
-            <div className="entrant">
-              <strong>
-                <Lettering withBird />
-                <span className="brand-name">Perry</span>
-              </strong>
-              <span>Not measured</span>
-            </div>
-            <div className="spool" aria-hidden="true" />
-            <span className="finish">—</span>
-          </li>
         </ol>
       </div>
       <Timing />
