@@ -9,6 +9,8 @@ public struct ToolResult: Sendable, Equatable {
     public var isError: Bool
     /// The model has gone on as before after being told that it gets nowhere, so another one may have to take over.
     public var isStuck = false
+    /// Nothing more can come of this, whoever goes on. All that is left is to tell the user how it turned out.
+    public var isOver = false
 
     public init(callID: String, content: [ModelContentPart], isError: Bool = false) {
         self.callID = callID

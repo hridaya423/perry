@@ -146,7 +146,7 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    func vainSearches(runID: UUID) -> [String] { lock.withLock { errands[runID]?.vainNow ?? [] } }
+    func vainSearches(runID: UUID) -> (words: [String], areEnough: Bool) { lock.withLock { (errands[runID]?.vainNow ?? [], errands[runID]?.hasSearchedEnough == true) } }
 
     func isNewQuestion(_ question: String, runID: UUID) -> Bool { lock.withLock { errands[runID]?.isNewQuestion(question) ?? true } }
 

@@ -359,7 +359,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         var told = told, view = view, seen: [ModelContentPart]?, isUnchanged = false, isError = isError
         let head = told
         var goesRound = view.isReadable && view.hasWindow && told.hasPrefix("Done: ") && worker.observations.isGoingRound(view.text, runID: context.runID)
-        let vain = view.isReadable && view.hasWindow && told.hasPrefix("Done: ") ? worker.observations.vainSearches(runID: context.runID) : []
+        let (vain, isOver) = view.isReadable && view.hasWindow && told.hasPrefix("Done: ") ? worker.observations.vainSearches(runID: context.runID) : ([], false)
         let used = worker.observations.errand(runID: context.runID).wholeScreen.flatMap { $0.isUsed || isError ? $0 : nil }
         if let used {
             seen = await WholeScreen.outcome(of: used, observations: worker.observations, runID: context.runID)
@@ -412,14 +412,16 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
         if let bundleID = worker.observations.target(runID: context.runID)?.bundleID, let question = await WindowLook.waitingForUser(QuickPick.appName(bundleID)),
            worker.observations.isNewQuestion(question, runID: context.runID) || isError || progress != .fine { told += question + "\n\n" }
-        if isStuck { told += "\(await untried(context.runID).trimmingCharacters(in: .whitespaces))\n\n" }
+        if isStuck, vain.isEmpty { told += "\(await untried(context.runID).trimmingCharacters(in: .whitespaces))\n\n" }
         if seen != nil { PerfMark.write("do.pictured", runID: context.runID) }
         var result = Self.result(told, view, commands: commands, seen: seen, isError: isError, call: call)
-        result.isStuck = isStuck
+        (result.isStuck, result.isOver) = (isStuck, isOver)
         guard used == nil, let late = await lateView(after: result, view, context: context) else { return result }
         PerfMark.write("do.late_change", runID: context.runID)
         if seen != nil, let shot = await photograph(context.runID) { seen = await show(shot, besides: late.shown, runID: context.runID) }
-        return Self.result(told.replacing(" \(Self.unseen)", with: ""), late, commands: commands, seen: seen, isError: isError, call: call)
+        result = Self.result(told.replacing(" \(Self.unseen)", with: ""), late, commands: commands, seen: seen, isError: isError, call: call)
+        (result.isStuck, result.isOver) = (isStuck, isOver)
+        return result
     }
 
     /// Pressing what was on already turns it off, and the sentence that ends the task is written before anyone has seen that.

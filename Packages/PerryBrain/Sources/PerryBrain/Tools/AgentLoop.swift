@@ -951,6 +951,7 @@ public actor AgentLoop {
             }
         }
         if result.isStuck { timesStuck += 1 }
+        if result.isOver { (helper, timesStuck) = (nil, max(timesStuck + 1, Self.mostTimesStuck)) }
         cutSupersededModelCall()
         sameAnswers = (asked, result.content, sameAnswers.map { $0.call == asked && $0.content == result.content } == true ? (sameAnswers?.times ?? 0) + 1 : 1)
         if let times = sameAnswers?.times, times >= Self.mostSameAnswers {

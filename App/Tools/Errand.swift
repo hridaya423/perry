@@ -145,6 +145,8 @@ struct Errand: Sendable {
     private var vain: Set<String> = []
     /// Set when the last look was at one more search that found nothing.
     private(set) var vainNow: [String] = []
+    /// After so many words of its own a model only thinks up more of them. Asked about a list, it may still have some to go.
+    var hasSearchedEnough: Bool { vainNow.count > 5 && !request.contains(#/(?i)\b(?:each|every|all|any of|which)\b/#) }
 
     private mutating func lookedIn(_ look: String) {
         vainNow = []
