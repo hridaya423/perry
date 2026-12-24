@@ -4,7 +4,7 @@ import SwiftUI
 struct GeneralSettingsPage: View {
     let controller: AppController
     @State private var opensAtLogin = LoginItem.isEnabled
-    @AppStorage(PerryPreferences.$notchStatusEnabled.key) private var notchEyes = true
+    @AppStorage(PerryPreferences.$notchStatusEnabled.key) private var notchMark = true
     @AppStorage(PerryPreferences.$notchHoverPeek.key) private var hoverPeek = true
     @AppStorage(PerryPreferences.$soundsEnabled.key) private var sounds = true
     @State private var updateNote: String?
@@ -13,9 +13,9 @@ struct GeneralSettingsPage: View {
     var body: some View {
         SettingsScroll {
             SettingsCard(title: "Notch") {
-                Toggle(isOn: Binding(get: { notchEyes }, set: { controller.setNotchEyes($0) })) {
-                    Text("Show Perry’s eyes in the notch")
-                    Text("Perry’s eyes rest beside the camera. Off hides them. The notch still opens Perry and shows what it’s doing.").settingNote()
+                Toggle(isOn: Binding(get: { notchMark }, set: { controller.setNotchMark($0) })) {
+                    Text("Show Perry in the notch")
+                    Text("Perry rests beside the camera. Off hides it. The notch still opens Perry and shows what it’s doing.").settingNote()
                 }
                 .settingsRowPadding()
                 SettingsDivider()

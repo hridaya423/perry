@@ -33,9 +33,9 @@ struct RoutineOfferView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Show me one thing you do often.")
-                .font(.headline)
+                .titleType()
             Text("Do it once while I watch. I’ll write down the steps. You check them before I save anything.")
-                .font(.callout)
+                .font(PerryTheme.Scale.body)
                 .foregroundStyle(PerryTheme.Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {

@@ -34,6 +34,12 @@ struct PerryWing: Equatable, Sendable {
     var tilt = 0.0
     var opacity = 1.0
 
+    func beating(_ wingbeat: Double) -> PerryWing {
+        var wing = self
+        wing.spread *= 0.4 + 0.6 * wingbeat
+        return wing
+    }
+
     func mixed(with other: PerryWing, _ t: Double) -> PerryWing {
         PerryWing(
             spread: spread + (other.spread - spread) * t,
@@ -106,7 +112,8 @@ public struct PerryCharacterPose: Equatable, Sendable {
     /// Length of the wake trailing from the wingtips and tail.
     public var wake: Double = 0
     var wing = PerryWing()
-    var wingbeat: Double = 1
+    /// 1 is wings open, 0 is the bottom of a wingbeat.
+    public var wingbeat: Double = 1
     var trail: CGVector = .zero
     var status = Status.none
     var statusPresence: Double = 1
@@ -346,8 +353,7 @@ public struct PerryCharacterView: View {
 
     private func drawBody(_ context: inout GraphicsContext) {
         let fold = min(max(pose.fold, 0), 1)
-        var wing = pose.wing
-        wing.spread *= 0.4 + 0.6 * pose.wingbeat
+        let wing = pose.wing.beating(pose.wingbeat)
         let transform = bodyTransform
         let shape = PerryBodyShape.path(fold: fold, wing: wing).applying(transform)
         if pose.wake > 0.01, fold < 1 {
@@ -472,27 +478,47 @@ public struct PerryBodyShape: Shape {
     /// Where the folded pointer's tip lands, in units of the view's size from its centre.
     public static let tip = CGPoint(x: -0.3, y: -0.4)
 
-    public var fold: Double
+    private var wing: PerryWing
+    private var wingbeat: Double
 
-    public init(fold: Double = 0) { self.fold = fold }
+    public init(face: PerryCharacterPose.Face = .open, wingbeat: Double = 1) {
+        wing = face.wing
+        self.wingbeat = wingbeat
+    }
 
-    public var animatableData: Double {
-        get { fold }
-        set { fold = newValue }
+    public var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>> {
+        get { AnimatablePair(AnimatablePair(wing.spread, wing.sweep), AnimatablePair(wing.tilt, wingbeat)) }
+        set {
+            (wing.spread, wing.sweep) = (newValue.first.first, newValue.first.second)
+            (wing.tilt, wingbeat) = (newValue.second.first, newValue.second.second)
+        }
     }
 
     public func path(in rect: CGRect) -> Path {
         let s = min(rect.width, rect.height)
-        return Self.path(fold: fold, wing: PerryWing())
-            .applying(CGAffineTransform(scaleX: s, y: s).concatenating(CGAffineTransform(translationX: rect.midX, y: rect.midY)))
+        return Self.path(fold: 0, wing: wing.beating(wingbeat))
+            .applying(CGAffineTransform(rotationAngle: wing.tilt)
+                .concatenating(CGAffineTransform(scaleX: s, y: s))
+                .concatenating(CGAffineTransform(translationX: rect.midX, y: rect.midY)))
     }
+
+    /// Where the beak lands for a pose with no wing movement, in units of the view's size from its centre.
+    public static func nose(fold: Double, lean: Double) -> CGPoint {
+        let pivot = CGPoint.zero.mixed(with: tip, fold)
+        let point = level.mixed(with: tip, fold)
+        let turned = CGPoint(x: point.x - pivot.x, y: point.y - pivot.y).applying(CGAffineTransform(rotationAngle: lean))
+        return CGPoint(x: pivot.x + turned.x, y: pivot.y + turned.y)
+    }
+
+    /// The angle a full fold turns the swift through on its way to the pointer.
+    public static let pointerHeading = atan2(-0.524, -0.401)
 
     private static let beak = CGPoint(x: 158, y: 55)
     private static let middle = CGPoint(x: 79.5, y: 48.5)
     private static let swiftScale = 1.0 / 157
-    private static let pointerScale = 0.00196
+    private static let level = CGPoint(x: (beak.x - middle.x) * swiftScale, y: (beak.y - middle.y) * swiftScale)
+    private static let pointerScale = 0.0021
     private static let pointerPitch = atan2(327.0, 363.0)
-    private static let pointerHeading = atan2(-0.524, -0.401)
 
     // Cubic control points for the logo's outline, starting from the beak. The body's rear corner is
     // drawn three times so it can open into the pointer's two elbows and tail.
@@ -523,9 +549,9 @@ public struct PerryBodyShape: Shape {
     }
 
     static func path(fold: Double, wing: PerryWing) -> Path {
-        let nose = CGPoint(x: (beak.x - middle.x) * swiftScale, y: (beak.y - middle.y) * swiftScale)
+        let nose = level.mixed(with: tip, fold)
         let place = CGAffineTransform(rotationAngle: pointerHeading * fold)
-            .concatenating(CGAffineTransform(translationX: nose.x + (tip.x - nose.x) * fold, y: nose.y + (tip.y - nose.y) * fold))
+            .concatenating(CGAffineTransform(translationX: nose.x, y: nose.y))
         func local(_ point: CGPoint) -> CGPoint {
             let p = posed(point, wing)
             return CGPoint(x: (p.x - beak.x) * swiftScale, y: (p.y - beak.y) * swiftScale)

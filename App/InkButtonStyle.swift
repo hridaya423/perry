@@ -28,7 +28,8 @@ struct InkButtonStyle: ButtonStyle {
             let hero = controlSize == .large || controlSize == .extraLarge
             let compact = controlSize == .small || controlSize == .mini
             configuration.label
-                .font(.system(size: hero ? 15 : 13, weight: .medium))
+                .font(hero ? PerryTheme.Scale.title : PerryTheme.Scale.button)
+                .tracking(PerryTheme.Tracking.title)
                 .lineLimit(1)
                 .padding(.horizontal, hero ? 24 : compact ? 14 : 16)
                 .padding(.vertical, hero ? 11 : compact ? 6 : 8)
@@ -117,7 +118,7 @@ struct InkChoiceStyle: ButtonStyle {
         var body: some View {
             HStack(spacing: 10) {
                 configuration.label
-                    .font(.body)
+                    .font(PerryTheme.Scale.body)
                     .foregroundStyle(PerryTheme.Colors.text)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -173,9 +174,8 @@ struct InkSwitchStyle: ToggleStyle {
             .frame(width: 32, height: 18)
             .overlay(alignment: isOn ? .trailing : .leading) {
                 Circle()
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
-                    .padding(2)
+                    .fill(isOn ? PerryTheme.Colors.onAccent : PerryTheme.Colors.text)
+                    .padding(2.5)
             }
             .animation(reduceMotion ? nil : PerryTheme.Motion.glide, value: isOn)
     }
@@ -201,8 +201,7 @@ struct InkSlider: View {
                 Capsule().fill(PerryTheme.Colors.veil(0.14)).frame(height: 4)
                 Capsule().fill(PerryTheme.Colors.accent).frame(width: knob / 2 + travel * fraction, height: 4)
                 Circle()
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
+                    .fill(PerryTheme.Colors.text)
                     .overlay { if focused { Circle().strokeBorder(PerryTheme.Colors.accent, lineWidth: 2).padding(-3) } }
                     .frame(width: knob, height: knob)
                     .offset(x: travel * fraction)

@@ -86,7 +86,7 @@ struct NotchDialogView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PerryTheme.Spacing.section) {
             Text(title)
-                .font(.title3.weight(.semibold))
+                .titleType()
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if let message, !message.isEmpty {

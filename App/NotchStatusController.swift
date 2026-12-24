@@ -141,7 +141,7 @@ final class NotchStatusController {
 
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         controller.dot.wantsLayer = true
-        controller.dot.layer?.backgroundColor = NSColor.systemRed.cgColor
+        controller.dot.layer?.backgroundColor = NSColor(PerryTheme.Colors.danger).cgColor
         controller.dot.layer?.cornerRadius = 3.5
         controller.dot.translatesAutoresizingMaskIntoConstraints = false
         controller.dot.widthAnchor.constraint(equalToConstant: 7).isActive = true

@@ -23,7 +23,7 @@ final class NotchPresence {
     private var screenObserver: (any NSObjectProtocol)?
     private var defaultsObserver: (any NSObjectProtocol)?
     private var dotPanels: [NSPanel] = []
-    let eyes = NotchEyesModel()
+    let eyes = NotchMarkModel()
     var moodObservation: AnyCancellable?
 
     var onPreviewConversation: (() -> Void)?
@@ -244,12 +244,12 @@ final class NotchPresence {
         let geometry = NotchGeometry(screen: screen)
         let notch = geometry.housing
         let height = notch?.height ?? max(24, screen.frame.maxY - screen.visibleFrame.maxY)
-        let pad = NotchEyesView.padding
-        let width = (notch?.width ?? 150) + 4 + NotchEyesView.wing * 2 + NotchShape.closed.topRadius * 2 + pad * 2
+        let pad = NotchMarkView.padding
+        let width = (notch?.width ?? 150) + 4 + NotchMarkView.wing * 2 + NotchShape.closed.topRadius * 2 + pad * 2
         let frame = CGRect(x: geometry.centerX - width / 2, y: screen.frame.maxY - height - pad, width: width, height: height + pad)
         let panel = PerryPanel(frame: frame)
         panel.ignoresMouseEvents = true
-        let host = NSHostingView(rootView: NotchEyesView(model: eyes, notch: notch, height: height))
+        let host = NSHostingView(rootView: NotchMarkView(model: eyes, notch: notch, height: height))
         host.sizingOptions = []
         panel.contentView = host
         return panel

@@ -212,7 +212,7 @@ struct CompactTargetChooser: View {
         let matches = choices.filter { $0.matches(term) }
         VStack(alignment: .leading, spacing: 12) {
             Text("Choose an app or window")
-                .font(PerryTheme.Scale.title)
+                .titleType()
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").accessibilityHidden(true)

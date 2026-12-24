@@ -126,7 +126,7 @@ struct AgentActivityStripView: View {
         switch state.phase {
         case .failed, .confirming: PerryTheme.Colors.caution
         case .paused: PerryTheme.Colors.icon
-        default: PerryCharacterView.sage
+        default: PerryCharacterView.tint
         }
     }
 
@@ -349,7 +349,7 @@ struct AgentActivityStripView: View {
         case .yellow: return PerryTheme.Colors.caution
         case .orange: return PerryTheme.Colors.caution
         case .red: return PerryTheme.Colors.danger
-        default: return PerryTheme.Colors.accent
+        default: return PerryTheme.Colors.success
         }
     }
 

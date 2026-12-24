@@ -43,7 +43,7 @@ struct ModelProfilesSection: View {
                 } label: {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(profile.displayName).font(.callout.weight(.medium))
+                            Text(profile.displayName).font(PerryTheme.Scale.chip)
                             Text(modelLine(profile)).settingNote()
                         }
                     } icon: {

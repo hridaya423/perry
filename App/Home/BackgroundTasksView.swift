@@ -262,7 +262,7 @@ private struct WorkspaceTaskApprovalView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PerryTheme.Spacing.section) {
             Text("Create this file?")
-                .font(PerryTheme.Scale.title)
+                .titleType()
             if let action = record.workspaceActionToApprove,
                case .transform(let workspace, .createUTF8File(let path, let contents)) = action.operation {
                 Text("I’ll create one file in this task’s folder. I’ll not overwrite an existing file.")

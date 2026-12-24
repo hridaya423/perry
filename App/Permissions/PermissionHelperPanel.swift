@@ -95,7 +95,7 @@ struct PermissionHelperView: View {
                 lead
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(PerryTheme.Scale.title)
+                        .titleType()
                         .foregroundStyle(PerryTheme.Colors.text)
                     if let detail {
                         detail

@@ -38,7 +38,7 @@ struct IntentCardView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Risk: \(tierLabel)")
                 Text(card.title)
-                    .font(PerryTheme.Scale.title)
+                    .titleType()
                     .fixedSize(horizontal: false, vertical: true)
             }
 

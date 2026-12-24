@@ -67,7 +67,7 @@ struct GuideControlsView: View {
             }
             if let targetLabel = state.targetLabel, !targetLabel.isEmpty {
                 Text(targetLabel)
-                    .font(PerryTheme.Scale.title)
+                    .titleType()
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Current control")
                     .accessibilityValue(targetLabel)
@@ -116,7 +116,7 @@ struct GuideControlsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Pick a step to start from")
-                    .font(PerryTheme.Scale.title)
+                    .titleType()
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 stopButton
@@ -125,7 +125,7 @@ struct GuideControlsView: View {
                 ForEach(state.markerCaptions.indices, id: \.self) { index in
                     Button { onSelectMarker(index) } label: {
                         Text("\(index + 1)")
-                            .font(.callout.weight(.semibold))
+                            .font(PerryTheme.Scale.close)
                             .monospacedDigit()
                             .frame(width: 32, height: 32)
                             .background(PerryTheme.Colors.veil(0.06), in: Circle())
@@ -144,7 +144,7 @@ struct GuideControlsView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text(state.pendingPrompt ?? "")
-                    .font(.title3.weight(.semibold))
+                    .titleType()
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)

@@ -115,12 +115,11 @@ struct NotchWorkspaceView: View {
 
     private var railHeader: some View {
         Button(action: newConversation) {
-            HStack(spacing: 8) {
-                PerryCharacterView(pose: PerryCharacterPose(), size: 20)
-                Text("perry")
-                    .font(PerryTheme.Scale.wordmark)
-            }
-            .contentShape(Rectangle())
+            Image("PerryWordmark")
+                .resizable()
+                .scaledToFit()
+                .frame(height: PerryTheme.Sizing.wordmarkHeight)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
         .accessibilityLabel("Home")
@@ -190,11 +189,11 @@ struct NotchWorkspaceView: View {
 
     private var railLinks: some View {
         VStack(alignment: .leading, spacing: 1) {
-            railLink("Tasks", systemImage: "bolt.fill", tint: PerryCharacterView.sage, selection: .tasks, shortcut: "1", count: model.deps.backgroundTasks?.runningCount ?? 0)
-            railLink("Routines", systemImage: "repeat", tint: TileTint.blue, selection: .routines, shortcut: "2")
-            railLink("Files", systemImage: "folder.fill", tint: TileTint.teal, selection: .files, shortcut: "3")
-            railLink("Suggestions", systemImage: "lightbulb.fill", tint: TileTint.peach, selection: .suggestions, shortcut: "4", count: model.suggestions.count)
-            railLink("History", systemImage: "clock.fill", tint: TileTint.lilac, selection: .history, shortcut: "5")
+            railLink("Tasks", systemImage: "bolt.fill", selection: .tasks, shortcut: "1", count: model.deps.backgroundTasks?.runningCount ?? 0)
+            railLink("Routines", systemImage: "repeat", selection: .routines, shortcut: "2")
+            railLink("Files", systemImage: "folder.fill", selection: .files, shortcut: "3")
+            railLink("Suggestions", systemImage: "lightbulb.fill", selection: .suggestions, shortcut: "4", count: model.suggestions.count)
+            railLink("History", systemImage: "clock.fill", selection: .history, shortcut: "5")
         }
         .padding(.horizontal, 8)
         .padding(.top, 12)
@@ -373,7 +372,7 @@ struct NotchWorkspaceView: View {
                 Label {
                     Text("Apps")
                 } icon: {
-                    SymbolTile(systemImage: "square.grid.2x2.fill", tint: TileTint.pink)
+                    SymbolTile(systemImage: "square.grid.2x2.fill")
                 }
                 .font(PerryTheme.Scale.body)
             }
@@ -398,8 +397,7 @@ struct NotchWorkspaceView: View {
 
     private var greetingPose: PerryCharacterPose {
         var pose = PerryCharacterPose()
-        pose.face = model.newConversationDraft.isEmpty ? .happy : .open
-        pose.gaze = CGVector(dx: 0.35, dy: 0.8)
+        pose.face = model.newConversationDraft.isEmpty ? .open : .focused
         return pose
     }
 
@@ -420,7 +418,7 @@ struct NotchWorkspaceView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(greeting)
-                            .font(PerryTheme.Scale.display)
+                            .displayType()
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                         GestureHint()
@@ -557,13 +555,13 @@ struct NotchWorkspaceView: View {
         }
     }
 
-    private func railLink(_ title: String, systemImage: String, tint: Color, selection: HomeModel.Selection, shortcut: KeyEquivalent, count: Int = 0) -> some View {
+    private func railLink(_ title: String, systemImage: String, selection: HomeModel.Selection, shortcut: KeyEquivalent, count: Int = 0) -> some View {
         Button {
             searchFocused = false
             model.sidebarSelection = selection
         } label: {
             HStack(spacing: 10) {
-                SymbolTile(systemImage: systemImage, tint: tint)
+                SymbolTile(systemImage: systemImage, selected: model.sidebarSelection == selection)
                 Text(title)
                     .font(PerryTheme.Scale.body)
                 Spacer(minLength: 0)
@@ -611,7 +609,7 @@ struct NotchWorkspaceView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text(pageTitle)
-                    .font(PerryTheme.Scale.title)
+                    .titleType()
                     .lineLimit(1)
                     .help(pageTitle)
                     .accessibilityAddTraits(.isHeader)

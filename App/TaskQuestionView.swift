@@ -20,7 +20,7 @@ struct TaskQuestionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(prompt)
-                .font(.title3.weight(.semibold))
+                .titleType()
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 8) {
                 ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
@@ -33,7 +33,7 @@ struct TaskQuestionView: View {
                 Spacer()
                 Button("Stop task", role: .cancel, action: onCancel)
                     .buttonStyle(.pressable)
-                    .font(.callout)
+                    .font(PerryTheme.Scale.body)
                     .foregroundStyle(PerryTheme.Colors.textSecondary)
                     .keyboardShortcut(.cancelAction)
             }

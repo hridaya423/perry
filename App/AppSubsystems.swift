@@ -499,7 +499,7 @@ final class AppSubsystems {
         }
         presence.onFocusPeek = { [weak app = app] in app?.sessionPanel.focusWithoutActivating() }
         presence.moodObservation = overlayState.$voiceState.combineLatest(overlayState.$buddyState)
-            .map { NotchEyeMood(PerryMood(voice: $0, buddy: $1)) }
+            .map { NotchMarkMood(PerryMood(voice: $0, buddy: $1)) }
             .removeDuplicates()
             .sink { [weak presence] in presence?.eyes.setMood($0) }
         presence.onDismissConversation = { [weak app = app] in
@@ -626,7 +626,7 @@ final class AppSubsystems {
             axX: frame.x, axY: frame.y, width: frame.width, height: frame.height,
             primaryScreenMaxY: Double(NSScreen.screens.first?.frame.maxY ?? 0)
         )
-        let ring = PerryGuidanceOverlay.ellipse(rect: rect.insetBy(dx: -6, dy: -6), accentHex: "#F59E0B", lineWidth: 3, fillOpacity: 0, duration: 1.2)
+        let ring = PerryGuidanceOverlay.ellipse(rect: rect.insetBy(dx: -6, dy: -6), accentHex: InkColor.onDarkHex, lineWidth: 3, fillOpacity: 0, duration: 1.2)
         overlayState.visualGuidanceOverlays.append(ring)
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1.5))

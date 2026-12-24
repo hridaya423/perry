@@ -2,7 +2,7 @@ import AppKit
 import PerryOverlay
 import SwiftUI
 
-enum NotchEyeMood: Equatable, CaseIterable {
+enum NotchMarkMood: Equatable, CaseIterable {
     case resting, listening, working, needsYou, asleep
 
     init(_ mood: PerryMood) {
@@ -18,42 +18,42 @@ enum NotchEyeMood: Equatable, CaseIterable {
     var isActive: Bool { self == .listening || self == .working || self == .needsYou }
 }
 
-struct EyeScheduler {
-    struct Blink: Equatable {
+struct WingbeatScheduler {
+    struct Beat: Equatable {
         var delay: TimeInterval
         var double: Bool
     }
 
-    static let blinkRange: ClosedRange<TimeInterval> = 3.2...7.5
+    static let beatRange: ClosedRange<TimeInterval> = 3.2...7.5
     static let glanceRange: ClosedRange<TimeInterval> = 8...20
     static let workingGlanceRange: ClosedRange<TimeInterval> = 2.5...4
-    static let doubleBlinkChance = 0.15
+    static let doubleBeatChance = 0.15
 
     var paused = false
 
-    func nextBlink<R: RandomNumberGenerator>(mood: NotchEyeMood, using rng: inout R) -> Blink? {
+    func nextBeat<R: RandomNumberGenerator>(mood: NotchMarkMood, using rng: inout R) -> Beat? {
         guard !paused, mood != .needsYou, mood != .asleep else { return nil }
-        return Blink(delay: .random(in: Self.blinkRange, using: &rng),
-                     double: Double.random(in: 0..<1, using: &rng) < Self.doubleBlinkChance)
+        return Beat(delay: .random(in: Self.beatRange, using: &rng),
+                     double: Double.random(in: 0..<1, using: &rng) < Self.doubleBeatChance)
     }
 
-    func nextGlance<R: RandomNumberGenerator>(mood: NotchEyeMood, using rng: inout R) -> TimeInterval? {
+    func nextGlance<R: RandomNumberGenerator>(mood: NotchMarkMood, using rng: inout R) -> TimeInterval? {
         guard !paused, mood != .needsYou, mood != .asleep else { return nil }
         return .random(in: mood == .working ? Self.workingGlanceRange : Self.glanceRange, using: &rng)
     }
 }
 
 @MainActor
-final class NotchEyesModel: ObservableObject {
-    @Published private(set) var mood: NotchEyeMood = .resting
-    @Published private(set) var lid: CGFloat = 1
+final class NotchMarkModel: ObservableObject {
+    @Published private(set) var mood: NotchMarkMood = .resting
+    @Published private(set) var wingbeat: CGFloat = 1
     @Published private(set) var look: CGSize = .zero
     @Published private(set) var swollen = false
 
-    private var source: NotchEyeMood = .resting
-    private var scheduler = EyeScheduler()
+    private var source: NotchMarkMood = .resting
+    private var scheduler = WingbeatScheduler()
     private var rng = SystemRandomNumberGenerator()
-    private var blinkTimer: Timer?
+    private var beatTimer: Timer?
     private var glanceTimer: Timer?
     private var sleepTimer: Timer?
     private var observers: [(NotificationCenter, any NSObjectProtocol)] = []
@@ -76,13 +76,13 @@ final class NotchEyesModel: ObservableObject {
     func stop() {
         for (center, observer) in observers { center.removeObserver(observer) }
         observers = []
-        [blinkTimer, glanceTimer, sleepTimer].forEach { $0?.invalidate() }
-        blinkTimer = nil
+        [beatTimer, glanceTimer, sleepTimer].forEach { $0?.invalidate() }
+        beatTimer = nil
         glanceTimer = nil
         sleepTimer = nil
     }
 
-    func setMood(_ mood: NotchEyeMood) {
+    func setMood(_ mood: NotchMarkMood) {
         guard mood != source else { return }
         source = mood
         wake()
@@ -104,7 +104,7 @@ final class NotchEyesModel: ObservableObject {
         reschedule()
     }
 
-    private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ change: @escaping @MainActor (NotchEyesModel) -> Void) {
+    private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ change: @escaping @MainActor (NotchMarkModel) -> Void) {
         let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -118,14 +118,14 @@ final class NotchEyesModel: ObservableObject {
     private func reschedule() {
         scheduler.paused = screensAsleep || locked || ProcessInfo.processInfo.isLowPowerModeEnabled
             || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        blinkTimer?.invalidate()
+        beatTimer?.invalidate()
         glanceTimer?.invalidate()
         sleepTimer?.invalidate()
-        blinkTimer = nil
+        beatTimer = nil
         glanceTimer = nil
         sleepTimer = nil
-        if let blink = scheduler.nextBlink(mood: mood, using: &rng) {
-            blinkTimer = oneShot(blink.delay) { $0.blink(twice: blink.double) }
+        if let beat = scheduler.nextBeat(mood: mood, using: &rng) {
+            beatTimer = oneShot(beat.delay) { $0.beat(twice: beat.double) }
         }
         if let glance = scheduler.nextGlance(mood: mood, using: &rng) {
             glanceTimer = oneShot(glance) { $0.glance() }
@@ -138,7 +138,7 @@ final class NotchEyesModel: ObservableObject {
         }
     }
 
-    private func oneShot(_ delay: TimeInterval, _ action: @escaping @MainActor (NotchEyesModel) -> Void) -> Timer {
+    private func oneShot(_ delay: TimeInterval, _ action: @escaping @MainActor (NotchMarkModel) -> Void) -> Timer {
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -150,11 +150,11 @@ final class NotchEyesModel: ObservableObject {
         return timer
     }
 
-    private func blink(twice: Bool) {
-        withAnimation(.easeInOut(duration: 0.075)) { lid = 0.08 } completion: {
-            withAnimation(.easeInOut(duration: 0.075)) { self.lid = 1 } completion: {
+    private func beat(twice: Bool) {
+        withAnimation(.easeInOut(duration: 0.11)) { wingbeat = 0 } completion: {
+            withAnimation(.easeInOut(duration: 0.11)) { self.wingbeat = 1 } completion: {
                 guard twice else { return self.reschedule() }
-                self.blinkTimer = self.oneShot(0.03) { $0.blink(twice: false) }
+                self.beatTimer = self.oneShot(0.03) { $0.beat(twice: false) }
             }
         }
     }
@@ -170,11 +170,11 @@ final class NotchEyesModel: ObservableObject {
     }
 }
 
-struct NotchEyesView: View {
+struct NotchMarkView: View {
     static let wing: CGFloat = 38
     static let padding: CGFloat = 10
 
-    @ObservedObject var model: NotchEyesModel
+    @ObservedObject var model: NotchMarkModel
     let notch: CGSize?
     let height: CGFloat
     private var active: Bool { model.mood.isActive }
@@ -197,7 +197,7 @@ struct NotchEyesView: View {
                     HStack(spacing: 0) {
                         Color.clear.frame(width: Self.wing)
                         Spacer(minLength: 0)
-                        eyes.frame(width: Self.wing)
+                        mark.frame(width: Self.wing)
                     }
                     .padding(.horizontal, NotchShape.closed.topRadius)
                 }
@@ -212,29 +212,26 @@ struct NotchEyesView: View {
         .accessibilityHidden(true)
     }
 
-    private var eyes: some View {
+    private var mark: some View {
         let mood = model.mood
-        let size = switch mood {
-        case .listening: CGSize(width: 8, height: 14)
-        case .needsYou: CGSize(width: 7, height: 14)
-        case .asleep: CGSize(width: 7, height: 2.5)
-        case .resting, .working: CGSize(width: 7, height: 12)
+        let face: PerryCharacterPose.Face = switch mood {
+        case .listening: .wide
+        case .needsYou: .worried
+        case .asleep: .asleep
+        case .working: .focused
+        case .resting: .open
         }
         let fill = switch mood {
-        case .listening: PerryTheme.Colors.accent
+        case .listening, .working: PerryTheme.Colors.accent
         case .needsYou: PerryTheme.Colors.caution
-        case .asleep: PerryTheme.Colors.eye.opacity(0.6)
-        case .resting, .working: PerryTheme.Colors.eye
+        case .asleep: PerryCharacterView.tint.opacity(0.5)
+        case .resting: PerryCharacterView.tint
         }
-        return HStack(spacing: 8) {
-            ForEach(0..<2, id: \.self) { _ in
-                Capsule().fill(fill).frame(width: size.width, height: size.height)
-            }
-        }
-        .scaleEffect(x: 1, y: mood == .asleep ? 1 : model.lid)
-        .scaleEffect(model.swollen ? 1.12 : 1)
-        .offset(model.look)
-        .shadow(color: PerryTheme.Colors.accent.opacity(mood == .asleep ? 0 : mood == .listening ? 0.55 : 0.3), radius: 6)
-        .frame(height: height)
+        return PerryBodyShape(face: face, wingbeat: model.wingbeat)
+            .fill(fill, style: FillStyle(eoFill: true))
+            .frame(width: 21, height: 21)
+            .scaleEffect(model.swollen ? 1.12 : 1)
+            .offset(model.look)
+            .frame(height: height)
     }
 }

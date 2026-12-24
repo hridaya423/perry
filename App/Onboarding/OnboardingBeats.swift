@@ -109,12 +109,12 @@ private struct HelloBeat: View {
         .frame(maxWidth: .infinity, alignment: .top)
         .overlay(alignment: .top) {
             if settled || reduceMotion {
-                NotchPeek(size: 30, delay: reduceMotion ? 0 : HelloInk.peekDelay - HelloInk.lift.upperBound)
+                NotchPeek(size: 30, delay: reduceMotion ? 0 : HelloFlight.peekDelay - HelloFlight.press.upperBound)
                     .offset(y: -26)
             }
         }
         .task {
-            if !reduceMotion { try? await Task.sleep(for: .seconds(HelloInk.lift.upperBound)) }
+            if !reduceMotion { try? await Task.sleep(for: .seconds(HelloFlight.press.upperBound)) }
             settled = true
             await Task.yield()
             focused = true
@@ -144,9 +144,8 @@ private struct AccessBeat: View {
 
     var body: some View {
         OnboardingBeatLayout(title: "I need two permissions.") {
-            PermissionSketch(lit: director.accessGranted)
-                .scaleEffect(0.38)
-                .modifier(InkDrawOn())
+            PermissionFigure(lit: director.accessGranted)
+                .modifier(DrawOn())
         } detail: {
             VStack(spacing: 8) {
                 row(.accessibility, title: PrivacyPane.accessibility.displayName(), detail: "So I can read and click in your apps.", icon: "accessibility",
@@ -235,8 +234,8 @@ struct BrainBeat: View {
         } detail: {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
-                    card(.cloud, title: "Cloud", sketch: .cloud, detail: cloudRow.capability, status: cloudReady ? readyDetail : nil)
-                    card(.local, title: "On this Mac", sketch: .laptop, detail: "Works offline. Nothing leaves this Mac.",
+                    card(.cloud, title: "Cloud", systemImage: "cloud.fill", detail: cloudRow.capability, status: cloudReady ? readyDetail : nil)
+                    card(.local, title: "On this Mac", systemImage: "laptopcomputer", detail: "Works offline. Nothing leaves this Mac.",
                          status: localReady ? nil : "Set up later in Settings")
                         .disabled(!localReady)
                 }
@@ -308,18 +307,15 @@ struct BrainBeat: View {
     private var perryPose: PerryCharacterPose {
         var pose = PerryCharacterPose()
         pose.face = .happy
-        pose.gaze = CGVector(dx: selected == .local ? 0.9 : -0.9, dy: 0.3)
         return pose
     }
 
-    private func card(_ value: Route, title: String, sketch: ChoiceSketch.Kind, detail: String, status: String?) -> some View {
+    private func card(_ value: Route, title: String, systemImage: String, detail: String, status: String?) -> some View {
         let isSelected = selected == value
         return Button { route = value } label: {
             VStack(alignment: .leading, spacing: 4) {
-                ChoiceSketch(kind: sketch, lit: isSelected)
-                    .modifier(InkDrawOn())
-                    .scaleEffect(0.8, anchor: .topLeading)
-                    .frame(width: 56, height: 36, alignment: .topLeading)
+                SymbolTile(systemImage: systemImage, selected: isSelected, size: 28)
+                    .padding(.bottom, 4)
                 Text(title)
                     .font(PerryTheme.Scale.rowTitle)
                     .foregroundStyle(PerryTheme.Colors.text)

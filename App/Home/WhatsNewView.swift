@@ -17,7 +17,7 @@ struct WhatsNewView: View {
                 PerryCharacter(mood: .resting, size: 32)
                     .accessibilityHidden(true)
                 Text("What’s new in Perry")
-                    .font(PerryTheme.Scale.heading)
+                    .headingType()
             }
 
             VStack(alignment: .leading, spacing: 16) {

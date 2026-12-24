@@ -166,8 +166,8 @@ public struct InkStrokeShape: Shape {
 }
 
 public enum InkColor {
-    public static let onDarkHex = String(PerryOverlayTheme.Colors.accentRGB, radix: 16, uppercase: true)
-    public static let onLightHex = "B84300"
+    public static let onDarkHex = "#" + String(PerryOverlayTheme.Colors.accentRGB, radix: 16, uppercase: true)
+    public static let onLightHex = "#B84300"
     public static let threshold: Double = 0.45
 
     public static func luminance(of rgba: UnsafeBufferPointer<UInt8>) -> Double? {

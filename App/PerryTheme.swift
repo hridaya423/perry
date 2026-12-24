@@ -4,25 +4,24 @@ import SwiftUI
 
 enum PerryTheme {
     enum Colors {
-        static let canvas = color(light: 0xF5F3EE, dark: 0x1B1B1A)
-        static let surface = color(light: 0xFFFEFA, dark: 0x252524)
-        static let chip = color(light: 0xEDEAE3, dark: 0x30302E)
-        static let text = color(light: 0x202420, dark: 0xF5F2EA)
-        static let textSecondary = color(light: 0x666D66, dark: 0xA6A59F)
-        static let textTertiary = color(light: 0x6E736E, dark: 0x8B8A85)
-        static let icon = color(light: 0x4A504A, dark: 0xD2D0C9)
-        static let iconNS = nsColor(light: 0x4A504A, dark: 0xD2D0C9)
-        static let subtleSeparator = color(light: 0xDCDDD5, dark: 0x343432)
-        static let primaryAction = color(light: 0x202420, dark: 0xF5F2EA)
-        static let onPrimaryAction = color(light: 0xFFFEFA, dark: 0x0C0D0E)
+        static let canvas = color(light: 0xFAF7F2, dark: 0x000000)
+        static let surface = color(light: 0xFFFFFF, dark: 0x161413)
+        static let chip = color(light: 0xF0ECE6, dark: 0x242120)
+        static let text = color(light: 0x0F0D0C, dark: 0xFFF9EF)
+        static let textSecondary = color(light: 0x5F5A57, dark: 0xB3AFAD)
+        static let textTertiary = color(light: 0x6B6663, dark: 0x94908E)
+        static let icon = color(light: 0x3D3936, dark: 0xD8D3CC)
+        static let iconNS = nsColor(light: 0x3D3936, dark: 0xD8D3CC)
+        static let subtleSeparator = color(light: 0xDDD8D2, dark: 0x2E2B29)
+        static let primaryAction = color(light: 0x0F0D0C, dark: 0xFFF9EF)
+        static let onPrimaryAction = color(light: 0xFFF9EF, dark: 0x080707)
         static let crown = Color.black
         static func veil(_ opacity: Double) -> Color { Color.white.opacity(opacity) }
-        static let eye = color(light: 0xF4F1E8, dark: 0xF4F1E8)
-        static let accent = color(light: 0x3C7765, dark: PerryOverlayTheme.Colors.accentRGB)
-        static let onAccent = color(light: 0xFFFEFA, dark: 0x0C0D0E)
-        static let success = accent
-        static let caution = color(light: 0xA05A00, dark: 0xFF9F0A)
-        static let danger = color(light: 0xD70015, dark: 0xFF6B63)
+        static let accent = color(light: 0xB84300, dark: PerryOverlayTheme.Colors.accentRGB)
+        static let onAccent = color(light: 0xFFFFFF, dark: 0x080707)
+        static let success = color(light: 0x1A7535, dark: 0x30D158)
+        static let caution = color(light: 0x7A5D00, dark: 0xFFD60A)
+        static let danger = color(light: 0xC4121F, dark: 0xFF5D62)
 
         private static func color(light: Int, dark: Int) -> Color {
             Color(nsColor: nsColor(light: light, dark: dark))
@@ -40,22 +39,28 @@ enum PerryTheme {
     }
 
     enum Scale {
-        static let display = Font.system(size: 26, weight: .semibold, design: .serif)
-        static let heading = Font.system(size: 20, weight: .semibold, design: .serif)
-        static let wordmark = Font.system(size: 18, weight: .semibold, design: .rounded)
+        static let display = Font.system(size: 27, weight: .semibold)
+        static let heading = Font.system(size: 20, weight: .semibold)
         static let input = Font.system(size: 15)
         static let title = Font.system(size: 15, weight: .semibold)
         static let rowTitle = Font.system(size: 14, weight: .semibold)
         static let body = Font.system(size: 13)
         static let chip = Font.system(size: 13, weight: .medium)
+        static let button = Font.system(size: 13, weight: .semibold)
         static let secondary = Font.system(size: 12)
-        static let keycap = Font.system(size: 12, weight: .medium, design: .rounded)
+        static let keycap = Font.system(size: 12, weight: .medium)
         static let code = Font.system(size: 12, design: .monospaced)
         static let meta = Font.system(size: 11, weight: .medium).monospacedDigit()
         static let section = Font.system(size: 11, weight: .semibold)
         static let close = Font.system(size: 12, weight: .semibold)
         static let monoSmall = Font.system(size: 11, design: .monospaced)
         static let value = Font.callout.monospacedDigit()
+    }
+
+    enum Tracking {
+        static let display = CGFloat(-0.9)
+        static let heading = CGFloat(-0.5)
+        static let title = CGFloat(-0.2)
     }
 
     enum Icon {
@@ -82,6 +87,7 @@ enum PerryTheme {
     }
 
     enum Sizing {
+        static let wordmarkHeight = CGFloat(22)
         static let panelWidth = CGFloat(480)
         static let panelHeight = CGFloat(380)
         static let onboardingContentWidth = CGFloat(560)
@@ -107,5 +113,19 @@ enum PerryTheme {
         static let contentOut = Animation.easeOut(duration: 0.10)
         static let reduced = Animation.easeInOut(duration: 0.15)
         static let reducedResize = Animation.easeInOut(duration: 0.18)
+    }
+}
+
+extension View {
+    func displayType() -> some View {
+        font(PerryTheme.Scale.display).tracking(PerryTheme.Tracking.display)
+    }
+
+    func headingType() -> some View {
+        font(PerryTheme.Scale.heading).tracking(PerryTheme.Tracking.heading)
+    }
+
+    func titleType() -> some View {
+        font(PerryTheme.Scale.title).tracking(PerryTheme.Tracking.title)
     }
 }

@@ -224,7 +224,7 @@ struct SetupBeat: View {
     }
 
     private var brainRow: some View {
-        SetupRow(systemImage: "sparkles", tint: TileTint.lilac, brand: brainBrand, title: "Brain", detail: brainDetail) {
+        SetupRow(systemImage: "sparkles", brand: brainBrand, title: "Brain", detail: brainDetail) {
             if needsChatGPT {
                 Button("Connect") {
                     brain.signInWithChatGPT { connected in if connected { brain.modelChoice = .chatGPT } }
@@ -270,7 +270,7 @@ struct SetupBeat: View {
     }
 
     private var voiceRow: some View {
-        SetupRow(systemImage: "waveform", tint: TileTint.pink, title: "Voice", detail: voiceDetail) {
+        SetupRow(systemImage: "waveform", title: "Voice", detail: voiceDetail) {
             if installer.downloading {
                 ProgressView().controlSize(.small)
             } else if let pick = voicePick {
@@ -325,7 +325,7 @@ struct SetupBeat: View {
     }
 
     private var hearingRow: some View {
-        SetupRow(systemImage: "mic.fill", tint: TileTint.teal, title: "Hearing", detail: hearingDetail) {
+        SetupRow(systemImage: "mic.fill", title: "Hearing", detail: hearingDetail) {
             if speech.progress == nil, StreamingSpeechInstaller.isOffered() {
                 Button("Download") { speech.start() }
             }
@@ -340,7 +340,7 @@ struct SetupBeat: View {
     }
 
     private var privacyRow: some View {
-        SetupRow(systemImage: "lock.fill", tint: TileTint.blue, title: "Hide personal details",
+        SetupRow(systemImage: "lock.fill", title: "Hide personal details",
                  detail: "Placeholders replace names and emails.") {
             Toggle("Hide personal details", isOn: Binding(get: { hides }, set: { hideOverride = $0 }))
                 .labelsHidden()
@@ -353,7 +353,6 @@ struct SetupBeat: View {
     private var pose: PerryCharacterPose {
         var pose = PerryCharacterPose()
         pose.face = .happy
-        pose.gaze = CGVector(dx: 0, dy: 0.6)
         return pose
     }
 
@@ -420,7 +419,6 @@ extension View {
 
 private struct SetupRow<Trailing: View>: View {
     let systemImage: String
-    let tint: Color
     var brand: String?
     let title: String
     let detail: String
@@ -431,7 +429,7 @@ private struct SetupRow<Trailing: View>: View {
             if let brand {
                 BrandMark(id: brand, size: 28)
             } else {
-                SymbolTile(systemImage: systemImage, tint: tint, size: 28)
+                SymbolTile(systemImage: systemImage, size: 28)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(PerryTheme.Scale.rowTitle).foregroundStyle(PerryTheme.Colors.text)

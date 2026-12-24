@@ -174,7 +174,7 @@ struct WorkspaceEmptyState: View {
                 .padding(.bottom, 4)
                 .accessibilityHidden(true)
             Text(title)
-                .font(PerryTheme.Scale.heading)
+                .headingType()
             Text(message)
                 .font(PerryTheme.Scale.body)
                 .foregroundStyle(PerryTheme.Colors.textSecondary)

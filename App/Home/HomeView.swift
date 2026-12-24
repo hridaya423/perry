@@ -15,7 +15,7 @@ struct SuggestionsView: View {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Morning suggestions")
-                            .font(PerryTheme.Scale.title)
+                            .titleType()
                         Text("Each morning Perry reads recent activity in your connected apps and suggests tasks. It doesn’t read your screen.")
                             .font(PerryTheme.Scale.body)
                             .foregroundStyle(PerryTheme.Colors.textSecondary)
@@ -65,7 +65,7 @@ struct SuggestionsView: View {
                 if let id = card.sourceServiceID {
                     BrandMark(id: id, name: card.sourceServiceName, size: 20)
                 } else {
-                    SymbolTile(systemImage: "lightbulb.fill", tint: TileTint.peach, size: 20)
+                    SymbolTile(systemImage: "lightbulb.fill", size: 20)
                 }
                 Text(example ? "Example" : card.sourceServiceName.map { "From \($0)" } ?? "Suggestion")
                     .font(PerryTheme.Scale.secondary)
@@ -103,7 +103,7 @@ private struct SuggestionEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Adjust suggestion").font(PerryTheme.Scale.title)
+            Text("Adjust suggestion").titleType()
             Text(card.title).font(PerryTheme.Scale.rowTitle)
             if let source = card.sourceServiceName {
                 Text("From \(source)").foregroundStyle(.secondary)
@@ -195,7 +195,7 @@ struct RoutinesView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(routine.name)
-                                    .font(PerryTheme.Scale.heading)
+                                    .headingType()
                                 HStack(spacing: 6) {
                                     ForEach(routine.appBundleIDs, id: \.self) { bundleID in
                                         appIcon(bundleID)
@@ -455,7 +455,7 @@ struct UnsavedInputRecoveryView: View {
                 .frame(maxHeight: 180)
             }
             .padding(16)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(PerryTheme.Colors.surface)
             .notchDialog(
                 "Discard this unsaved message?",
                 item: $discarding,

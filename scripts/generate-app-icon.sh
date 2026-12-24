@@ -14,19 +14,20 @@ import AppKit
 import SwiftUI
 
 struct AppIcon: View {
+    let pixels: CGFloat
+
     var body: some View {
         let tile = RoundedRectangle(cornerRadius: 185.4, style: .continuous)
         ZStack {
             tile
-                .fill(LinearGradient(colors: [Color(red: 0.225, green: 0.22, blue: 0.215), Color(red: 0.045, green: 0.05, blue: 0.055)], startPoint: .top, endPoint: .bottom))
-                .overlay(tile.strokeBorder(LinearGradient(colors: [.white.opacity(0.3), .clear], startPoint: .top, endPoint: .center), lineWidth: 3))
+                .fill(.black)
+                .overlay(tile.strokeBorder(LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 3))
                 .shadow(color: .black.opacity(0.32), radius: 14, y: 10)
                 .frame(width: 824, height: 824)
-            PerryCharacterView(pose: PerryCharacterPose(), size: 655)
-                .frame(width: 655, height: 655)
-                .offset(x: 6, y: 30)
+            PerryCharacterView(pose: PerryCharacterPose(), size: pixels < 64 ? 690 : 650)
         }
         .frame(width: 1024, height: 1024)
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -39,7 +40,7 @@ struct Render {
         for points in [16, 32, 128, 256, 512] {
             for scale in [1, 2] {
                 let name = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
-                let renderer = ImageRenderer(content: AppIcon())
+                let renderer = ImageRenderer(content: AppIcon(pixels: CGFloat(points * scale)))
                 renderer.scale = CGFloat(points * scale) / 1024
                 let png = NSBitmapImageRep(cgImage: renderer.cgImage!).representation(using: .png, properties: [:])!
                 try png.write(to: directory.appendingPathComponent(name))

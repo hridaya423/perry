@@ -22,8 +22,7 @@ struct OnboardingBeatLayout<Art: View, Detail: View, Actions: View>: View {
             }
             if let title {
                 Text(title)
-                    .font(PerryTheme.Scale.display)
-                    .tracking(-0.4)
+                    .displayType()
                     .foregroundStyle(PerryTheme.Colors.text)
             }
             if let message {
@@ -52,7 +51,7 @@ struct OnboardingPrimaryLabel: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if let systemImage { Image(systemName: systemImage).font(.system(size: 14, weight: .semibold)) }
+            if let systemImage { Image(systemName: systemImage).font(PerryTheme.Icon.status) }
             Text(title)
             ReturnHint()
         }
@@ -136,7 +135,7 @@ struct OnboardingRow<Leading: View, Trailing: View>: View {
                 .frame(width: 28, height: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(PerryTheme.Scale.rowTitle)
                     .foregroundStyle(PerryTheme.Colors.text)
                 Text(detail)
                     .font(PerryTheme.Scale.secondary)
@@ -187,130 +186,61 @@ struct GrantedMark: View {
     }
 }
 
-struct InkLine: View {
-    let points: [CGPoint]
-    var width: CGFloat = 2.4
-    var seed: UInt64 = 1
-    var progress: CGFloat = 1
-    var color: Color = PerryTheme.Colors.text
-    var smooth = true
-
-    var body: some View {
-        let samples = InkStroke.sampled(through: smooth ? Self.smoothed(points) : points, step: 1.5, jitter: 0, seed: seed)
-        InkStrokeShape(samples: samples, widths: HelloInk.smoothed(InkStroke.widths(count: samples.count, baseWidth: width, seed: seed), radius: 6), progress: progress)
-            .fill(color)
-    }
-
-    static func smoothed(_ points: [CGPoint]) -> [CGPoint] {
-        guard points.count > 8 else { return points }
-        return points.indices.map { i in
-            guard i > 0, i < points.count - 1 else { return points[i] }
-            let window = points[max(i - 3, 0)...min(i + 3, points.count - 1)]
-            return CGPoint(x: window.map(\.x).reduce(0, +) / CGFloat(window.count),
-                           y: window.map(\.y).reduce(0, +) / CGFloat(window.count))
-        }
-    }
-}
-
-struct InkDrawOn: ViewModifier {
+struct DrawOn: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var delay: Double = 0
     @State private var progress: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            .environment(\.inkProgress, reduceMotion ? 1 : progress)
+            .environment(\.drawProgress, reduceMotion ? 1 : progress)
             .onAppear {
                 guard !reduceMotion else { return }
-                withAnimation(PerryTheme.Motion.draw.delay(delay)) { progress = 1 }
+                withAnimation(PerryTheme.Motion.draw) { progress = 1 }
             }
     }
 }
 
 extension EnvironmentValues {
-    @Entry var inkProgress: CGFloat = 1
+    @Entry var drawProgress: CGFloat = 1
 }
 
-struct PermissionSketch: View {
-    @Environment(\.inkProgress) private var progress
+struct PermissionFigure: View {
+    @Environment(\.drawProgress) private var progress
     let lit: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            InkLine(points: InkStroke.rectangle(in: CGRect(x: 30, y: 14, width: 210, height: 112)), width: 2.2, seed: 3, progress: progress)
-            InkLine(points: [CGPoint(x: 31, y: 34), CGPoint(x: 140, y: 33.5), CGPoint(x: 239, y: 34)], width: 1.6, seed: 4, progress: progress, color: PerryTheme.Colors.text.opacity(0.5))
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .strokeBorder(PerryTheme.Colors.text.opacity(0.55), lineWidth: 1.4)
-                    .frame(width: 7, height: 7)
-                    .position(x: 44 + CGFloat(index) * 11, y: 24)
-                    .opacity(Double(progress))
-            }
-            InkLine(points: [CGPoint(x: 48, y: 54), CGPoint(x: 130, y: 53)], width: 3, seed: 5, progress: progress, color: PerryTheme.Colors.text.opacity(0.35))
-            InkLine(points: [CGPoint(x: 48, y: 68), CGPoint(x: 168, y: 67.5)], width: 3, seed: 6, progress: progress, color: PerryTheme.Colors.text.opacity(0.35))
-            InkLine(points: [CGPoint(x: 48, y: 82), CGPoint(x: 110, y: 82.5)], width: 3, seed: 7, progress: progress, color: PerryTheme.Colors.text.opacity(0.35))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(PerryTheme.Colors.surface)
+                .frame(width: 78, height: 46)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .inset(by: 0.75)
+                .trim(from: 0, to: progress)
+                .stroke(PerryTheme.Colors.textSecondary, lineWidth: 1.5)
+                .frame(width: 78, height: 46)
+            line(width: 30).offset(x: 10, y: 11)
+            line(width: 20).offset(x: 10, y: 18)
             Capsule()
-                .strokeBorder(PerryTheme.Colors.text.opacity(0.8), lineWidth: 1.6)
-                .frame(width: 46, height: 18)
-                .position(x: 207, y: 106)
+                .fill(lit ? PerryTheme.Colors.success : PerryTheme.Colors.primaryAction)
+                .frame(width: 26, height: 12)
+                .offset(x: 42, y: 26)
                 .opacity(Double(progress))
-            InkLine(points: InkStroke.ellipse(in: CGRect(x: 176, y: 90, width: 64, height: 34), seed: 9), width: 2.6, seed: 9,
-                    progress: max(0, progress * 1.6 - 0.6), color: lit ? PerryTheme.Colors.accent : PerryTheme.Colors.accent.opacity(0.85))
-            PerryCharacterView(pose: pointingPose, size: 40)
-                .position(x: 236 - PerryBodyShape.tip.x * 40, y: 116 - PerryBodyShape.tip.y * 40)
+            PerryCharacterView(pose: pointingPose, size: 26)
+                .position(x: 58 - PerryBodyShape.tip.x * 26, y: 33 - PerryBodyShape.tip.y * 26)
         }
-        .frame(width: 290, height: 140)
-        .scaleEffect(0.86)
+        .frame(width: 92, height: 56, alignment: .topLeading)
+        .accessibilityHidden(true)
+    }
+
+    private func line(width: CGFloat) -> some View {
+        Capsule()
+            .fill(PerryTheme.Colors.textTertiary)
+            .frame(width: width * progress, height: 3)
     }
 
     private var pointingPose: PerryCharacterPose {
         var pose = PerryCharacterPose()
-        pose.face = lit ? .happy : .focused
-        pose.gaze = CGVector(dx: -0.7, dy: -0.4)
+        pose.fold = 1
         return pose
     }
-}
-
-struct ChoiceSketch: View {
-    enum Kind {
-        case cloud, laptop
-    }
-
-    @Environment(\.inkProgress) private var progress
-    let kind: Kind
-    let lit: Bool
-
-    var body: some View {
-        let color = lit ? PerryTheme.Colors.accent : PerryTheme.Colors.text.opacity(0.4)
-        ZStack(alignment: .topLeading) {
-            switch kind {
-            case .laptop:
-                InkLine(points: InkStroke.rectangle(in: CGRect(x: 12, y: 2, width: 46, height: 30)), width: 1.8, seed: 41, progress: progress, color: color)
-                InkLine(points: [CGPoint(x: 7, y: 36), CGPoint(x: 63, y: 36), CGPoint(x: 69, y: 41), CGPoint(x: 1, y: 41), CGPoint(x: 7, y: 36)], width: 1.8, seed: 42, progress: progress, color: color)
-            case .cloud:
-                InkLine(points: Self.cloud, width: 2, seed: 43, progress: progress, color: color, smooth: false)
-            }
-        }
-        .frame(width: 70, height: 44, alignment: .topLeading)
-        .animation(PerryTheme.Motion.panelStateChange, value: lit)
-        .accessibilityHidden(true)
-    }
-
-    static let cloud: [CGPoint] = {
-        let bumps: [(CGPoint, CGFloat, Double, Double)] = [
-            (CGPoint(x: 18, y: 28), 9, .pi * 0.6, .pi * 1.6),
-            (CGPoint(x: 37, y: 19), 14, .pi * 1.1, .pi * 1.92),
-            (CGPoint(x: 57, y: 26), 10.5, .pi * 1.3, .pi * 2.4)
-        ]
-        var points = [CGPoint(x: 10, y: 38)]
-        for (center, radius, from, to) in bumps {
-            for step in 0...6 {
-                let angle = from + (to - from) * Double(step) / 6
-                points.append(CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle)))
-            }
-        }
-        points.append(CGPoint(x: 70, y: 38))
-        points.append(CGPoint(x: 10, y: 38.5))
-        return points
-    }()
 }

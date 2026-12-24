@@ -99,7 +99,7 @@ struct AcpRegistryList: View {
         let availability = entry.availability { tool in AcpAgent(name: tool, command: tool, arguments: []).executable() }
         return HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.name).font(.callout.weight(.medium))
+                Text(entry.name).font(PerryTheme.Scale.chip)
                 Text(entry.summary).settingNote().lineLimit(2)
                 if case .unavailable(let reason) = availability {
                     Text(reason).settingNote()

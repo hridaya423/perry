@@ -65,11 +65,6 @@ struct PeekRow: Equatable, Identifiable {
         )
     }
 
-    static func helperTint(_ id: String) -> Color {
-        let palette = TileTint.all
-        return palette[Int(id.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }) % palette.count]
-    }
-
     private static func lastLine(_ text: String) -> String? {
         text.split(whereSeparator: \.isNewline).last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(String.init)
     }
@@ -202,14 +197,14 @@ private struct PeekRowView: View {
     private var lead: some View {
         switch row.kind {
         case .needsYou: face(PerryTheme.Colors.caution, face: .wide)
-        case .task(working: true): face(PerryCharacterView.sage, face: .focused)
-        case .task(working: false), .setup: face(PerryCharacterView.sage, face: .happy)
-        case .perry: face(PeekRow.helperTint(row.id), face: .open)
+        case .task(working: true): face(PerryCharacterView.tint, face: .focused)
+        case .task(working: false), .setup: face(PerryCharacterView.tint, face: .happy)
+        case .perry: face(PerryCharacterView.tint, face: .open)
         case .suggestion:
             if let brand = row.brand {
                 BrandMark(id: brand, size: PeekRowMetrics.tile)
             } else {
-                SymbolTile(systemImage: "lightbulb.fill", tint: TileTint.peach, size: PeekRowMetrics.tile)
+                SymbolTile(systemImage: "lightbulb.fill", size: PeekRowMetrics.tile)
             }
         }
     }
@@ -225,7 +220,7 @@ private struct PeekWelcome: View {
             PerryCharacterView(pose: PerryCharacterPose(), size: 30)
                 .padding(.bottom, 4)
             Text("\(PerryPreferences.talkGesture.spoken) and ask me anything")
-                .font(PerryTheme.Scale.heading)
+                .headingType()
             Text(TalkGesture.type)
                 .font(PerryTheme.Scale.secondary)
                 .foregroundStyle(PerryTheme.Colors.textSecondary)

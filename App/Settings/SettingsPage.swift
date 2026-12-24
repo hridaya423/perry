@@ -59,19 +59,6 @@ enum SettingsPage: String, CaseIterable {
         }
     }
 
-    var tint: Color {
-        switch self {
-        case .general: TileTint.blue
-        case .you: TileTint.peach
-        case .voice: TileTint.pink
-        case .dictation: TileTint.teal
-        case .shortcuts: TileTint.blue
-        case .brain: TileTint.lilac
-        case .apps: TileTint.pink
-        case .privacy: TileTint.teal
-        }
-    }
-
     static let groups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .you]),
         ("Talk", [.voice, .dictation, .shortcuts]),
@@ -166,7 +153,7 @@ struct SettingsSidebar: View {
             stored = page.rawValue
         } label: {
             HStack(spacing: 10) {
-                SymbolTile(systemImage: page.systemImage, tint: page.tint)
+                SymbolTile(systemImage: page.systemImage, selected: selected)
                 Text(page.sidebarTitle)
                     .font(PerryTheme.Scale.body)
                     .lineLimit(1)
@@ -346,7 +333,7 @@ extension AppController {
         showSettings()
     }
 
-    func setNotchEyes(_ enabled: Bool) {
+    func setNotchMark(_ enabled: Bool) {
         PerryPreferences.notchStatusEnabled = enabled
         if enabled {
             subsystems.notchStatus.update(

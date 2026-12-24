@@ -37,7 +37,7 @@ extension PerryCursorState {
         visualGuidanceOverlays.append(contentsOf: viewPlan.markers.map { marker in
             PerryGuidanceOverlay.pointMark(
                 center: AXCoordinateConverter.appKitPoint(of: marker.position),
-                accentHex: "#9CCBB6",
+                accentHex: InkColor.onDarkHex,
                 caption: "\(marker.number). \(marker.caption)",
                 duration: 20
             )

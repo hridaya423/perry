@@ -75,11 +75,11 @@ struct RoutineReviewView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Circle()
-                    .fill(Color.red)
+                    .fill(PerryTheme.Colors.danger)
                     .frame(width: 10, height: 10)
                     .accessibilityHidden(true)
                 Text("\(state.eventCount) \(state.eventCount == 1 ? "step" : "steps")")
-                    .font(.headline)
+                    .titleType()
                     .monospacedDigit()
                     .accessibilityLabel("Recording, \(state.eventCount) \(state.eventCount == 1 ? "step" : "steps")")
                 Spacer(minLength: 0)
@@ -96,7 +96,7 @@ struct RoutineReviewView: View {
     private var reviewContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Check what I learned.")
-                .font(.headline)
+                .titleType()
             TextField("Name this routine", text: $state.name)
                 .textFieldStyle(.roundedBorder)
             ViewThatFits(in: .vertical) {
@@ -136,7 +136,7 @@ struct RoutineReviewView: View {
                         .background(PerryTheme.Colors.veil(0.08), in: Circle())
                     VStack(alignment: .leading, spacing: 6) {
                         Text(step.summary)
-                            .font(.callout)
+                            .font(PerryTheme.Scale.body)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if step.requiresHuman {
                             Text("You do this one")
@@ -162,7 +162,7 @@ struct RoutineReviewView: View {
     private var fillParametersContent: some View {
         VStack(alignment: .leading, spacing: PerryTheme.Spacing.control) {
             Text("Run “\(state.name)”")
-                .font(.headline)
+                .titleType()
             ForEach(Array(state.parameterPrompts.enumerated()), id: \.offset) { index, parameter in
                 TextField(
                     parameter.prompt,
