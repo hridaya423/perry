@@ -94,11 +94,12 @@ struct SightProvider: ModelProvider {
     click the <what you see, and where> (Perry finds it in the picture, so never work out numbers. When there are several alike, say which: click the \
     second blue square from the left in the bottom row; also doubleclick, tripleclick, rightclick, hover, shift click, cmd click)
     click x,y (from 0 to 1000 across and down the picture, only where naming it went to the wrong place)
-    press <name> (for what the text names in [ ] or lists as a button, menu or tab)
+    press <name> (for what the text names in [ ] or lists as a button, menu or tab; press Next 10 times repeats it)
+    chase the <what you see> 30 times (clicks it, then again at once wherever it turns up next, as in a reaction game, where a picture a click is far too slow)
     drag the <what you see> to the <what you see>
     drag 300,400 to 600,700 (from 0 to 1000 across and down the picture, only to draw, or to select on an empty canvas)
     write "text" (typed where the cursor is, as a JSON string: \\n presses Return, \\t presses Tab; with replaces true after it only where the user asked to change what is there)
-    key cmd+s (or key Return, key down 3 times)
+    key cmd+s (or key Return, key down 3 times; hold w 2 seconds keeps it down)
     menu Edit > Undo
     scroll down 5
     open <app or web address>
