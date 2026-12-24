@@ -6,7 +6,7 @@ export const title = 'Perry | Free AI that controls your Mac by voice';
 export const description =
   'Ask Perry how to do something and it points at each control. Or let it click and type for you. Free and open source for Apple silicon, macOS 14+.';
 export const LICENSE = { name: 'Apache 2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0' };
-export const updated = '2026-12-23';
+export const updated = '2026-12-24';
 
 export async function getRelease() {
   const get = (path) =>

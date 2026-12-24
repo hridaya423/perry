@@ -94,8 +94,7 @@ export default function Page() {
         finished product from OpenAI. Perry is still in beta.
       </p>
       <p>
-        See Perry next to <a href="/heyclicky-alternative">HeyClicky</a> or{' '}
-        <a href="/freefall-alternative">Freefall</a>, or <a href="/setup">set it up</a>.
+        <a href="/compare">Compare all four apps</a>, or <a href="/setup">set up Perry</a>.
       </p>
       <Sources
         links={[

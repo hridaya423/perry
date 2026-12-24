@@ -27,13 +27,20 @@ export function guideMetadata(path) {
 }
 
 export function More({ current }) {
+  const open = current && (guide(current).under ?? current);
   return (
     <nav className="more" aria-label="Guides">
-      {guides.map(({ path, trail }) => (
-        <a key={path} href={'/' + path} aria-current={path === current ? 'page' : undefined}>
-          {trail}
-        </a>
-      ))}
+      {guides
+        .filter(({ under }) => !under)
+        .map(({ path, trail }) => (
+          <a
+            key={path}
+            href={'/' + path}
+            aria-current={path === open ? (path === current ? 'page' : 'true') : undefined}
+          >
+            {trail}
+          </a>
+        ))}
     </nav>
   );
 }
@@ -97,7 +104,7 @@ export function Sources({ links }) {
   );
 }
 
-export async function GuidePage({ path, lede, rival, rounds, show, children }) {
+export async function GuidePage({ path, lede, rival, rounds, show, hero, children }) {
   const page = guide(path);
   const { dmg } = await getRelease();
   const download = <Download href={dmg.browser_download_url} />;
@@ -110,7 +117,7 @@ export async function GuidePage({ path, lede, rival, rounds, show, children }) {
       <header>
         <Wordmark home />
         <nav aria-label="Main">
-          <a href="/#examples">Examples</a>
+          <a href="/compare">Compare</a>
           <a href="/setup">Setup</a>
           <a href={GITHUB}>GitHub</a>
         </nav>
@@ -125,14 +132,16 @@ export async function GuidePage({ path, lede, rival, rounds, show, children }) {
             </div>
           </Burn>
         ) : (
-          <>
-            <h1>{page.heading}</h1>
-            <Wake />
-          </>
+          (hero ?? (
+            <>
+              <h1>{page.heading}</h1>
+              <Wake />
+            </>
+          ))
         )}
         {show}
         <article>
-          {!rounds && <p className="lede">{lede}</p>}
+          {lede && !rounds && <p className="lede">{lede}</p>}
           {children}
           <p className="dated">
             Updated{' '}

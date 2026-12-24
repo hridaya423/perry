@@ -98,7 +98,8 @@ export default function Page() {
         <a href="https://github.com/farzaa/clicky">on GitHub</a>.
       </p>
       <p>
-        <a href="/setup">Set up Perry</a>, or read <a href="/privacy">what it can see</a>.
+        <a href="/compare">Compare all four apps</a>, <a href="/setup">set up Perry</a>, or read{' '}
+        <a href="/privacy">what it can see</a>.
       </p>
       <Sources
         links={[

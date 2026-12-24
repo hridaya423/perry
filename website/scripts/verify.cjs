@@ -456,6 +456,7 @@ async function verify(browser, root, width, height, reduce) {
       await movement(page, false);
     }
   }
+  assert.deepEqual(bitmaps, [], 'Artwork below the fold loaded before scrolling');
   if (!reduce) await flight(page, width === 1440 || width === 390);
   await page.click('header a[href="#examples"]');
   await page.waitForFunction(() => {
@@ -479,7 +480,7 @@ async function verify(browser, root, width, height, reduce) {
   });
   await page.click('#play');
   assert.equal(await page.locator('audio').evaluate((a) => a.paused), true);
-  await page.locator('input[type=range]').press('End');
+  await page.locator('#examples input[type=range]').press('End');
   await page.click('.timer');
   await check('[aria-label="Resume stopwatch"]');
   const nextExample = page.locator('.switcher button').nth(1);
@@ -675,7 +676,8 @@ async function verify(browser, root, width, height, reduce) {
   const thumbnail = await page.locator('meta[property="og:image"]').getAttribute('content');
   const png = fs.readFileSync(path.join(root, new URL(thumbnail).pathname));
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630]);
-  assert.deepEqual(bitmaps, []);
+  const artwork = ['http://perry.test/routine.webp', 'http://perry.test/office.webp'];
+  assert.deepEqual(bitmaps.filter((url) => !artwork.includes(url)), []);
   assert.deepEqual(errors, []);
   console.log(width, height, reduce ? 'reduced' : 'motion', 'passed');
   await page.close();

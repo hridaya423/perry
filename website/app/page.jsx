@@ -4,6 +4,7 @@ import { Wordmark, Lettering, Download } from './marks';
 import Questions from './questions';
 import Flight from './afterburn';
 import Examples from './examples';
+import Routine from './routine';
 import Models from './models';
 import Compare from './compare';
 import Support from './support';
@@ -26,7 +27,7 @@ export default async function Home() {
             <Wordmark />
             <nav aria-label="Main">
               <a href="#examples">Examples</a>
-              <a href="#compare">Compare</a>
+              <a href="#compare">Speed</a>
               <Support stars={data.stars} />
             </nav>
           </header>
@@ -46,6 +47,7 @@ export default async function Home() {
         <Examples />
         <Compare />
         <Models />
+        <Routine />
       </main>
       <footer>
         <Flock />

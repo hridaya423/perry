@@ -38,7 +38,7 @@ export default function Page() {
       rival="Freefall"
       rounds={rounds}
       show={<Models />}
-      lede="Both are free, open source and controlled by voice. Perry works with far more AI plans, and can save a task after you show it once."
+      lede="Both are free, open source and controlled by voice. Perry works with far more AI plans, and can learn a task by watching you do it once."
     >
       <h2>Side by side</h2>
       <Versus
@@ -62,8 +62,7 @@ export default function Page() {
         builds. It has over 41,000 stars on GitHub, and Perry is just getting started.
       </p>
       <p>
-        Thinking about OpenAI’s app too? See <a href="/skydive-alternative">Perry and Skydive</a>, or{' '}
-        <a href="/setup">set up Perry</a>.
+        <a href="/compare">Compare all four apps</a>, or <a href="/setup">set up Perry</a>.
       </p>
       <Sources
         links={[

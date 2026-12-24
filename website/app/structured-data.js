@@ -1,3 +1,4 @@
+import { guide } from './guides';
 import { SITE, REPO, WRITEUP, title, description, updated, LICENSE } from './release';
 const AUTHOR = 'https://www.hridya.tech/#person';
 export function structuredData({ version, dmg, release, faq }) {
@@ -98,7 +99,7 @@ export function structuredData({ version, dmg, release, faq }) {
   return jsonLd(graph);
 }
 export const jsonLd = (graph) => JSON.stringify(graph).replace(/</g, '\\u003c');
-export function guideData({ path, heading, description, updated, trail }) {
+export function guideData({ path, heading, description, updated, trail, under }) {
   const url = SITE + path;
   return jsonLd({
     '@context': 'https://schema.org',
@@ -121,7 +122,14 @@ export function guideData({ path, heading, description, updated, trail }) {
         '@type': 'BreadcrumbList',
         itemListElement: [
           { '@type': 'ListItem', position: 1, name: 'Perry', item: SITE },
-          { '@type': 'ListItem', position: 2, name: trail, item: url },
+          ...[under && guide(under), { path, trail }]
+            .filter(Boolean)
+            .map((step, i) => ({
+              '@type': 'ListItem',
+              position: i + 2,
+              name: step.trail,
+              item: SITE + step.path,
+            })),
         ],
       },
     ],

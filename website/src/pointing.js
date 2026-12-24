@@ -1,4 +1,4 @@
-import { bird } from './identity';
+import { LIFE, drawBird, drawTrail } from './streak';
 import { reduced } from './motion';
 
 const { PI, cos, sin, min, max, hypot, atan2, exp } = Math;
@@ -8,7 +8,6 @@ export function pointAt(layer, from, target, below, land) {
   const canvas = layer.querySelector('canvas'),
     label = layer.querySelector('p');
   const pen = canvas.getContext('2d');
-  const swift = new Path2D(bird);
   const calm = reduced();
   const start = from.getBoundingClientRect();
   const trail = [];
@@ -66,20 +65,9 @@ export function pointAt(layer, from, target, below, land) {
       ring = min(1, ring + dt * 2.1);
     }
     trail.push([x, y, now]);
-    while (now - trail[0][2] > 620) trail.shift();
+    while (now - trail[0][2] > LIFE) trail.shift();
     pen.clearRect(0, 0, innerWidth, innerHeight);
-    pen.lineCap = 'butt';
-    for (let i = 1; i < trail.length; i++) {
-      const u = 1 - (now - trail[i][2]) / 620;
-      pen.strokeStyle = u > 0.72 ? '#ffd9a5' : u > 0.38 ? '#ff812c' : '#4d7dff';
-      pen.globalAlpha = u * u;
-      pen.lineWidth = 13 * u;
-      pen.beginPath();
-      pen.moveTo(trail[i - 1][0], trail[i - 1][1]);
-      pen.lineTo(trail[i][0], trail[i][1]);
-      pen.stroke();
-    }
-    pen.globalAlpha = 1;
+    drawTrail(pen, trail, now);
     if (ring) {
       const sweep = 1 - (1 - ring) ** 3;
       pen.strokeStyle = '#ff812c';
@@ -88,16 +76,7 @@ export function pointAt(layer, from, target, below, land) {
       pen.ellipse(cx, cy, rx, ry, -0.035, 2.36, 2.36 + sweep * 6.5);
       pen.stroke();
     }
-    pen.save();
-    pen.translate(x, y);
-    pen.rotate(calm ? -PI / 4 : angle);
-    pen.scale(0.42, 0.42);
-    pen.translate(-140, -52);
-    pen.shadowColor = '#ff5a00';
-    pen.shadowBlur = 26;
-    pen.fillStyle = '#fff5df';
-    pen.fill(swift, 'evenodd');
-    pen.restore();
+    drawBird(pen, x, y, calm ? -PI / 4 : angle);
     label.style.opacity = ring;
     const half = label.offsetWidth / 2 + 12;
     label.style.transform = `translate(${max(half, min(innerWidth - half, cx))}px,${

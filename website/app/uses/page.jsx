@@ -51,8 +51,7 @@ export default function Page() {
         </li>
       </ul>
       <p>
-        Compare Perry with <a href="/skydive-alternative">OpenAI Skydive</a>,{' '}
-        <a href="/heyclicky-alternative">HeyClicky</a> or <a href="/freefall-alternative">Freefall</a>.
+        Not sure Perry is the one? <a href="/compare">Compare it with Skydive, HeyClicky and Freefall</a>.
       </p>
     </GuidePage>
   );
