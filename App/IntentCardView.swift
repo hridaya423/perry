@@ -159,7 +159,7 @@ struct IntentCardView: View {
 
     private var colorForTier: Color {
         switch card.tier {
-        case .orange: return PerryTheme.Colors.caution
+        case .orange: return PerryTheme.Colors.accent
         case .red: return PerryTheme.Colors.danger
         case .yellow: return PerryTheme.Colors.caution
         case .green: return PerryTheme.Colors.success

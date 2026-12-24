@@ -111,9 +111,8 @@ struct HelloScene: View {
     }
 
     private var word: some View {
-        Text("Hello")
+        Text("\(Text("Hell").tracking(HelloFlight.tracking))o")
             .font(.system(size: HelloFlight.fontSize, weight: .semibold))
-            .tracking(HelloFlight.tracking)
             .fixedSize()
             .alignmentGuide(.top) { $0[.firstTextBaseline] - HelloFlight.baseline }
             .padding(.leading, HelloFlight.wordStart)

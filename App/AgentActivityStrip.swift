@@ -347,7 +347,7 @@ struct AgentActivityStripView: View {
     private func color(for tier: TrustTier?) -> Color {
         switch tier {
         case .yellow: return PerryTheme.Colors.caution
-        case .orange: return PerryTheme.Colors.caution
+        case .orange: return PerryTheme.Colors.accent
         case .red: return PerryTheme.Colors.danger
         default: return PerryTheme.Colors.success
         }

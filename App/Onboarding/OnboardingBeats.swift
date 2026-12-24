@@ -82,7 +82,7 @@ private struct HelloBeat: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .modifier(LateEntrance(delay: 0.06))
                 ZStack {
-                    RoundedRectangle(cornerRadius: PerryTheme.Radius.panel, style: .continuous)
+                    Capsule()
                         .fill(PerryTheme.Colors.surface)
                         .strokeBorder(focused ? PerryTheme.Colors.accent.opacity(0.5) : PerryTheme.Colors.subtleSeparator)
                     TextField("Your name", text: $name)
@@ -146,6 +146,7 @@ private struct AccessBeat: View {
         OnboardingBeatLayout(title: "I need two permissions.") {
             PermissionFigure(lit: director.accessGranted)
                 .modifier(DrawOn())
+                .scaleEffect(0.8)
         } detail: {
             VStack(spacing: 8) {
                 row(.accessibility, title: PrivacyPane.accessibility.displayName(), detail: "So I can read and click in your apps.", icon: "accessibility",

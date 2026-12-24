@@ -23,7 +23,7 @@ final class NotchPresence {
     private var screenObserver: (any NSObjectProtocol)?
     private var defaultsObserver: (any NSObjectProtocol)?
     private var dotPanels: [NSPanel] = []
-    let eyes = NotchMarkModel()
+    let mark = NotchMarkModel()
     var moodObservation: AnyCancellable?
 
     var onPreviewConversation: (() -> Void)?
@@ -101,7 +101,7 @@ final class NotchPresence {
         cachedZones = nil
         deadlineTimer?.invalidate()
         deadlineTimer = nil
-        eyes.stop()
+        mark.stop()
         dotPanels.forEach { $0.orderOut(nil) }
         insideZone = false
         intent = HomeHoverIntent()
@@ -138,12 +138,12 @@ final class NotchPresence {
         if overPeek { onFocusPeek?() }
         if inside && !insideZone {
             insideZone = true
-            eyes.hover(true)
+            mark.hover(true)
             PerfMark.mark("notch.hover_enter")
             apply(intent.entered(at: now))
         } else if !inside && insideZone {
             insideZone = false
-            eyes.hover(false)
+            mark.hover(false)
             apply(intent.exited(at: now))
         }
     }
@@ -227,7 +227,7 @@ final class NotchPresence {
         if isEnabled {
             if surface == .resting { showRestingDotIfNeeded() }
         } else if !dotPanels.isEmpty {
-            eyes.stop()
+            mark.stop()
             dotPanels.forEach { $0.orderOut(nil) }
             dotPanels = []
         }
@@ -235,12 +235,12 @@ final class NotchPresence {
 
     private func showRestingDotIfNeeded() {
         guard isEnabled, dotPanels.isEmpty else { return }
-        dotPanels = NSScreen.screens.map(makeEyesPanel(on:))
+        dotPanels = NSScreen.screens.map(makeMarkPanel(on:))
         dotPanels.forEach { $0.orderFrontRegardless() }
-        eyes.start()
+        mark.start()
     }
 
-    private func makeEyesPanel(on screen: NSScreen) -> NSPanel {
+    private func makeMarkPanel(on screen: NSScreen) -> NSPanel {
         let geometry = NotchGeometry(screen: screen)
         let notch = geometry.housing
         let height = notch?.height ?? max(24, screen.frame.maxY - screen.visibleFrame.maxY)
@@ -249,7 +249,7 @@ final class NotchPresence {
         let frame = CGRect(x: geometry.centerX - width / 2, y: screen.frame.maxY - height - pad, width: width, height: height + pad)
         let panel = PerryPanel(frame: frame)
         panel.ignoresMouseEvents = true
-        let host = NSHostingView(rootView: NotchMarkView(model: eyes, notch: notch, height: height))
+        let host = NSHostingView(rootView: NotchMarkView(model: mark, notch: notch, height: height))
         host.sizingOptions = []
         panel.contentView = host
         return panel
