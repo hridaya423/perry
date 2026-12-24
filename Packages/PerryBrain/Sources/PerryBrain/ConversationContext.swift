@@ -181,18 +181,24 @@ public enum ConversationContext {
     }
 
     private static func originalTurns(_ turns: ArraySlice<PerryThread.Turn>, matching question: String, byteLimit: Int) throws -> String {
-        func words(_ text: String) -> Set<String> {
+        let locale = Locale(identifier: "en_US_POSIX")
+        func words(_ text: String, lookingFor target: String? = nil) -> Set<String> {
             var result: Set<String> = []
-            text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byWords) { word, _, _, _ in
-                if let word {
-                    result.insert(word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")))
-                }
+            text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byWords) { word, _, _, stop in
+                guard let word else { return }
+                let folded = word.utf8.allSatisfy { $0 < 128 }
+                    ? word.lowercased()
+                    : word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
+                if let target, folded != target { return }
+                result.insert(folded)
+                if target != nil { stop = true }
             }
             return result
         }
         let query = words(question)
         guard !query.isEmpty, !turns.isEmpty else { return "" }
-        let matches = turns.map { query.intersection(words($0.question + "\n" + $0.answer)) }
+        let target = query.count == 1 ? query.first : nil
+        let matches = turns.map { query.intersection(words($0.question + "\n" + $0.answer, lookingFor: target)) }
         var frequency: [String: Int] = [:]
         for match in matches {
             for word in match { frequency[word, default: 0] += 1 }
