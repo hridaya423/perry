@@ -195,6 +195,8 @@ final class AgentObservationStore: @unchecked Sendable {
         return "\(max(passed, 0).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_US_POSIX")).grouping(.never))) s after your last step"
     }
 
+    func landsAgain(at place: CGPoint, runID: UUID) -> Bool { lock.withLock { errands[runID]?.landsAgain(at: place) ?? false } }
+
     func filled(_ text: String, runID: UUID) { lock.withLock { errands[runID]?.filled(text) } }
 
     func wrote(_ text: String, onCanvas window: Int64? = nil, runID: UUID) {

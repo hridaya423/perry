@@ -115,7 +115,7 @@ struct Errand: Sendable {
         if receipt.contains("Its menu opened") { self.menuAt = menuAt }
         if receipt.contains(SheetTable.selected) { self.pastedRows = pastedRows }
         // The receipt for a click comes after what the click did is known.
-        if receipt.contains("licked at ") { self.deadSpot = deadSpot }
+        if receipt.contains("licked ") { self.deadSpot = deadSpot }
     }
 
     /// How the window looked after each act, for telling when a task goes back and forth.
@@ -291,6 +291,14 @@ struct Errand: Sendable {
         guard !isNew else { return true }
         (isNew, isFamiliar) = before
         return false
+    }
+
+    private var landing: CGPoint?
+
+    /// Whether the last thing that was clicked by what it looks like was at this place too.
+    mutating func landsAgain(at place: CGPoint) -> Bool {
+        defer { landing = place }
+        return landing.map { hypot($0.x - place.x, $0.y - place.y) <= 10 } ?? false
     }
 
     mutating func missed(_ spot: CGPoint, clicks: Int, at now: ContinuousClock.Instant = .now) { deadSpot = DeadSpot(spot: spot, clicks: clicks, at: now) }

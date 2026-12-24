@@ -5,6 +5,8 @@ import PerryGuide
 
 /// Clicks and scrolls at places in the last picture, once the window is proven to look there as it did.
 struct SpotRunner {
+    static let blind = "places in numbers"
+
     static let most = 20, unchanged = "nothing visible changed"
 
     let worker: ToolWorkerContext
@@ -17,8 +19,8 @@ struct SpotRunner {
     /// `beforeKeys` when keys come next. They wait their turn behind the clicks in the app, so what the last click did needn't be seen first.
     func run(_ given: [Spot], isFresh: Bool, beforeKeys: Bool = false, context: ToolContext) async throws -> [String] {
         let observations = worker.observations, runID = context.runID
-        if observations.errand(runID: runID).aim != nil, let blind = given.first(where: { $0.point != nil && $0.what == nil && $0.action != .scroll && $0.action != .hover }) {
-            throw Stopped(reason: "your numbers are often beside the thing you mean, so “\(blind.told)” wasn't sent. Say what you see there, and Perry finds it: \(blind.action.rawValue) the <what it is and where>, as in click the red square at the bottom left.", needsPicture: false)
+        if observations.errand(runID: runID).aim != nil, let blind = given.first(where: { $0.point != nil && $0.what == nil && $0.action != .scroll && $0.action != .hover }), Leave.objects(Self.blind, runID: runID) {
+            throw Stopped(reason: "your numbers are often beside the thing you mean, so “\(blind.told)” wasn't sent. Say what you see there, and Perry finds it: \(blind.action.rawValue) the <what it is and where>, as in click the red square at the bottom left. If the place is all there is to go by, repeat the step.", needsPicture: false)
         }
         if let screen = observations.errand(runID: runID).wholeScreen, case let given = await aimed(given, on: screen, runID: runID), given.allSatisfy({ $0.point != nil }) {
             var receipts: [String] = []
@@ -95,6 +97,11 @@ struct SpotRunner {
                 continue
             }
             if what.isEmpty { what = Self.told(hit) }
+            if spot.isDescribed, what.isEmpty, index == 0, observations.landsAgain(at: onScreen, runID: runID), let seen = observations.snapshot(runID: runID), let size = seen.imageSize, size.width > 0, size.height > 0 {
+                _ = Leave.objects(Self.blind, runID: runID)
+                let there = seen.imageRect(fromScreen: CGRect(origin: onScreen, size: .zero)).origin.moved(from: CGRect(origin: .zero, size: size), to: CGRect(x: 0, y: 0, width: 1000, height: 1000))
+                what = " (That was at \(Int(there.x)),\(Int(there.y)) from 0 to 1000, the same place as last time. If it isn't what you mean, say where that is: \(spot.action.rawValue) x,y.)"
+            }
             // A place taken from a picture can be a hair off, and the bare window there takes no click.
             if clicks == 1, held.isEmpty, !isRight, what.isEmpty, let hit, [kAXWindowRole, kAXSheetRole, kAXSplitGroupRole].contains(AXQuery.string(hit, kAXRoleAttribute) ?? ""),
                let beside = await beside(onScreen, in: window, runID: runID), beside.frame.insetBy(dx: -6, dy: -6).contains(onScreen) {

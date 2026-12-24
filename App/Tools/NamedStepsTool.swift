@@ -106,6 +106,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         var feed = given, isAtCursor = false
         feed.looksUp = worker.observations.errand(runID: context.runID).aim != nil
         feed.request = worker.observations.errand(runID: context.runID).request
+        if SightProvider.made(given.call) { _ = Leave.objects(SpotRunner.blind, runID: context.runID) }
         let call = given.call, runID = context.runID, wasAsked = feed.isOpen || !feed.steps.isEmpty
         var mayReplace = feed.call.arguments["replaces"]?.boolValue == true, wasOpened = false, last: OnePlan.Step?
         var receipts: [String] = [], isProven = true, screenIsChanging = wasChanging, watch: WindowEyes.Watch?
@@ -1045,14 +1046,18 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let front = await front(context.runID), isInField || CursorText.document(front.processID) != nil, let window = VerifiedAXSession.frontTarget(front) else { return nil }
         try mayLose(CursorText.selection(front.processID), mayReplace: mayReplace, runID: context.runID)
         try await context.checkContinuation()
-        let isUsers = worker.observations.errand(runID: context.runID).objection(toLosing: CursorText.contents(window.processID)) != nil
+        let was = CursorText.contents(window.processID), isUsers = worker.observations.errand(runID: context.runID).objection(toLosing: was) != nil
         defer { if !isUsers, let made = CursorText.contents(window.processID) { worker.observations.filled(made, runID: context.runID) } }
         do {
             let isListed = !isInField && text.contains("\n") && (CursorText.isInList(front.processID) || CursorText.startsWithTitle(text, front.processID))
             guard try await isListed ? CursorText.typeLines(text, into: window, runID: context.runID) : CursorText.type(text, into: window, runID: context.runID) else { return nil }
         } catch let error as ScreenError {
-            let shown = CursorText.contents(window.processID).map { " The box says “\($0.suffix(200))” now." } ?? ""
-            throw Stopped(reason: "the words may not all have gone in. \(error.localizedDescription)\(shown)")
+            // Editors in web pages put a new box in the place of the one that was typed into.
+            let now = CursorText.contents(window.processID)
+            guard let now, now != was, now.filter({ !$0.isWhitespace }) == text.filter({ !$0.isWhitespace }) else {
+                throw Stopped(reason: "the words may not all have gone in. \(error.localizedDescription)\(now.map { " The box says “\($0.suffix(200))” now." } ?? "")")
+            }
+            PerfMark.write("do.wrote_in_new_box", runID: context.runID)
         }
         PerfMark.write("do.wrote", runID: context.runID)
         worker.observations.wrote(text, runID: context.runID)
