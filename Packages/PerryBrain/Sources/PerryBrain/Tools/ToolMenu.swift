@@ -58,7 +58,7 @@ struct ToolMenu: Sendable {
             }
         }
         let lines = groups.map { "\($0.names.joined(separator: ", "))(\($0.form)) \($0.names.count == 1 ? $0.about : "")".trimmingCharacters(in: .whitespaces) }
-        let browser = tools.contains { $0.name.hasPrefix("browser.") } ? " For web pages in Chrome, Edge, Brave or Arc use browser.*, starting with browser.page." : ""
+        let browser = tools.contains { $0.name == "browser.page" } ? " For web pages in Chrome, Edge, Brave or Arc use browser.*, starting with browser.page." : ""
         return ToolSpec(
             name: name,
             description: "Runs any of the tools below. Send only its name to read its full instructions. A ? marks what can be left out.\(browser)\n" + lines.joined(separator: "\n"),

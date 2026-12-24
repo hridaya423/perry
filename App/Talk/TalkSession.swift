@@ -72,6 +72,7 @@ final class TalkSession: ObservableObject {
         var askAhead: ((String, GuideObservation) async -> Void)?
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
+        var stopLookingEarly: (() -> Void)?
         /// Reads the window for the model while the request is still being saved.
         var readAhead: ((_ screenIsChanging: Bool) async -> WindowLook.View)?
         var repin: () -> Void = {}
@@ -461,6 +462,8 @@ final class TalkSession: ObservableObject {
         return true
     }
 
+    private static let lastSearch: Duration = .milliseconds(150)
+
     private func readAhead(_ heard: String) -> Task<WindowLook.View, Never>? {
         guard let read = services.readAhead, services.circledArea() == nil, SpokenSteps(heard).onlyAsks(after: early.done.map(\.step)) else { return nil }
         let isChanging = !early.done.isEmpty
@@ -545,7 +548,14 @@ final class TalkSession: ObservableObject {
             let preparedSpeech = speech.preparedSpeech
             PerfMark.mark("talk.stt.final")
             input = nil
-            await earlyTask?.value
+            if let earlyTask {
+                let giveUp = Task { [services] in
+                    try await Task.sleep(for: Self.lastSearch)
+                    services.stopLookingEarly?()
+                }
+                await earlyTask.value
+                giveUp.cancel()
+            }
             try Task.checkCancellation()
             if !SpokenSteps(transcript).onlyAsks(after: early.done.map(\.step)) { reading?.cancel(); reading = nil }
             else if reading == nil { reading = readAhead(transcript) }

@@ -15,7 +15,7 @@ enum QuickPick {
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
-            if call.name == AppTools.launchName { return true }
+            if call.name == AppTools.launchName || QuickPick.address(in: step) != nil { return true }
             guard case .array(let steps)? = call.arguments["steps"], steps.count == 1, case .array(let press) = steps[0], press.count == 3,
                   case .string(let label) = press[1], case .string(let role) = press[2], !SpokenSteps.isConsequential(label) else { return false }
             return ["AXRadioButton", "AXRow"].contains(role) || (["AXButton", "AXLink"].contains(role) && SpokenSteps.movesBetweenScreens(step))
@@ -147,6 +147,7 @@ enum QuickPick {
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
     static func appToLaunch(_ goal: String, installed: @autoclosure () -> [URL]) -> URL? {
         guard let wanted = appName(in: goal) else { return nil }
+        if let browser = AppTools.browser(called: wanted) { return browser }
         let installed = installed()
         func name(_ url: URL) -> String { PreparedText.key(url.deletingPathExtension().lastPathComponent) }
         if let exact = installed.first(where: { name($0) == wanted }) ?? installed.first(where: { PreparedText.key(shownName($0)) == wanted }) { return exact }
@@ -193,8 +194,8 @@ enum QuickPick {
 
     static func installedApps() -> [URL] {
         func inside(_ folder: URL) -> [URL] { (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [] }
-        // Setapp, Adobe and Chrome each put theirs in a folder of their own.
-        return ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"].flatMap { folder in
+        // Setapp, Adobe and Chrome each put theirs in a folder of their own. Safari is a hidden link to the cryptex.
+        return ["/Applications", "/System/Applications", "/System/Cryptexes/App/System/Applications", NSHomeDirectory() + "/Applications"].flatMap { folder in
             let found = inside(URL(filePath: folder)), apps = found.filter { $0.pathExtension == "app" }
             return apps + found.filter { $0.pathExtension != "app" && (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }.flatMap(inside).filter { $0.pathExtension == "app" }
         } + [URL(filePath: "/System/Library/CoreServices/Finder.app")]
@@ -214,8 +215,9 @@ enum QuickPick {
         case "AXRow": "list row"
         case "AXImage": "item"
         case "AXMenuItem": "menu choice"
+        case DateBox.role: "date box"
         case _ where VerifiedAXSession.sliderRoles.contains(role): "slider"
-        case _ where VerifiedPlan.isField(role): "text field"
+        case _ where VerifiedPlan.isBox(role): "text field"
         default: "button"
         }
     }
@@ -324,7 +326,16 @@ enum QuickPick {
         }
     }
 
+    /// "Go to x dot com" says where to go in full, so the page is on its way while the user is still talking.
+    static func address(in goal: String) -> URL? {
+        spokenGoal(goal).wholeMatch(of: #/(?:open(?: up)?|go(?: over)? to|visit|head(?: over)? to|take me to|bring up|navigate to|browse to)(?: the)?(?: (?:web)?(?:site|page))? (.+?)(?: (?:web)?(?:site|page))?/#)
+            .flatMap { AppTools.webAddress(String($0.1).replacing(#/ dot /#, with: ".")) }
+    }
+
     static func launch(_ goal: String, bySound: Bool = false) -> Choice? {
+        if let address = address(in: goal) {
+            return NamedStepsTool.one(.open(address.absoluteString), told: "Opened \(address.host() ?? address.absoluteString).")
+        }
         guard let app = bySound ? appThatSoundsLike(goal, installed: installedApps()) : appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier else { return nil }
         return Choice(
             call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["name": .string(bundleID)])),

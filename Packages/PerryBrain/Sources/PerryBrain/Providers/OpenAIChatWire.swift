@@ -46,6 +46,8 @@ struct OpenAIChatWire: WireFormat {
         return efforts.map { steady.merging(["reasoning_effort": .string($0)]) { $1 } } + [steady]
     }
 
+    func shortThinking(model: String) -> [String: JSONValue]? { ["temperature": .number(0), "reasoning_effort": .string("low")] }
+
     static func chatMessages(for message: ModelMessage) -> [JSONValue] {
         switch message {
         case .user(let parts):

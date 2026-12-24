@@ -17,6 +17,8 @@ protocol WireFormat: Sendable {
     func body(for request: ModelRequest, model: String) -> [String: JSONValue]
     /// Ways to ask a model to answer without thinking first, least thinking first. Each model takes some and refuses others.
     func leastThinking(model: String) -> [[String: JSONValue]]
+    /// How to ask for a short think, for a model quick enough that nobody would notice it.
+    func shortThinking(model: String) -> [String: JSONValue]?
     func makeDecoder(provider: ProviderID) -> any WireDecoder
 }
 
@@ -25,6 +27,7 @@ extension WireFormat {
     var fixedCapabilities: ModelCapabilities? { [.vision, .tools, .streaming] }
     var requiresKey: Bool { true }
     func leastThinking(model: String) -> [[String: JSONValue]] { [] }
+    func shortThinking(model: String) -> [String: JSONValue]? { nil }
     var modelsPath: String { "v1/models" }
 
     func authorize(_ request: inout URLRequest, key: String) {
@@ -45,6 +48,7 @@ public struct HTTPModelProvider: ModelProvider {
     private let models: BrainModelDefaults
     private let transport: any HTTPLineStreaming
     private let readContextWindow: @Sendable (ModelTier) async throws -> Int?
+    private let leastSilence: Duration
     private let mark: @Sendable (String) -> Void
 
     public init(
@@ -57,6 +61,7 @@ public struct HTTPModelProvider: ModelProvider {
         capabilities: ModelCapabilities = [.tools, .streaming],
         transport: any HTTPLineStreaming = URLSessionLineStreaming(),
         contextWindow: @escaping @Sendable (ModelTier) async throws -> Int? = { _ in nil },
+        leastSilence: Duration = .seconds(4),
         mark: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         let format = wire.format
@@ -68,9 +73,11 @@ public struct HTTPModelProvider: ModelProvider {
         self.models = models
         var resolved = format.fixedCapabilities ?? capabilities
         if baseURL.isLoopback { resolved.insert(.local) }
+        if models.pointsInThousandths { resolved.insert(.pointsInThousandths) }
         self.capabilities = resolved
         self.transport = transport
         self.readContextWindow = contextWindow
+        self.leastSilence = leastSilence
         self.mark = mark
     }
 
@@ -87,32 +94,52 @@ public struct HTTPModelProvider: ModelProvider {
         return BrainHTTP.eventStream { try await provider.race(request, into: $0) }
     }
 
-    private enum Lap { case late, finished(Int), failed(Int, any Error) }
+    private enum Lap { case late, silent, finished(Int), failed(Int, any Error) }
 
     /// Now and then a server sits on a request for many times what it usually takes. A second copy then goes out, and the first to answer wins.
     private func race(_ request: ModelRequest, into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) async throws {
         let key = "\(baseURL.absoluteString) \(models.model(for: request.tier))", started = ContinuousClock.now
-        let leader = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let leader = OSAllocatedUnfairLock<Int?>(initialState: nil), isLocal = capabilities.contains(.local)
+        let heard = OSAllocatedUnfairLock<(at: ContinuousClock.Instant, longestGap: Duration)?>(initialState: nil)
         @Sendable func attempt(_ number: Int) async -> Lap {
             do {
-                try await run(request) { event in
+                try await run(request, onLine: {
+                    guard leader.withLock({ $0 }) == number else { return }
+                    let now = ContinuousClock.now
+                    heard.withLock { $0 = (now, max($0?.longestGap ?? .zero, $0.map { now - $0.at } ?? .zero)) }
+                }) { event in
                     let (leads, isFirst) = leader.withLock { leader in
                         let isFirst = leader == nil
                         leader = leader ?? number
                         return (leader == number, isFirst)
                     }
                     guard leads else { return }
+                    if isFirst { heard.withLock { $0 = (.now, .zero) } }
                     if isFirst, number == 0 { Self.pace.withLock { $0[key, default: Pace()].add(.now - started) } }
                     continuation.yield(event)
+                }
+                if let gap = heard.withLock({ $0?.longestGap }) { Self.pace.withLock { $0[key, default: Pace()].add(gap: gap) } }
+                if !request.tools.isEmpty, request.minimalReasoning, leader.withLock({ $0 }) == number {
+                    Self.pace.withLock { $0[key, default: Pace()].add(turn: .now - started) }
                 }
                 return .finished(number)
             } catch { return .failed(number, error) }
         }
-        let patience = capabilities.contains(.local) ? nil : Self.pace.withLock { $0[key]?.patience }
+        let pace = Self.pace.withLock { $0[key] ?? Pace() }, patience = isLocal ? nil : pace.patience ?? (request.minimalReasoning ? .seconds(8) : nil)
         try await withThrowingTaskGroup(of: Lap.self) { group in
             defer { group.cancelAll() }
             group.addTask { await attempt(0) }
             if let patience { group.addTask { try await Task.sleep(for: patience); return .late } }
+            // A connection can also go dead halfway through an answer, without ever closing.
+            if !isLocal {
+                group.addTask { [limit = pace.silence(least: leastSilence)] in
+                    while true {
+                        let quiet = heard.withLock { $0.map { .now - $0.at } } ?? .zero
+                        guard quiet < limit else { return .silent }
+                        try await Task.sleep(for: limit - quiet)
+                    }
+                }
+            }
             var running = 1
             while let lap = try await group.next() {
                 let leading = leader.withLock { $0 }
@@ -122,6 +149,9 @@ public struct HTTPModelProvider: ModelProvider {
                     running += 1
                     group.addTask { await attempt(1) }
                 case .late: continue
+                case .silent:
+                    mark("http.went.silent")
+                    throw ModelProviderError(kind: .network, provider: id, message: "the answer stopped halfway")
                 case .finished(let number) where leading == nil || leading == number: return
                 case .failed(let number, let error) where leading == number || running == 1: throw error
                 case .finished, .failed: running -= 1
@@ -132,16 +162,24 @@ public struct HTTPModelProvider: ModelProvider {
 
     /// How long a model takes to start answering, and so how long is too long.
     struct Pace {
-        private var recent: [Duration] = []
+        private var recent: [Duration] = [], gaps: [Duration] = [], turns: [Duration] = []
 
         mutating func add(_ time: Duration) { recent = recent.suffix(19) + [time] }
+        mutating func add(gap: Duration) { gaps = gaps.suffix(19) + [gap] }
+        mutating func add(turn: Duration) { turns = turns.suffix(19) + [turn] }
+
+        /// Whether whole steps come back so fast that a short think first goes unnoticed. If thinking makes them slow, it stops again.
+        var canThink: Bool { turns.count >= 3 && turns.sorted()[turns.count / 2] < .seconds(1.3) }
+
+        /// Some hosts hold a long tool call back until all of it is written.
+        func silence(least: Duration) -> Duration { gaps.count < 5 ? .seconds(20) : min(max(least, gaps.max()! * 10), .seconds(20)) }
 
         var patience: Duration? { recent.count < 5 ? nil : max(.seconds(2), recent.sorted()[recent.count / 2] * 3) }
     }
 
     private static let pace = OSAllocatedUnfairLock(initialState: [String: Pace]())
 
-    private func run(_ request: ModelRequest, yield: (ModelEvent) -> Void) async throws {
+    private func run(_ request: ModelRequest, onLine: () -> Void, yield: (ModelEvent) -> Void) async throws {
         let lines = try await open(request)
 
         var parser = SSEParser()
@@ -165,6 +203,7 @@ public struct HTTPModelProvider: ModelProvider {
         }
         for try await line in lines {
             try Task.checkCancellation()
+            onLine()
             if !sawLine {
                 sawLine = true
                 mark("http.first.byte")
@@ -181,8 +220,10 @@ public struct HTTPModelProvider: ModelProvider {
     }
 
     private func open(_ request: ModelRequest) async throws -> AsyncThrowingStream<String, Error> {
-        let model = models.model(for: request.tier), settings = request.minimalReasoning ? wire.leastThinking(model: model) : []
-        let key = "\(baseURL.absoluteString) \(model)"
+        let model = models.model(for: request.tier), pace = "\(baseURL.absoluteString) \(model)"
+        let short = request.minimalReasoning && !request.tools.isEmpty && Self.pace.withLock({ $0[pace]?.canThink == true }) ? wire.shortThinking(model: model) : nil
+        let settings = request.minimalReasoning ? (short.map { [$0] } ?? []) + wire.leastThinking(model: model) : []
+        let key = short == nil ? pace : pace + " short"
         var attempt = Self.accepted.withLock { $0[key] ?? 0 }
         while true {
             let urlRequest = try makeRequest(request, adding: attempt < settings.count ? settings[attempt] : [:])

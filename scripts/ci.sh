@@ -20,6 +20,12 @@ if grep -rnE 'UserDefaults\.standard|AppStorage\("perry\.|forKey: *"perry\.' App
     exit 1
 fi
 
+echo "== whole-system question guard =="
+if grep -rn 'AXUIElementCreateSystemWide' App Packages --include='*.swift' | grep -v 'App/AXQuery.swift'; then
+    echo "ci: ask through AXQuery.anything(at:orIn:); a question about a point under Perry's own window never returns" >&2
+    exit 1
+fi
+
 echo "== type and palette guard =="
 if grep -rn '\.system(size:' App/Notch App/Home App/CompactConversationView.swift; then
     echo "ci: fixed font size in a notch view; use PerryTheme.Scale or PerryTheme.Icon" >&2

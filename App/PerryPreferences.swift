@@ -109,6 +109,9 @@ enum PerryPreferences {
     @Preference("perry.brain.activeProfile") static var activeModelProfile: String? = nil
     @Preference("perry.brain.quickProfile") static var quickModelProfile: String? = nil
     @Preference("perry.brain.quickPictures") static var quickPictures = false
+    /// A Chrome-family browser has let Perry in once. Until then only `browser.connect` is offered.
+    @Preference("perry.browser.isConnected") static var browserIsConnected = false
+    @Preference("perry.brain.helper") static var helperBrain: String? = nil
     @Preference("perry.talk.actsWhileTalking") static var actsWhileTalking = true
     @Preference("perry.talk.remembersPlans") static var remembersPlans = true
     @Preference("perry.brain.localChecks") static var localChecks: Data? = nil

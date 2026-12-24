@@ -629,9 +629,7 @@ final class PerryReactionSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// Calls are bounded by a short messaging timeout, so a target in this process whose main thread is blocked fails closed.
     private func hitTestProvesTarget(at point: CGPoint, targetBounds: CGRect) -> Bool {
         let timeout: Float = 0.05
-        let systemWide = AXUIElementCreateSystemWide()
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success, let hit else { return false }
+        guard let hit = AXQuery.anything(at: point, orIn: nil) else { return false }
         AXUIElementSetMessagingTimeout(hit, timeout)
         var pid: pid_t = 0
         guard AXUIElementGetPid(hit, &pid) == .success, pid == plan.window.processID else { return false }

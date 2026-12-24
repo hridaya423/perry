@@ -7,6 +7,8 @@ public struct ToolResult: Sendable, Equatable {
     public var callID: String
     public var content: [ModelContentPart]
     public var isError: Bool
+    /// The model has gone on as before after being told that it gets nowhere, so another one may have to take over.
+    public var isStuck = false
 
     public init(callID: String, content: [ModelContentPart], isError: Bool = false) {
         self.callID = callID

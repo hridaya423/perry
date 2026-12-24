@@ -46,7 +46,7 @@ struct StepsBehind {
             guard let open = observations.markFinished(callID: call.id, text: say, afterActing: true, runID: runID) else { return .text(call.id, told) }
             told += "\n\n\(open)"
         }
-        if observations.progress(told, isError: sum.stopped != nil, isUnchanged: !sum.isProven && !steps.isEmpty, runID: runID) != .fine {
+        if observations.progress(told, isError: sum.stopped != nil, isUnchanged: !sum.isProven && !steps.isEmpty, runID: runID).0 != .fine {
             told += "\n\nThis keeps coming back the same, so it doesn't work this way. Try something quite different."
         }
         return try await worker.withWorker(runID: runID) { [told, isError = sum.stopped != nil] handle in
@@ -102,7 +102,7 @@ struct StepsBehind {
         switch step {
         case .menu, .key, .hold: true
         case .spot(let spot): !spot.held.isEmpty || [.chase, .hover, .tripleclick].contains(spot.action) || spot.endControl != nil
-        case .open, .press, .type, .wait: false
+        case .open, .press, .type, .wait, .sum, .find, .file: false
         }
     }
 
@@ -166,6 +166,15 @@ struct StepsBehind {
             return (try await open(app, in: handle, context: context), 1, true)
         case .menu, .key, .hold:
             throw ScreenError.windowNotInFront
+        case .file(let step) where step.action == .attach:
+            throw ScreenError.windowNotInFront
+        case .find(let text):
+            return (await FileFinder(text).told(), 1, true)
+        case .file(let step):
+            return (try await step.run(in: nil, context: context, asked: worker.observations.errand(runID: context.runID).request), 1, true)
+        case .sum(let text):
+            guard let answer = Sum.told(text) else { throw ScreenError.windowNotInFront }
+            return ("\(text) is \(answer).", 1, true)
         case .wait(let seconds, let text):
             return (try await wait(seconds, for: text, in: handle, context: context), 1, text != nil)
         case .type(let text):

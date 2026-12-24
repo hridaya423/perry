@@ -209,7 +209,7 @@ final class AppSubsystems {
                 warm: { [unowned self] in
                     if let planner = await self.brain.planner() { Task { await planner.prepare(for: OnePlan.request()) } }
                     Task { await self.agentCoordinator.prepareSpokenTask() }
-                    Task(priority: .utility) { await WindowEyes.prewarm() }
+                    Task(priority: .utility) { while await !WindowEyes.prewarm() { try? await Task.sleep(for: .seconds(600)) } }
                     guard let decision = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), !Task.isCancelled else { return }
                     await decision.provider.warm()
                 },
@@ -245,6 +245,7 @@ final class AppSubsystems {
                     guard PerryPreferences.actsWhileTalking else { return .notFound }
                     return await self.agentCoordinator.performEarly(step, screenIsChanging: screenIsChanging)
                 },
+                stopLookingEarly: { [unowned self] in self.agentCoordinator.stopLookingEarly() },
                 readAhead: { await WindowLook.look(screenIsChanging: $0) },
                 repin: { [unowned self] in self.probe.pinInvocationTarget() },
                 makeClickInput: { [unowned self] onTranscript, onPartial, onLevel, onFailure in
@@ -451,6 +452,7 @@ final class AppSubsystems {
         provider: { [unowned app = app] requirement in
             try await self.brain.route(requirement).provider
         },
+        helper: { [brain = self.brain] in await brain.helper() },
         quickProvider: { self.brain.quickProvider() },
         planner: { await self.brain.planner() },
         quickEyes: { self.brain.quickEyes() },

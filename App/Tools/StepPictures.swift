@@ -1,4 +1,4 @@
-import CoreGraphics
+import ApplicationServices
 import Foundation
 import PerryBrain
 import PerryCore
@@ -11,6 +11,8 @@ extension NamedStepsTool {
     /// A window that is still opening moves under the camera.
     static func camera(_ front: ScreenTargetHint, runID: UUID) async -> (WindowCamera, CGImage)? {
         var front = front, isFound = false
+        // On its way to the front it is photographed small and slanted.
+        await WindowFlight.landed()
         for _ in 0..<8 where !Task.isCancelled {
             let window = VerifiedAXSession.frontTarget(front)
             isFound = window != nil
@@ -27,6 +29,8 @@ extension NamedStepsTool {
         let taken: ContinuousClock.Instant
         let sent: Data
         let pixels: WindowEyes.Pixels?
+        /// What is written in a window that the app itself doesn't describe, with its place in the picture.
+        var words: [WindowEyes.SeenText] = []
     }
 
     /// The picture as it was at once, and as it was when the window had stopped changing. They are the same one where nothing changed.
@@ -52,8 +56,9 @@ extension NamedStepsTool {
         // An app needs a moment to show what it was told, and a window that hasn't started to change looks just as still as one that is done.
         if let acted = actedAt { try? await Task.sleep(until: acted + Self.replyTime) }
         PerfMark.write("do.focused", runID: runID)
+        let drawn = drawnArea(of: camera.target, runID: runID), places = worker.observations.errand(runID: runID).places
         async let begun: Shot? = {
-            guard let tell, FloatingPiece.reach(of: camera.target) == nil, let image = await camera.shot(), let shot = await Self.develop(image, .now, of: camera.target) else { return nil }
+            guard let tell, FloatingPiece.reach(of: camera.target) == nil, let image = await camera.shot(), let shot = await Self.develop(image, .now, of: camera.target, drawn: drawn, places: places) else { return nil }
             tell(shot)
             return shot
         }()
@@ -61,37 +66,93 @@ extension NamedStepsTool {
         guard !Task.isCancelled else { return nil }
         if let (image, frame) = await WindowCamera.wide(camera.target) {
             PerfMark.write("do.photographed_wide", runID: runID)
-            return await Self.develop(image, .now, of: camera.target, showing: frame)
+            return await Self.develop(image, .now, of: camera.target, drawn: drawn, showing: frame, places: places)
         }
         defer { PerfMark.write("do.photographed", runID: runID) }
         if let begun = await begun, let before = begun.pixels, let now = WindowEyes.Pixels(image) {
             if now.isSame(as: before, in: camera.target) { return begun }
             PerfMark.write("do.picture_changed.\(now.countOfChanges(from: before))", runID: runID)
         }
-        return await Self.develop(image, taken, of: camera.target)
+        return await Self.develop(image, taken, of: camera.target, drawn: drawn, places: places)
     }
 
-    @concurrent private static func develop(_ image: CGImage, _ taken: ContinuousClock.Instant, of window: ScreenWindowTarget, showing wide: CGRect? = nil) async -> Shot? {
-        let fitted = ModelImage.limitingLongEdge(image)
+    @concurrent private static func develop(_ image: CGImage, _ taken: ContinuousClock.Instant, of window: ScreenWindowTarget, drawn: CGRect?, showing wide: CGRect? = nil, places: Places) async -> Shot? {
+        let fitted = ModelImage.fitted(image, showing: (wide ?? window.frame).width), size = places.size(of: CGSize(width: fitted.width, height: fitted.height))
+        async let words = drawn == nil ? [] : Self.words(in: image, of: wide ?? window.frame, within: wide == nil ? drawn : nil, scaledTo: size)
         async let kept = ModelImage.encoded(fitted, quality: 0.85)
         let pixels = wide == nil ? WindowEyes.Pixels(image) : nil
         guard let sent = await ModelImage.encoded(fitted, quality: ModelImage.sentQuality), let data = await kept else { return nil }
         return Shot(snapshot: .init(
             index: ElementIndex(elements: []), window: window, screenshotData: data,
             windowBoundsAX: wide ?? window.frame,
-            imageSize: CGSize(width: fitted.width, height: fitted.height), pixels: pixels
-        ), taken: taken, sent: sent, pixels: pixels)
+            imageSize: size, pixels: pixels
+        ), taken: taken, sent: sent, pixels: pixels, words: await words)
     }
 
-    func show(_ shot: Shot, runID: UUID) async -> [ModelContentPart] {
+    /// Smaller print than this is read as other letters: a slide's thumbnail, a map's side streets.
+    private static let leastHeight: CGFloat = 8
+
+    /// The part of a window that its app draws without naming anything in it. Nil when it names everything.
+    private func drawnArea(of window: ScreenWindowTarget, runID: UUID) -> CGRect? {
+        guard isDrawn(runID) else { return nil }
+        let whole = window.frame, app = AXUIElementCreateApplication(window.processID)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var element = AXQuery.element(app, kAXFocusedUIElementAttribute)
+        for _ in 0..<4 {
+            guard let found = element, let frame = AXQuery.frame(of: found)?.intersection(whole), !frame.isNull else { break }
+            if frame.width * frame.height > whole.width * whole.height / 4 { return frame }
+            element = AXQuery.element(found, kAXParentAttribute)
+        }
+        return whole
+    }
+
+    @concurrent private static func words(in image: CGImage, of window: CGRect, within area: CGRect?, scaledTo size: CGSize) async -> [WindowEyes.SeenText] {
+        let part = (area ?? window).offsetBy(dx: -window.minX, dy: -window.minY), sharpness = Double(image.width) / window.width
+        guard let image = image.cropping(to: part.applying(.init(scaleX: sharpness, y: sharpness))) else { return [] }
+        return WindowEyes.readText(image, size: part.size).filter { $0.box.height >= leastHeight && $0.text.contains { $0.isLetter || $0.isNumber } }
+            .map { .init(text: $0.text, box: $0.box.offsetBy(dx: part.minX, dy: part.minY).applying(.init(scaleX: size.width / window.width, y: size.height / window.height))) }
+    }
+
+    /// Row by row, without what the window's names say already.
+    static func written(_ words: [WindowEyes.SeenText], besides known: [String], typed: [String] = [], maxBytes: Int = 3000) -> String {
+        let typed = Set(typed.flatMap { $0.split(whereSeparator: \.isWhitespace) }.map(String.init).filter { $0.count > 3 })
+        let words = typed.isEmpty ? words : words.map { .init(text: $0.text.split(separator: " ").map { meant(String($0), typed) }.joined(separator: " "), box: $0.box) }
+        let known = Set(known.map(PreparedText.key))
+        var rows: [[WindowEyes.SeenText]] = []
+        for word in words.filter({ !known.contains(PreparedText.key($0.text)) }).sorted(by: { $0.box.midY < $1.box.midY }) {
+            if let first = rows.last?.first, word.box.midY - first.box.midY < min(first.box.height, word.box.height) / 2 { rows[rows.count - 1].append(word) } else { rows.append([word]) }
+        }
+        let lines = rows.map { $0.sorted { $0.box.minX < $1.box.minX }.map { "“\($0.text)” \(Int($0.box.midX)),\(Int($0.box.midY))" }.joined(separator: " | ") }
+        var bytes = 0
+        let told = lines.prefix { bytes += $0.utf8.count + 1; return bytes <= maxBytes }
+        return told.joined(separator: "\n") + (told.count < lines.count ? "\n(and more)" : "")
+    }
+
+    /// Small print loses a letter or two in reading ("Chalrs"), and a word told wrong is typed all over again. One that is nearly
+    /// what Perry typed is that word. Letters that are missing, and other numbers, are told as they are.
+    private static func meant(_ seen: String, _ typed: Set<String>) -> String {
+        guard !typed.contains(seen) else { return seen }
+        let letters = Array(seen.lowercased())
+        return typed.first { word in
+            let wanted = Array(word.lowercased())
+            guard wanted.count == letters.count else { return false }
+            let wrong = zip(letters, wanted).filter { $0 != $1 }
+            return !wrong.isEmpty && wrong.count <= max(1, wanted.count / 3) && !wrong.contains { $0.1.isNumber }
+        } ?? seen
+    }
+
+    func show(_ shot: Shot, besides known: [String], runID: UUID) async -> [ModelContentPart] {
         _ = await WindowLook.front(worker.observations, runID)
         var snapshot = shot.snapshot
         snapshot.index = ElementIndex(elements: [], prefix: worker.observations.nextIDPrefix(runID: runID))
         worker.observations.store(snapshot, runID: runID)
-        return parts(shot, runID: runID)
+        return parts(shot, besides: known, runID: runID)
     }
 
-    func parts(_ shot: Shot, runID: UUID) -> [ModelContentPart] {
-        [.text("this is its picture, taken \(worker.observations.age(at: shot.taken, runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes pixels from it."), .image(data: shot.sent, mimeType: "image/jpeg")]
+    func parts(_ shot: Shot, besides known: [String], runID: UUID) -> [ModelContentPart] {
+        let written = Self.written(shot.words, besides: known, typed: worker.observations.errand(runID: runID).typed)
+        return [.text("this is its picture, taken \(worker.observations.age(at: shot.taken, runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes \(worker.observations.errand(runID: runID).places.told)."
+                    + (written.isEmpty ? "" : " What is written in it, read off the picture\(WindowEyes.isCareful ? "" : " (where a letter differs, the picture is right)"), with the middle of each (press and doubleclick take these by name too):\n\(written)")),
+                .image(data: shot.sent, mimeType: "image/jpeg")]
     }
 }

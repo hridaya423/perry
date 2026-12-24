@@ -5,6 +5,17 @@ enum AXQuery {
     /// "otherwise". Only the system-wide element sets the limit for all of them, so nothing else may set one on it.
     static func limitWaiting() { AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25) }
 
+    /// What is on the screen here, in any app. A question to the whole system about something Perry itself draws is answered by Perry, which is
+    /// waiting for that answer, so there the app under it is asked.
+    static func anything(at point: CGPoint, orIn pid: pid_t?) -> AXUIElement? {
+        let isUnderOurs = (WindowList.copy([.optionOnScreenOnly]) ?? []).contains {
+            $0[kCGWindowOwnerPID as String] as? pid_t == ProcessInfo.processInfo.processIdentifier && ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(point) == true
+        }
+        guard let element = isUnderOurs ? pid.map(AXUIElementCreateApplication) : AXUIElementCreateSystemWide() else { return nil }
+        var hit: AXUIElement?
+        return AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &hit) == .success ? hit : nil
+    }
+
     // Stage Manager may report thumbnail geometry. Match WindowServer identity, never a guessed rectangle.
     private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
     private static let getWindow = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
@@ -33,6 +44,12 @@ enum AXQuery {
         guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &result) == .success,
               let values = result as? [Any], values.count == names.count else { return nil }
         return values
+    }
+
+    /// What a box or a document says. A new note has no value at all until something is written in it.
+    static func words(_ field: AXUIElement) -> String? {
+        guard let values = batch(field, [kAXValueAttribute, kAXNumberOfCharactersAttribute]) else { return nil }
+        return values[0] as? String ?? (values[1] as? Int == 0 ? "" : nil)
     }
 
     static func element(_ value: Any) -> AXUIElement? {

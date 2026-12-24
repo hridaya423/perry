@@ -114,7 +114,7 @@ private struct ScreenZoomExecutor: ToolExecutor {
     var spec: ToolSpec {
         ToolSpec(
             name: "screen.zoom",
-            description: "Capture a window, cropped to a rect (x, y, w, h in the same screenshot pixels screen.observe reports).",
+            description: "Capture a window, cropped to a rect (x, y, w, h in the numbers of the latest picture).",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -140,11 +140,18 @@ private struct ScreenZoomExecutor: ToolExecutor {
         let rect = CGRect(x: x, y: y, width: w, height: h)
         let bundleID = args["bundleID"]?.stringValue
         let observations = worker.observations
+        let looks = observations.lookedClosely(at: rect, runID: context.runID)
+        if looks > 2 {
+            PerfMark.write("zoom.repeated", runID: context.runID)
+            var result = ToolResult.text(call.id, "You have seen this part twice since your last step, and nothing has been done to it since. Do the next step with what it showed, or if nothing is left to do, tell the user how it turned out, without a tool.", isError: true)
+            result.isStuck = looks > 3
+            return result
+        }
 
-        if bundleID == nil, let screen = observations.errand(runID: context.runID).wholeScreen, let look = try? await WholeScreen.look(at: screen),
+        if bundleID == nil, let screen = observations.errand(runID: context.runID).wholeScreen, let look = try? await WholeScreen.look(at: screen, places: .pixels),
            let data = ScreenCrop.modelJPEG(look.image, rect: rect, fittedSize: screen.size) {
             return ToolResult(callID: call.id, content: [
-                .text("The whole screen @ (\(x),\(y),\(w),\(h)). Actions still take pixels from the whole picture, not from this one."), .image(data: data, mimeType: "image/jpeg"),
+                .text("The whole screen @ (\(x),\(y),\(w),\(h)). Actions still take places from the whole picture, not from this one."), .image(data: data, mimeType: "image/jpeg"),
             ])
         }
         if let picture = await photograph(rect, bundleID: bundleID, context: context) { return ToolResult(callID: call.id, content: picture) }
@@ -194,7 +201,7 @@ private struct ScreenZoomExecutor: ToolExecutor {
               let data = ScreenCrop.modelJPEG(image, rect: rect, fittedSize: size) else { return nil }
         PerfMark.write("zoom.photographed", runID: context.runID)
         return [
-            .text("\(window.bundleID) — \(window.title) @ (\(rect.minX),\(rect.minY),\(rect.width),\(rect.height)). Actions still take pixels from the whole picture, not from this one."),
+            .text("\(window.bundleID) — \(window.title) @ (\(rect.minX),\(rect.minY),\(rect.width),\(rect.height)). Actions still take places from the whole picture, not from this one."),
             .image(data: data, mimeType: "image/jpeg"),
         ]
     }
@@ -262,8 +269,8 @@ private extension ToolResult {
 /// The window in front, by name and in a picture. Nil for any other window.
 /// Nil where Perry is only pointing things out in one window, or works behind the user's back.
 private func lookAtScreen(_ call: ToolCall, worker: ToolWorkerContext, context: ToolContext) async throws -> ToolResult? {
-    guard context.surface == .agent, !context.unattended, worker.observations.errand(runID: context.runID).seesPictures else { return nil }
-    let look = try await WholeScreen.look(display: call.arguments["display"]?.doubleValue.map { Int($0) })
+    guard context.surface != .guide, !context.unattended, worker.observations.errand(runID: context.runID).seesPictures else { return nil }
+    let look = try await WholeScreen.look(display: call.arguments["display"]?.doubleValue.map { Int($0) }, places: worker.observations.errand(runID: context.runID).places)
     guard let data = await ModelImage.encoded(ModelImage.limitingLongEdge(look.image), quality: 0.6) else { return nil }
     worker.observations.saw(look.screen, runID: context.runID)
     PerfMark.write("observe.whole_screen", runID: context.runID)
@@ -321,31 +328,29 @@ func observeWindow(worker: ScreenWorkerHandle, hint: ScreenTargetHint, observati
     let index = ElementIndex(elements: elements, prefix: observations.nextIDPrefix(runID: runID))
     let image = await fitted
     try Task.checkCancellation()
+    let places = observations.errand(runID: runID).places
     let snapshot = AgentObservationStore.Snapshot(
         index: index,
         window: captured.target,
         screenshotData: image.data,
         windowBoundsAX: window,
-        imageSize: image.size,
+        imageSize: places.size(of: image.size),
         treeComplete: captured.treeComplete,
         sourceScreenshotData: image.sourceWidth > image.size.width ? captured.screenshotData : nil
     )
     observations.store(snapshot, runID: runID)
+    let isAside = isInStrip(captured)
     var summary: [String: JSONValue] = [
         "app": .string(captured.target.bundleID),
         "window": .string(captured.target.title),
         "onScreen": .bool(captured.target.isOnScreen),
-        "coordinates": .string("x, y, w, h are pixels in the screenshot below, from its top-left corner; ui.do and screen.zoom take the same pixels"),
+        "coordinates": .string("x, y, w, h are \(places == .pixels ? "pixels in the screenshot below" : "from 0 to 1000 across and down the screenshot below"), from its top-left corner; ui.do and screen.zoom take the same"),
         "elements": .array(index.entries.map { entry in
-            let rect = snapshot.imageRect(fromScreen: entry.element.frame)
-            var fields: [String: JSONValue] = [
-                "role": .string(entry.element.role),
-                "label": .string(entry.element.label),
-                "x": .number(rect.origin.x.rounded()),
-                "y": .number(rect.origin.y.rounded()),
-                "w": .number(rect.width.rounded()),
-                "h": .number(rect.height.rounded()),
-            ]
+            var fields: [String: JSONValue] = ["role": .string(entry.element.role), "label": .string(entry.element.label)]
+            if !isAside {
+                let rect = snapshot.imageRect(fromScreen: entry.element.frame)
+                fields.merge(["x": .number(rect.origin.x.rounded()), "y": .number(rect.origin.y.rounded()), "w": .number(rect.width.rounded()), "h": .number(rect.height.rounded())]) { $1 }
+            }
             fields["id"] = .string(entry.compactID)
             if let value = entry.element.value, value != entry.element.label { fields["value"] = .string(String(value.prefix(2000))) }
             return .object(fields)
@@ -358,26 +363,35 @@ func observeWindow(worker: ScreenWorkerHandle, hint: ScreenTargetHint, observati
     return [.text(renderObservation(.object(summary)))] + (image.data.isEmpty ? [] : [.image(data: image.data, mimeType: image.mimeType)])
 }
 
+/// Stage Manager shows a window as a small picture at the side, while its app goes on saying where everything is in the whole one.
+private func isInStrip(_ captured: ScreenCapturedWindow) -> Bool {
+    let window = captured.target.frame, elements = captured.accessibilitySnapshotModel?.elements ?? []
+    return !elements.isEmpty && elements.count { CGRect(x: $0.frame.x, y: $0.frame.y, width: $0.frame.width, height: $0.frame.height).intersects(window) } * 3 < elements.count
+}
+
 func observedElements(_ captured: ScreenCapturedWindow) -> [ObservedElement] {
-    let window = captured.target.frame
+    let window = captured.target.frame, isAside = isInStrip(captured)
     return (captured.accessibilitySnapshotModel?.elements ?? [])
         .filter { $0.sensitivity != .secure }
         .compactMap { element -> ObservedElement? in
             let value = captured.values[element.stableID]
             let frame = CGRect(x: element.frame.x, y: element.frame.y, width: element.frame.width, height: element.frame.height)
             let named = !(element.label ?? "").isEmpty || value != nil
-            guard frame.intersects(window), named || !unlabeledContainers.contains(element.rawRole ?? "") else { return nil }
+            guard isAside || frame.intersects(window), named || !unlabeledContainers.contains(element.rawRole ?? "") else { return nil }
             return ObservedElement(element, windowID: Int(captured.target.windowID), value: value)
         }
 }
 
 enum ModelImage {
     static let maxLongEdge = 1568.0
+    /// Pixels to a point. Models find small things in a picture this large far more often than in one of a pixel to a point, even
+    /// where the screen has no more detail to give.
+    static let sharpness = 1.5
     /// Every kilobyte sent keeps the model waiting about a millisecond longer, and small print is still sharp at this quality.
     static let sentQuality: CGFloat = 0.5
 
-    static func fitting(_ data: Data, mimeType: String, maxWidth: Double? = nil) -> (data: Data, mimeType: String, size: CGSize, sourceWidth: Double) {
-        guard let result = decodedForModel(data, maxWidth: maxWidth, decodeOriginal: mimeType != "image/jpeg") else {
+    static func fitting(_ data: Data, mimeType: String, width: Double? = nil) -> (data: Data, mimeType: String, size: CGSize, sourceWidth: Double) {
+        guard let result = decodedForModel(data, width: width, decodeOriginal: mimeType != "image/jpeg") else {
             return (data, mimeType, .zero, 0)
         }
         guard let image = result.image, let encoded = jpeg(image, quality: sentQuality),
@@ -387,7 +401,7 @@ enum ModelImage {
         return (encoded, "image/jpeg", CGSize(width: image.width, height: image.height), result.source.width)
     }
 
-    fileprivate static func decodedForModel(_ data: Data, maxWidth: Double? = nil, decodeOriginal: Bool = true)
+    fileprivate static func decodedForModel(_ data: Data, width wanted: Double? = nil, decodeOriginal: Bool = true)
         -> (image: CGImage?, source: CGSize)? {
         guard let input = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any],
@@ -396,8 +410,8 @@ enum ModelImage {
               width > 0, height > 0 else { return nil }
         let source = CGSize(width: width, height: height)
         let edge = max(source.width, source.height)
-        let scale = min(1, maxLongEdge / edge, (maxWidth ?? source.width) / source.width)
-        guard scale > 0, scale < 1 || decodeOriginal else { return (nil, source) }
+        let scale = min(maxLongEdge / edge, (wanted ?? source.width) / source.width)
+        guard scale > 0, scale != 1 || decodeOriginal else { return (nil, source) }
         let size = CGSize(width: max(1, (source.width * scale).rounded()), height: max(1, (source.height * scale).rounded()))
         let factor = [8, 4, 2].first { scale <= 1 / Double($0) } ?? 1
         let options: [CFString: Any] = [kCGImageSourceSubsampleFactor: factor]
@@ -422,14 +436,23 @@ enum ModelImage {
         return CGSize(width: max(1, (source.width * scale).rounded()), height: max(1, (source.height * scale).rounded()))
     }
 
+    /// The picture of a window this many points wide.
+    static func fitted(_ image: CGImage, showing width: Double) -> CGImage {
+        let long = Double(max(image.width, image.height)), wanted = min(maxLongEdge, long * width * sharpness / Double(max(image.width, 1)))
+        guard wanted > long else { return limitingLongEdge(image) }
+        return drawn(image, CGSize(width: (Double(image.width) * wanted / long).rounded(), height: (Double(image.height) * wanted / long).rounded()))
+    }
+
     static func limitingLongEdge(_ image: CGImage) -> CGImage {
-        let source = CGSize(width: image.width, height: image.height)
-        let size = fittedSize(of: source)
-        guard size.width < source.width || size.height < source.height,
-              let context = CGContext(
-                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-              ) else { return image }
+        let size = fittedSize(of: CGSize(width: image.width, height: image.height))
+        return Int(size.width) < image.width || Int(size.height) < image.height ? drawn(image, size) : image
+    }
+
+    private static func drawn(_ image: CGImage, _ size: CGSize) -> CGImage {
+        guard let context = CGContext(
+            data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return image }
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(origin: .zero, size: size))
         return context.makeImage() ?? image

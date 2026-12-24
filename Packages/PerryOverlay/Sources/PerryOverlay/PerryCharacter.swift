@@ -572,7 +572,10 @@ public struct PerryCharacter: View {
         if reduceMotion { return 1.0 / 8 }
         switch mood {
         case .resting, .sleeping: return motion.isMoving ? 1.0 / 60 : 1.0 / 15
-        case .listening, .speaking, .celebrating, .thinking, .working, .needsYou: return 1.0 / 60
+        // Every frame has macOS put the whole screen together again, which costs the app being worked on a fifth of the GPU at 60 a second.
+        case .thinking, .working, .needsYou: return motion.isMoving ? 1.0 / 60 : 1.0 / 20
+        case .listening, .speaking: return 1.0 / 30
+        case .celebrating: return 1.0 / 60
         }
     }
 }

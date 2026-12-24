@@ -11,6 +11,9 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
 
     private struct State {
+        var windowID: Int64, processID: pid_t
+        /// Counts what it was pointed at. Until macOS has followed, frames can still be of the last window.
+        var aim = 0, isTurning = false, isBusy = false
         var frame: Frame?
         var image: CGImage?
         var small: WindowEyes.Pixels?
@@ -49,12 +52,11 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     nonisolated(unsafe) private static var followed: Int64?
     static let idleLimit: Duration = .seconds(5)
 
-    private let windowID: Int64, processID: pid_t
     private let lock = NSLock()
     private var state: State
 
     private init(_ target: ScreenWindowTarget, _ shape: Shape, _ filter: SCContentFilter) {
-        (windowID, processID, state) = (target.windowID, target.processID, State(shape: shape, filter: filter))
+        state = State(windowID: target.windowID, processID: target.processID, shape: shape, filter: filter)
     }
 
     /// The feed of this window at its present size, once it has shown something.
@@ -66,8 +68,9 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     var hasPieces: Bool { lock.withLock { state.shape.source != nil } }
 
     static func lastDrawn(_ pid: pid_t) -> ContinuousClock.Instant? {
-        guard let feed = current.withLock({ running }), feed.processID == pid else { return nil }
+        guard let feed = current.withLock({ running }) else { return nil }
         return feed.lock.withLock {
+            guard feed.state.processID == pid else { return nil }
             feed.state.usedAt = .now
             return feed.state.frame?.arrived
         }
@@ -76,7 +79,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// Starts on a window as soon as it is in front, so that its frames are here by the time somebody wants one.
     static func follow(_ front: ScreenTargetHint) {
         guard let id = front.windowID, current.withLock({
-            guard running?.windowID != id, followed != id else { return false }
+            guard running.map({ feed in feed.lock.withLock { feed.state.windowID } }) != id, followed != id else { return false }
             followed = id
             return true
         }) else { return }
@@ -91,19 +94,19 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// Returns at once. Nobody has to wait for a feed, because a screenshot does until it runs.
     static func begin(_ target: ScreenWindowTarget, filter: SCContentFilter, shape: Shape) {
         let feed = WindowFeed(target, shape, filter)
-        let old: WindowFeed? = current.withLock {
-            if let running, running.windowID == target.windowID, !running.lock.withLock({ running.state.isOver }) { return running }
-            defer { running = feed }
-            return running
+        let isNew = current.withLock {
+            // A capture takes half a second to start, and a third of that to turn to another window.
+            if let running, running.turn(to: target, shape, filter) { return false }
+            running = feed
+            return true
         }
-        if let old, old.windowID == target.windowID, current.withLock({ running === old }) { return old.take(shape, filter) }
-        old?.end()
+        guard isNew else { return }
         PerfMark.mark("feed.begin")
         Task.detached(priority: .userInitiated) { await feed.run() }
     }
 
     private func shows(_ target: ScreenWindowTarget) -> Bool {
-        let shape = lock.withLock { state.shape }, tolerance = WindowCamera.sizeTolerance
+        let (shape, windowID) = lock.withLock { (state.shape, state.windowID) }, tolerance = WindowCamera.sizeTolerance
         return windowID == target.windowID && abs(shape.size.width - target.width) <= tolerance && abs(shape.size.height - target.height) <= tolerance
             && (shape.source == nil || (abs(shape.origin.x - target.x) <= tolerance && abs(shape.origin.y - target.y) <= tolerance && !hasStranger(over: target, besides: shape.others)))
     }
@@ -117,25 +120,42 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         } ?? false
     }
 
-    /// A window that is opening changes size on the way, and a second capture would take as long to start as the first.
-    private func take(_ shape: Shape, _ filter: SCContentFilter) {
-        let stream: SCStream? = lock.withLock {
-            guard !state.isOver, state.shape != shape else { return nil }
-            (state.shape, state.filter, state.frame, state.image, state.small) = (shape, filter, nil, nil, nil)
-            return state.stream
+    /// A window that is opening changes size on the way, and a second capture would take as long to start as the first. False when this one is over.
+    private func turn(to target: ScreenWindowTarget, _ shape: Shape, _ filter: SCContentFilter) -> Bool {
+        let (isOver, stream) = lock.withLock { () -> (Bool, SCStream?) in
+            guard !state.isOver, state.windowID != target.windowID || state.shape != shape else { return (state.isOver, nil) }
+            PerfMark.mark(state.windowID != target.windowID ? "feed.turned" : shape.source == nil ? "feed.resized" : "feed.pieces")
+            (state.windowID, state.processID, state.shape, state.filter) = (target.windowID, target.processID, shape, filter)
+            (state.frame, state.image, state.small, state.isTurning, state.usedAt) = (nil, nil, nil, true, .now)
+            state.aim += 1
+            return (false, state.isBusy ? nil : state.stream)
         }
-        guard let stream else { return }
-        PerfMark.mark(shape.source == nil ? "feed.resized" : "feed.pieces")
-        Task.detached(priority: .userInitiated) { await Self.update(stream, shape, filter) }
+        if let stream { Task.detached(priority: .userInitiated) { await self.catchUp(stream) } }
+        return !isOver
     }
 
-    private static func update(_ stream: SCStream, _ shape: Shape, _ filter: SCContentFilter) async {
-        try? await stream.updateContentFilter(filter)
-        try? await stream.updateConfiguration(shape.configuration)
+    private func catchUp(_ stream: SCStream) async {
+        guard lock.withLock({
+            defer { state.isBusy = true }
+            return !state.isBusy
+        }) else { return }
+        while true {
+            let (aim, shape, filter) = lock.withLock { (state.aim, state.shape, state.filter) }
+            do {
+                try await stream.updateContentFilter(filter)
+                try await stream.updateConfiguration(shape.configuration)
+            } catch { return end() }
+            let isDone = lock.withLock {
+                guard state.aim == aim else { return false }
+                (state.isTurning, state.isBusy) = (false, false)
+                return true
+            }
+            if isDone { return }
+        }
     }
 
     private func run() async {
-        let (shape, filter) = lock.withLock { (state.shape, state.filter) }
+        let (shape, filter, aim) = lock.withLock { (state.shape, state.filter, state.aim) }
         let stream = SCStream(filter: filter, configuration: shape.configuration, delegate: self)
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "perry.window.feed", qos: .userInteractive))
@@ -144,18 +164,18 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             end()
             return
         }
-        let (isOver, now) = lock.withLock {
+        let (isOver, hasMoved) = lock.withLock {
             state.stream = stream
-            return (state.isOver, state)
+            return (state.isOver, state.aim != aim)
         }
-        if isOver { try? await stream.stopCapture() } else if now.shape != shape { await Self.update(stream, now.shape, now.filter) }
+        if isOver { try? await stream.stopCapture() } else if hasMoved { await catchUp(stream) }
         while lock.withLock({ !state.isOver && state.usedAt.duration(to: .now) < Self.idleLimit }) { try? await Task.sleep(for: .seconds(1)) }
         end()
     }
 
     private func end() {
         let stream = lock.withLock { () -> SCStream? in
-            defer { state = State(isOver: true, shape: state.shape, filter: state.filter) }
+            defer { state = State(windowID: state.windowID, processID: state.processID, isOver: true, shape: state.shape, filter: state.filter) }
             return state.stream
         }
         Self.current.withLock { if Self.running === self { Self.running = nil } }
@@ -211,7 +231,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             // Frames cut from a whole display keep coming while anything on it moves, whether or not this window does.
             if let last = lock.withLock({ state.frame?.pixels }), Self.isSame(last, pixels) { return }
             let isFirst = lock.withLock {
-                guard !state.isOver, CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return false }
+                guard !state.isOver, !state.isTurning, CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return false }
                 defer { (state.frame, state.image, state.small) = (Frame(pixels: pixels, arrived: .now), nil, nil) }
                 return state.frame == nil
             }

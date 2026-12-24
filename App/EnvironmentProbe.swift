@@ -147,7 +147,7 @@ final class EnvironmentProbe {
         guard let dict = window[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary) else { return false }
         if bounds.width <= 100 && bounds.height <= 24 { return true }
-        guard (window[kCGWindowName as String] as? String ?? "").isEmpty,
+        guard FloatingPiece.isUntitled(window),
               let pid = window[kCGWindowOwnerPID as String] as? pid_t, let id = window[kCGWindowNumber as String] as? Int64 else { return false }
         return isPiece(pid, id)
     }
@@ -217,6 +217,25 @@ enum FloatingPiece {
     /// An app can take a moment to say what a window that has just opened is.
     private static let life: Duration = .milliseconds(500)
 
+    /// "Window" is what AppKit calls one that its app gave no title.
+    static func isUntitled(_ window: [String: Any]) -> Bool { ["", "Window"].contains(window[kCGWindowName as String] as? String ?? "") }
+
+    /// The lists that hang over this window, such as the day and time Reminders offers for the words being typed. Each is a window of its own.
+    static func lists(over target: ScreenWindowTarget) -> [(element: AXUIElement, id: CGWindowID, frame: CGRect)] {
+        let hanging = Array(over(target))
+        guard !hanging.isEmpty else { return [] }
+        let app = AXUIElementCreateApplication(target.processID)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        let windows = AXQuery.elements(app, kAXWindowsAttribute)
+        return hanging.compactMap { piece in windows.first { AXQuery.windowID($0) == Int64(piece.id) && isList($0) }.map { ($0, piece.id, piece.frame) } }
+    }
+
+    private static func isList(_ window: AXUIElement) -> Bool {
+        let content = AXQuery.elements(window, kAXChildrenAttribute)
+        guard content.count == 1 else { return false }
+        return (content + AXQuery.elements(content[0], kAXChildrenAttribute)).contains { [kAXTableRole, kAXListRole, kAXOutlineRole].contains(AXQuery.string($0, kAXRoleAttribute)) }
+    }
+
     /// What floats over this window, from the top down, and a picture of the window alone would leave out. A button beside the text cursor doesn't count.
     /// `withPanels` counts the app's floating panels too, which have a title and are windows of their own.
     private static func over(_ target: ScreenWindowTarget, withPanels: Bool = false) -> some Sequence<(id: CGWindowID, frame: CGRect)> {
@@ -224,7 +243,7 @@ enum FloatingPiece {
         return (CGWindowID(exactly: target.windowID).flatMap { WindowList.copy([.optionOnScreenAboveWindow, .excludeDesktopElements], $0) } ?? []).lazy.compactMap { window in
             guard window[kCGWindowOwnerPID as String] as? pid_t == target.processID, let layer = window[kCGWindowLayer as String] as? Int, layer < CGWindowLevelForKey(.popUpMenuWindow),
                   let id = window[kCGWindowNumber as String] as? Int64, (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  case let isPanel = withPanels && layer > 0 && EnvironmentProbe.layers.contains(layer), isPanel || (window[kCGWindowName as String] as? String ?? "").isEmpty,
+                  case let isPanel = withPanels && layer > 0 && EnvironmentProbe.layers.contains(layer), isPanel || isUntitled(window),
                   let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
                   bounds.width * bounds.height > 2_500, isPanel || bounds.intersects(frame), isPanel || isWindow(pid: target.processID, id: id) else { return nil }
             return (CGWindowID(id), bounds)
@@ -263,6 +282,7 @@ enum FloatingPiece {
         guard let window = windows.first(where: { AXQuery.windowID($0) == id }) else { return !windows.isEmpty }
         // So are the box a file's name is edited in, and the suggestions under a search box, which never take the focus from the window.
         if ![kAXWindowRole, kAXSheetRole].contains(AXQuery.string(window, kAXRoleAttribute)) || AXQuery.string(window, kAXSubroleAttribute) == kAXUnknownSubrole { return true }
+        if isList(window) { return true }
         let content = AXQuery.elements(window, kAXChildrenAttribute)
         return content.count == 1 && AXQuery.elements(content[0], kAXChildrenAttribute).contains { AXQuery.string($0, kAXIdentifierAttribute) == "siri" }
     }

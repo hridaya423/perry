@@ -2,20 +2,21 @@ import Foundation
 @testable import PerryBrain
 import XCTest
 
-/// Answers at once, except for the requests it is told to sit on.
+/// Answers at once, except for the requests it is told to sit on or to leave half answered.
 private final class StallingTransport: HTTPLineStreaming, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
-    private let stalled: Set<Int>
+    private let stalled: Set<Int>, cut: Set<Int>
     var sent: Int { lock.withLock { count } }
 
-    init(stalled: Set<Int>) { self.stalled = stalled }
+    init(stalled: Set<Int>, cut: Set<Int> = []) { (self.stalled, self.cut) = (stalled, cut) }
 
     func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
         let number = lock.withLock { count += 1; return count }
         if stalled.contains(number) { try await Task.sleep(for: .seconds(30)) }
         let lines = [#"data: {"choices":[{"delta":{"content":"\#(number)"}}]}"#, "", #"data: {"choices":[{"finish_reason":"stop"}]}"#, "", "data: [DONE]", ""]
         return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, AsyncThrowingStream { stream in
+            guard !cut.contains(number) else { lines.prefix(2).forEach { stream.yield($0) }; return }
             lines.forEach { stream.yield($0) }
             stream.finish()
         })
@@ -43,6 +44,20 @@ final class OpenAIChatCompatibleProviderTests: XCTestCase {
         first.cancel()
         _ = try? await first.value
         XCTAssertEqual(transport.sent, 8, "nothing is known to be slow until a few answers have been timed")
+    }
+
+    func testAnAnswerThatGoesSilentHalfwayFailsInsteadOfHanging() async throws {
+        let transport = StallingTransport(stalled: [], cut: [6])
+        let provider = HTTPModelProvider(
+            wire: .openAIChat, id: .openRouter, displayName: "", baseURL: URL(string: "https://silent.example/api")!, apiKeyProvider: { "test" },
+            models: ProviderPreset.preset(id: "openrouter")!.suggested!, transport: transport, leastSilence: .milliseconds(200)
+        )
+        let request = ModelRequest(system: "", messages: [.user([.text("Hi")])], tier: .fast)
+        for _ in 1...5 { for try await _ in provider.stream(request) {} }
+        let answer = Task { for try await _ in provider.stream(request) {} }
+        let limit = Task { try await Task.sleep(for: .seconds(1)); answer.cancel() }
+        defer { limit.cancel() }
+        do { try await answer.value; XCTFail("it was never finished") } catch { XCTAssertEqual((error as? ModelProviderError)?.kind, .network) }
     }
 
     private func toolDelta(_ index: Int, id: String = "", name: String = "", args: JSONValue) -> SSEEvent {

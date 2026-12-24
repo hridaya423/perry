@@ -61,12 +61,13 @@ enum RealPointer {
         let guards = TrustGuard()
         for point in points where WholeScreen.owner(at: point).map(guards.isAppBlocked) == true {
             PerfMark.mark("pointer.covered")
-            throw NamedStepsTool.Stopped(reason: "something that only the user may use covers \(Int(point.x)), \(Int(point.y)) on the screen, such as a question from macOS. Tell them, or work around it.", needsPicture: true)
+            throw NamedStepsTool.Stopped(reason: "something that only the user may use covers \(Int(point.x)), \(Int(point.y)) on the screen, such as a question from macOS. Reach the same thing another way, such as the menu bar or a button of the window, or tell them.", needsPicture: true)
         }
     }
 
     /// Left where it is put, for what goes by where the pointer is.
     static func rest(at point: CGPoint) async {
+        await WindowFlight.landed()
         move(to: point)
         try? await Task.sleep(for: .milliseconds(120))
     }
@@ -98,6 +99,7 @@ enum RealPointer {
 
     /// Never left held down, even if the task is cancelled here: nothing in `body` stops early.
     static func borrowed(_ body: (Post) async -> Void) async {
+        await WindowFlight.landed()
         let home = CGEvent(source: nil)?.location
         // The user's hand would otherwise pull it away on the way.
         CGAssociateMouseAndMouseCursorPosition(0)
@@ -111,5 +113,38 @@ enum RealPointer {
         event.setIntegerValueField(.mouseEventClickState, value: count)
         event.flags = held
         event.post(tap: .cghidEventTap)
+    }
+}
+
+/// With Stage Manager, a window that comes to the front flies there for half a second. Its app takes keys, presses and addressed
+/// clicks all the while. Only the real pointer has to wait until the window is where it says it is.
+enum WindowFlight {
+    /// Where the app says this window is, if it is the one in front.
+    static func end(of windowID: Int64, pid: pid_t) -> CGRect? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        guard let window = AXQuery.frontWindow(app), AXQuery.windowID(window) == windowID else { return nil }
+        return AXQuery.frame(of: window)
+    }
+
+    static func landed() async {
+        let front = EnvironmentProbe.frontmostTarget()
+        guard let id = front.windowID, let pid = front.processID, let end = end(of: id, pid: pid) else { return }
+        var last: CGRect?, still = 0
+        let deadline = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < deadline, !Task.isCancelled, let now = shown(id) {
+            if abs(now.minX - end.minX) + abs(now.minY - end.minY) + abs(now.width - end.width) + abs(now.height - end.height) <= 4 { return }
+            still = now == last ? still + 1 : 0
+            // Some windows are never quite where their app says.
+            if still == 5 { return }
+            last = now
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    private static func shown(_ id: Int64) -> CGRect? {
+        guard let id = CGWindowID(exactly: id), let window = WindowList.copy([.optionIncludingWindow], id)?.first,
+              let bounds = window[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds)
     }
 }

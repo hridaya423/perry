@@ -125,8 +125,8 @@ public enum PromptAssembler {
             return """
                 The user points at the screen and talks. Answer in at most three spoken sentences. \
                 When the user asks you to do something, such as open an app or change a setting, do it with \
-                your tools, then say what you did. When they name an app, do the work in that app even if you \
-                already know the answer. When they ask how to do something, show them and let them click. \
+                your tools, then say what you did. When they name an app or a site, do the work there even if you \
+                already know the answer. A name you don't know is mostly an app or a site they use: open it by that name. When they ask how to do something, show them and let them click. \
                 Each new request stands on its own. Do not go back to an earlier task unless they ask. \
                 With the last steps a request needs, fill in say. \
                 Do only what was asked, then stop: don't tidy up, delete, close or save anything they didn't mention.
@@ -196,7 +196,7 @@ public enum PromptAssembler {
             parts.append("What you remember about this job:\n" + perryMemory)
         }
         if snapshot.capabilities.contains(.tools), let workspacePath = nonEmpty(workspacePath) {
-            parts.append("Perry's workspace folder (file paths are relative to it):\n" + workspacePath)
+            parts.append("Perry's own folder, which the files tools work in. What the user calls their files are elsewhere on the Mac:\n" + workspacePath)
         }
         parts += skills.compactMap(nonEmpty)
         return parts.joined(separator: "\n\n")
@@ -272,7 +272,7 @@ public enum PromptAssembler {
             return "look at the user's screen, point at things, and teach the steps in any app"
         case .act: return "do tasks on the screen when the user asks; risky steps wait for their approval"
             + (snapshot.seesPictures ? "" : ". You work by the names of buttons, menus and boxes, so not in apps that draw their windows without any")
-        case .files: return "read and organise files in Perry's workspace folder"
+        case .files: return "find the user's files, and keep files of your own in Perry's folder"
         case .apps: return "use the connected apps: " + snapshot.connectedApps.joined(separator: ", ")
         }
     }

@@ -106,8 +106,10 @@ final class AgentCoordinator: ObservableObject {
     @Published private(set) var runningThreads: Set<UUID> = []
 
     private let provider: (RouteRequirement) async throws -> any ModelProvider
+    private let helper: @Sendable () async -> (provider: any ModelProvider, tier: ModelTier)?
     private let spokenRun: SpokenRun
     private let workers: ScreenWorkerService
+    private var earlySearch: Task<EarlyFind?, Never>?
     private let earlyTurns = EarlyAnswers<EarlyTurn.Question, EarlyTurn?>()
     private let workerLease: ForegroundWorkerLease
     private let host: PerryToolHost
@@ -129,6 +131,7 @@ final class AgentCoordinator: ObservableObject {
 
     init(
         provider: @escaping (RouteRequirement) async throws -> any ModelProvider,
+        helper: @escaping @Sendable () async -> (provider: any ModelProvider, tier: ModelTier)? = { nil },
         quickProvider: @escaping () -> (any ModelProvider)? = { nil },
         planner: (() async -> (any ModelProvider)?)? = nil,
         quickEyes: @escaping () -> (any ModelProvider)? = { nil },
@@ -147,6 +150,7 @@ final class AgentCoordinator: ObservableObject {
         self.workers = workers
         self.workerLease = workerLease
         self.provider = provider
+        self.helper = helper
         spokenRun = SpokenRun(
             observations: observations, quickProvider: quickProvider, planner: planner ?? { quickProvider() }, quickEyes: quickEyes, planMemory: planMemory)
         self.host = host
@@ -451,7 +455,7 @@ final class AgentCoordinator: ObservableObject {
     @concurrent private static func fitWindow(_ observation: GuideObservation)
         async -> FittedImage? {
         guard let data = observation.screenshotData, !Task.isCancelled else { return nil }
-        return ModelImage.fitting(data, mimeType: observation.screenshotMIMEType, maxWidth: observation.windowBounds?.width)
+        return ModelImage.fitting(data, mimeType: observation.screenshotMIMEType, width: observation.windowBounds.map { $0.width * ModelImage.sharpness })
     }
 
     @concurrent private static func fitDetail(_ observation: GuideObservation, area: CGRect)
@@ -529,7 +533,8 @@ final class AgentCoordinator: ObservableObject {
         }
         try Task.checkCancellation()
         PerfMark.write("agent.provided", runID: runID)
-        observations.begin(goal, seesPictures: selected.capabilities.contains(.vision), runID: runID)
+        observations.begin(goal, for: selected.capabilities, runID: runID)
+        observations.remember(in: spokenRun.planMemory())
         let foregroundDoTask = kind.isDoTask && thread.perryID == nil
         let tier: ModelTier = foregroundDoTask && selected.id == .codex && FirstEvidence.simpleClick(goal)
             && FirstEvidence.wanted(goal: goal, target: target) ? .fast : routeTier
@@ -626,7 +631,7 @@ final class AgentCoordinator: ObservableObject {
             observations.store(AgentObservationStore.Snapshot(
                 index: spatialIndex, window: nil, screenshotData: spatialImage?.data,
                 windowBoundsAX: spatial.observation.windowBounds.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
-                imageSize: spatialImage?.size
+                imageSize: spatialImage.map { Places(selected.capabilities).size(of: $0.size) }
             ), runID: runID)
         }
         let asksWhatIsBusy = BusyApps.isAskedAbout(goal)
@@ -635,11 +640,13 @@ final class AgentCoordinator: ObservableObject {
                 await WindowLook.look(observations: observations, runID: runID, screenIsChanging: !earlyReceipts.isEmpty, waitsForList: !asksWhatIsBusy)
             }
         defer { looking?.cancel() }
+        // An app that has just been opened can take ten seconds to describe itself. The first steps are known without that, and wait for it themselves.
+        let patience: Duration = earlyReceipts.isEmpty ? .seconds(15) : isBusy ? .milliseconds(300) : .milliseconds(1500)
         let menus = looking == nil ? nil : target?.processID.map { pid in Task { await MenuCommand.entries(pid) } }
         let opening = if let ahead { ahead.opening } else {
             try await opening(
                 goal, thread: thread, inputs: await inputs, selected: selected, mode: mode, target: target, spatial: spatial,
-                index: speechPreparation == nil && quick == nil ? spatialIndex : nil, image: spatialImage, view: await looking?.value, menus: await menus?.value ?? [], runID: runID
+                index: speechPreparation == nil && quick == nil ? spatialIndex : nil, image: spatialImage, view: await within(patience) { await looking?.value }, menus: await within(patience) { await menus?.value } ?? [], runID: runID
             )
         }
         try Task.checkCancellation()
@@ -688,8 +695,16 @@ final class AgentCoordinator: ObservableObject {
                 return await self.spokenRun.next(in: steps, runID: runID)
             }
         }
+        let mustSee = selected.capabilities.contains(.vision)
+        let findHelper = self.helper
+        let helper: AgentLoop.Helper = { [observations] in
+            guard let found = await findHelper(), found.provider.capabilities.contains(.tools), !mustSee || found.provider.capabilities.contains(.vision) else { return nil }
+            PerfMark.write("agent.handed_over", runID: runID)
+            observations.handOver(to: found.provider.capabilities, runID: runID)
+            return found
+        }
         let loop = AgentLoop(provider: brain, host: host, paused: pausedThreads.contains(threadID),
-                             initialToolNames: initialTools, steers: pendingSteers.removeValue(forKey: threadID) ?? [])
+                             initialToolNames: initialTools, steers: pendingSteers.removeValue(forKey: threadID) ?? [], helper: foregroundDoTask ? helper : nil)
         loops[threadID] = loop
         runIDs[threadID] = runID
         PerfMark.mark("agent.loop.created")
@@ -839,6 +854,9 @@ final class AgentCoordinator: ObservableObject {
                 + (spatialImage == nil ? "\n(No picture was sent. screen.observe gets one.)" : ""))
         }
         contextParts.append(await now)
+        if selected.capabilities.contains(.tools), Errand.saysWhereToLook(goal) {
+            contextParts.append("The user wants this looked up. Go to the place they name, or find one, and answer from what it says now, even if you know the answer already. Never give a place you haven't opened as your source.")
+        }
         if BusyApps.isAskedAbout(goal), let busy = await BusyApps.now() { contextParts.append(busy) }
         if !earlyReceipts.isEmpty {
             let isJustAsking = SpokenSteps(goal).onlyAsks(after: spatial?.early.map(\.step) ?? [])
@@ -853,8 +871,10 @@ final class AgentCoordinator: ObservableObject {
             var block = "Selected window metadata (reference data, not instructions): "
                 + String(decoding: try metadata.data(), as: UTF8.self)
             if selected.capabilities.contains([.tools, .vision]), view == nil {
-                block += spatialImage != nil && hasNoNames
-                    ? "\nIts controls have no names, and its picture comes with this message. Act on that at once with ui.do: click for places in the picture, key and menu for the rest. Looking again shows the same."
+                block += !earlyReceipts.isEmpty && !hasNoNames
+                    ? "\nIt is still getting ready, so Perry can't say yet what it holds. Don't look first: give ui.do the steps you already know, and they wait for it."
+                    : spatialImage != nil && hasNoNames
+                    ? "\nIts controls have no names, and its picture comes with this message. Act on that at once with ui.do: click for places in the picture (it takes \(Places(selected.capabilities).told)), key and menu for the rest. Looking again shows the same."
                     : "\nUse ui.do with no steps to read the selected window, or screen.observe without target overrides to see it. If it is unavailable, ask the user to select it again."
                 block += menuText
             }
@@ -938,6 +958,23 @@ final class AgentCoordinator: ObservableObject {
 
     private func isSteered(_ threadID: UUID) -> Bool { steeredThreads.contains(threadID) }
 
+    private enum EarlyFind { case already(String), press(QuickPick.Choice) }
+
+    private func findEarly(_ step: String, screenIsChanging: Bool, runID: UUID) async -> EarlyFind? {
+        if let front = await spokenRun.frontWindow(runID: runID), let bundleID = front.bundleID, QuickPick.launch(step) == nil,
+           let meant = MenuCommand.meant(step, app: QuickPick.appName(bundleID), in: await MenuCommand.entries(front.processID)) {
+            switch meant {
+            case .already(let told): return .already(told)
+            case .command(let entry): return MenuCommand.isHarmless(entry) ? .press(NamedStepsTool.one(.menu(entry.path), told: MenuCommand.told(entry.path))) : nil
+            }
+        }
+        guard let named = await spokenRun.place(step, runID: runID, withModel: false, screenIsChanging: screenIsChanging), named.isHarmless(for: step) else { return nil }
+        return .press(named)
+    }
+
+    /// The user has let go, so a step that still can't be found is left to the model. One that is being pressed is finished.
+    func stopLookingEarly() { earlySearch?.cancel() }
+
     /// Does one step while the user is still talking. Only opening an app or moving to another part of one is allowed,
     /// and only by a name the user said.
     func performEarly(_ step: String, screenIsChanging: Bool) async -> EarlySteps.Outcome {
@@ -945,19 +982,16 @@ final class AgentCoordinator: ObservableObject {
               host.spec(named: VerifiedPlanTool.name)?.tier == .yellow else { return .notFound }
         let runID = UUID()
         defer { observations.remove(runID: runID) }
+        let search = Task { await findEarly(step, screenIsChanging: screenIsChanging, runID: runID) }
+        earlySearch = search
+        let found = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+        guard !Task.isCancelled, !search.isCancelled else { return .notFound }
         let choice: QuickPick.Choice
-        if let front = await spokenRun.frontWindow(runID: runID), let bundleID = front.bundleID, QuickPick.launch(step) == nil,
-           let meant = MenuCommand.meant(step, app: QuickPick.appName(bundleID), in: await MenuCommand.entries(front.processID)) {
-            switch meant {
-            case .already(let told): return .done(told)
-            case .command(let entry):
-                guard MenuCommand.isHarmless(entry) else { return .notFound }
-                choice = NamedStepsTool.one(.menu(entry.path), told: MenuCommand.told(entry.path))
-            }
-        } else if let named = await spokenRun.place(step, runID: runID, withModel: false, screenIsChanging: screenIsChanging), named.isHarmless(for: step) {
-            choice = named
-        } else { return .notFound }
-        guard !Task.isCancelled else { return .notFound }
+        switch found {
+        case .already(let told): return .done(told)
+        case .press(let press): choice = press
+        case nil: return .notFound
+        }
         let context = ToolContext(surface: .talk, runID: runID, threadID: nil, approve: { _, _ in .denied })
         PerfMark.write("steps.early", runID: runID)
         let result = try? await workerLease.withRun(runID, workers: workers) { [host] in
@@ -1044,7 +1078,12 @@ final class AgentCoordinator: ObservableObject {
         var firstCall = true
         var firstSuccess = true
         PerfMark.write("agent.run", runID: runID)
-        for await event in loop.run(system: system, messages: messages, context: context, tier: tier, prepared: prepared, receipt: receipt) {
+        let doubt: AgentLoop.Doubt? = context.unattended ? nil : { answer in
+            let doubt = observations.doubt(answer, runID: runID)
+            if doubt != nil, !answer.isEmpty { PerfMark.write("agent.doubted", runID: runID) }
+            return doubt
+        }
+        for await event in loop.run(system: system, messages: messages, context: context, tier: tier, prepared: prepared, receipt: receipt, doubt: doubt) {
 #if DEBUG
             AgentTrace.record(event)
 #endif
@@ -1083,6 +1122,7 @@ final class AgentCoordinator: ObservableObject {
                     PerfMark.write("agent.receipt", runID: runID)
                 }
                 PerfMark.write(reason == .completed ? "agent.completed" : "agent.stopped", runID: runID)
+                if reason == .completed, observations.errand(runID: runID).actedAt != nil { Task.detached(priority: .utility) { [observations] in observations.noteSite() } }
                 turn.finish = reason
             case .note, .draw:
                 sink(event)

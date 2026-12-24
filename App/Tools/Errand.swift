@@ -4,6 +4,7 @@ import Foundation
 struct Errand: Sendable {
     var request = ""
     var seesPictures = false
+    var places = Places.pixels
     var done: [String] = []
     var typed: [String] = []
     /// What was asked about already. Only the model can tell a reworded part from a missed one, so each is asked about once.
@@ -31,6 +32,8 @@ struct Errand: Sendable {
             "say told the user what you will do, and the task ends when it is said."
         } else if Self.claimsUntyped(say, done: done + typed.map { "Typed “\($0)”." }) {
             "say told the user something was typed, and nothing has been."
+        } else if let mismatch {
+            mismatch
         } else if let twice = typedTwice {
             "“\(twice.prefix(60))” was typed twice. If the first copy is still there and the user didn't ask for two, take it out."
         } else if let shortfall {
@@ -41,7 +44,7 @@ struct Errand: Sendable {
             nil
         }
         guard let reason, asked.insert(reason).inserted else { return nil }
-        return "The task is still open: \(reason) Do what is left now. If nothing is, answer the user in one sentence, without a tool."
+        return "The task is still open: \(reason) Do what is left now. If nothing is, tell the user how the whole request turned out in one or two sentences, without a tool and without a word about this check."
     }
 
     /// The model put the cursor somewhere itself, with its last step.
@@ -56,14 +59,55 @@ struct Errand: Sendable {
     /// Where a menu that Perry opened with a right click is. It floats above the window and is no part of it.
     var menuAt: CGPoint?
 
-    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, isReported, deadSpot, menuAt) = (now, false, nil, nil) }
+    /// The window whose drawn page took the last words, with no box around them.
+    var canvas: Int64?
+
+    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, isReported, deadSpot, menuAt, closeLooks, pastedRows) = (now, false, nil, nil, [:], nil) }
+
+    /// Rows of the table that has just gone into a sheet. All of it is still selected, so the next words would take its place.
+    var pastedRows: Int?
+
+    /// How often each part of the window was looked at closely since the last act.
+    private var closeLooks: [String: Int] = [:]
+
+    mutating func lookedClosely(at rect: CGRect) -> Int {
+        let part = [rect.minX, rect.minY, rect.width, rect.height].map { "\(Int(($0 / 40).rounded()))" }.joined(separator: " ")
+        closeLooks[part, default: 0] += 1
+        return closeLooks[part, default: 0]
+    }
+
+    /// The newest window there was before Perry made a document. The system numbers them in the order they come.
+    var newestWindow: Int64?
+    private(set) var hasMadeDocument = false
+    private var own: Set<Int64> = []
+    /// Nothing has been written since a new document was asked for.
+    private(set) var awaitsNew = false
+
+    mutating func wrote(_ text: String, onCanvas window: Int64?) {
+        typed.append(text)
+        (canvas, awaitsNew) = (window, false)
+    }
+
+    /// Whether this window is a document that Perry made for this task, so nothing in it is the user's.
+    func isOwn(_ window: Int64?) -> Bool {
+        guard let window, !own.contains(window) else { return window != nil }
+        guard hasMadeDocument, let newestWindow else { return false }
+        return window > newestWindow
+    }
+
+    /// It stays one, whatever else is opened after.
+    mutating func keep(own window: Int64) { own.insert(window) }
+
+    private static var making: Regex<Substring> { #/(?i)^(?:Chose [^>]+ > New(?! .*(?:window|tab|viewer))\b.*|Pressed cmd\+n\..*|(?:Clicked|Pressed) (?:New Document|Create(?: Document)?)\..*)/#.dotMatchesNewlines() }
 
     mutating func did(_ receipt: String, at now: ContinuousClock.Instant = .now) {
         done.append(receipt)
-        let deadSpot = deadSpot, menuAt = menuAt
+        if receipt.wholeMatch(of: Self.making) != nil { (hasMadeDocument, awaitsNew) = (true, true) } else if receipt.hasPrefix("Opened ") || receipt.contains("ouble-clicked") { (hasMadeDocument, awaitsNew) = (false, false) }
+        let deadSpot = deadSpot, menuAt = menuAt, pastedRows = pastedRows
         acted(at: isReported ? now : actedAt ?? now)
         isReported = true
         if receipt.contains("Its menu opened") { self.menuAt = menuAt }
+        if receipt.contains(SheetTable.selected) { self.pastedRows = pastedRows }
         // The receipt for a click comes after what the click did is known.
         if receipt.contains("licked at ") { self.deadSpot = deadSpot }
     }
@@ -81,10 +125,13 @@ struct Errand: Sendable {
     /// back to the same one, with something new typed in between.
     mutating func isGoingRound(_ look: String) -> Bool {
         isNew = seen.insert(look).inserted
-        isFamiliar = !outlines.insert(look.filter { !$0.isNumber } + "\n\(Set(typed).count)").inserted
+        lookedIn(look)
+        let written = Set(typed).subtracting(vain).count
+        isFamiliar = !outlines.insert(look.filter { !$0.isNumber } + "\n\(written)").inserted || !vainNow.isEmpty
+        if !vainNow.isEmpty { isNew = false }
         var hasher = Hasher()
         hasher.combine(look)
-        hasher.combine(Set(typed).count)
+        hasher.combine(written)
         let look = hasher.finalize()
         guard look != lastLook else { return false }
         lastLook = look
@@ -92,20 +139,102 @@ struct Errand: Sendable {
         return looks[look, default: 0] > 2
     }
 
+    /// Words the model made up to search for, by the window each led to without the words themselves. The same window for one word after
+    /// another says that nothing matched.
+    private var searched: [String: [String]] = [:], searches = 0
+    private var vain: Set<String> = []
+    /// Set when the last look was at one more search that found nothing.
+    private(set) var vainNow: [String] = []
+
+    private mutating func lookedIn(_ look: String) {
+        vainNow = []
+        let new = done.dropFirst(searches)
+        searches = done.count
+        guard let words = new.compactMap({ $0.firstMatch(of: #/(?:Typed|Searched for) “([^”]*)”/#) }).last.map({ String($0.1) }) else { return }
+        guard !words.isEmpty, words.count < 60, look.localizedCaseInsensitiveContains(words), !request.localizedCaseInsensitiveContains(words) else { return }
+        let bare = words.split(whereSeparator: \.isWhitespace).reduce(look) { $0.replacingOccurrences(of: $1, with: "", options: .caseInsensitive) }.replacing(#/\s|\+|%20/#, with: "")
+        guard searched[bare]?.contains(words) != true else { return }
+        searched[bare, default: []].append(words)
+        guard let all = searched[bare], all.count > 2 else { return }
+        (vainNow, vain) = (all, vain.union(all))
+    }
+
+    /// What macOS asks the user, which is worth telling the model once. The window may stay there for days.
+    private var questions: Set<String> = []
+    mutating func isNewQuestion(_ question: String) -> Bool { questions.insert(question).inserted }
+
+    private let began = ContinuousClock.now
+    private var toldAt = 0
+
+    /// Seconds since the task began, once at 90 and then once a minute. A model has no clock of its own.
+    mutating func overlong() -> Int? {
+        let seconds = Int(began.duration(to: .now) / .seconds(1))
+        guard seconds >= (toldAt == 0 ? 90 : toldAt + 60) else { return nil }
+        toldAt = seconds
+        return seconds
+    }
+
     enum Progress: Equatable { case fine, stuck, repeating }
     private var results: [String: Int] = [:]
+    /// How often the model was warned since the window last showed something new, and what it did just before each warning after the first.
+    private var warnings = 0, lastSteps: [String] = [], barred: [String] = []
+
+    /// True from the second warning on. From then on the same steps stay unsent until the window shows something new.
+    mutating func warned() -> Bool {
+        warnings += 1
+        guard warnings > 1 else { return false }
+        barred += lastSteps
+        return true
+    }
+
+    func bars(_ steps: [OnePlan.Step]) -> Bool {
+        !barred.isEmpty && !steps.isEmpty && steps.allSatisfy { step in Self.receipt(of: step).map { receipt in barred.contains { Self.isSame($0, receipt) } } == true }
+    }
+
+    private static func receipt(of step: OnePlan.Step) -> String? {
+        switch step {
+        case .press(let name): "Clicked \(name)."
+        case .key(let keys): "Pressed \(keys)."
+        case .menu(let path): "Chose \(path)."
+        case .spot(let spot): [.click, .doubleclick, .tripleclick].contains(spot.action) ? (spot.seen?.point ?? spot.point).map { "Clicked at \(Int($0.x)), \(Int($0.y))." } : nil
+        case .open, .type, .wait, .hold, .sum, .find, .file: nil
+        }
+    }
+
+    /// Steps such as "press Done" whose name wasn't used yet, with those that share a word with the request first.
+    func untried(among steps: [String]) -> [String] {
+        let done = done.joined(separator: " "), asked = Self.content(request)
+        var known = Set<String>()
+        let left = steps.filter { step in step.split(separator: " ", maxSplits: 1).dropFirst().first.map { !done.contains($0) } == true && known.insert(step).inserted }
+        func isAsked(_ name: String) -> Bool { Self.content(name).contains { word in asked.contains { Self.alike($0, word) } } }
+        return Array((left.filter(isAsked) + left.filter { !isAsked($0) }).prefix(10))
+    }
 
     /// The same search, sentence, or steps with the same outcome, for a third time, or steps that only lead back to a window already seen.
     mutating func progress(_ told: String, isError: Bool, isUnchanged: Bool) -> Progress {
         let searches = told.matches(of: #/Searched for “[^”]*”/#).map { String($0.output) }
         // A short value may belong in many places. A whole sentence going in again and again isn't landing.
         let sentences = request.contains(#/(?i)\b(?:times|copies|each|every)\b/#) ? [] : told.matches(of: #/Typed “[^”]{25,}”/#).map { String($0.output) }
-        let keys = searches + sentences + (isError ? [told] : [])
+        let keys = searches + sentences + typedWhere + (isError ? [told] : [])
         for key in Set(keys) { results[key, default: 0] += 1 }
         let isRepeated = isRepeating
+        lastSteps = Array(done[min(judged, done.count)...])
+        let isBack = keys.contains { results[$0, default: 0] > 2 }
+        // Something in the window can move all the time without the task getting any further.
+        if isNew, !isFamiliar, !isBack { (warnings, barred) = (0, []) }
         (judged, isNew, isFamiliar) = (done.count, false, false)
-        guard isUnchanged || isRepeated || keys.contains(where: { results[$0, default: 0] > 2 }) else { return .fine }
+        guard isUnchanged || isRepeated || isBack else { return .fine }
         return isUnchanged ? .fine : isRepeated ? .repeating : .stuck
+    }
+
+    /// Words that just went in, together with what was clicked for them. An amount may well go into the same box for one thing after another.
+    private var typedWhere: [String] {
+        guard request.firstMatch(of: #/(?i)\b(?:times|copies|each|every)\b/#) == nil else { return [] }
+        return done.indices.dropFirst(min(judged, done.count)).compactMap { index in
+            guard let words = done[index].firstMatch(of: #/Typed “([^”]+)”/#)?.1, words.count(where: \.isLetter) > 2,
+                  let place = done[..<index].last(where: { $0.contains("licked ") }) else { return nil }
+            return "\(Self.spot(place).map { "\(Int($0.x) / 16), \(Int($0.y) / 16)" } ?? place) \(words)"
+        }
     }
 
     /// Everything just done was done twice before, and the window looks as it has looked before. A button that counts up by one is getting
@@ -113,20 +242,22 @@ struct Errand: Sendable {
     private var isRepeating: Bool {
         // "Type 'the pH of each sample'" asks for nothing to be done again.
         let asked = typed.reduce(request) { $0.replacingOccurrences(of: $1, with: "", options: .caseInsensitive) }
-        guard isFamiliar, judged < done.count, asked.firstMatch(of: #/(?i)\b(?:times|copies|each|every|until|keep)\b/#) == nil else { return false }
+        guard isFamiliar, judged < done.count else { return false }
         let now = done[judged...]
+        // "Water every plant" may take the same step several times over, though not one that does nothing.
+        let isForMany = asked.firstMatch(of: #/(?i)\b(?:times|copies|each|every|until|keep)\b/#) != nil && !now.allSatisfy { $0.contains(SpotRunner.unchanged) }
         guard !isNew || now.contains(where: { Self.spot($0) != nil }) else { return false }
-        return now.allSatisfy { step in done[..<judged].count { Self.isSame($0, step) } > 1 }
+        return now.allSatisfy { step in done[..<judged].count { Self.isSame($0, step) } > (isForMany ? 5 : 1) }
     }
 
     private static func isSame(_ one: String, _ other: String) -> Bool {
         if let one = spot(one), let other = spot(other) { return hypot(one.x - other.x, one.y - other.y) <= 8 }
-        func bare(_ step: String) -> Substring { step.prefixMatch(of: #/.*?(?=\ \(No\ name|\ Perry\ can't|$)/#.dotMatchesNewlines())?.output ?? Substring(step) }
+        func bare(_ step: String) -> Substring { step.prefixMatch(of: #/.*?(?=\ \((?:No\ name|It\ is\ now)|\ Perry\ can't|$)/#.dotMatchesNewlines())?.output ?? Substring(step) }
         return bare(one) == bare(other)
     }
 
     private static func spot(_ step: String) -> CGPoint? {
-        step.firstMatch(of: #/licked at (\d+), (\d+)/#).flatMap { match in Double(match.1).flatMap { x in Double(match.2).map { CGPoint(x: x, y: $0) } } }
+        step.firstMatch(of: #/(?:licked at|Dragged from) (\d+), (\d+)/#).flatMap { match in Double(match.1).flatMap { x in Double(match.2).map { CGPoint(x: x, y: $0) } } }
     }
 
     /// The same for a window that is only a picture.
@@ -168,10 +299,29 @@ struct Errand: Sendable {
         return "the user asked for \(asked) words, and only \(count) are written. Go on from where they end, with one more write step of about \(asked - count) words."
     }
 
+    /// A code or a name can go into a shop, a form and a note. A sentence or a list that went in twice usually has one copy too many.
+    private static let sentence = 25
+
     /// A second go in the right place leaves the first one behind in the wrong place, unless something took it out.
     private var typedTwice: String? {
         guard !done.contains(where: { $0.firstMatch(of: #/(?i)\b(?:cmd\+z|undo|delete|cut|clear)\b/#) != nil }) else { return nil }
-        return typed.enumerated().first { $0.element.count > 1 && typed[..<$0.offset].contains($0.element) }?.element
+        return typed.enumerated().first { ($0.element.count >= Self.sentence || $0.element.contains(where: \.isNewline)) && typed[..<$0.offset].contains($0.element) }?.element
+    }
+
+    private static let colours: Set<String> = ["red", "orange", "yellow", "green", "cyan", "blue", "magenta", "purple", "pink", "brown", "white", "grey", "black"]
+
+    /// What was picked is another colour than the one asked for, or what was switched is now the other way round.
+    private var mismatch: String? {
+        let asked = typed.reduce(request.lowercased()) { $0.replacingOccurrences(of: $1.lowercased(), with: "") }.replacing("gray", with: "grey")
+        func words(_ text: String) -> [String] { text.lowercased().replacing("gray", with: "grey").split { !$0.isLetter }.map(String.init) }
+        let pressed = done.flatMap { $0.matches(of: #/(?:Clicked|Chose) ([^.]{1,60})\.(?: \(It is now (on|off)\.\))?/#).map { (name: String($0.1), state: $0.2.map(String.init)) } }
+        let wanted = Self.colours.intersection(words(asked)), picked = pressed.map { words($0.name) }.filter { $0.count <= 3 }.flatMap { $0.filter(Self.colours.contains) }
+        if !wanted.isEmpty, let last = picked.last, wanted.isDisjoint(with: picked) { return "the user asked for \(wanted.sorted().joined(separator: " and ")), and what was picked is \(last)." }
+        guard let last = pressed.last(where: { $0.state != nil }), let part = Self.parts(of: asked).first(where: { !Self.content($0).isDisjoint(with: Self.content(last.name)) }) else { return nil }
+        let wantsOff = part.firstMatch(of: #/\b(?:(?:turn|switch)\b.*\boff|disable|untick|uncheck|deselect)\b/#) != nil
+        let wantsOn = !wantsOff && part.firstMatch(of: #/\b(?:(?:turn|switch)\b.*\bon|enable|tick|check)\b/#) != nil
+        guard wantsOn && last.state == "off" || wantsOff && last.state == "on" else { return nil }
+        return "the user asked for “\(last.name)” to be \(wantsOn ? "on" : "off"), and it was so before you pressed it. It is \(last.state ?? "") now. Press it once more."
     }
 
     // MARK: Parts
@@ -195,9 +345,13 @@ struct Errand: Sendable {
         let parts = parts(of: request), told = content((done + [say].compactMap(\.self)).joined(separator: " "))
         if !wantsAnswer(request), let part = parts.first(where: { !figures($0).isSubset(of: told) }) { return part }
         guard parts.count > 1 else { return nil }
-        let left = parts.filter { part in !content(part).contains { word in told.contains { alike($0, word) } } }
+        // The answer itself shows that Perry got to where it was, whatever that place is called on screen.
+        let isAnswered = say != nil && wantsAnswer(request)
+        let left = parts.filter { part in !(isAnswered && part.firstMatch(of: onTheWay) != nil) && !content(part).contains { word in told.contains { alike($0, word) } } }
         return left.count > done.count(where: isUnnamed) ? left.first : nil
     }
+
+    private static var onTheWay: Regex<Substring> { #/(?i)^(?:please )?(?:go (?:back )?to|open|visit|head (?:over )?to|navigate to|pull up|bring up|find|look (?:up|at|for)|search(?: up| for)?|check)\b/# }
 
     private static func isUnnamed(_ step: String) -> Bool {
         step.hasPrefix("Pressed ") && step.firstMatch(of: #/(?i)^Pressed (?:return|enter|tab|esc|escape|cmd\+[as])\b/#) == nil
@@ -253,9 +407,23 @@ struct Errand: Sendable {
         }
     }
 
+    /// "Get the number off NIST". A model that knows the number says it at once, and says that it is from there.
+    static func saysWhereToLook(_ request: String) -> Bool {
+        request.firstMatch(of: #/(?i)\b(?:web ?sites?|sites?|web ?page|app|wikipedia|online|dot (?:com|org|net|gov|edu|io|co|uk))\b|\w\.(?:com|org|net|gov|edu|io|co|uk)\b|\blook (?:it|this|that|them) up\b|\b(?:look|find|check|get|grab|read|see|search|pull)\b.{0,90}?\b(?:on|off|from|via|using)\s+\w/#) != nil
+    }
+
     /// "What's 18 percent of 240?" is answered by a number Perry finds on screen before it says it.
     private static func isSum(_ request: String, _ say: String) -> Bool {
         SpokenNumbers.key(request).contains(where: \.isNumber) && say.contains(where: \.isNumber)
+    }
+
+    /// The steps are often thought up while the user is still talking, from words that have no capitals yet: "wild goose" for a folder
+    /// they call Wild Goose.
+    static func asSaid(_ text: String, in request: String) -> String {
+        guard text == text.lowercased(), text.contains(where: \.isLetter), request.firstMatch(of: #/(?i)\b(?:lower ?case|small letters|no capitals|without capitals)\b/#) == nil,
+              let range = request.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]), range.lowerBound > request.startIndex, !request[..<range.lowerBound].last!.isLetter,
+              request[range.upperBound...].first?.isLetter != true else { return text }
+        return String(request[range])
     }
 
     // MARK: Text that is already there

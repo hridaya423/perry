@@ -32,6 +32,14 @@ final class DrawToolsTests: XCTestCase {
             .object(["x": .number(0), "y": .number(0)]),
             .object(["x": .number(800), "y": .number(600)]),
         ])])
+        // A model that counts to 1000 both ways does so whatever the shape of the window.
+        observations.store(AgentObservationStore.Snapshot(
+            index: ElementIndex(elements: []), window: nil, screenshotData: nil,
+            windowBoundsAX: CGRect(x: 100, y: 200, width: 400, height: 300),
+            imageSize: Places(.pointsInThousandths).size(of: CGSize(width: 800, height: 600))
+        ), runID: context.runID)
+        XCTAssertEqual(observations.screenPoint(fromImage: CGPoint(x: 500, y: 500), runID: context.runID), CGPoint(x: 300, y: 350))
+
         let stroke = try XCTUnwrap(overlay.visualGuidanceOverlays.last?.geometry["points"] as? [[String: Double]])
         XCTAssertEqual(stroke.map { $0["x"] }, [100, 500])
         XCTAssertEqual(stroke.map { $0["y"] }, [primaryMaxY - 200, primaryMaxY - 500])

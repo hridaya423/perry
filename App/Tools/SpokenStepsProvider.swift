@@ -137,10 +137,12 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
         to events: AsyncThrowingStream<ModelEvent, Error>.Continuation
     ) async throws {
         PerfMark.mark("steps.handed_over")
-        // `ui.do` answers with the window as it left it.
+        // `ui.do` answers with the window as it left it, unless it was told to keep that to itself and went well.
+        let failed = if let last = exchanges.last { last.result.isError } else if case .toolResult(_, _, let isError)? = request.messages.last { isError } else { false }
         let wasRead = lock.withLock {
             handedOver = true
-            return (exchanges.last?.call ?? pending?.call)?.name == NamedStepsTool.name
+            guard let call = exchanges.last?.call ?? pending?.call else { return false }
+            return call.name == NamedStepsTool.name && (failed || call.arguments["quiet"]?.boolValue != true)
         }
         var request = request
         if wasRead { request.messages = request.messages.map(Self.withoutPictures) }

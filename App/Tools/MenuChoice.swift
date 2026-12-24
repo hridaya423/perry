@@ -87,7 +87,8 @@ struct MenuChoice {
     }
 
     static func hit(_ point: CGPoint, _ pid: pid_t?) -> AXUIElement? {
-        let app = pid.map(AXUIElementCreateApplication) ?? AXUIElementCreateSystemWide()
+        guard let pid else { return AXQuery.anything(at: point, orIn: nil) }
+        let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
         var hit: AXUIElement?
         return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success ? hit : nil

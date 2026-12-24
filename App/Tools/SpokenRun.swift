@@ -386,6 +386,7 @@ struct SpokenRun {
             guard screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? !WindowEyes.isBlind(front.bundleID) else { break }
             try? await Task.sleep(for: .milliseconds(30))
         }
+        guard !Task.isCancelled else { return nil }
         if let launch = QuickPick.launch(request, bySound: true) { return launch }
         guard withModel, !Task.isCancelled, let front = await frontWindow(runID: runID) else { return nil }
         let quick = quickProvider(), eyes = quickEyes()

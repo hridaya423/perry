@@ -49,6 +49,9 @@ enum ToolWords {
         case .type: "Typing"
         case .menu(let path): "Choosing \(path)"
         case .key(let keys): "Pressing \(keys)"
+        case .sum: "Working it out"
+        case .find(let text): text.isEmpty ? "Looking for a file" : "Looking for \(text)"
+        case .file(let step): step.action == .bin ? "Putting it in the Bin" : step.action == .folder ? "Making a folder" : step.action == .attach ? "Adding a file" : step.action == .copy ? "Copying a file" : "Moving a file"
         case .hold(let keys, _): "Holding \(keys)"
         case .wait(_, let text): text.map { "Waiting for \($0)" } ?? "Waiting"
         case .spot(let spot):

@@ -7,12 +7,23 @@ extension NamedStepsTool {
     private static let shortcut = #/(?i)^(?:cmd|command|ctrl|control|opt|option|alt|shift)\+\S{1,9}$/#
 
     static func parse(_ text: String) -> [OnePlan.Step]? {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = Sum.filled(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let match = text.wholeMatch(of: #/(?i)(?:work out|calculate|compute)\s+(.{1,300})/#) { return [.sum(plain(String(match.1)))] }
+        if text.utf8.count <= 2000, let step = FileStep(text) { return [.file(step)] }
+        if let match = text.wholeMatch(of: #/(?i)(?:find|look for|locate|search for)\s+(.{0,200}?\b(?:files?|documents?|folders?|pdfs?|photos?|pictures?|screenshots?|videos?|spreadsheets?|presentations?)\b.{0,200})/#) { return [.find(plain(String(match.1)))] }
+        if let match = text.wholeMatch(of: #/(?i)(?:press|hit|tap)\s+(?:the\s+)?(?:key\s+(\S+)|(left|right|up|down)\s+arrow(?:\s+key)?|(\S+)\s+key)((?:\s+\d{1,3}\s+times)?)/#),
+           let keys = Keys.presses("\(match.1 ?? match.2 ?? match.3 ?? "")\(match.4)") { return keys.map { .key($0) } }
         if text.utf8.count <= 300, let spot = Spot(text) { return [.spot(spot)] }
+        if text.utf8.count <= 300, let match = text.wholeMatch(of: #/(?i)(?:press|do|perform|mouse)\s+(.*(?:click|tap|drag|scroll|hover)\b.+)/#), let spot = Spot(String(match.1)), spot.point != nil || spot.action == .scroll { return [.spot(spot)] }
         if let match = text.wholeMatch(of: #/(?i)((?:click|tap|press)\s.{1,200}?),?\s+(\d{1,3})\s+times/#), let count = Int(match.2), (1...500).contains(count), let once = parse(String(match.1)) {
+            // A button called Left isn't pressed twenty times, and the arrow is.
+            if count > 1, case .press(let name)? = once.first, once.count == 1, ["left", "right", "up", "down"].contains(name.lowercased()) { return Array(repeating: .key(name.lowercased()), count: count) }
             return Array(repeating: once, count: count).flatMap(\.self)
         }
-        if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for\s+)?(\d{1,3}(?:\.\d+)?)\s*(?:s|secs?|seconds?)?/#), let seconds = Double(match.1) { return [.wait(seconds, nil)] }
+        if let match = text.wholeMatch(of: #/(?i)wait\s+(for\s+)?(\d{1,3}(?:\.\d+)?)\s*(s|secs?|seconds?)?/#), let seconds = Double(match.2) {
+            // "Wait for 299" is for a price or a count to show up.
+            return [match.1 != nil && match.3 == nil && seconds > 15 ? .wait(8, String(match.2)) : .wait(seconds, nil)]
+        }
         if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for|until)\s+(.{1,200}?)(?:,\s*(\d{1,3})|,?\s+(?:for\s+)?(?:up to\s+|at most\s+)?(\d{1,3})\s*(?:s|secs?|seconds?))?/#) {
             return [.wait((match.2 ?? match.3).flatMap { Double($0) } ?? 8, plain(String(match.1)))]
         }
@@ -20,22 +31,29 @@ extension NamedStepsTool {
             return [.hold(plain(String(match.1)), seconds)]
         }
         if text.contains(shortcut) { return Keys.presses(text)?.map { .key($0) } }
-        guard let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|tap|type|write|menu|key|hotkey)\s+(.+)/#) else { return nil }
+        if text.wholeMatch(of: #/(?i)select\s+(?:all|everything)/#) != nil { return Keys.presses("cmd+a")?.map { .key($0) } }
+        if let match = text.wholeMatch(of: #/(?i)(?:go|navigate|switch|change)\s+to\s+(.+)|(?:visit|launch|start|activate|focus)\s+(.+)/#), let place = match.1 ?? match.2 { return [.open(plain(String(place)))] }
+        if let match = text.wholeMatch(of: #/(?i)set\s+(?:the\s+)?(\S.*)\s+to\s+(\S.*)/#) {
+            let value = plain(String(match.2))
+            return [.press(plain(String(match.1))), value.contains(where: \.isNumber) ? .type(value) : .press(value)]
+        }
+        if let match = text.wholeMatch(of: #/(?is)enter\s+(.+)/#) { return parse("type \(match.1)") }
+        guard let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|pick|push|hit|tick|check|tap|type|write|menu|key|hotkey)\s+(.+)/#) else { return nil }
         let isText = ["type", "write"].contains(match.1.lowercased())
         guard text.utf8.count <= (isText ? maxTextBytes : 2000) else { return nil }
         var rest = String(match.2).trimmingCharacters(in: .whitespaces)
         switch match.1.lowercased() {
-        case "open": return [.open(plain(rest))]
+        case "open": return [.open(plain(rest.replacing(#/^(?i)(?:the\s+)?(?:file|folder|document)\s+(?=["“']?[~\/])/#, with: "")))]
         case "type", "write":
-            // Some models escape a line break twice. In code, which has quotes of its own, \n can be meant.
-            if !rest.contains("\n"), !plain(rest).contains("\"") { rest = rest.replacing("\\n", with: "\n").replacing("\\t", with: "\t") }
+            // Some models escape a line break twice. In code, which has quotes of its own, \n can be meant, but never in front of a formula.
+            if !rest.contains("\n"), !plain(rest).contains("\"") || rest.contains("\\t=") { rest = rest.replacing("\\n", with: "\n").replacing("\\t", with: "\t") }
             // Or its quotes, though a string within a string keeps its own.
             if let words = unescaped(rest) { return [.type(words)] }
             guard match.1.lowercased() == "type" else { return [.type(plain(rest))] }
             let whole = plain(rest)
             guard whole == rest || whole.contains(where: { "\"“”".contains($0) }) else { return [.type(whole)] }
             // The words can hold "into" as well, so the last one names the field.
-            guard let split = rest.range(of: " into ", options: [.backwards, .caseInsensitive]) else { return [.type(plain(rest))] }
+            guard let split = rest.range(of: " into ", options: [.backwards, .caseInsensitive]) ?? afterQuoted(rest) else { return [.type(plain(rest))] }
             return [.press(plain(String(rest[split.upperBound...]))), .type(plain(String(rest[..<split.lowerBound])))]
         case "menu": return [.menu(plain(rest))]
         case "key", "hotkey": return Keys.presses(plain(rest))?.map { .key($0) }
@@ -50,7 +68,7 @@ extension NamedStepsTool {
     static func told(_ step: OnePlan.Step) -> String { goal([step]) }
 
     static func unreadable(_ text: String) -> String {
-        "can't read the step \"\(text.prefix(80))\". Start each step with open, press, write, type, menu, key, click, drag, scroll, hover, hold, wait or chase."
+        "can't read the step \"\(text.prefix(80))\". Start each step with open, press, write, type, menu, key, click, drag, scroll, hover, hold, wait, find file, copy file, move file, attach file, make folder, bin, work out or chase."
     }
 
     /// Perry's own plan, all in one call. It was made before any of its windows opened, so what it says at the end is told to the
@@ -71,6 +89,11 @@ extension NamedStepsTool {
         return String(match.1).replacing(#/\\(["\\])/#) { $0.1 }
     }
 
+    /// Words in quotes end where the quotes do, so what follows says where they go: "Ann" in Name.
+    private static func afterQuoted(_ text: String) -> Range<String.Index>? {
+        text.wholeMatch(of: #/(?:"[^"]*"|“[^”]*”)( in )\S.*/#).map { $0.1.startIndex..<$0.1.endIndex }
+    }
+
     static func plain(_ text: String) -> String {
         for (open, close) in [("\"", "\""), ("“", "”"), ("<", ">")] where text.count > 2 && text.hasPrefix(open) && text.hasSuffix(close) {
             return String(text.dropFirst().dropLast())
@@ -88,6 +111,9 @@ extension NamedStepsTool {
             case .key(let keys): "key \(keys)"
             case .spot(let spot): spot.told
             case .wait(let seconds, let text): text.map { "wait for \($0), \(Int(seconds)) seconds" } ?? "wait \(seconds.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))"
+            case .sum(let text): "work out \(text)"
+            case .find(let text): "find file \(text)"
+            case .file(let step): step.told
             case .hold(let keys, let seconds): "hold \(keys) \(seconds.formatted(.number.locale(Locale(identifier: "en_US_POSIX")))) seconds"
             }
         }.joined(separator: ", ")
@@ -97,8 +123,9 @@ extension NamedStepsTool {
         switch step {
         case .press(let name): "no single control you can use here is called \"\(name)\"."
         case .type: "the cursor isn't in anything that says it takes words. Press a field or document first, or name the field. If it does take them, send the same step again and Perry types anyway."
-        case .open(let name), .menu(let name), .key(let name), .hold(let name, _): "\"\(name)\" was not found."
+        case .open(let name), .menu(let name), .key(let name), .hold(let name, _), .sum(let name), .find(let name): "\"\(name)\" was not found."
         case .spot(let spot): "\(spot.told) can't be done here."
+        case .file(let step): "\(step.told) can't be done here."
         case .wait(_, let text): "“\(text ?? "")” hasn't come up."
         }
     }

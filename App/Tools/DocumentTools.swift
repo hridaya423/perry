@@ -52,7 +52,7 @@ struct DocumentReadExecutor: ToolExecutor {
             // A web page or a message has no one field that holds it all.
             let page = elements.filter { $0.rawRole == kAXStaticTextRole }.compactMap { captured.values[$0.stableID] }.joined(separator: "\n")
             let best = page.count > field?.count ?? 0 ? page : field
-            guard var text = Self.openFileText(of: captured.target) ?? best else {
+            guard var text = Self.openFileText(of: captured.target, isEdited: elements.contains { $0.rawRole == kAXStaticTextRole && captured.values[$0.stableID] == "Edited" }) ?? best else {
                 return .text(
                     call.id,
                     "document.read: no text-bearing element in \(captured.target.title) (\(captured.target.bundleID))",
@@ -76,7 +76,7 @@ struct DocumentReadExecutor: ToolExecutor {
         return Int(min(max(requested, 1), Double(maxChars)))
     }
 
-    private static func openFileText(of target: ScreenWindowTarget) -> String? {
+    private static func openFileText(of target: ScreenWindowTarget, isEdited: Bool) -> String? {
         let app = AXUIElementCreateApplication(target.processID)
         guard let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: {
             AXQuery.point($0, kAXPositionAttribute).map { abs($0.x - target.x) < 2 && abs($0.y - target.y) < 2 } ?? false
@@ -87,6 +87,6 @@ struct DocumentReadExecutor: ToolExecutor {
         let pages = (0..<pdf.pageCount).compactMap { index in
             pdf.page(at: index)?.string.map { "[Page \(index + 1)]\n\($0)" }
         }
-        return pages.isEmpty ? nil : pages.joined(separator: "\n\n")
+        return pages.isEmpty ? nil : (isEdited ? "As it was last saved. What was changed since then isn't in it, such as pages that were moved, so look at the window for that.\n" : "") + pages.joined(separator: "\n\n")
     }
 }

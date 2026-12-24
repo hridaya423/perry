@@ -44,7 +44,7 @@ enum MenuCommand {
         let children: [AXUIElement]
     }
 
-    private static let maxEntries = 2000, maxListed = 150
+    private static let maxEntries = 2000, maxListed = 150, maxChoices = 14
     /// These hold the user's own pages, files and contacts, not commands.
     private static let personal: Set<String> = [
         "history", "bookmarks", "favorites", "favourites", "open recent", "recent items", "recent folders", "recently closed", "services", "share", "profiles", "tab", "people",
@@ -80,7 +80,7 @@ enum MenuCommand {
     }
 
     private static func reading(_ pid: pid_t?) -> Task<Menus, Never>? {
-        guard let pid else { return nil }
+        guard let pid, !isBestLeft(pid) else { return nil }
         return last.withLock { taken in
             if let taken, taken.pid == pid, taken.at.duration(to: .now) < life { return taken.entries }
             let entries = Task.detached(priority: .userInitiated) { await read(pid) }
@@ -89,17 +89,34 @@ enum MenuCommand {
         }
     }
 
+    private static let slow = OSAllocatedUnfairLock(initialState: Set<String>())
+    private static let slowRead: Duration = .milliseconds(1500), fileMenu = 2
+
+    /// Being asked makes an app fill its menus in, so one that once took long over it is not asked ahead of need.
+    private static func isBestLeft(_ pid: pid_t) -> Bool {
+        guard let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return false }
+        return slow.withLock { $0.contains(bundleID) }
+    }
+
     /// "Show Path Bar" becomes "Hide Path Bar" once it is chosen.
     static func forget() { last.withLock { $0 = nil } }
 
     @concurrent private static func read(_ pid: pid_t) async -> Menus {
         guard Keys.isAnswering(pid), let bar = bar(pid) else { return Menus() }
         var menus = Menus()
+        let began = ContinuousClock.now
+        defer {
+            if ContinuousClock.now - began > slowRead, let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier { _ = slow.withLock { $0.insert(bundleID) } }
+        }
         func add(_ path: String, _ item: Item) {
             menus.entries.append(Entry(path: path, isEnabled: item.isEnabled, isChecked: item.isChecked))
             menus.elements[path] = item.element
         }
-        for menu in items(of: bar) where menu.title != "Apple" && !personal.contains(key(menu.title)) {
+        let isBrowser = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(AppTools.isBrowser) == true
+        for (place, menu) in items(of: bar).enumerated() where menu.title != "Apple" && !personal.contains(key(menu.title)) {
+            // Being asked for it makes Safari look through every other browser for what it could import, and freeze for 10 seconds. A menu step still
+            // opens the menu it names.
+            if isBrowser, place == fileMenu { continue }
             for item in items(under: menu) where !personal.contains(key(item.title)) {
                 guard menus.entries.count < maxEntries, !Task.isCancelled else { return menus }
                 let path = menu.title + separator + item.title, inner = item.children.isEmpty ? [] : items(under: item)
@@ -128,6 +145,11 @@ enum MenuCommand {
             let name = menu(entry) + (isWaiting ? " (dimmed until another command turns it on)" : "")
             let index = menus.firstIndex { $0.name == name }
             if isWaiting, let index, menus[index].titles.count >= maxWaiting { continue }
+            // Every text encoding or every colour profile there is.
+            if parts.count > 2, let index, menus[index].titles.count >= maxChoices {
+                if menus[index].titles.count == maxChoices { menus[index].titles.append("and more") }
+                continue
+            }
             bytes += (parts.last?.utf8.count ?? 0) + 3
             guard bytes <= maxBytes else { isCut = true; break }
             if let index { menus[index].titles.append(entry.title) } else { menus.append((name, [entry.title])) }
@@ -143,7 +165,9 @@ enum MenuCommand {
 
     /// The one command with this name, for a press that finds no button called that.
     static func called(_ name: String, in entries: [Entry]) -> String? {
-        let found = entries.filter { key($0.title) == key(name) && !namesContent($0.path) }
+        let named = entries.filter { key($0.title) == key(name) && !namesContent($0.path) }
+        // TextEdit's own name for "New Document" is New.
+        let found = named.isEmpty && key(name).hasPrefix("new ") ? entries.filter { key($0.menu) == "file" && key($0.title) == "new" } : named
         return found.count == 1 && found[0].isEnabled ? found[0].path : nil
     }
 

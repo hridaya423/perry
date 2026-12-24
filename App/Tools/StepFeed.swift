@@ -14,6 +14,8 @@ struct Spot: Equatable, Sendable {
     var end: CGPoint?
     var control: String?
     var endControl: String?
+    /// What the model says is there.
+    var what: String?
     /// The same places in pixels of the picture they came from, for telling the model.
     var seen: (point: CGPoint?, end: CGPoint?)?
     var held: [String] = []
@@ -28,7 +30,10 @@ struct Spot: Equatable, Sendable {
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
             if let point = Self.point(place) {
                 self.point = point
-            } else if action != .click {
+            } else if let match = place.wholeMatch(of: #/(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)[\s,:;–—-]+(.*\p{L}.*)/#), let point = Self.point(String(match.1)) {
+                self.point = point
+                what = NamedStepsTool.plain(String(match.2).trimmingCharacters(in: CharacterSet(charactersIn: " ()")))
+            } else if action != .click || !held.isEmpty {
                 control = NamedStepsTool.plain(place)
             } else { return nil }
         } else if let match = text.wholeMatch(of: #/(?i)scroll\s+(up|down|left|right)(?:\s+(?:by\s+)?(\d{1,5}(?:\.\d+)?)|(\s+(?:all the way|(?:all the way )?to the (?:top|bottom|end|very \w+)))|\s+a (?:bit|little))?(?:\s*(lines?|times|clicks?|ticks?|notches|px|pixels|pages?|screens?))?(?:\s+(?:at|in|over)\s+(.+))?/#) {
@@ -49,7 +54,7 @@ struct Spot: Equatable, Sendable {
             action = .drag
             (point, self.end) = (start, end)
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
-        } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(["“<].+?["”>]|[^,]+?)\s+(?:onto|into|to)\s+(.+)/#) {
+        } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(["“<].+?["”>]|.+?)\s+(?:onto|into|to)\s+(.+)/#) {
             action = .drag
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
             let start = String(match.2).trimmingCharacters(in: .whitespaces), end = String(match.3).trimmingCharacters(in: .whitespaces)
@@ -85,6 +90,7 @@ struct Spot: Equatable, Sendable {
         let place = (seen?.point ?? point).map { "at \(Int($0.x)), \(Int($0.y))" } ?? control ?? ""
         let verb = switch action { case .click: "Clicked"; case .doubleclick: "Double-clicked"; case .tripleclick: "Triple-clicked"; case .rightclick: "Right-clicked"; case .hover: "Pointed"; case .scroll: "Scrolled \(direction ?? "down")"; case .chase: "Chased the thing"; case .drag: "Dragged" }
         if action == .drag, let end = seen?.end ?? end { return "Dragged from \(place.dropFirst(3)) to \(Int(end.x)), \(Int(end.y))." }
+        if action == .drag, let endControl { return "Dragged \(place) to \(endControl)." }
         return "\(verb) \(place)".trimmingCharacters(in: .whitespaces) + "."
     }
 }
@@ -119,6 +125,11 @@ struct StepFeed {
     /// It isn't going to stop either: what it does here changes something each time, so nothing else shows that it is lost.
     var isRunaway: Bool { texts.count >= 40 && Set(texts.suffix(40)).count <= 3 }
 
+    /// What the user asked for, in the words as they were finally heard. The steps can be from before that.
+    var request = "" { didSet { steps = steps.map(asSaid) } }
+
+    private func asSaid(_ step: OnePlan.Step) -> OnePlan.Step { if case .type(let text) = step { .type(Errand.asSaid(text, in: request)) } else { step } }
+
     mutating func removeFirst(_ count: Int = 1) { steps.removeFirst(count) }
     mutating func replaceFirst(with others: [OnePlan.Step]) { steps.replaceSubrange(..<1, with: others) }
 
@@ -140,7 +151,7 @@ struct StepFeed {
             taken += 1
             texts.append(text)
             guard let read = NamedStepsTool.parse(text) else { throw NamedStepsTool.Stopped(reason: NamedStepsTool.unreadable(text)) }
-            steps += read
+            steps += read.map(asSaid)
         }
         writing = state.partial.flatMap(Self.text)
         if let whole = state.call {
@@ -154,7 +165,7 @@ struct StepFeed {
     private static func text(_ partial: String) -> String? {
         guard let match = partial.prefixMatch(of: #/(?i)\s*write\s+(?=\S)/#) else { return nil }
         let text = partial[match.range.upperBound...]
-        return text.count < 24 || text.contains("\\") || "\"“".contains(text.first ?? "\"") ? nil : String(text)
+        return text.count < 24 || text.contains("{=") || text.contains("\\") || "\"“".contains(text.first ?? "\"") ? nil : String(text)
     }
 
     /// As much of a text as ends with a whole word.

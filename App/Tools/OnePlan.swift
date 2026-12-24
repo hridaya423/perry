@@ -18,12 +18,18 @@ struct OnePlan: Equatable, Sendable {
         /// So many seconds, or until the window shows these words.
         case wait(Double, String?)
         case hold(String, Double)
+        /// "14 March 1990 + 10000 days", which is worked out and changes nothing.
+        case sum(String)
+        /// "budget pdf in Downloads", which is looked up and changes nothing.
+        case find(String)
+        case file(FileStep)
 
         var name: String {
             switch self {
-            case .open(let name), .press(let name), .type(let name), .menu(let name), .key(let name), .hold(let name, _): name
+            case .open(let name), .press(let name), .type(let name), .menu(let name), .key(let name), .hold(let name, _), .sum(let name), .find(let name): name
             case .spot(let spot): spot.told
             case .wait(_, let text): text ?? ""
+            case .file(let step): step.told
             }
         }
     }
@@ -67,7 +73,7 @@ struct OnePlan: Equatable, Sendable {
 
     static let system = """
     You operate a Mac. List every step the request needs, in order, one per line, and nothing else. Steps:
-    open <app>
+    open <app, or web address such as example.com>
     press <exact name of a control, without its kind>
     type <text>
     menu <menu> > <command>
@@ -171,7 +177,7 @@ struct OnePlan: Equatable, Sendable {
     }
 
     static func usable(_ controls: [VerifiedControl]) -> [VerifiedControl] {
-        QuickPick.pressable(controls) + controls.filter { VerifiedPlan.isField($0.role) && $0.enabled && !PreparedText.isPassword($0.label) }
+        QuickPick.pressable(controls) + controls.filter { VerifiedPlan.isBox($0.role) && $0.enabled && !PreparedText.isPassword($0.label) }
     }
 
     private static func prompt(_ goal: String, already: String, app: String, controls: [VerifiedControl], everything: [VerifiedControl], menus: [MenuCommand.Entry], isInDocument: Bool) -> String {
@@ -312,13 +318,19 @@ struct OnePlan: Equatable, Sendable {
             found = controls[index]
         } else {
             guard words(name).count >= 5 else { return nil }
-            let alike = controls.filter { " \(words($0.label)) ".contains(" \(words(name)) ") }
+            var alike = controls.filter { " \(words($0.label)) ".contains(" \(words(name)) ") && !SpotRunner.doesSomething($0, to: name) }
+            // The timer is under Timers.
+            if alike.isEmpty { alike = controls.filter { singular($0.label) == singular(name) } }
             guard alike.count == 1 else { return nil }
             found = alike[0]
         }
-        guard isClear || controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isField(found.role) ? PreparedText.isPassword(found.label) : PreparedText.isSensitive(found.label)),
+        guard isClear || controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isBox(found.role) ? PreparedText.isPassword(found.label) : PreparedText.isSensitive(found.label)),
               !words(found.label).split(separator: " ").contains("back") || words(goal).split(separator: " ").contains("back") else { return nil }
         return !SpokenSteps.isConsequential(found.label) || wasSaid(found.label, in: goal) ? found : nil
+    }
+
+    private static func singular(_ name: String) -> String {
+        words(name).split(separator: " ").map { $0.count > 3 && $0.hasSuffix("s") && !$0.hasSuffix("ss") ? $0.dropLast() : $0 }.joined(separator: " ")
     }
 
     private static let buttonRoles: Set<String> = ["AXButton", "AXPopUpButton", "AXMenuButton", "AXCheckBox", "AXRadioButton"]
@@ -342,13 +354,23 @@ struct OnePlan: Equatable, Sendable {
     private static let calculatorKeys = Set(["clear", "percent", "divide", "multiply", "subtract", "add", "equals", "point", "change sign"] + (0...9).map(String.init))
 
     /// Where to type. Activity Monitor's magnifier button is called "search", and so is the box around it.
-    private static func field(_ name: String?, in controls: [VerifiedControl]) -> VerifiedControl? {
-        let fields = controls.filter { VerifiedPlan.isField($0.role) }, search = fields.filter(VerifiedPlan.runsWhenFilled)
-        guard let name else { return search.count == 1 ? search[0] : fields.count == 1 ? fields[0] : nil }
+    private static func field(_ name: String?, in controls: [VerifiedControl], isAsked: Bool) -> VerifiedControl? {
+        let fields = controls.filter { VerifiedPlan.isField($0.role) || isAsked && VerifiedPlan.isBox($0.role) }, search = fields.filter(VerifiedPlan.runsWhenFilled)
+        guard let name else {
+            // Words without a box named belong to the page, if it has one, and not to the bar above it.
+            let onPage = fields.filter { !VerifiedPlan.isAddressBar($0) }, inPage = onPage.filter(VerifiedPlan.runsWhenFilled)
+            guard onPage.isEmpty else { return inPage.count == 1 ? inPage[0] : onPage.count == 1 ? onPage[0] : nil }
+            return search.count == 1 ? search[0] : nil
+        }
         let named = fields.filter { words($0.label) == words(name) }
         if !named.isEmpty { return named.count == 1 ? named[0] : nil }
-        return words(name).contains("search") && search.count == 1 ? search[0] : nil
+        let said = words(name).split(separator: " ")
+        guard said.contains("search"), search.count == 1 else { return nil }
+        // "Search products" is a box of the page, which may still be loading: never the bar above it.
+        return !VerifiedPlan.isAddressBar(search[0]) || said.allSatisfy(barWords.contains) ? search[0] : nil
     }
+
+    private static let barWords: Set<Substring> = ["the", "smart", "search", "field", "box", "bar", "text", "address", "and", "or", "url", "web", "browser", "safari", "chrome"]
 
     /// Pressing Start, Close or New is fine when the user said so. A plan may not add one on its own.
     private static func wasSaid(_ label: String, in goal: String) -> Bool {
@@ -441,7 +463,7 @@ struct OnePlan: Equatable, Sendable {
         var run: [Step] = [], isAtCursor = false
         for (index, step) in steps.enumerated() {
             switch step {
-            case .open, .spot, .wait, .hold: return nil
+            case .open, .spot, .wait, .hold, .sum, .find, .file: return nil
             case .press(let name):
                 guard !PreparedText.isSensitive(name), !SpokenSteps.isConsequential(name) || wasSaid(name, in: goal) else { return nil }
             case .menu(let path):
@@ -496,27 +518,31 @@ struct OnePlan: Equatable, Sendable {
     }
 
     /// The steps from the front of `steps` that can run on this page as one checked plan.
-    static func batch(_ steps: [Step], goal: String, in everything: [VerifiedControl]) -> Batch? {
+    static func batch(_ steps: [Step], goal: String, in everything: [VerifiedControl], isAsked: Bool = false) -> Batch? {
         let controls = usable(everything)
         func fill(_ field: VerifiedControl, _ text: String, count: Int, isGuess: Bool = false) -> Batch? {
-            guard mayType(text, into: field, goal: goal) else { return nil }
+            guard (isAsked && !isGuess) || mayType(text, into: field, goal: goal) else { return nil }
             var count = count
             // Filling a search box has already searched, so pressing its button would change nothing.
             if VerifiedPlan.runsWhenFilled(field), count < steps.count, case .press(let next) = steps[count], ["search", "go", "return", "enter"].contains(words(next)) { count += 1 }
             return Batch(count: count, wire: [.array([.string("fill"), .string(field.label), .string(text)])], fields: [field.label], typed: text,
                          receipt: "\(VerifiedPlan.isAddressBar(field) ? "Opened" : VerifiedPlan.runsWhenFilled(field) ? "Searched for" : "Typed") “\(text)”.", isGuess: isGuess, found: [.press(field.label), .type(text)])
         }
-        if case .type(let text)? = steps.first { return field(nil, in: controls).flatMap { fill($0, text, count: 1, isGuess: true) } }
+        if case .type(let text)? = steps.first {
+            // Cells for a sheet, which a box beside it can't take.
+            let isForCells = text.contains("\t") || text.hasPrefix("=")
+            return field(nil, in: controls, isAsked: isAsked).flatMap { isForCells ? nil : fill($0, text, count: 1, isGuess: true) }
+        }
 
         var wire: [JSONValue] = [], receipts: [String] = [], found: [Step] = [], namesContent = isCalculator(controls), index = 0
         while index < steps.count, wire.count < VerifiedPlan.maxSteps, case .press(let name) = steps[index] {
             // "Press Search, press Search, type": the box and its button share a name.
             if index + 2 < steps.count, steps[index] == steps[index + 1], case .type = steps[index + 2] { index += 1 }
-            if index + 1 < steps.count, case .type(let text) = steps[index + 1], let field = field(name, in: controls) {
+            if index + 1 < steps.count, case .type(let text) = steps[index + 1], let field = field(name, in: controls, isAsked: isAsked) {
                 guard wire.isEmpty else { break }
                 return fill(field, text, count: index + 2)
             }
-            guard let control = control(name, for: goal, in: controls), !VerifiedPlan.isField(control.role) else { break }
+            guard let control = control(name, for: goal, in: controls), !VerifiedPlan.isBox(control.role) else { break }
             // "Clear" takes back one number, and then turns into "All Clear".
             let clears = control.label == "Clear"
             guard !clears || wire.count + 2 <= VerifiedPlan.maxSteps else { break }

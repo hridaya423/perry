@@ -14,6 +14,8 @@ enum Keys {
             return ["delete", "backspace", "forwarddelete"].contains(name) || (isCommand ? ["x", "v"].contains(name) : name.count == 1 || ["return", "enter", "tab", "space"].contains(name))
         }
 
+        var copies: Bool { CGEventFlags(rawValue: flags).contains(.maskCommand) && ["c", "x"].contains(name) }
+
         /// In a list or a drawing, whatever is selected goes: files, messages, slides.
         var removes: Bool { ["delete", "backspace", "forwarddelete"].contains(name) }
 
@@ -87,9 +89,23 @@ enum Keys {
     /// "cmd+= 10 times", which models write rather than the same line ten times.
     static func presses(_ text: String) -> [String]? {
         if parse(text) != nil { return [text] }
+        // "right 5" is five times, but what takes words away is told in full before it is done that often.
+        if let match = text.wholeMatch(of: #/(\S+)\s+(\d{1,2})/#), let press = parse(String(match.1)), press.isPlain || !press.erases, let count = Int(match.2), count > 0 { return Array(repeating: String(match.1), count: count) }
         guard let match = text.wholeMatch(of: #/(?i)(.+?)\s+(?:[x×]\s*([0-9]{1,3})|([0-9]{1,3})\s*(?:times|x|×))/#), parse(String(match.1)) != nil,
               let count = Int(match.2 ?? match.3 ?? ""), (1...500).contains(count) else { return nil }
         return Array(repeating: String(match.1), count: count)
+    }
+
+    /// A shortcut that macOS answers itself, as the user has set them in System Settings: a screenshot, Spotlight, Mission Control. No app ever gets it.
+    static func isForSystem(_ press: Press) -> Bool {
+        guard let (code, _) = key(for: press.name), press.name != "`" else { return false }
+        let flags = CGEventFlags(rawValue: press.flags), command = CGEventFlags.maskCommand
+        if press.name == "tab", flags.contains(command) { return true }
+        guard !flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskShift]) else { return false }
+        var found: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&found) == noErr, let shortcuts = found?.takeRetainedValue() as? [[String: Any]] else { return false }
+        let held = [(command, cmdKey), (.maskShift, shiftKey), (.maskAlternate, optionKey), (.maskControl, controlKey)].reduce(0) { flags.contains($1.0) ? $0 | $1.1 : $0 }
+        return shortcuts.contains { $0[kHISymbolicHotKeyEnabled] as? Bool == true && $0[kHISymbolicHotKeyCode] as? Int == Int(code) && ($0[kHISymbolicHotKeyModifiers] as? Int).map { $0 & (cmdKey | shiftKey | optionKey | controlKey) } == held }
     }
 
     static func send(_ press: Press, to pid: pid_t, isAnywhere: Bool = false) -> Bool {
@@ -138,8 +154,10 @@ enum Keys {
         AXUIElementSetMessagingTimeout(app, 0.05)
         guard let front = AXQuery.frontWindow(app) else { return false }
         if PanelItem.isPanel(front) { return true }
-        guard let focused = AXQuery.element(app, kAXFocusedUIElementAttribute).flatMap(AXQuery.windowID), let window = AXQuery.windowID(front) else { return false }
-        return focused != window
+        guard let element = AXQuery.element(app, kAXFocusedUIElementAttribute), let focused = AXQuery.windowID(element), let window = AXQuery.windowID(front) else { return false }
+        var owner: pid_t = 0
+        // The box a file's name is edited in has a window of its own too, but it is the app's.
+        return focused != window && (AXUIElementGetPid(element, &owner) != .success || owner != pid)
     }
 
     /// Where typing goes in an editor that draws its own text. A list or a button would take each letter as a command.
@@ -163,6 +181,8 @@ enum Keys {
         let text = CursorText.typable(text)
         guard mayType(to: pid), (1...maxLength).contains(text.count), let source = CGEventSource(stateID: .privateState) else { return false }
         guard isInField || NativeDocumentInput.terminals.contains(bundleID) || canvases.contains(cursorRole(pid) ?? "") || !isAnswering(pid) || (isAimed && (cursorRole(pid).map(vague.contains) == true || text.wholeMatch(of: #/[0-9:., \n\t]{1,12}/#) != nil || (isInList(pid) && text.count <= 60 && !text.contains(where: \.isNewline)))) else { return false }
+        let isTable = text.contains { "\t\n".contains($0) }
+        var isFormula = false, isNewCell = true, across = 0, end: Character?, forgetsColumn = false
         for character in text {
             try Task.checkCancellation()
             guard mayType(to: pid) else { throw ScreenError.targetMismatch }
@@ -170,8 +190,17 @@ enum Keys {
             if let key = ["\n": "return", "\t": "tab"][character] {
                 _ = send(Press(name: key, flags: 0), to: pid)
                 try await Task.sleep(for: .milliseconds(30))
+                // Return goes back to the column the row began in, but not after a Tab out of a formula's window or a second Return.
+                if isFormula, try await enter(Press(name: key, flags: 0), endingIn: end, in: pid) > (key == "tab" ? 0 : 1) { forgetsColumn = true }
+                if key == "return", forgetsColumn {
+                    for _ in 0..<across { _ = send(Press(name: "left", flags: 0), to: pid) }
+                    forgetsColumn = false
+                }
+                (isFormula, isNewCell, across) = (false, true, key == "tab" ? across + 1 : 0)
                 continue
             }
+            if isNewCell { (isFormula, isNewCell) = (character == "=", false) }
+            end = character
             let units = Array(String(character).utf16)
             for isDown in [true, false] {
                 guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) else { continue }
@@ -181,7 +210,49 @@ enum Keys {
             }
             try await Task.sleep(for: .milliseconds(2))
         }
+        if isTable, isFormula { _ = try await enter(endingIn: end, in: pid) }
         return true
+    }
+
+    /// Whether a small window lies over the sheet, as the one Numbers opens over a cell for its formula. A click in the sheet would add that cell to
+    /// the formula. The app itself is too busy to ask.
+    static func isInFormula(_ pid: pid_t) -> Bool {
+        let own = (WindowList.copy([.optionOnScreenOnly]) ?? []).filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && $0[kCGWindowLayer as String] as? Int == 0 }
+            .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }.prefix(2)
+        guard own.count == 2 else { return false }
+        return own[0].height < 200 && own[0].width < own[1].width && own[1].intersects(own[0])
+    }
+
+    /// The window comes a moment after the equals sign.
+    static func opensFormula(_ pid: pid_t) async throws -> Bool {
+        for _ in 0..<12 where !isInFormula(pid) { try await Task.sleep(for: .milliseconds(20)) }
+        return isInFormula(pid)
+    }
+
+    /// Numbers stops for up to ten seconds at the first formula, while it opens its list of functions, and keeps the keys sent until then.
+    /// The first Return after a cell's name only accepts the name, and the next one enters the formula. `sent` when the first has gone out. Gives how many it took, and 0 when no window was open.
+    static func enter(_ sent: Press? = nil, endingIn end: Character? = nil, in pid: pid_t) async throws -> Int {
+        let press = sent ?? Press(name: "return", flags: 0), deadline = ContinuousClock.now + .seconds(12)
+        if sent == nil { _ = send(press, to: pid) }
+        var isOpen = isInFormula(pid), hasOpened = isOpen
+        // After a bracket or a quote there is no name to accept, so the first one enters it, however long that takes.
+        let isEntered = end.map { ")\"".contains($0) } == true
+        for count in 1...2 {
+            var answered: ContinuousClock.Instant?
+            while ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(15))
+                let wasOpen = isOpen
+                isOpen = isInFormula(pid)
+                if wasOpen, !isOpen { return count }
+                hasOpened = hasOpened || isOpen
+                // Once the app answers, it has dealt with the key.
+                if answered == nil, isAnswering(pid) { answered = .now }
+                if let answered, answered.duration(to: .now) > .milliseconds(isOpen ? (isEntered ? 1500 : 100) : 40) { break }
+            }
+            guard isOpen, ContinuousClock.now < deadline else { return hasOpened ? count : 0 }
+            _ = send(press, to: pid)
+        }
+        return 2
     }
 
     /// False while an app is too busy to say anything, as when it opens its first document.
@@ -191,7 +262,15 @@ enum Keys {
         var role: CFTypeRef?
         let isAnswering = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) != .cannotComplete
         if isAnswering { _ = stuck.withLock { $0.remove(pid) } }
+        silentSince.withLock { $0[pid] = isAnswering ? nil : $0[pid] ?? .now }
         return isAnswering
+    }
+
+    private static let silentSince = OSAllocatedUnfairLock(initialState: [pid_t: ContinuousClock.Instant]())
+
+    /// Seconds without an answer, once that is longer than any app takes to open something.
+    static func deadFor(_ pid: pid_t) -> Int? {
+        silentSince.withLock { $0[pid] }.map { Int($0.duration(to: .now) / .seconds(1)) }.flatMap { $0 >= 20 ? $0 : nil }
     }
 
     private static let stuck = OSAllocatedUnfairLock(initialState: Set<pid_t>())

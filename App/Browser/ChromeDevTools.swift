@@ -5,6 +5,7 @@ import PerryBrain
 enum BrowserError: Error, Equatable, LocalizedError {
     case remoteDebuggingOff
     case notRunning
+    case notThisBrowser(String)
     case permissionBlocked
     case noTab
     case protectedPage
@@ -28,6 +29,8 @@ enum BrowserError: Error, Equatable, LocalizedError {
             return "Remote debugging is off in the browser. Call browser.connect: it asks the user, then turns it on."
         case .notRunning:
             return "No browser is letting Perry in. If Chrome, Edge, Brave or Arc is open, call browser.connect: it asks the user, then turns on remote debugging."
+        case .notThisBrowser(let name):
+            return "The browser tools don't work with \(name), and \(name) needs none: ui.do and screen.observe read its page and act on it."
         case .permissionBlocked:
             return "Chrome is waiting for you to click Allow on its “Allow remote debugging?” prompt."
         case .noTab:
@@ -94,6 +97,12 @@ enum ChromeEndpoint {
 
     static func isBrowser(bundleID: String) -> Bool {
         browsers.contains { $0.bundleID.caseInsensitiveCompare(bundleID) == .orderedSame }
+    }
+
+    /// The name of a browser that has no remote debugging Perry can use, such as Safari.
+    static func otherBrowser(_ bundleID: String?) -> String? {
+        guard let bundleID, !isBrowser(bundleID: bundleID), AppTools.isBrowser(bundleID) else { return nil }
+        return QuickPick.appName(bundleID)
     }
 
     @MainActor

@@ -8,6 +8,8 @@ public struct ModelCapabilities: OptionSet, Sendable, Hashable {
     public static let tools = Self(rawValue: 1 << 1)
     public static let streaming = Self(rawValue: 1 << 2)
     public static let local = Self(rawValue: 1 << 4)
+    /// Says where something is in a picture on a scale of 0 to 1000 across and down. Asked for pixels it mixes the two up.
+    public static let pointsInThousandths = Self(rawValue: 1 << 5)
 }
 
 public enum ModelTier: String, Sendable, Codable {

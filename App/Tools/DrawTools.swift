@@ -58,7 +58,7 @@ private struct DrawVerbExecutor: ToolExecutor {
     var spec: ToolSpec {
         ToolSpec(
             name: verb.rawValue,
-            description: "Draw a \(verb.rawValue) mark on an element (compact id like e12) or at x, y pixels in the latest screen.observe screenshot.",
+            description: "Draw a \(verb.rawValue) mark on an element (compact id like e12) or at x, y in the latest screen.observe screenshot, in the numbers it gives.",
             inputSchema: Self.schema,
             requiredCapabilities: [.tools, .vision]
         )
@@ -110,7 +110,7 @@ private struct PathDrawExecutor: ToolExecutor {
     var spec: ToolSpec {
         ToolSpec(
             name: "path",
-            description: "Draw a freehand stroke through points given as pixels in the latest screen.observe screenshot.",
+            description: "Draw a freehand stroke through points given as places in the latest screen.observe screenshot, in the numbers it gives.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([

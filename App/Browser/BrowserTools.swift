@@ -8,6 +8,7 @@ struct BrowserTools {
     let lane: BrowserLane
     let worker: ToolWorkerContext
 
+    static let connectName = "browser.connect"
     private static let textLimit = 20_000
 
     var executors: [any ToolExecutor] {
@@ -15,8 +16,8 @@ struct BrowserTools {
         let worker = worker
         return [
             BrowserTool(
-                name: "browser.connect",
-                description: "Let Perry into the user's Chrome, Edge, Brave or Arc when the browser.* tools say remote debugging is off. With the user's approval it opens chrome://inspect/#remote-debugging in that browser and ticks “Allow remote debugging for this browser instance”, then waits while the user clicks Allow on the browser's own prompt. name: the browser app's name, e.g. Google Chrome; omit it to use the browser whose window is in front.",
+                name: Self.connectName,
+                description: "Only when the user asks to connect their Chrome, Edge, Brave or Arc, so that Perry can work in its pages in the background. ui.do needs none of this. With the user's approval it opens chrome://inspect/#remote-debugging in that browser and ticks “Allow remote debugging for this browser instance”, then waits while the user clicks Allow on the browser's own prompt. name: the browser app's name, e.g. Google Chrome; omit it to use the browser whose window is in front.",
                 properties: ["name": Self.string("Browser app name, e.g. Google Chrome")], tier: .orange
             ) { arguments, run in
                 [.text(try await Self.connect(name: arguments["name"]?.stringValue, lane: lane, worker: worker, run: run))]
@@ -223,8 +224,10 @@ struct BrowserTools {
     private static let inspectURL = URL(string: "chrome://inspect/#remote-debugging")!
 
     private static func connect(name: String?, lane: BrowserLane, worker: ToolWorkerContext, run: UUID) async throws -> String {
+        if name == nil { try BrowserLane.checkBrowser() }
         do {
             _ = try await lane.devTools.send("Browser.getVersion", timeout: .seconds(120))
+            PerryPreferences.browserIsConnected = true
             return "Perry can already use the browser."
         } catch BrowserError.remoteDebuggingOff, BrowserError.notRunning {
         }
@@ -279,6 +282,7 @@ struct BrowserTools {
         for tab in inspectTabs {
             _ = try? await lane.devTools.send("Target.closeTarget", ["targetId": .string(tab.id)])
         }
+        PerryPreferences.browserIsConnected = true
         return "Remote debugging is on and the user allowed Perry in. The browser.* tools work now."
     }
 
@@ -631,7 +635,7 @@ struct BrowserTools {
 }
 
 private struct BrowserTool: ToolExecutor {
-    let spec: ToolSpec
+    private let full: ToolSpec
     let body: @Sendable (JSONValue, UUID) async throws -> [ModelContentPart]
 
     init(
@@ -646,11 +650,18 @@ private struct BrowserTool: ToolExecutor {
     ) {
         var schema: [String: JSONValue] = ["type": .string("object"), "properties": .object(properties)]
         if !required.isEmpty { schema["required"] = .array(required.map(JSONValue.string)) }
-        spec = ToolSpec(
+        full = ToolSpec(
             name: name, description: description, inputSchema: .object(schema), tier: tier,
             surfaces: [.agent], readOnly: readOnly, requiredCapabilities: vision ? [.tools, .vision] : [.tools]
         )
         self.body = body
+    }
+
+    var spec: ToolSpec {
+        // With no such browser in front the model takes this for the way to open a page.
+        let isUsable = PerryPreferences.browserIsConnected || full.name == BrowserTools.connectName && NSWorkspace.shared.frontmostApplication?.bundleIdentifier.map(ChromeEndpoint.isBrowser) == true
+        guard !isUsable else { return full }
+        return ToolSpec(name: full.name, description: full.description, inputSchema: full.inputSchema, tier: full.tier, surfaces: [])
     }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {

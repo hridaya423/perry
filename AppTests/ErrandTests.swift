@@ -38,7 +38,7 @@ final class ErrandTests: XCTestCase {
 
     func testAHeldTaskIsNotFinished() {
         let store = AgentObservationStore(), run = UUID()
-        store.begin("open Clock and start the stopwatch", seesPictures: true, runID: run)
+        store.begin("open Clock and start the stopwatch", for: .vision, runID: run)
         store.setTarget(.init(bundleID: "com.apple.clock"), runID: run)
         store.did("Opened Clock.", runID: run)
         XCTAssertNotNil(store.markFinished(callID: "1", text: "Opened Clock.", afterActing: true, runID: run))
@@ -93,6 +93,53 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual((1...5).map { _ in type("Ask for a distance and divide it by three") }, Array(repeating: .fine, count: 5))
     }
 
+    func testStepsThatKeptFailingWaitUntilTheWindowShowsSomethingNew() {
+        var errand = Errand(request: "make a folder called Q2 and open it")
+        func turn(_ receipt: String, look: String) -> Bool {
+            errand.did(receipt)
+            let isUnchanged = errand.isGoingRound(look)
+            return errand.progress("Done: " + receipt, isError: false, isUnchanged: isUnchanged) != .fine && errand.warned()
+        }
+        let pause = OnePlan.Step.spot(Spot("click 512,740")!)
+        XCTAssertFalse(turn("Clicked at 512, 740.", look: "recording"))
+        XCTAssertFalse(turn("Clicked at 512, 740.", look: "recording"))
+        XCTAssertFalse(errand.bars([pause]))
+        XCTAssertTrue((1...3).map { _ in turn("Clicked at 512, 740.", look: "recording") }.contains(true))
+        XCTAssertTrue(errand.bars([pause]))
+        XCTAssertFalse(errand.bars([pause, .press("Folders")]), "Something new comes with it")
+        _ = turn("Clicked Folders.", look: "all folders")
+        XCTAssertFalse(errand.bars([pause]))
+    }
+
+    func testAWrongColourOrSwitchKeepsTheTaskOpen() {
+        let line = "draw a line and make it blue"
+        XCTAssertNotNil(objection(line, done: ["Clicked Line.", "Clicked red."], say: "I drew a blue line."))
+        XCTAssertNil(objection(line, done: ["Clicked Line.", "Clicked blue 0433FF."], say: "I drew a blue line."))
+        XCTAssertNil(objection("search for red shoes", done: ["Searched for “red shoes”.", "Clicked Black Friday deals this week."], say: "Here are red shoes."))
+        XCTAssertNotNil(objection("turn on the grid", done: ["Clicked Show Grid. (It is now off.)"], say: "The grid is on."))
+        XCTAssertNil(objection("turn on the grid", done: ["Clicked Show Grid. (It is now on.)"], say: "The grid is on."))
+        XCTAssertNil(objection("switch off the grid", done: ["Clicked Show Grid. (It is now off.)"], say: "The grid is off."))
+    }
+
+    func testAMissedClickPressesOnlyTheOneHarmlessThingBesideIt() {
+        let window = CGRect(x: 0, y: 0, width: 800, height: 600)
+        func control(_ label: String, _ x: CGFloat, role: String = "AXButton", width: CGFloat = 60) -> VerifiedControl { .init(id: label, role: role, label: label, value: nil, enabled: true, frame: CGRect(x: x, y: 100, width: width, height: 24)) }
+        let spot = CGPoint(x: 90, y: 112)
+        XCTAssertEqual(SpotRunner.beside(spot, among: [control("Done", 104), control("Share", 300)], in: window)?.label, "Done")
+        for others in [[control("Delete", 104)], [control("Close", 104)], [control("Done", 104), control("Back", 20)], [control("Notes", 0, role: "AXTextArea", width: 100), control("Done", 104)], [control("Done", 130)]] {
+            XCTAssertNil(SpotRunner.beside(spot, among: others, in: window), "\(others.map(\.label))")
+        }
+        let toolbar = [control("Share", 80), control("Archive", 300), control("Reply", 400), control("Reply", 500)]
+        XCTAssertEqual(SpotRunner.missed("the archive button", at: spot, among: toolbar)?.label, "Archive", "it says it means another one")
+        for right in ["Share", "Reply", "red circle"] { XCTAssertNil(SpotRunner.missed(right, at: spot, among: toolbar), right) }
+    }
+
+    func testAWebAddressIsToldFromAFileOrAnApp() {
+        for text in ["x.com", "news.ycombinator.com/newest", "https://example.org/a?b=c", "shop.localhost", "localhost:8080/a", "claude.ai", "192.168.1.1", "10.0.0.2:8080/status", "http://printer/setup"] { XCTAssertNotNil(AppTools.webAddress(text), text) }
+        for text in ["Safari", "Report.pdf", "notes.txt", "Notes 2.0", "1.2.3", "com.apple.Notes", "budget.numbers", "my browser"] { XCTAssertNil(AppTools.webAddress(text), text) }
+        XCTAssertNotNil(AppTools.app(called: "my browser"))
+    }
+
     func testDoingTheSameStepsForAWindowAlreadySeenIsNoticed() {
         func progress(_ request: String, _ calls: [(steps: [String], look: String)]) -> [Errand.Progress] {
             var errand = Errand(request: request)
@@ -117,6 +164,24 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual(progress("Set the prices", [1.5, 1.6, 1.7, 1.8].map { (["Typed “\($0)”. (No name changed, as with colour.)"], "Prices") }).filter { $0 == .repeating }, [])
     }
 
+    func testSearchesThatAllFindNothingAreNoticed() {
+        func vain(_ request: String, _ looks: [(String, String)]) -> [Bool] {
+            var errand = Errand(request: request)
+            return looks.map { word, look in
+                errand.did("Searched for “\(word)”.")
+                errand.did("Pressed Return.")
+                _ = errand.isGoingRound(look)
+                return !errand.vainNow.isEmpty
+            }
+        }
+        func none(_ word: String) -> (String, String) { (word, "Search = \(word)\n0 results\n/search?q=\(word.replacing(" ", with: "+"))") }
+        let words = ["dentist", "dental check", "teeth", "clinic"]
+        XCTAssertEqual(vain("Is there an email about my check-up?", words.map(none)), [false, false, true, true])
+        XCTAssertEqual(vain("Are Dentist, Dental check, Teeth or Clinic in here?", words.map(none)), [false, false, false, false])
+        XCTAssertEqual(vain("Find it", words.enumerated().map { ($1, "Search = \($1)\n\($0 + 1) results") }), [false, false, false, false])
+        XCTAssertEqual(vain("List some fruit", words.indices.map { (words[$0], words[...$0].joined(separator: "\n")) }), [false, false, false, false])
+    }
+
     func testWhatToLeaveAloneIsNotAJob() {
         XCTAssertNil(Errand.missing(from: "Type hello in a new script, but don't run it", done: ["Typed hello"], say: "Hello is in a new script."))
         XCTAssertEqual(Errand.missing(from: "Type hello, and don't forget the comma", done: ["Typed hello"], say: nil), "don't forget the comma")
@@ -139,9 +204,31 @@ final class ErrandTests: XCTestCase {
         XCTAssertNil(errand.objection(to: "12, 30 and 8 are in.", afterActing: true))
     }
 
+    func testANameThoughtUpWhileTheUserWasTalkingGetsItsCapitals() {
+        let request = "Make a folder called Wild Goose, a playlist called Très Chill, and a file called notes. Email Bob's Bobcats."
+        for (typed, meant) in [("wild goose", "Wild Goose"), ("tres chill", "Très Chill"), ("notes", "notes"), ("Wild goose", "Wild goose"), ("bobcat", "bobcat"), ("make", "make"), ("ild goose", "ild goose")] {
+            XCTAssertEqual(Errand.asSaid(typed, in: request), meant)
+        }
+        XCTAssertEqual(Errand.asSaid("wild goose", in: "Write Wild Goose in lower case"), "wild goose")
+    }
+
     func testAPosterIsNotAPost() {
         XCTAssertFalse(PreparedText.isSensitive("Flyers & Posters"))
         for label in ["Post", "Post reply", "Posting"] { XCTAssertTrue(PreparedText.isSensitive(label), label) }
+    }
+
+    func testACopyOrMoveNeverWritesOverAFile() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), context = ToolContext(surface: .agent, runID: UUID())
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["a to b.txt", "kept.txt", "one.pdf"] { try Data(name.utf8).write(to: folder.appending(path: name)) }
+        func run(_ text: String) async throws { _ = try await XCTUnwrap(FileStep(text), text).run(in: folder, context: context, asked: "") }
+        for step in ["copy file a to b.txt to kept", "move file one.pdf to kept.txt", "bin file kept.txt"] {
+            do { try await run(step); XCTFail(step) } catch is NamedStepsTool.Stopped {}
+        }
+        XCTAssertEqual(try String(contentsOf: folder.appending(path: "kept.txt"), encoding: .utf8), "kept.txt")
+        for step in ["copy file a to b.txt to kept 2", "rename file kept.txt to Kept.txt", "move file \(folder.path)/*.pdf to \(folder.path)/Bills"] { try await run(step) }
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted(), ["Bills", "Bills/one.pdf", "Kept.txt", "a to b.txt", "kept 2.txt"])
     }
 
     func testNothingIsDeletedThatTheUserDidNotAskToLose() {
@@ -150,8 +237,22 @@ final class ErrandTests: XCTestCase {
         XCTAssertNotNil(plain.objection(toRemovingIn: "AXOutline"))
         XCTAssertNil(plain.objection(toRemovingIn: "AXTextField"), "In a field the key only takes out letters")
         XCTAssertNil(Errand(request: "Delete the second slide").objection(toRemovingIn: nil))
+        for (step, isMade) in [("Chose File > New.", true), ("Pressed cmd+n. (No name changed.)", true), ("Clicked Create.", true), ("Chose File > New Finder Window.", false), ("Pressed cmd+shift+n.", false), ("Clicked Budget.", false)] {
+            var errand = plain
+            errand.newestWindow = 40
+            errand.did(step)
+            XCTAssertEqual(errand.isOwn(41), isMade, step)
+            XCTAssertFalse(errand.isOwn(40), "that one was there before")
+            if isMade { errand.keep(own: 41) }
+            errand.did("Double-clicked at 306, 506.")
+            XCTAssertEqual(errand.isOwn(41), isMade, "a double-click in it opens nothing")
+            errand.did("Opened Budget.numbers.")
+            XCTAssertFalse(errand.isOwn(42), "a file of the user's")
+        }
         for key in ["delete", "cmd+backspace", "forward delete"] { XCTAssertEqual(Keys.parse(key)?.removes, true, key) }
         for key in ["cmd+z", "return", "x"] { XCTAssertEqual(Keys.parse(key)?.removes, false, key) }
         for command in ["Move to Bin", "Move to Trash", "Empty Bin…", "Delete", "Remove from Sidebar"] { XCTAssertTrue(NamedStepsTool.removes(command), command) }
+        XCTAssertTrue(Leave.undoes("Remove from Liked Songs: Harbour", done: ["Clicked at 820, 672. (That is “Save to Liked Songs: Harbour”.)"]))
+        XCTAssertFalse(Leave.undoes("Remove from Liked Songs: Harbour", done: ["Clicked Play Harbour.", "Clicked at 1, 2. (That is “Save to Liked Songs: Tide”.)"]), "the user's own")
     }
 }

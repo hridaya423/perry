@@ -55,7 +55,7 @@ enum NativeDocumentInput {
               CursorText.isFloating(field, over: app) || AXQuery.element(attributes[2]).map({ CFEqual($0, window) }) == true || CursorText.isInSheet(field, window),
               AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &editable) == .success,
               editable.boolValue,
-              let before = AXQuery.string(field, kAXValueAttribute), before.utf8.count <= maxCompared else { return false }
+              let before = AXQuery.words(field), before.utf8.count <= maxCompared else { return false }
 
         guard CGPreflightPostEventAccess(),
               role == kAXTextAreaRole || !insertion.contains(where: { $0 == "\n" || $0 == "\t" }),
@@ -85,8 +85,8 @@ enum NativeDocumentInput {
         try Task.checkCancellation()
         guard let identity = AXQuery.batch(window, [kAXDocumentAttribute, kAXTitleAttribute]),
               identity[0] as? String == path, (identity[1] as? String ?? "") == target.title,
-              let latest = AXQuery.batch(field, [kAXValueAttribute, kAXSelectedTextRangeAttribute]),
-              let text = latest[0] as? String, text.utf8.elementsEqual(before.utf8), NativeInputPlan.range(latest[1]) == selection,
+              let text = AXQuery.words(field), text.utf8.elementsEqual(before.utf8),
+              AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection,
               let current = focus(), CFEqual(current.field, field), CFEqual(current.window, window) else { throw ScreenError.targetMismatch }
         try Task.checkCancellation()
         let mark = changes.changeCount
@@ -102,7 +102,7 @@ enum NativeDocumentInput {
             await Keys.awaken(target.processID)
             let wanted = WindowEyes.Writing.bare(expected), slack = max(8, insertion.count / 10)
             let changed = try await SettleWait.until(signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16)) {
-                guard let now = AXQuery.string(field, kAXValueAttribute), now != before else { return false }
+                guard let now = AXQuery.words(field), now != before else { return false }
                 return abs(now.count - expected.count) <= slack || WindowEyes.Writing.bare(now) == wanted
             }
             guard changed else { throw ScreenError.toolRejected("Text was sent but could not be verified. Observe again before retrying.") }

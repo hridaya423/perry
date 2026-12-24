@@ -11,12 +11,21 @@ struct WholeScreen: Sendable {
     let size: CGSize
     /// A step went by it, so what came of that step is only sure to be seen on the whole screen.
     var isUsed = false
+    /// The app in front when it was taken.
+    var front: String?
 
     struct Look {
         let image: CGImage, screen: WholeScreen, told: String
     }
 
-    static func look(display number: Int? = nil, at known: WholeScreen? = nil) async throws -> Look {
+    /// The display with the menu bar, before there is a picture of it.
+    static var main: WholeScreen? {
+        let display = CGMainDisplayID(), frame = CGDisplayBounds(display)
+        guard let mode = CGDisplayCopyDisplayMode(display), frame.width > 0 else { return nil }
+        return WholeScreen(frame: frame, size: ModelImage.fittedSize(of: CGSize(width: mode.pixelWidth, height: mode.pixelHeight)))
+    }
+
+    static func look(display number: Int? = nil, at known: WholeScreen? = nil, places: Places) async throws -> Look {
         guard CGPreflightScreenCaptureAccess(), let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true), !content.displays.isEmpty else { throw ScreenError.noScreenshot }
         let front = EnvironmentProbe.frontmostTarget().windowID.flatMap { id in content.windows.first { Int64($0.windowID) == id } }
         let display = known.flatMap { known in content.displays.first { $0.frame == known.frame } } ?? number.flatMap { content.displays.indices.contains($0 - 1) ? content.displays[$0 - 1] : nil }
@@ -30,35 +39,32 @@ struct WholeScreen: Sendable {
         (settings.width, settings.height) = (Int(display.frame.width * scale), Int(display.frame.height * scale))
         settings.showsCursor = false
         guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: settings) else { throw ScreenError.noScreenshot }
-        let screen = WholeScreen(frame: display.frame, size: ModelImage.fittedSize(of: CGSize(width: image.width, height: image.height)))
+        let screen = WholeScreen(frame: display.frame, size: places.size(of: ModelImage.fittedSize(of: CGSize(width: image.width, height: image.height))), front: EnvironmentProbe.frontmostTarget().bundleID)
         let left = Set(hidden.map(\.windowID)), shown = content.windows.filter { $0.windowLayer == 0 && $0.frame.intersects(display.frame) && $0.frame.width > 60 && $0.frame.height > 60 && !left.contains($0.windowID)
             && $0.owningApplication.flatMap { NSRunningApplication(processIdentifier: $0.processID) }?.activationPolicy == .regular }
         let others = hidden.compactMap(\.owningApplication).filter { $0.processID != ours }, isAsking = others.contains { TrustGuard.systemPromptBundleIDs.contains($0.bundleIdentifier.lowercased()) }
         let kept = Set(others.filter { !TrustGuard.systemPromptBundleIDs.contains($0.bundleIdentifier.lowercased()) }.map(\.applicationName)).sorted()
-        return Look(image: image, screen: screen, told: "The whole screen\(content.displays.count > 1 ? ", display \((content.displays.firstIndex { $0.displayID == display.displayID } ?? 0) + 1) of \(content.displays.count)" : ""). click, hover, drag, scroll and screen.zoom take their places from this picture until you are given one of a window."
+        return Look(image: image, screen: screen, told: "The whole screen\(content.displays.count > 1 ? ", display \((content.displays.firstIndex { $0.displayID == display.displayID } ?? 0) + 1) of \(content.displays.count)" : ""). click, hover, drag, scroll and screen.zoom take \(places.told) until you are given a picture of a window."
             + (shown.isEmpty ? "" : "\nWindows: " + shown.prefix(30).map { window in
                 let name = window.owningApplication?.applicationName ?? "", place = screen.place(window.frame)
                 return "\(name)\(window.title.map { $0.isEmpty ? "" : ", “\($0)”" } ?? "") at \(Int(place.minX)),\(Int(place.minY)) to \(Int(place.maxX)),\(Int(place.maxY))"
             }.joined(separator: " | "))
             + (kept.isEmpty ? "" : "\nLeft out, because only the user may see it: \(kept.joined(separator: ", "))")
-            + (isAsking ? "\nmacOS is asking the user something too, and only they may answer it. It isn't in the picture." : ""))
+            + (isAsking ? "\nmacOS is asking the user something too, which is for them alone to answer. It isn't in the picture." : ""))
     }
 
     /// What a step that went by it has led to.
     static func outcome(of screen: WholeScreen, observations: AgentObservationStore, runID: UUID) async -> [ModelContentPart]? {
         // A menu fades in, and nothing says when it is there.
         if let acted = observations.errand(runID: runID).actedAt { try? await Task.sleep(until: acted + .milliseconds(250)) }
-        guard let look = try? await look(at: screen), let data = await ModelImage.encoded(ModelImage.limitingLongEdge(look.image), quality: 0.6) else { return nil }
+        guard let look = try? await look(at: screen, places: observations.errand(runID: runID).places), let data = await ModelImage.encoded(ModelImage.limitingLongEdge(look.image), quality: 0.6) else { return nil }
         observations.saw(look.screen, runID: runID)
-        return [.text("this is the whole screen, taken \(observations.age(runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes pixels from it. screen.observe shows only the window in front."), .image(data: data, mimeType: "image/jpeg")]
+        return [.text("this is the whole screen, taken \(observations.age(runID: runID) ?? "just now"). If it shows the work done, answer now without looking again. If not, click takes \(observations.errand(runID: runID).places.told). screen.observe shows only the window in front."), .image(data: data, mimeType: "image/jpeg")]
     }
 
-    func point(_ place: CGPoint) -> CGPoint { CGPoint(x: frame.minX + place.x / size.width * frame.width, y: frame.minY + place.y / size.width * frame.width) }
+    func point(_ place: CGPoint) -> CGPoint { place.moved(from: CGRect(origin: .zero, size: size), to: frame) }
 
-    private func place(_ rect: CGRect) -> CGRect {
-        let scale = size.width / frame.width, seen = rect.intersection(frame)
-        return CGRect(x: (seen.minX - frame.minX) * scale, y: (seen.minY - frame.minY) * scale, width: seen.width * scale, height: seen.height * scale)
-    }
+    func place(_ rect: CGRect) -> CGRect { rect.intersection(frame).moved(from: frame, to: CGRect(origin: .zero, size: size)) }
 
     /// The app whose window is at this point, and what the thing there is called.
     static func owner(at point: CGPoint) -> String? { window(at: point).bundleID }
@@ -76,8 +82,8 @@ struct WholeScreen: Sendable {
 
     private static func thing(at point: CGPoint) -> (bundleID: String?, title: String, name: String?) {
         let (bundleID, title) = window(at: point)
-        var hit: AXUIElement?
-        AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+        let pid = bundleID.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.processIdentifier }
+        let hit = AXQuery.anything(at: point, orIn: pid)
         let name = hit.flatMap { hit in [kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap { AXQuery.string(hit, $0) }.first { !$0.isEmpty } }
         return (bundleID, title, name)
     }
@@ -86,6 +92,12 @@ struct WholeScreen: Sendable {
     func run(_ spot: Spot, worker: ToolWorkerContext, onActuation: (@Sendable (CGPoint, String?) -> Void)?, context: ToolContext) async throws -> String {
         guard let start = spot.point.map(point), let held = Keys.flags(spot.held) else { throw NamedStepsTool.Stopped(reason: "that needs a place in the picture of the whole screen.", needsPicture: true) }
         let runID = context.runID, end = spot.end.map(point)
+        // An app opened since then has places of its own, and the model has no picture of it to take them from.
+        if !isUsed, let front, let now = EnvironmentProbe.frontmostTarget().bundleID, now != front, case let there = Self.window(at: start).bundleID, let there, there != now {
+            worker.observations.forgetScreen(runID: runID)
+            PerfMark.write("steps.screen_was_before", runID: runID)
+            throw NamedStepsTool.Stopped(reason: "that place is in \(QuickPick.appName(there)), and your picture of the whole screen is from before \(QuickPick.appName(now)) came to the front. Take the place from this picture of \(QuickPick.appName(now)).", needsPicture: true)
+        }
         for place in [start, end].compactMap(\.self) {
             let thing = Self.thing(at: place)
             if let bundleID = thing.bundleID, TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundleID, title: thing.title)) {
@@ -94,6 +106,7 @@ struct WholeScreen: Sendable {
             if spot.action != .hover, spot.action != .scroll, let name = thing.name { try await worker.leave(toPress: name, in: thing.bundleID, context: context) }
         }
         await VerifiedAXSession.userLetsGo()
+        let copies = Copied.count
         try await worker.withWorker(runID: runID, resources: []) { _ in
             try await context.checkContinuation()
             onActuation?(start, nil)
@@ -108,6 +121,7 @@ struct WholeScreen: Sendable {
                 try await RealPointer.click(at: start, times: times, held: held, button: spot.action == .rightclick ? .right : .left)
             }
         }
+        let copied = await Copied.note(since: copies, within: .milliseconds(worker.observations.errand(runID: runID).done.last?.hasPrefix("Pressed ") == true ? 800 : 250))
         var used = self
         used.isUsed = true
         worker.observations.saw(used, runID: runID)
@@ -118,6 +132,21 @@ struct WholeScreen: Sendable {
             worker.observations.menuOpened(at: start, runID: runID)
             return "\(spot.receipt.dropLast()). Its menu opened: \(MenuChoice.told(choices)). Press one by name."
         }
-        return spot.receipt
+        return spot.receipt + copied
+    }
+}
+
+/// Nothing in any window shows that something was copied.
+enum Copied {
+    static var count: Int { NSPasteboard.general.changeCount }
+
+    static func note(since before: Int, within limit: Duration) async -> String {
+        let deadline = ContinuousClock.now + limit
+        while count == before {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return "" }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let isPicture = NSPasteboard.general.types?.contains(where: { [.png, .tiff].contains($0) }) == true && NSPasteboard.general.types?.contains(.string) != true
+        return " \(isPicture ? "A picture" : "Something new") is on the clipboard now."
     }
 }

@@ -87,8 +87,9 @@ public struct TrustGuard: Sendable {
         return isAppBlocked(window.appBundleID) || asksFirst(window)
     }
 
-    private func isPrivate(_ title: String) -> Bool {
-        sensitiveTitleKeywords.contains {
+    public func isPrivate(_ title: String) -> Bool {
+        let title = title.replacing(#/(?i)\bbank holidays?\b/#, with: "")
+        return sensitiveTitleKeywords.contains {
             title.range(of: "\\b\(NSRegularExpression.escapedPattern(for: $0))(?:s|ing)?\\b", options: [.regularExpression, .caseInsensitive]) != nil
         }
     }

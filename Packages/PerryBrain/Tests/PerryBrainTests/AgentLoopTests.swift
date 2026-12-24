@@ -32,6 +32,16 @@ final class AgentLoopTests: XCTestCase {
         return (events.compactMap { if case .textDelta(let text) = $0 { text } else { nil } }.joined(), provider.requests.count, finishReason(events))
     }
 
+    func testStepsWrittenAsTheAnswerRunAndAreNeverRead() async {
+        for written in ["steps: [\"find file rc30 in /tmp\"]", "```json\n{\"steps\": [\"press Done\"]}\n```"] {
+            let pieces = written.map { ModelEvent.textDelta(String($0)) }
+            let result = await answer([pieces + [.done(.endTurn)], [.textDelta("steps are listed on the page."), .done(.endTurn)]])
+            XCTAssertEqual(result.shown, "steps are listed on the page.")
+            XCTAssertEqual(result.asked, 2)
+            XCTAssertEqual(result.finish, .completed)
+        }
+    }
+
     func testIncompleteStreamsNeverCompleteOrDispatchTools() async {
         let call = ToolCall(id: "unfinished", name: "ui.click", arguments: .object([:]))
         let cases: [[ModelEvent]] = [
@@ -156,6 +166,58 @@ final class AgentLoopTests: XCTestCase {
         }
     }
 
+    func testAnotherBrainTakesOverOnceTheFirstGetsNowhere() async {
+        let call = ToolCall(id: "t", name: "ui.click", arguments: .object([:])), again: [ModelEvent] = [.toolCall(call), .done(.toolUse)]
+        let first = ScriptedProvider(responses: Array(repeating: again, count: 9)), second = ScriptedProvider(responses: [[.textDelta("It is done now."), .done(.endTurn)]])
+        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        executor.body = { call in
+            var result = ToolResult.text(call.id, "nothing happened")
+            result.isStuck = executor.callCount > 2
+            return result
+        }
+        let loop = AgentLoop(provider: first, host: PerryToolHost(executors: [executor]), helper: { (second, .deep) })
+        let events = await collect(loop.run(system: "s", messages: [.user([.text("go")])], context: context))
+        XCTAssertEqual(finishReason(events), .completed)
+        XCTAssertEqual([first.requests.count, second.requests.count], [3, 1])
+        XCTAssertEqual(second.requests[0].messages.count { if case .toolResult = $0 { true } else { false } }, 3, "It has to know what was tried")
+    }
+
+    func testLookingAtTheSameThingAgainAndAgainIsGettingNowhereButWatchingATimerIsNot() async {
+        let look = ToolCall(id: "t", name: "screen.look", arguments: .object([:])), again: [ModelEvent] = [.toolCall(look), .done(.toolUse)], done: [ModelEvent] = [.textDelta("It is done now."), .done(.endTurn)]
+        for (isTimer, looks) in [(false, 4), (true, 8)] {
+            let first = ScriptedProvider(responses: Array(repeating: again, count: 8) + [done]), second = ScriptedProvider(responses: [done])
+            let executor = RecordingExecutor(spec: ToolSpec(name: "screen.look", description: "l", inputSchema: toolSchema([:]), readOnly: true))
+            executor.body = { call in .text(call.id, "taken \(executor.callCount).5 s after your last step\nTimer \(isTimer ? executor.callCount : 0)") }
+            let loop = AgentLoop(provider: first, host: PerryToolHost(executors: [executor]), helper: { (second, .deep) })
+            _ = await collect(loop.run(system: "s", messages: [.user([.text("go")])], context: context))
+            XCTAssertEqual([executor.callCount, second.requests.count], [looks, isTimer ? 0 : 1])
+        }
+    }
+
+    func testAModelThatNeverStopsGettingNowhereIsStopped() async {
+        let call = ToolCall(id: "t", name: "ui.click", arguments: .object([:]))
+        let provider = ScriptedProvider(responses: Array(repeating: [.toolCall(call), .done(.toolUse)], count: 40))
+        let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
+        executor.body = { call in
+            var result = ToolResult.text(call.id, "nothing happened")
+            result.isStuck = true
+            return result
+        }
+        let events = await collect(AgentLoop(provider: provider, host: PerryToolHost(executors: [executor])).run(system: "s", messages: [.user([.text("go")])], context: context))
+        guard case .failed = finishReason(events) else { return XCTFail("\(String(describing: finishReason(events)))") }
+        XCTAssertLessThan(executor.callCount, 10)
+    }
+
+    func testAnAnswerThatLeavesPartOfTheTaskIsSentBackUnseen() async {
+        let call = ToolCall(id: "t", name: "ui.click", arguments: .object([:]))
+        let provider = ScriptedProvider(responses: [
+            [.toolCall(call), .done(.toolUse)], [.textDelta("Opened the page."), .done(.endTurn)], [.toolCall(call), .done(.toolUse)], [.textDelta("Opened the page and liked the post."), .done(.endTurn)],
+        ])
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))]))
+        let events = await collect(loop.run(system: "s", messages: [.user([.text("go")])], context: context, doubt: { $0.contains("liked") ? nil : "The user also asked: like the post." }))
+        XCTAssertEqual(events.compactMap { if case .textDelta(let text) = $0 { text } else { nil } }.joined(), "Opened the page and liked the post.")
+    }
+
     func testMidSentenceToolMentionStillCompletes() async {
         let executor = RecordingExecutor(spec: ToolSpec(name: "files.create", description: "create", inputSchema: toolSchema([:])))
         let provider = ScriptedProvider(responses: [[.textDelta("I cannot do that here — normally the files.create tool would do it."), .done(.endTurn)]])
@@ -235,5 +297,21 @@ final class AgentLoopSteerTests: XCTestCase {
         }) { events.append(event) }
         XCTAssertEqual(events.last, .finished(.interrupted))
         XCTAssertFalse(events.contains { if case .textDelta(let text) = $0 { text.contains("Opened Sound.") } else { false } })
+    }
+
+    func testWhatWasReadEarlierIsStillThereToAnswerFrom() {
+        func looks(_ count: Int) -> [ModelMessage] {
+            (0..<count).flatMap { index in [
+                .assistant(text: "", toolCalls: [ToolCall(id: "\(index)", name: "ui.do", arguments: .object([:]))]),
+                .toolResult(callID: "\(index)", content: [.text(String(repeating: "x", count: 5000) + "price \(index)"), .image(data: Data([1]), mimeType: "image/jpeg")], isError: false),
+            ] }
+        }
+        func read(_ messages: [ModelMessage]) -> String { "\(messages)" }
+        var few = looks(6), many = looks(60)
+        AgentLoop.trimStaleObservations(&few)
+        AgentLoop.trimStaleObservations(&many)
+        XCTAssertTrue((0..<6).allSatisfy { read(few).contains("price \($0)") })
+        XCTAssertLessThan(read(many).utf8.count, 150_000)
+        XCTAssertTrue(read(many).contains("price 59"))
     }
 }

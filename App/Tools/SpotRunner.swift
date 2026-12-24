@@ -19,9 +19,22 @@ struct SpotRunner {
         let observations = worker.observations, runID = context.runID
         if let screen = observations.errand(runID: runID).wholeScreen, given.allSatisfy({ $0.point != nil }) {
             var receipts: [String] = []
-            for spot in given { receipts.append(try await screen.run(spot, worker: worker, onActuation: onActuation, context: context)) }
+            for var spot in given {
+                var note = ""
+                // The numbers were meant for the window, and the picture they are read against is the whole screen.
+                if let meant = spot.what, let place = spot.point, case let onScreen = screen.point(place), let window = VerifiedAXSession.frontTarget(EnvironmentProbe.frontmostTarget()), !window.frame.contains(onScreen),
+                   let control = await missed(meant, at: onScreen, in: window, runID: runID) {
+                    PerfMark.write("steps.meant_another", runID: runID)
+                    let there = screen.place(control.frame)
+                    spot.point = CGPoint(x: there.midX, y: there.midY)
+                    note = Self.elsewhere(control)
+                }
+                receipts.append(try await screen.run(spot, worker: worker, onActuation: onActuation, context: context) + note)
+            }
             return receipts
         }
+        // What a click changes is seen in pictures, and there are none until then.
+        await WindowFlight.landed()
         let (spots, placedIn) = try await placed(given, context: context)
         let seen = placedIn == nil ? observations.snapshot(runID: runID) : nil, front = EnvironmentProbe.frontmostTarget()
         let usesPlaces = spots.contains { $0.point != nil }
@@ -32,20 +45,21 @@ struct SpotRunner {
             PerfMark.write("steps.stale.picture", runID: runID)
             throw Stopped(reason: "\(seen?.screenshotData == nil ? "there was no picture of this window yet" : "those places are from a picture of another window"). Take them from this one.", needsPicture: true)
         }
-        let width = placedIn == nil && usesPlaces ? (seen?.imageSize?.width).map(Double.init) ?? window.width : window.width
-        guard width > 0 else { throw Stopped(reason: "there is no picture to take places from.", needsPicture: true) }
+        let size = placedIn == nil && usesPlaces ? seen?.imageSize ?? window.frame.size : window.frame.size, picture = CGRect(origin: .zero, size: size), inside = CGRect(origin: .zero, size: window.frame.size)
+        guard size.width > 0, size.height > 0 else { throw Stopped(reason: "there is no picture to take places from.", needsPicture: true) }
         var receipts: [String] = []
         func stop(_ reason: String, needsPicture: Bool = true) -> Stopped {
             Stopped(reason: reason, needsPicture: needsPicture, hasActed: !receipts.isEmpty, done: receipts)
         }
         for (index, spot) in spots.enumerated() {
-            let point = spot.point.map { CGPoint(x: $0.x / width * window.width, y: $0.y / width * window.width) } ?? CGPoint(x: window.width / 2, y: window.height / 2)
+            var point = spot.point?.moved(from: picture, to: inside) ?? CGPoint(x: window.width / 2, y: window.height / 2)
             let isBeforeKeys = beforeKeys && index == spots.count - 1
             if spot.action == .scroll {
                 receipts.append(try await scroll(spot, at: point, in: window, stop: stop, context: context))
                 continue
             }
-            let onScreen = CGPoint(x: window.x + point.x, y: window.y + point.y), isRight = spot.action == .rightclick
+            var onScreen = CGPoint(x: window.x + point.x, y: window.y + point.y)
+            let isRight = spot.action == .rightclick
             let clicks = switch spot.action { case .doubleclick: 2; case .tripleclick: 3; default: 1 }
             if spot.action == .hover {
                 receipts.append(try await hover(at: onScreen, in: window, context: context) ? spot.receipt : "\(spot.receipt.dropLast()), and \(Self.unchanged).")
@@ -59,18 +73,33 @@ struct SpotRunner {
                 if MenuChoice(at: onScreen, pid: window.processID) == nil { await closeMenu(runID: runID) }
             }
             guard let held = Keys.flags(spot.held) else { throw stop("a click can't hold \(spot.held.joined(separator: "+")).") }
-            let hit = isRight ? nil : MenuChoice.hit(onScreen, window.processID)
+            var hit = isRight ? nil : MenuChoice.hit(onScreen, window.processID), what = ""
             if clicks == 1, held.isEmpty, let choice = MenuChoice(hit) {
                 do { receipts.append(try await press(choice, of: window.processID, context: context)) } catch let stopped as Stopped { throw stop(stopped.reason) }
                 continue
             }
             let place = spot.seen?.point ?? spot.point ?? point
+            if let meant = spot.what, let control = await missed(meant, at: onScreen, in: window, runID: runID) {
+                PerfMark.write("steps.meant_another", runID: runID)
+                onScreen = CGPoint(x: control.frame.midX, y: control.frame.midY)
+                point = CGPoint(x: onScreen.x - window.x, y: onScreen.y - window.y)
+                hit = nil
+                what = Self.elsewhere(control)
+            }
             if !window.frame.contains(onScreen) {
                 let isSeen = try await pressBeside(onScreen, in: window, clicks: clicks, held: held, button: isRight ? .right : .left, stop: stop, context: context)
                 receipts.append(isSeen || isRight ? spot.receipt : "\(spot.receipt.dropLast()), and \(Self.unchanged).")
                 continue
             }
-            let what = Self.told(hit)
+            if what.isEmpty { what = Self.told(hit) }
+            // A place taken from a picture can be a hair off, and the bare window there takes no click.
+            if clicks == 1, held.isEmpty, !isRight, what.isEmpty, let hit, [kAXWindowRole, kAXSheetRole, kAXSplitGroupRole].contains(AXQuery.string(hit, kAXRoleAttribute) ?? ""),
+               let beside = await beside(onScreen, in: window, runID: runID), beside.frame.insetBy(dx: -6, dy: -6).contains(onScreen) {
+                PerfMark.write("steps.a_hair_off", runID: runID)
+                onScreen = CGPoint(x: beside.frame.midX, y: beside.frame.midY)
+                point = CGPoint(x: onScreen.x - window.x, y: onScreen.y - window.y)
+                what = " (Perry pressed “\(beside.label.prefix(60))” right beside it.)"
+            }
             let verb = isRight ? "Right-clicked" : ["Clicked", "Double-clicked", "Triple-clicked"][clicks - 1], receipt = "\(held.isEmpty ? "" : Keys.names(held) + "+")\(verb) at \(Int(place.x)), \(Int(place.y))"
             if !isBeforeKeys, held.isEmpty, !isRight, observations.errand(runID: runID).isDead(place, clicks: clicks) {
                 PerfMark.write("steps.dead_spot", runID: runID)
@@ -84,15 +113,32 @@ struct SpotRunner {
                 } catch let stopped as Stopped { throw stop(stopped.reason) }
                 observations.acted(runID: runID)
                 SharedLook.forget()
-                receipts.append(await watch?.sawChange() == true ? "\(receipt).\(what)" : "\(receipt), and \(Self.unchanged).\(!what.isEmpty ? what : await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
+                receipts.append(await watch?.sawChange() == true ? "\(receipt).\(what)" : "\(receipt), and \(Self.unchanged).\(!what.isEmpty ? what : await named(onScreen, at: place, in: spot.seen == nil && placedIn == nil ? size : nil, of: window, runID: runID))")
                 continue
             }
+            let cursor = CursorText.fieldFrame(window.processID)
             do {
-                try await press(at: point, in: window, asSeenIn: index == 0 && isFresh ? seen : nil, clicks: clicks, held: held, button: isRight ? .right : .left, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
+                try await press(at: point, in: window, asSeenIn: index == 0 && isFresh && given[0].control == nil ? seen : nil, clicks: clicks, held: held, button: isRight ? .right : .left, within: .milliseconds(isBeforeKeys ? 60 : 300), context: context)
                 receipts.append("\(receipt).\(what)")
             } catch let error as VerifiedPlanError where error.reason == .nothingChanged {
+                if let now = CursorText.fieldFrame(window.processID), now != cursor {
+                    receipts.append("\(receipt), and the cursor is in a box now.\(what)")
+                    continue
+                }
+                if !isBeforeKeys, clicks == 1, held.isEmpty, !isRight, let button = await PanelItem.inToolbar(at: onScreen, runID: runID), button.press() {
+                    PerfMark.write("steps.pressed_label", runID: runID)
+                    SharedLook.forget()
+                    receipts.append("\(receipt). A click there did nothing, so Perry pressed the button itself.\(what)")
+                    continue
+                }
+                if !isBeforeKeys, clicks == 1, held.isEmpty, !isRight, what.isEmpty, let beside = await beside(onScreen, in: window, runID: runID),
+                   await isPressed(beside, in: window, context: context) {
+                    PerfMark.write("steps.pressed_beside", runID: runID)
+                    receipts.append("\(receipt). Nothing was there, so Perry pressed “\(beside.label.prefix(60))” right beside it.")
+                    continue
+                }
                 if !isBeforeKeys, held.isEmpty, !isRight { observations.missed(place, clicks: clicks, runID: runID) }
-                receipts.append(isBeforeKeys || isRight ? "\(receipt).\(what)" : "\(receipt), and \(Self.unchanged).\(!what.isEmpty ? what : await named(onScreen, at: place, scale: spot.seen == nil && placedIn == nil ? width / window.width : nil, in: window, runID: runID))")
+                receipts.append(isBeforeKeys || isRight ? "\(receipt).\(what)" : "\(receipt), and \(Self.unchanged).\(!what.isEmpty ? what : await named(onScreen, at: place, in: spot.seen == nil && placedIn == nil ? size : nil, of: window, runID: runID))")
             } catch let failure as VerifiedAXSession.Failure {
                 PerfMark.write("steps.no_spot.\(failure)", runID: runID)
                 throw stop(Self.why(failure, at: place, isFirst: receipts.isEmpty))
@@ -114,12 +160,52 @@ struct SpotRunner {
     }
 
     /// What was meant by a click that did nothing, since a place taken from a picture can be a little off.
-    private func named(_ point: CGPoint, at place: CGPoint, scale: Double?, in window: ScreenWindowTarget, runID: UUID) async -> String {
+    private func named(_ point: CGPoint, at place: CGPoint, in picture: CGSize?, of window: ScreenWindowTarget, runID: UUID) async -> String {
         guard case .controls(let controls, _, _, _) = await SharedLook.open(EnvironmentProbe.frontmostTarget(), runID: runID), let (control, distance) = Self.nearest(point, among: controls, in: window.frame) else { return "" }
         let name = "“\(control.label.prefix(60))”"
         if distance == 0 { return " (That is \(name).)" }
         PerfMark.write("steps.near_miss", runID: runID)
-        return " (The nearest thing there is \(name)\(scale.map { ", at \(Int(place.x + (control.frame.midX - point.x) * $0)), \(Int(place.y + (control.frame.midY - point.y) * $0))" } ?? "").)"
+        return " (The nearest thing there is \(name)\(picture.map { size in CGPoint(x: control.frame.midX, y: control.frame.midY).moved(from: window.frame, to: CGRect(origin: .zero, size: size)) }.map { ", at \(Int($0.x)), \(Int($0.y))" } ?? "").)"
+    }
+
+    /// The one thing here that has the name the model gave a place, where that place is not on it.
+    private func missed(_ name: String, at point: CGPoint, in window: ScreenWindowTarget, runID: UUID) async -> VerifiedControl? {
+        guard case .controls(let controls, _, _, _) = await SharedLook.open(EnvironmentProbe.frontmostTarget(), runID: runID) else { return nil }
+        return Self.missed(name, at: point, among: controls)
+    }
+
+    private static func elsewhere(_ control: VerifiedControl) -> String { " (“\(control.label.prefix(60))” is somewhere else, so Perry went there.)" }
+
+    static func missed(_ name: String, at point: CGPoint, among controls: [VerifiedControl]) -> VerifiedControl? {
+        let bare = name.replacing(#/(?i)^the\s+|\s+(?:button|icon|tab|link|menu|check ?box|tick ?box|switch|field|box|row|item|option)$/#, with: "")
+        let named = [name, bare].lazy.map { wanted in controls.filter { PreparedText.key($0.label) == PreparedText.key(wanted) } }.first { !$0.isEmpty } ?? []
+        // A file in a list is there as its row, its picture and its name, all beside each other.
+        let things = named.filter { pressable.contains($0.role) || VerifiedPlan.isField($0.role) || rowRoles.contains($0.role) }
+        guard let one = things.first(where: { $0.role != "AXRow" }) ?? things.first, one.enabled, named.count == 1 || named.allSatisfy({ abs($0.frame.midY - one.frame.midY) < 8 }) && things.contains(where: { rowRoles.contains($0.role) }),
+              !named.contains(where: { $0.frame.insetBy(dx: -6, dy: -6).contains(point) }) else { return nil }
+        return one
+    }
+
+    private static let rowRoles: Set<String> = ["AXRow", "AXCell", kAXImageRole]
+    private static let pressable: Set<String> = [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole, kAXMenuButtonRole, "AXLink"]
+
+    /// The one thing a click that hit nothing can have been meant for. Nothing that would send, pay, remove or close.
+    private func beside(_ point: CGPoint, in window: ScreenWindowTarget, runID: UUID) async -> VerifiedControl? {
+        guard case .controls(let controls, _, _, _) = await SharedLook.open(EnvironmentProbe.frontmostTarget(), runID: runID) else { return nil }
+        return Self.beside(point, among: controls, in: window.frame)
+    }
+
+    static func beside(_ point: CGPoint, among controls: [VerifiedControl], in window: CGRect) -> VerifiedControl? {
+        guard let (control, distance) = nearest(point, among: controls, in: window), distance > 0, distance <= 24, pressable.contains(control.role), Leave.matter(of: control.label) == nil,
+              control.label.firstMatch(of: #/(?i)^(?:close|quit|minimi[sz]e|zoom|full ?screen|cancel)\b/#) == nil,
+              !controls.contains(where: { VerifiedPlan.isField($0.role) && $0.frame.contains(point) }) else { return nil }
+        let next = nearest(point, among: controls.filter { $0.id != control.id && $0.frame != control.frame }, in: window)
+        return next.map { $0.distance < distance + 16 } == true ? nil : control
+    }
+
+    private func isPressed(_ control: VerifiedControl, in window: ScreenWindowTarget, context: ToolContext) async -> Bool {
+        let middle = CGPoint(x: control.frame.midX - window.x, y: control.frame.midY - window.y)
+        return (try? await press(at: middle, in: window, within: .milliseconds(300), context: context)) != nil
     }
 
     /// Nothing far off, and nothing that only holds other things.
@@ -270,8 +356,8 @@ struct SpotRunner {
         }
         guard !names.isEmpty else { return (spots, wideOf) }
         let front = EnvironmentProbe.frontmostTarget()
-        var picture: (window: ScreenWindowTarget, width: Double)?
-        if wideOf == nil, let width = seen?.imageSize?.width, width > 0, let window = await window(of: seen), window.windowID == front.windowID { picture = (window, width) }
+        var picture: (window: ScreenWindowTarget, size: CGSize)?
+        if wideOf == nil, let size = seen?.imageSize, size.width > 0, let window = await window(of: seen), window.windowID == front.windowID { picture = (window, size) }
         guard let window = picture?.window ?? VerifiedAXSession.frontTarget(front), picture != nil || wideOf != nil || spots.allSatisfy({ $0.point == nil && $0.end == nil }) else { return (spots, nil) }
         for attempt in 0..<3 {
             // Things in a list slide to a new place for a moment after one is added or taken away.
@@ -284,15 +370,15 @@ struct SpotRunner {
             var found: [(control: VerifiedControl?, frame: CGRect)] = []
             for name in names {
                 if let control = Self.place(of: name, in: controls, window: window) { found.append((control, control.frame)) }
-                else if let frame = await Self.written(name, in: window) { found.append((nil, frame)) }
+                else if case let places = await Self.places(of: name, in: window), places.count == 1 { found.append((nil, places[0])) }
                 else { throw Stopped(reason: "nothing here is called “\(name)”. Take its place from the picture.", needsPicture: true) }
             }
             guard attempt == 2 || found.allSatisfy({ $0.control.map { Self.isStill($0, pid: window.processID) } ?? true }) else { continue }
             PerfMark.write("steps.placed", runID: runID)
-            let scale = picture.map { $0.width / window.width } ?? 1
+            let size = CGRect(origin: .zero, size: picture?.size ?? window.frame.size)
             var places = found.map(\.frame).makeIterator()
             return (spots.map { spot in
-                func next() -> CGPoint? { places.next().map { CGPoint(x: (($0.midX - window.x) * scale).rounded(), y: (($0.midY - window.y) * scale).rounded()) } }
+                func next() -> CGPoint? { places.next().map { CGPoint(x: $0.midX, y: $0.midY).moved(from: window.frame, to: size) }.map { CGPoint(x: $0.x.rounded(), y: $0.y.rounded()) } }
                 var spot = spot
                 if spot.control != nil { (spot.point, spot.control) = (next(), nil) }
                 if spot.endControl != nil { (spot.end, spot.endControl) = (next(), nil) }
@@ -302,28 +388,42 @@ struct SpotRunner {
         throw Stopped(reason: "Perry can't find “\(names[0])” in this window. Take its place from the picture.", needsPicture: true)
     }
 
-    /// Where the picture of the window says this, for what the app itself has no name for. Nil when it says it more than once.
-    static func written(_ name: String, in window: ScreenWindowTarget) async -> CGRect? {
+    /// Where the picture of the window says this, for what the app itself has no name for. From the top down.
+    static func places(of name: String, in window: ScreenWindowTarget) async -> [CGRect] {
         let texts: [WindowEyes.SeenText], origin: CGPoint
         if let (image, frame) = await WindowCamera.wide(window) {
             (texts, origin) = (await Task.detached { WindowEyes.readText(image, size: frame.size) }.value, frame.origin)
         } else {
-            guard let read = await WindowEyes.glimpse(window)?.text.value else { return nil }
+            guard let read = await WindowEyes.glimpse(window)?.text.value else { return [] }
             (texts, origin) = (read, window.frame.origin)
         }
-        func saying(_ name: String) -> [CGRect] { texts.filter { PreparedText.key($0.text) == PreparedText.key(name) }.map(\.box) }
-        var place = saying(name).count == 1 ? saying(name).first : nil
-        if place == nil, let (name, number) = numbered(name) {
-            let sorted = saying(name).sorted { abs($0.midY - $1.midY) > 4 ? $0.midY < $1.midY : $0.minX < $1.minX }
-            if sorted.indices.contains(number - 1) { place = sorted[number - 1] }
+        // The name under a picture can take two lines: "Rounded" over "Rectangle" is not the Rectangle beside it.
+        func follows(_ one: WindowEyes.SeenText, _ next: WindowEyes.SeenText) -> Bool {
+            abs(one.box.midX - next.box.midX) <= 4 && (-2..<min(one.box.height, next.box.height) * 0.5).contains(next.box.minY - one.box.maxY) && abs(one.box.height - next.box.height) < 6
         }
-        if place != nil { PerfMark.mark("steps.read_place") }
-        return place?.offsetBy(dx: origin.x, dy: origin.y)
+        func saying(_ name: String) -> [CGRect] {
+            let wanted = PreparedText.key(name), exact = texts.filter { PreparedText.key($0.text) == wanted }
+            let alone = exact.filter { text in !texts.contains { follows($0, text) || follows(text, $0) } }
+            let wrapped = texts.compactMap { first in texts.first { follows(first, $0) && PreparedText.key("\(first.text) \($0.text)") == wanted }.map { first.box.union($0.box) } }
+            return (wrapped + (alone.isEmpty ? exact : alone).map(\.box)).map { $0.offsetBy(dx: origin.x, dy: origin.y) }
+                .sorted { abs($0.midY - $1.midY) > 4 ? $0.midY < $1.midY : $0.minX < $1.minX }
+        }
+        var places = saying(name)
+        if places.isEmpty, let (name, number) = numbered(name), case let all = saying(name), all.indices.contains(number - 1) { places = [all[number - 1]] }
+        if places.count == 1 { PerfMark.mark("steps.read_place") }
+        return places
     }
 
     /// "Edit #2" is the second Edit from the top.
     static func numbered(_ name: String) -> (name: String, number: Int)? {
         name.wholeMatch(of: #/(.+?)\s*#(\d{1,3})/#).flatMap { match in Int(match.2).map { (String(match.1), $0) } }
+    }
+
+    /// "Add to wish list: Cast Iron Skillet" and "Select Library books due" do something to the thing that was named, and aren't it.
+    static func doesSomething(_ control: VerifiedControl, to name: String) -> Bool {
+        guard ["AXButton", "AXCheckBox", "AXMenuButton", "AXPopUpButton"].contains(control.role), let place = PreparedText.key(control.label).range(of: PreparedText.key(name)) else { return false }
+        let before = PreparedText.key(control.label)[..<place.lowerBound].split(separator: " ")
+        return before.contains { !$0.contains(where: \.isNumber) && !["the", "a", "an", "my", "your", "open", "show", "view", "toggle", "make", "go", "to"].contains($0) }
     }
 
     /// Whatever goes by this name, by its label or by what it says.
@@ -336,17 +436,75 @@ struct SpotRunner {
         guard whole.isEmpty, let (name, number) = numbered(name) else {
             guard whole.isEmpty, case let gist = PreparedText.gist(name), !gist.isEmpty else { return whole }
             let alike = controls.filter { PreparedText.gist($0.label) == gist }
-            return Set(alike.map(\.label)).count == 1 ? alike : []
+            if !alike.isEmpty { return Set(alike.map(\.label)).count == 1 ? alike : [] }
+            // "Deep link handling" for the card called "APP-10: Deep link handling".
+            let wanted = PreparedText.key(name)
+            guard wanted.split(separator: " ").count > 1 else { return [] }
+            let longer = controls.filter { $0.enabled && $0.role != "AXStaticText" && " \(PreparedText.key($0.label)) ".contains(" \(wanted) ") && !doesSomething($0, to: wanted) }
+            // A message goes by its first words, and the box that selects it by "Select" and those words.
+            let begun = longer.filter { PreparedText.key($0.label).hasPrefix(wanted) }
+            // Beside a message's own link stand the box that selects it, the star and the bin, each with its words in their names.
+            let links = longer.filter { $0.role == "AXLink" }
+            return [longer, begun, links].first { Set($0.map(\.label)).count == 1 } ?? []
         }
         let all = named(name), reachable = all.filter { $0.enabled && $0.role != "AXStaticText" }
-        let sorted = (reachable.count >= number ? reachable : all).sorted { abs($0.frame.midY - $1.frame.midY) > 4 ? $0.frame.midY < $1.frame.midY : $0.frame.minX < $1.frame.minX }
+        let sorted = fromTheTop(reachable.count >= number ? reachable : all)
         return sorted.indices.contains(number - 1) ? [sorted[number - 1]] : []
+    }
+
+    /// What a name that nothing has may have meant, to be told beside "there is no such control".
+    static func near(_ name: String, in controls: [VerifiedControl]) -> [String] {
+        let wanted = Set(PreparedText.key(name).split { !$0.isLetter && !$0.isNumber }.filter { $0.count > 2 })
+        guard !wanted.isEmpty else { return [] }
+        var seen: Set<String> = []
+        let shared = controls.filter { $0.enabled && $0.role != "AXStaticText" && $0.label.count < 200 && seen.insert($0.label).inserted }
+            .map { control in (control.label, wanted.intersection(PreparedText.key(control.label).split { !$0.isLetter && !$0.isNumber }).count) }
+        guard let most = shared.map(\.1).max(), most * 2 >= wanted.count, most > 0 else { return [] }
+        return shared.filter { $0.1 == most }.prefix(4).map(\.0)
+    }
+
+    /// Tells things of one name apart by what stands beside each of them.
+    static func told(_ same: [VerifiedControl], among controls: [VerifiedControl]) -> String {
+        let kinds = ["AXCheckBox": "tick box", "AXRadioButton": "option", "AXLink": "link", "AXPopUpButton": "menu", "AXMenuButton": "menu"], ids = Set(same.map(\.id)), name = PreparedText.key(same.first?.label ?? "")
+        let others = controls.filter { !ids.contains($0.id) && $0.label.contains(where: \.isLetter) && PreparedText.key($0.label) != name && $0.frame.width > 1 }
+        return fromTheTop(same).prefix(8).enumerated().map { index, one in
+            func far(_ other: VerifiedControl) -> CGFloat { abs(other.frame.midX - one.frame.midX) }
+            let beside = others.filter { abs($0.frame.midY - one.frame.midY) <= max(6, one.frame.height / 2) }.min { far($0) < far($1) }
+            let above = others.filter { $0.frame.maxY <= one.frame.minY + 2 && one.frame.minY - $0.frame.maxY < 60 && $0.frame.minX < one.frame.maxX && $0.frame.maxX > one.frame.minX }.max { $0.frame.maxY < $1.frame.maxY }
+            let place = beside.map { " beside “\($0.label.prefix(50))”" } ?? above.map { " under “\($0.label.prefix(50))”" } ?? " at \(Int(one.frame.midX)), \(Int(one.frame.midY)) on the screen"
+            return "#\(index + 1): \(kinds[one.role] ?? "button")\(place)"
+        }.joined(separator: " | ")
+    }
+
+    private static func fromTheTop(_ controls: [VerifiedControl]) -> [VerifiedControl] {
+        controls.sorted { abs($0.frame.midY - $1.frame.midY) > 4 ? $0.frame.midY < $1.frame.midY : $0.frame.minX < $1.frame.minX }
+    }
+
+    /// Which of its namesakes each thing on a page is, as `called` counts them.
+    static func numbers(of page: [VerifiedControl], among everything: [VerifiedControl]) -> [String: Int] {
+        let shown = Set(page.map(\.id))
+        return Dictionary(grouping: everything.filter { $0.enabled && $0.role != "AXStaticText" && !$0.label.isEmpty }) { PreparedText.key($0.label) }.values.reduce(into: [:]) { numbers, same in
+            guard same.count > 1 else { return }
+            // A picture and the words beside it, which are the same link.
+            if same.count == 2, same.allSatisfy({ $0.role == "AXLink" }), same[0].frame.insetBy(dx: -24, dy: -24).intersects(same[1].frame) { return }
+            // Without a number the name means the one in the menu that is open.
+            let inMenu = same.filter { $0.role == "AXMenuItem" }
+            for (index, one) in fromTheTop(same).enumerated() where shown.contains(one.id) && !(inMenu.count == 1 && one.role == "AXMenuItem") { numbers[one.id] = index + 1 }
+        }
+    }
+
+    /// "Edit #2" for the second Edit from the top, and plain "Edit" for the only one.
+    static func numbered(_ name: String, _ one: VerifiedControl, in controls: [VerifiedControl]) -> String {
+        let all = called(name, in: controls).filter { $0.enabled && $0.role != "AXStaticText" }
+        guard all.count > 1, numbered(name) == nil, let index = fromTheTop(all).firstIndex(of: one) else { return name }
+        return "\(name) #\(index + 1)"
     }
 
     private static func place(of name: String, in controls: [VerifiedControl], window: ScreenWindowTarget) -> VerifiedControl? {
         let called = called(name, in: controls)
         // The same name often shows again in the title and in a pane about the thing itself, to the right of it.
-        func order(_ control: VerifiedControl) -> (Int, CGFloat) { (["AXImage", "AXStaticText"].firstIndex(of: control.role) ?? 2, control.frame.minX) }
+        // A switch and the words beside it are called the same, and only the switch does anything.
+        func order(_ control: VerifiedControl) -> (Int, CGFloat) { (control.role == "AXImage" ? 0 : control.enabled && (pressable.contains(control.role) || VerifiedPlan.isBox(control.role)) ? 1 : control.role == "AXStaticText" ? 2 : 3, control.frame.minX) }
         let inside = called.filter { $0.frame.midY > window.y + 60 }
         return (inside.isEmpty ? called : inside).min { order($0) < order($1) }
     }

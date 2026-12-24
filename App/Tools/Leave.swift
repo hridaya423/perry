@@ -47,10 +47,16 @@ enum Leave {
         case .pay:
             return request.firstMatch(of: #/\b(?:pay|buy|purchase|book|reserve|rent|subscribe|donate|transfer|withdraw|check ?out|top up|order (?:me|a|an|some|the|my|more|another|it|this|that|\d+|one|two|three)|place (?:an?|the|my) order)\b/#) != nil
         case .remove:
-            return Errand.asksToChangeText(request) || request.firstMatch(of: #/\b(?:bin|trash|throw|uninstall|tidy|clean|close|quit|discard|reset|unsubscribe|forget|don't save|without saving)\b/#) != nil
+            return Errand.asksToChangeText(request) || request.firstMatch(of: #/\b(?:bin|trash|throw|lose|drop|kill|nuke|axe|toss|strip|prune|keep only|only keep|just keep|don't (?:want|need)|uninstall|tidy|clean|close|quit|discard|reset|unsubscribe|forget|don't save|without saving|ditch|scrap|chuck|kick|cull|get rid|(?:get|take|pull|kick) (?:\S+ ){1,6}(?:out|off))\b/#) != nil
         case .goOut:
             return request.firstMatch(of: #/\b(?:sign|log) ?(?:me |\w+ )?(?:out|off)\b|\b(?:shut|restart|reboot|power|deactivate|revoke|disconnect)\b|\bturn (?:\w+ ){0,3}?off\b|\bswitch (?:account|user)/#) != nil
         }
+    }
+
+    /// "Remove from Liked Songs: Harbour" after Perry itself pressed "Save to Liked Songs: Harbour" by mistake.
+    static func undoes(_ title: String, done: [String]) -> Bool {
+        guard let thing = title.wholeMatch(of: #/(?i)remove (?:from ([^:]+): )?(.+)/#).map({ PreparedText.key("\($0.1.map { "\($0): " } ?? "")\($0.2)") }) else { return false }
+        return done.contains { $0.hasPrefix("Clicked ") && PreparedText.key($0).firstMatch(of: #/\b(?:save|add|like|pin|star|bookmark)(?: to)? (.+)/#).map { $0.1.hasPrefix(thing) } == true }
     }
 
     /// The user means the window they are in, so there is no need to ask whether Perry may look at it.
@@ -131,12 +137,14 @@ extension ToolWorkerContext {
     /// Returns when Perry may press this. Otherwise the user said no, or the model hasn't heard yet that nobody asked for it.
     func leave(toPress title: String, in bundleID: String?, context: ToolContext) async throws {
         guard bundleID != "com.apple.calculator", let matter = Leave.matter(of: title) else { return }
-        let request = observations.errand(runID: context.runID).request
-        guard !Leave.wasAsked(matter, title: title, request: request) else { return }
+        let errand = observations.errand(runID: context.runID), request = errand.request
+        guard !Leave.wasAsked(matter, title: title, request: request), !(matter == .remove && Leave.undoes(title, done: errand.done)) else { return }
         if matter == .remove, !request.isEmpty, Leave.objects("press \(PreparedText.key(title))", runID: context.runID) {
             PerfMark.write("leave.objected", runID: context.runID)
-            throw NamedStepsTool.Stopped(reason: "“\(title)” takes something away, and the user didn't ask for that. If what they asked is done, tell them. If it does need this, do the same step again, and Perry asks them.")
+            throw NamedStepsTool.Stopped(reason: "“\(title)” takes something away. If the user's own words ask for that, however they put it, do the same step again. If they don't, leave it, and finish the rest.")
         }
+        // Off a list, and not gone for good. The model has read their words again and says they mean it.
+        if matter == .remove, !request.isEmpty, PreparedText.key(title).hasPrefix("remove ") { return }
         guard await Leave.ask("press.\(matter.rawValue)", title, detail: context.unattended ? request : nil, lasts: false, context: context) else {
             throw NamedStepsTool.Stopped(reason: "the user was asked, and didn't agree to “\(title)”. Leave it, and finish the rest of what they asked.")
         }

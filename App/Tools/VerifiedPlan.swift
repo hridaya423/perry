@@ -109,6 +109,13 @@ struct VerifiedPlan: Sendable {
 
     static func isField(_ role: String) -> Bool { role == "AXTextField" || role == "AXTextField.AXSearchField" }
 
+    /// Boxes that have to be typed in. A page that is handed the words for one shows them and then acts as if it were empty, and one with
+    /// suggestions never makes any.
+    static let typedRoles: Set<String> = ["AXComboBox", "AXTextField.AXComboBox", "AXTextField.AXTextArea"]
+
+    /// Anything that takes words.
+    static func isBox(_ role: String) -> Bool { isField(role) || typedRoles.contains(role) }
+
     /// Search boxes, and the browser bars that open whatever is put in them.
     static func runsWhenFilled(_ control: VerifiedControl) -> Bool { control.role == "AXTextField.AXSearchField" || isAddressBar(control) }
 

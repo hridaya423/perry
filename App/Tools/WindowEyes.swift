@@ -37,19 +37,31 @@ enum WindowEyes {
     /// Small print is read far better from half a window at a time, so a wide window is read in two overlapping bands.
     static func readText(_ image: CGImage, size: CGSize, isQuick: Bool = false) -> [SeenText] {
         guard image.width > lookEdge, !isQuick else { return readBand(image, 0...1, size: size, isQuick: isQuick) }
-        let bands = [0.48...1.0, 0.0...0.52]
+        let bands = [0.44...1.0, 0.0...0.56]
         nonisolated(unsafe) var read = [[SeenText]](repeating: [], count: 2)
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: 2) { index in
             let text = readBand(image, bands[index], size: size, isQuick: false)
             lock.withLock { read[index] = text }
         }
-        return read[0] + read[1].filter { lower in !read[0].contains { $0.box.contains(CGPoint(x: lower.box.midX, y: lower.box.midY)) } }
+        return joined(read[0], endingAt: size.height * (1 - bands[0].lowerBound), read[1], startingAt: size.height * (1 - bands[1].upperBound))
     }
 
-    /// The careful reader fails for good on some releases of macOS 27, after trying for half a minute, so nothing waits for it until
-    /// `prewarm` has seen it work. The quick one reads clear print in a few milliseconds.
+    /// A line that a band's edge cuts through is read as other letters, so the band that has all of it is believed.
+    static func joined(_ upper: [SeenText], endingAt end: CGFloat, _ lower: [SeenText], startingAt start: CGFloat) -> [SeenText] {
+        func isCut(_ seen: SeenText, _ isUpper: Bool) -> Bool { isUpper ? seen.box.maxY > end - 2 : seen.box.minY < start + 2 }
+        var all = upper.filter { !isCut($0, true) }
+        for seen in lower.filter({ !isCut($0, false) }) where !all.contains(where: { $0.box.contains(CGPoint(x: seen.box.midX, y: seen.box.midY)) }) { all.append(seen) }
+        for seen in upper.filter({ isCut($0, true) }) + lower.filter({ isCut($0, false) }) where !all.contains(where: { $0.box.intersects(seen.box) }) { all.append(seen) }
+        return all
+    }
+
+    /// macOS builds the careful reader for each app the first time, in half a minute and some gigabytes of disk. Without that room it
+    /// fails, and stays broken until the app is opened again, so nothing waits for it until `prewarm` has seen it work. The quick one
+    /// reads clear print in a few milliseconds.
     private static let carefulReaderWorks = OSAllocatedUnfairLock(initialState: false)
+    private static let roomForReader = 3_500_000_000
+    static var isCareful: Bool { carefulReaderWorks.withLock { $0 } }
 
     /// The quick reader muddles letters under about 20 pixels tall, which is all small print is on an ordinary display.
     private static func enlarged(_ image: CGImage) -> CGImage {
@@ -203,8 +215,11 @@ enum WindowEyes {
     }
 
     /// The first text read on a Mac loads Apple's model, which can take most of a minute.
-    @concurrent static func prewarm() async {
+    /// False when the disk has no room for it, which is worth asking again later.
+    @discardableResult @concurrent static func prewarm() async -> Bool {
+        guard (try? URL.homeDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity) ?? .max >= roomForReader else { return false }
         _ = prewarmed
+        return true
     }
 
     private static let prewarmed: Void = {
@@ -693,6 +708,29 @@ enum WindowEyes {
                 try? await Task.sleep(for: .milliseconds(20))
             } while ContinuousClock.now < deadline && !Task.isCancelled
             return !camera.hasPieces && FloatingPiece.hangs(over: camera.target)
+        }
+
+        /// What is dragged can follow the pointer and then jump back, so only what is left once the window has come to rest counts, and only along
+        /// the way, since a scroll bar can fade anywhere. A toolbar that floats by a selected shape was there before.
+        @concurrent func sawLastingChange(along way: CGRect, besides hadPiece: Bool, within limit: Duration = .milliseconds(300)) async -> Bool {
+            let start = ContinuousClock.now
+            var last = await camera.pixels(), since = start, hasChanged = false
+            while !Task.isCancelled, start.duration(to: .now) < .milliseconds(900) {
+                try? await Task.sleep(for: .milliseconds(25))
+                guard let now = await camera.pixels() else { return false }
+                if last.map({ now.countOfChanges(from: $0) > 0 }) != false { (last, since) = (now, .now) }
+                hasChanged = area(ofChangesIn: now, along: way) >= 300
+                if since.duration(to: .now) >= .milliseconds(180), hasChanged || start.duration(to: .now) >= limit { break }
+            }
+            return hasChanged || !hadPiece && !camera.hasPieces && FloatingPiece.hangs(over: camera.target)
+        }
+
+        private func area(ofChangesIn now: Pixels, along way: CGRect) -> Double {
+            guard now.rows == before.rows, now.rows > 0 else { return .infinity }
+            let columns = now.bytes.count / now.rows, target = camera.target
+            let (wide, high) = (target.width / Double(columns), target.height / Double(now.rows))
+            let near = way.offsetBy(dx: -target.x, dy: -target.y)
+            return Double(now.changes(from: before).count { near.contains(CGPoint(x: (Double($0 % columns) + 0.5) * wide, y: (Double($0 / columns) + 0.5) * high)) }) * wide * high
         }
 
         @concurrent func hasChanged(least area: Double = 600) async -> Bool { await camera.pixels().map { isChange(to: $0, least: area) } ?? false }

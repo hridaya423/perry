@@ -511,16 +511,62 @@ final class BrainController: ObservableObject {
         if let cachedQuick, cachedQuick.profile == profile {
             provider = cachedQuick.provider
         } else {
-            let key = (try? readCredential(profile.keyAccount))?.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !profile.preset.keyRequired || key?.isEmpty == false else { return nil }
-            provider = profile.preset.makeProvider(
-                id: profile.providerID, displayName: profile.displayName, baseURL: profile.baseURL, key: key,
-                models: profile.models, capabilities: [.streaming], transport: transport
-            )
+            guard let made = makeProvider(profile, capabilities: [.streaming]) else { return nil }
+            provider = made
             cachedQuick = (profile, provider)
         }
         guard defaults.bool(forKey: PerryPreferences.$hidePersonalDetails.key), let redactionVaults else { return provider }
         return provider.hidingPersonalDetails(with: redactionVaults)
+    }
+
+    /// "chatGPT", "claudeCode" or the id of a profile. Nil means the brain that is stuck gets time to think, and nothing goes to another service.
+    var helperID: String? {
+        get { defaults.string(forKey: PerryPreferences.$helperBrain.key).flatMap { id in helpers.contains { $0.id == id } ? id : nil } }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: PerryPreferences.$helperBrain.key)
+        }
+    }
+
+    /// The other brains the user has connected.
+    var helpers: [(id: String, name: String)] {
+        let chosen = defaults.string(forKey: PerryPreferences.$helperBrain.key)
+        var found: [(id: String, name: String)] = []
+        for choice in [ModelChoice.chatGPT, .claudeCode] where choice != modelChoice {
+            if case .ready? = setupStates[choice] { found.append((choice.rawValue, choice.title)) } else if choice.rawValue == chosen { found.append((choice.rawValue, choice.title)) }
+        }
+        return found + profiles.filter { modelChoice != .direct || $0.id != activeProfile?.id }.map { ($0.id, "\($0.displayName): \(($0.models.deep as NSString).lastPathComponent)") }
+    }
+
+    /// Who takes over a task that is getting nowhere.
+    func helper() async -> (provider: any ModelProvider, tier: ModelTier)? {
+        guard acceptsSetup else { return nil }
+        let provider: any ModelProvider
+        switch helperID {
+        case nil:
+            guard let same = try? await route(RouteRequirement(capabilities: [.streaming], tier: .deep)).provider else { return nil }
+            return (same, .deep)
+        case ModelChoice.chatGPT.rawValue:
+            guard let codex else { return nil }
+            provider = codex
+        case ModelChoice.claudeCode.rawValue:
+            guard let claudeCode else { return nil }
+            provider = claudeCode
+        case let id?:
+            guard let profile = profiles.first(where: { $0.id == id }), let made = makeProvider(profile, capabilities: [.vision, .tools, .streaming]) else { return nil }
+            provider = made
+        }
+        guard defaults.bool(forKey: PerryPreferences.$hidePersonalDetails.key), let redactionVaults else { return (provider, .deep) }
+        return (provider.hidingPersonalDetails(with: redactionVaults), .deep)
+    }
+
+    private func makeProvider(_ profile: ModelProfile, capabilities: ModelCapabilities) -> (any ModelProvider)? {
+        let key = (try? readCredential(profile.keyAccount))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !profile.preset.keyRequired || key?.isEmpty == false else { return nil }
+        return profile.preset.makeProvider(
+            id: profile.providerID, displayName: profile.displayName, baseURL: profile.baseURL, key: key,
+            models: profile.models, capabilities: capabilities, transport: transport
+        )
     }
 
     /// The brain that lists the steps of a simple request: the fast one if there is one, else the one that would do the whole

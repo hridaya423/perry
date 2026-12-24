@@ -38,14 +38,22 @@ final class PlanMemory: Sendable {
         let plan: OnePlan
     }
 
+    /// A site Perry did something in. A model that has never heard of the user's own sites guesses at a famous one instead.
+    private struct Site: Codable {
+        var uses = 0
+        var usedAt = Date.now
+    }
+
     private struct Saved: Codable {
         var salt: Data
         var recipes: [Key: Recipe]
+        var sites: [String: Site]?
     }
 
     private struct State {
         var salt = SymmetricKey(size: .bits256)
         var recipes: [Key: Recipe] = [:]
+        var sites: [String: Site] = [:]
         var blanks: [Blank: Int] = [:]
         /// What the window showed when the last request ended. Asking again with nothing moved means it wasn't what the user wanted.
         var last: (key: Key, screen: Int)?
@@ -70,6 +78,7 @@ final class PlanMemory: Sendable {
         if let file, let data = try? Data(contentsOf: file), let saved = try? PropertyListDecoder().decode(Saved.self, from: data) {
             state.salt = SymmetricKey(data: saved.salt)
             state.recipes = saved.recipes
+            state.sites = saved.sites ?? [:]
             Self.prune(&state, at: now)
             for recipe in state.recipes.values { recipe.blank.map { state.blanks[$0, default: 0] += 1 } }
         }
@@ -77,6 +86,29 @@ final class PlanMemory: Sendable {
     }
 
     var count: Int { state.withLock { $0.recipes.count } }
+    var isEmpty: Bool { state.withLock { $0.recipes.isEmpty && $0.sites.isEmpty } }
+
+    // MARK: Sites
+
+    private static let siteLimit = 30
+
+    func used(site host: String) {
+        state.withLock { state in
+            state.sites[host, default: Site()].uses += 1
+            state.sites[host]?.usedAt = .now
+            guard state.sites.count > Self.siteLimit, let oldest = state.sites.min(by: { $0.value.usedAt < $1.value.usedAt }) else { return }
+            state.sites[oldest.key] = nil
+        }
+        save()
+    }
+
+    /// The ones used most. Three months without a visit, and one is forgotten.
+    var sites: [String] {
+        state.withLock { state in
+            state.sites = state.sites.filter { $0.value.usedAt.timeIntervalSinceNow > -90 * 86_400 }
+            return state.sites.sorted { ($0.value.uses, $0.value.usedAt) > ($1.value.uses, $1.value.usedAt) }.prefix(8).map(\.key)
+        }
+    }
 
     // MARK: Finding
 
@@ -190,7 +222,7 @@ final class PlanMemory: Sendable {
             case .press(let name): Step(kind: .press, name: name)
             case .type: Step(kind: .type, name: "")
             case .menu(let path): Step(kind: .menu, name: path)
-            case .key, .spot, .wait, .hold: nil
+            case .key, .spot, .wait, .hold, .sum, .find, .file: nil
             }
         }
         guard kept.count == steps.count, !kept.contains(where: { PreparedText.isSensitive($0.name) }) else { return nil }
@@ -258,7 +290,7 @@ final class PlanMemory: Sendable {
 
     func write(to file: URL) {
         disk.withLock {
-            let saved = state.withLockUnchecked { Saved(salt: $0.salt.withUnsafeBytes { Data($0) }, recipes: $0.recipes) }
+            let saved = state.withLockUnchecked { Saved(salt: $0.salt.withUnsafeBytes { Data($0) }, recipes: $0.recipes, sites: $0.sites) }
             guard !Task.isCancelled, let data = try? Self.encoder.encode(saved) else { return }
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             guard (try? data.write(to: file, options: .atomic)) != nil else { return }

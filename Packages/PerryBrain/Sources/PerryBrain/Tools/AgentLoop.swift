@@ -15,7 +15,7 @@ public enum AgentLoopEvent: Sendable, Equatable {
 }
 
 public actor AgentLoop {
-    private let provider: any ModelProvider
+    private var provider: any ModelProvider
     private let host: PerryToolHost
     private var initialToolNames: Set<String>?
     private static let maxConcurrentReads = 6
@@ -35,11 +35,23 @@ public actor AgentLoop {
     private var sameAnswers: (call: String, content: [ModelContentPart], times: Int)?
     /// Nothing else ends a task that the model never ends. Waiting for something can take many looks, so this is far more than any task needs.
     private static let mostSameAnswers = 200
+    /// What was looked at since the last thing done, and how often a look showed the same again.
+    private var looks: Set<String> = [], looksAgain = 0
     private var answerTail: Character?
     private var toolCallsAtLastText = 0
     private var menu: ToolMenu?
     private var ahead: Reply?
     private var previewed: ToolResult?
+    /// Another brain for when this one gets nowhere. Used at most once in a run.
+    public typealias Helper = @Sendable () async -> (provider: any ModelProvider, tier: ModelTier)?
+    private var helper: Helper?
+    /// How often a result said that the model is getting nowhere, and how often that was before the helper came in.
+    private var timesStuck = 0, timesHeeded = 0
+    /// Set once no more tools run, and the model only has to say how far it got.
+    private var isLastWord = false, timesRefused = 0
+    private static let mostTimesStuck = 5
+    /// What is still wrong with a sentence that would end the task, in words for the model.
+    public typealias Doubt = @Sendable (_ answer: String) async -> String?
 
     /// A model call that has been sent. What it answers waits in here until somebody reads it.
     private struct Reply {
@@ -74,11 +86,12 @@ public actor AgentLoop {
     }
 
     public init(provider: any ModelProvider, host: PerryToolHost, paused: Bool = false,
-                initialToolNames: Set<String>? = nil, steers: [String] = []) {
+                initialToolNames: Set<String>? = nil, steers: [String] = [], helper: Helper? = nil) {
         self.initialToolNames = steers.isEmpty ? initialToolNames : nil
         steerQueue = steers
         self.provider = CachedContextWindowProvider(provider)
         self.host = host
+        self.helper = helper
         pauseRequested = paused
     }
 
@@ -111,7 +124,7 @@ public actor AgentLoop {
 
     /// A provider that runs tools itself does so inside its model call, so that call stays open until no tool is dispatching.
     private func cutSupersededModelCall() {
-        guard !steerQueue.isEmpty, !provider.executesTools || dispatching == 0 else { return }
+        guard !steerQueue.isEmpty || provider.executesTools && isHandingOver, !provider.executesTools || dispatching == 0 else { return }
         cutModelCall?()
         cutModelCall = nil
     }
@@ -147,6 +160,14 @@ public actor AgentLoop {
         previewed == result && !interrupted && !pauseRequested && ahead?.hasBegun != true
     }
 
+    private func takeHelper() async -> (provider: any ModelProvider, tier: ModelTier)? {
+        guard let found = helper else { return nil }
+        helper = nil
+        return await found()
+    }
+
+    private var isHandingOver: Bool { helper != nil && timesStuck > timesHeeded }
+
     private func cancelRunningEarly() {
         let reads = runningEarly
         runningEarly.removeAll()
@@ -164,10 +185,11 @@ public actor AgentLoop {
         context: ToolContext,
         tier: ModelTier = .deep,
         prepared: PreparedCall? = nil,
-        receipt: CompletionReceipt? = nil
+        receipt: CompletionReceipt? = nil,
+        doubt: Doubt? = nil
     ) -> AsyncStream<AgentLoopEvent> {
         AsyncStream { continuation in
-            let task = Task { await self.loop(system: system, messages: messages, context: context, tier: tier, prepared: prepared, receipt: receipt, sink: continuation) }
+            let task = Task { await self.loop(system: system, messages: messages, context: context, tier: tier, prepared: prepared, receipt: receipt, doubt: doubt, sink: continuation) }
             Task { await self.attach(task) }
             // The steps under way are tasks of their own, so cancelling this one alone would let them go on.
             continuation.onTermination = { end in
@@ -207,6 +229,7 @@ public actor AgentLoop {
 
     /// Most steps are plain to see, and thinking about them first only keeps the user waiting. Once something went wrong it is worth it.
     static func hasTrouble(_ messages: [ModelMessage]) -> Bool {
+        if case .user([.text(takeOver)])? = messages.last { return true }
         for message in messages.reversed() {
             guard case .toolResult(_, _, let isError) = message else { break }
             if isError { return true }
@@ -258,16 +281,19 @@ public actor AgentLoop {
         tier: ModelTier,
         prepared: PreparedCall?,
         receipt: CompletionReceipt?,
+        doubt: Doubt?,
         sink: AsyncStream<AgentLoopEvent>.Continuation
     ) async {
-        var messages = messages
+        var messages = messages, tier = tier
         toolCallCount = 0
+        (timesStuck, timesHeeded, isLastWord, timesRefused) = (0, 0, false, 0)
         sameAnswers = nil
+        (looks, looksAgain) = ([], 0)
         verifiedReceipt = nil
         answerTail = nil
         toolCallsAtLastText = 0
         let offered = host.specs(for: context.surface)
-        let available = usable(offered)
+        var available = usable(offered)
         let availableNames = Set(available.map(\.name))
         let surfaceToolNames = Set(offered.map(\.name))
 
@@ -302,7 +328,8 @@ public actor AgentLoop {
 
         var timesRanOut = 0
         var timesDropped = 0, cutText = ""
-        var mayDoubt = true
+        var mayDoubt = true, timesDoubted = 0
+        var hasPushed = false
         var mayPush = !context.unattended && initialToolNames == nil && surfaceToolNames.contains("ui.do")
         while true {
             if Task.isCancelled || interrupted { finish(.interrupted); return }
@@ -316,6 +343,21 @@ public actor AgentLoop {
                 messages.append(.user([.text(steer)]))
                 sink.yield(.note("steer: \(steer)"))
             }
+            if timesStuck > timesHeeded {
+                if let helper = await takeHelper() {
+                    (provider, tier) = (CachedContextWindowProvider(helper.provider), helper.tier)
+                    available = usable(offered)
+                    sink.yield(.note("handed over to \(helper.provider.displayName)"))
+                    messages.append(.user([.text(Self.takeOver)]))
+                    timesStuck = 0
+                } else if timesStuck >= Self.mostTimesStuck, !isLastWord {
+                    isLastWord = true
+                    messages.append(.user([.text(Self.lastWord)]))
+                }
+                timesHeeded = timesStuck
+            }
+            if timesRefused > 2 { finish(.failed("I kept getting the same result, so I stopped. Check what is done already before you ask again.")); return }
+            if Task.isCancelled || interrupted { finish(.interrupted); return }
             let epoch = steerCount
             nativeExchanges.removeAll()
 
@@ -329,13 +371,17 @@ public actor AgentLoop {
             var drafted: (id: String, draft: ToolDraft, name: String, run: Task<ToolResult, Error>?)?
             var stopReason: ModelStopReason?
             var executed = false
-            // The start of an answer waits until it is clear that Perry isn't giving up.
-            var held: String? = mayPush ? "" : nil
+            // The start of an answer waits until it is clear that Perry isn't giving up, and all of it while part of the task may be left.
+            func isUnsure() async -> Bool { !isLastWord && timesDoubted < Self.mostDoubts && toolCallCount > 0 ? await doubt?("") != nil : false }
+            var mayAnswerEarly = await isUnsure()
+            var waits: Bool { mayPush || mayAnswerEarly || hasPushed && helper != nil }
+            var held: String? = waits ? "" : nil
+            var isHeldAsCall = false
             var callsBeforeHeld = toolCallCount
             let (previews, preview) = AsyncStream<ToolResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { preview.finish() }
 
-            let request = { [timesRanOut] (messages: [ModelMessage]) async throws -> ModelRequest in
+            let request = { [timesRanOut, tier] (messages: [ModelMessage]) async throws -> ModelRequest in
                 try ModelRequest(
                     system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
                     minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (timesRanOut > 0 || !Self.hasTrouble(messages))
@@ -491,13 +537,17 @@ public actor AgentLoop {
                     switch event {
                     case .textDelta(let delta):
                         text += delta
-                        if mayPush, toolCallCount != callsBeforeHeld {
+                        if toolCallCount != callsBeforeHeld {
                             release()
-                            (held, callsBeforeHeld) = ("", toolCallCount)
+                            callsBeforeHeld = toolCallCount
+                            mayAnswerEarly = await isUnsure()
+                            held = waits ? "" : nil
                         }
+                        let mayBeCall = !provider.executesTools && WrittenCall.isBegun(in: text)
+                        if held == nil, mayBeCall, text == delta { (held, isHeldAsCall) = ("", true) }
                         if let start = held {
                             held = start + delta
-                            if GivingUp.isRuledOut(start + delta) { release() }
+                            if !mayBeCall, isHeldAsCall || !mayAnswerEarly && GivingUp.isRuledOut(start + delta) { release() }
                         } else {
                             sink.yield(.textDelta(separated(delta)))
                         }
@@ -611,7 +661,7 @@ public actor AgentLoop {
                 timesRanOut = min(timesRanOut, 1)
                 continue
             }
-            if steerCount != epoch {
+            if steerCount != epoch || provider.executesTools && isHandingOver && stopReason == nil {
                 let wasDrafted = await endDraft()
                 cancelRunningEarly()
                 if !wasDrafted { keepTurn() }
@@ -631,10 +681,27 @@ public actor AgentLoop {
                 stopReason = nil
                 if wasCut { continue }
             }
+            if calls.isEmpty, stopReason == .endTurn, !provider.executesTools, allowedTools.contains(WrittenCall.tool), let call = WrittenCall.read(text) {
+                (calls, text, held) = ([call], "", nil)
+                if let reason = await runCalls() { finish(reason); return }
+                continue
+            }
             if mayPush, calls.isEmpty, stopReason == .endTurn, let held, GivingUp.isIn(held), !GivingUp.isForTheUser(messages) {
                 mayPush = false
                 keepTurn()
                 messages.append(.user([.text(GivingUp.push)]))
+                hasPushed = true
+                continue
+            }
+            if hasPushed, helper != nil, calls.isEmpty, stopReason == .endTurn, GivingUp.isIn(held ?? text), !GivingUp.isForTheUser(messages) {
+                keepTurn()
+                timesStuck += 1
+                continue
+            }
+            if mayAnswerEarly, calls.isEmpty, stopReason == .endTurn, let answer = held, !GivingUp.isIn(answer), let reason = await doubt?(answer) {
+                timesDoubted += 1
+                keepTurn()
+                messages.append(.user([.text(reason)]))
                 continue
             }
             release()
@@ -664,8 +731,8 @@ public actor AgentLoop {
         }
     }
 
-    /// Only the newest picture and the last two views matter. Dropping the rest as soon as they go stale changes nothing but
-    /// the end of the request, so whatever a provider has cached still counts.
+    /// Only the newest picture matters. What older views said does too: a price read ten steps ago is still the answer. Those stay until
+    /// they grow too long, and then many go at once, so whatever a provider has cached still counts.
     static func trimStaleObservations(_ messages: inout [ModelMessage]) {
         var screens = Set<String>()
         var observed = [Int]()
@@ -684,10 +751,22 @@ public actor AgentLoop {
             default: break
             }
         }
+        func isWords(_ index: Int) -> Bool {
+            guard case .toolResult(_, let content, _) = messages[index] else { return false }
+            return !text(in: content).hasPrefix("{")
+        }
+        var bytes = 0, kept = Set<Int>()
+        let sizes = observed.map { index in if case .toolResult(_, let content, _) = messages[index] { text(in: content).utf8.count } else { 0 } }
+        let limit = sizes.reduce(0, +) > mostScreens ? mostScreens / 2 : mostScreens
+        for (index, size) in zip(observed, sizes).reversed() {
+            bytes += size
+            guard bytes <= limit else { break }
+            if isWords(index) { kept.insert(index) }
+        }
         for (age, index) in observed.reversed().enumerated().dropFirst() {
             guard case .toolResult(let callID, let content, let isError) = messages[index] else { continue }
             let old = text(in: content)
-            guard age > 1 else {
+            guard age > 1, !kept.contains(index) else {
                 let kept = content.filter { if case .image = $0 { false } else { true } }
                 if kept.count < content.count { messages[index] = .toolResult(callID: callID, content: kept.isEmpty ? [.text("[Older picture removed.]")] : kept, isError: isError) }
                 continue
@@ -696,7 +775,7 @@ public actor AgentLoop {
         }
     }
 
-    private static let staleHead = 400
+    private static let staleHead = 400, mostScreens = 100_000
 
     private static func text(in content: [ModelContentPart]) -> String {
         content.lazy.compactMap { if case .text(let text) = $0 { return text }; return nil }.first ?? ""
@@ -756,6 +835,9 @@ public actor AgentLoop {
     public static let unproven = "Perry tried this first, by itself, and couldn't prove that it worked. It may have gone through all the same, so look before doing it again. Then finish what the user asked."
     private static let goOn = "Your reply was cut off because it was too long. Go on from exactly where it stopped, without repeating any of it."
     private static let brokenOff = "Your reply broke off, and nothing in it was done. If it was a tool call, send that call again, whole and as valid JSON. If it was your answer, go on from exactly where it stopped, without repeating any of it."
+    private static let mostDoubts = 3
+    private static let takeOver = "You take over here from another model that was getting nowhere, so don't go on as it did. First work out from the last picture and names why its steps came to nothing. Then finish what the user asked another way: a menu, a shortcut, a search box, or another part of the window. If one part truly can't be done, do the rest and say in one sentence what stopped you."
+    private static let lastWord = "Stop here. No tool will run any more. Tell the user in one or two sentences what is done, what isn't, and what stopped you."
     private static let nothingRan = "No tool has run yet, so nothing has been done. If the user asked for something to be done, do it now with the tools. If they only asked a question, answer it again in one sentence."
     private static let nobodyIsThere = "Nobody is there to answer a question. Decide it yourself from what was asked, do the work with the tools, and then say what you did."
 
@@ -832,6 +914,10 @@ public actor AgentLoop {
             toolCallCount += 1
             return .text(call.id, "There is no tool called \(call.name) here, so nothing was done. There is: \(allowedTools.sorted().joined(separator: ", ")).", isError: true)
         }
+        if isLastWord {
+            timesRefused += 1
+            return .text(call.id, Self.lastWord, isError: true)
+        }
         if pauseRequested {
             sink.yield(.note("paused after \(toolCallCount) tool calls"))
             await suspendUntilResumed()
@@ -854,13 +940,37 @@ public actor AgentLoop {
             result = .text(call.id, "\(fault)\n\(help)", isError: true)
         }
         if provider.executesTools { nativeExchanges.append((call, result)) }
-        cutSupersededModelCall()
         let asked = "\(call.name) \(call.arguments)"
+        if host.spec(named: call.name)?.readOnly != true {
+            (looks, looksAgain) = ([], 0)
+        } else if !looks.insert("\(asked) \(Self.shown(result))").inserted {
+            looksAgain += 1
+            if looksAgain % 3 == 0 {
+                result.isStuck = true
+                result.content.insert(.text(Self.lookedAgain), at: 0)
+            }
+        }
+        if result.isStuck { timesStuck += 1 }
+        cutSupersededModelCall()
         sameAnswers = (asked, result.content, sameAnswers.map { $0.call == asked && $0.content == result.content } == true ? (sameAnswers?.times ?? 0) + 1 : 1)
         if let times = sameAnswers?.times, times >= Self.mostSameAnswers {
             throw ToolExecutionStopped(reason: .failed("The model sent the same step \(times) times in a row and got the same answer each time, so I stopped it."))
         }
         return result
+    }
+
+    static let lookedAgain = "You have looked at the same things again and again since you last did something, and they show nothing new. What you are after is somewhere else. If it goes by a name, ui.do with the step open <that name> finds the app or the site it belongs to. If you have what you need already, do the next step or give the user the answer.\n\n"
+
+    /// How long ago it was differs each time.
+    private static func shown(_ result: ToolResult) -> Int {
+        var hasher = Hasher()
+        for part in result.content {
+            switch part {
+            case .text(let text): hasher.combine(text.replacing(#/[\d.]+ s after your last step/#, with: ""))
+            case .image(let data, _): hasher.combine(data)
+            }
+        }
+        return hasher.finalize()
     }
 
     private func unwrapped(_ call: ToolCall) -> ToolCall { menu?.unwrap(call) ?? call }
@@ -998,6 +1108,21 @@ private final class CachedContextWindowProvider: ModelProvider, @unchecked Senda
         }
         try Task.checkCancellation()
         return window
+    }
+}
+
+/// Now and then a model writes its steps out as its answer instead of calling the tool with them. They are run, and never read to the user.
+enum WrittenCall {
+    static let tool = "ui.do"
+
+    static func isBegun(in text: String) -> Bool {
+        text.wholeMatch(of: #/\s*(?:`{0,3}(?:json)?\s*)?\{?\s*"?(?:s|st|ste|step|steps"?\s*(?:[:=].*)?)?/#.dotMatchesNewlines()) != nil
+    }
+
+    static func read(_ text: String) -> ToolCall? {
+        guard let list = text.wholeMatch(of: #/\s*(?:```(?:json)?\s*)?\{?\s*"?steps"?\s*[:=]\s*(\[.*\])\s*\}?\s*(?:```)?\s*/#.dotMatchesNewlines())?.1,
+              let steps = try? JSONValue(parsing: Data(list.utf8)), let all = steps.arrayValue, !all.isEmpty, all.allSatisfy({ $0.stringValue != nil }) else { return nil }
+        return ToolCall(id: "written-\(UUID().uuidString)", name: tool, arguments: .object(["steps": steps]))
     }
 }
 

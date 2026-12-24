@@ -1,8 +1,10 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import PerryBrain
 import PerryCore
 import PerryGuide
+import os
 
 /// What the window in front holds, in words a model can act on, once it has stopped changing.
 enum WindowLook {
@@ -41,6 +43,8 @@ enum WindowLook {
         var hasWindow = true
         /// Panels say little of what is in them, so their picture has to.
         var hasPanels = false
+        /// A web page is told line by line as it is laid out.
+        var isPage = false
         var window: ScreenWindowTarget?
         /// When what the window says last changed.
         var steadySince = ContinuousClock.now - .seconds(3600)
@@ -64,7 +68,7 @@ enum WindowLook {
     static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false, first: (@Sendable (View) -> Void)? = nil) async -> View {
         let clock = ContinuousClock(), began = clock.now, listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .milliseconds(300))
         var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
-        var last: [String]?, steadySince = clock.now, still = Stillness(), first = first
+        var last: [String]?, steadySince = clock.now, still = Stillness(), first = first, newPage: String?
         while true {
             if screenIsChanging, let tell = first, case let hint = EnvironmentProbe.frontmostTarget(), hint.windowID == nil, let pid = hint.processID, Keys.isAnswering(pid) {
                 first = nil
@@ -101,24 +105,66 @@ enum WindowLook {
                 let rows = ["\(front.windowID ?? 0) \(window.title)"] + OnePlan.rows(OnePlan.usable(controls).filter { $0.role != "AXRow" })
                 if rows != last { steadySince = clock.now }
                 func view() async -> (View, isEmptyList: Bool) {
-                    let read = await session.withValues(controls, for: hasState)
+                    let inPage = Set(await session.pageIDs)
+                    let read = await session.withValues(controls) { hasState($0) && !($0.role == "AXButton" && inPage.contains($0.id)) }
                     let hasRows = read.contains { $0.role == "AXRow" }
                     let cells = hasRows ? await session.cells(maxRows: isThorough ? 200 : maxRows, budget: .milliseconds(isThorough ? 600 : 120)) : .init(isEmptyList: await session.hasEmptyList())
                     let panels = await session.panels(), inPanels = panels.reduce(into: Set<String>()) { $0.formUnion($1.controls) }, app = QuickPick.appName(front.bundleID ?? "")
-                    let beside = panels.map { panel in
+                    let onTop = panels.filter(\.isPopover).map { panel in "\nOn top of the window a pop-up is open. " + Self.lines(ofPopover: read.filter { panel.controls.contains($0.id) }) }.joined()
+                    let beside = panels.filter { !$0.isPopover }.map { panel in
                         "\nIts panel\(panel.title.isEmpty ? "" : " “\(panel.title)”") is open too. In it:\n"
                             + describe(read.filter { panel.controls.contains($0.id) }, app: app, title: "", isThorough: isThorough).split(separator: "\n").dropFirst().joined(separator: "\n")
                     }.joined()
-                    return (View(text: describe(read.filter { !inPanels.contains($0.id) }, app: app, title: window.title, cells: cells, isThorough: isThorough) + beside + (await session.isPartial ? "\n(the window holds more than Perry read: its picture shows the rest)" : "") + (document.map { "\n" + $0 } ?? ""),
-                                 shown: OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), hasPanels: !panels.isEmpty, window: window, steadySince: steadySince), cells.isEmptyList)
+                    let ids = Set(await session.pageIDs), onPage = read.filter { ids.contains($0.id) }
+                    let page = await session.pageText(maxBytes: isThorough ? 40_000 : 200_000)
+                    // A page of nothing but plain text has no pieces with names.
+                    guard !onPage.isEmpty || !page.isEmpty else {
+                        let paper = await session.paperText(maxBytes: isThorough ? 60_000 : maxPaperBytes)
+                        let saidInPaper = WindowEyes.Writing.bare(paper.joined())
+                        let document = document ?? (paper.isEmpty ? CursorText.unnamed(front.processID, among: read) : nil)
+                        return (View(text: describe(read.filter { !inPanels.contains($0.id) && !(!paper.isEmpty && $0.role == "AXStaticText" && saidInPaper.contains(WindowEyes.Writing.bare($0.value ?? $0.label))) }, app: app, title: window.title, place: front.processID.flatMap(FileStep.open(in:)).map(FileFinder.short), cells: cells, isThorough: isThorough) + onTop + beside + (await session.isPartial ? partly : "") + (document.map { "\n" + $0 } ?? "")
+                                        + (paper.isEmpty ? "" : "\nThe document in it says, word for word\(isThorough ? "" : " (from the page on screen; screen.observe reads more)"):\n" + withoutSecrets(paper.joined(separator: "\n"))),
+                                     shown: paper + OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), hasPanels: !panels.isEmpty, window: window, steadySince: steadySince), cells.isEmptyList)
+                    }
+                    let address = await session.pageAddress
+                    let seen = await session.seen(on: onPage), words = VerifiedAXSession.words(on: onPage, seen: seen), isNew = !isThorough && lastPage.withLock { $0 != "\(runID) \(address ?? window.title)" }
+                    let more: String
+                    if isThorough || isNew {
+                        let pieces = await session.wholePage(budget: .milliseconds(isThorough ? 500 : 90)), elsewhere = pieces.filter { !ids.contains($0.id) }
+                        let far = await session.seen(on: elsewhere, budget: .milliseconds(isThorough ? 300 : 60)), said = VerifiedAXSession.words(on: elsewhere, seen: far)
+                        let usable = Set(OnePlan.usable(pieces).map(\.id))
+                        var text = PageText(page)
+                        for piece in pieces {
+                            let isOnScreen = ids.contains(piece.id)
+                            let shown = seen[piece.id] ?? far[piece.id]
+                            text.add(.init(said: shown.map { [$0] } ?? [piece.role == "AXStaticText" ? piece.value : nil, piece.label].compactMap(\.self), mark: isOnScreen ? nil : marked(piece, words: said, usable: usable), isOnScreen: isOnScreen))
+                        }
+                        let (further, isCut) = text.beyondScreen(maxBytes: isThorough ? 40_000 : maxElsewhere)
+                        more = further.isEmpty ? "" : "\nThe rest of the page, further down or up (press and type reach these by name as well, without scrolling):\n\(further.joined(separator: "\n"))" + (isCut ? "\n\(isThorough ? "(and more)" : seeAll)" : "")
+                    } else {
+                        let (up, down) = await session.goesOn
+                        more = goesOn(page, past: onPage.map { $0.value ?? $0.label } + onPage.map(\.label) + words.values)
+                            ? "\n(\(down ? up ? "The page goes on past what is on screen." : "The page goes on further down." : "This is the bottom of the page. The rest of it is above.") screen.observe reads all of it at once, without scrolling.)" : ""
+                    }
+                    if isNew { newPage = "\(runID) \(address ?? window.title)" }
+                    return (View(text: "In front: \(app)\(window.title.isEmpty || window.title == app ? "" : ", “\(window.title)”")\n" + Self.lines(of: onPage, words: words, among: read, maxBytes: isThorough ? 40_000 : 9000) + more
+                                    + "\nAround the page, in \(app) itself:\n" + describe(read.filter { !inPanels.contains($0.id) && !ids.contains($0.id) && $0.role != "AXStaticText" }, app: app, title: "", isThorough: isThorough).split(separator: "\n").dropFirst().joined(separator: "\n") + onTop + beside + (await session.isPartial ? partly : "") + (document.map { "\n" + $0 } ?? ""),
+                                 shown: page + OnePlan.texts(read) + cells.rows.values.flatMap(\.self) + [document].compactMap(\.self), hasPanels: !panels.isEmpty, isPage: true, window: window, steadySince: steadySince), false)
                 }
-                if isLast || (rows == last && (clock.now - steadySince >= steadyFor || hasSettled(window, since: observations?.errand(runID: runID).actedAt))) {
+                let isLoading = if screenIsChanging, clock.now - began < pageLimit { await session.isLoadingPage() } else { false }
+                let isFilling = if screenIsChanging { await session.isFilling() } else { false }
+                let isEmptyPage = screenIsChanging ? await session.isEmptyPage() : false
+                if isFilling || isEmptyPage && clock.now - steadySince < blankPageFor || isLoading && clock.now - steadySince < (isEmptyPage ? emptyPageFor : steadyPageFor) {
+                    deadline = max(deadline, clock.now + .milliseconds(900))
+                } else if isLast || (rows == last && (clock.now - steadySince >= steadyFor || hasSettled(window, since: observations?.errand(runID: runID).actedAt))) {
                     let (view, isEmptyList) = await view()
-                    if isEmptyList, !Task.isCancelled, clock.now < listDeadline {
+                    if isEmptyList, !Task.isCancelled, clock.now < (emptyWindow.withLock { $0 } == window.windowID ? min(listDeadline, began + knownEmptyLimit) : listDeadline) {
                         PerfMark.write("do.look.empty_list", runID: runID)
                         try? await Task.sleep(for: .milliseconds(100))
                         continue
                     }
+                    if isEmptyList, clock.now >= listDeadline { emptyWindow.withLock { $0 = window.windowID } }
+                    if let newPage { lastPage.withLock { $0 = newPage } }
                     return view
                 }
                 if let tell = first {
@@ -130,7 +176,7 @@ enum WindowLook {
                 WindowEyes.remember(window.bundleID, isBlind: false)
             } else if isLast || WindowEyes.isBlind(front.bundleID) || isStill {
                 if isLast, !opened.isUnavailable, screenIsChanging, let bundleID = front.bundleID { WindowEyes.remember(bundleID, isBlind: true) }
-                return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then click takes pixels from its picture.", isReadable: false)
+                return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then click takes places from its picture.", isReadable: false)
             }
             try? await Task.sleep(for: .milliseconds(30))
         }
@@ -162,7 +208,27 @@ enum WindowLook {
               !TrustGuard().isAppBlocked(bundleID) else { return View(text: NamedStepsTool.noWindow.prefix(1).uppercased() + NamedStepsTool.noWindow.dropFirst(), isReadable: false) }
         PerfMark.mark("do.no_window")
         let commands = MenuCommand.listing(await MenuCommand.entries(pid), maxBytes: 2500)
-        return View(text: "In front: \(QuickPick.appName(bundleID)), with no window open\(Keys.isAnswering(pid) ? ". If the user means something they have open, like “this page”, it isn't: ask which one instead of searching for it" : " yet, because it is busy. Look once more").\(commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")", hasWindow: false)
+        let isAnswering = Keys.isAnswering(pid)
+        if !isAnswering, let seconds = Keys.deadFor(pid) {
+            return View(text: "In front: \(QuickPick.appName(bundleID)), with no window. It hasn't answered for \(seconds) seconds, so it is stuck, and opening it again, waiting or looking won't change that. If another app does this just as well, use that one. If not, tell the user it isn't responding.", hasWindow: false)
+        }
+        return View(text: "In front: \(QuickPick.appName(bundleID)), with no window open\(isAnswering ? ". If the user means something they have open, like “this page”, it isn't: ask which one instead of searching for it" : " yet, because it is busy. Look once more").\(commands.isEmpty ? "" : "\nIts menu commands, for menu steps:\n\(commands)")", hasWindow: false)
+    }
+
+    /// What macOS asks about an app, such as whether it may read the Desktop, comes in a window of its own beside it. The app looks
+    /// merely stuck until the user has answered.
+    @concurrent static func waitingForUser(_ app: String) async -> String? {
+        let asking = Set((WindowList.copy(.optionOnScreenOnly) ?? []).filter { $0[kCGWindowLayer as String] as? Int ?? 0 > 0 }.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+            .filter { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier.map { TrustGuard.systemPromptBundleIDs.contains($0.lowercased()) } == true }
+        for pid in asking {
+            for window in AXQuery.elements(AXUIElementCreateApplication(pid), kAXWindowsAttribute) {
+                let said = AXQuery.elements(window, kAXChildrenAttribute).filter { AXQuery.string($0, kAXRoleAttribute) == kAXStaticTextRole }.compactMap { AXQuery.string($0, kAXValueAttribute) }
+                guard let question = said.first(where: { $0.localizedCaseInsensitiveContains("“\(app)”") }) else { continue }
+                PerfMark.mark("do.waiting_for_user")
+                return "macOS is asking the user, in a window of its own: \(question.prefix(200)) What \(app) was told to do may be waiting for that, and \(GivingUp.onlyTheUser). If the rest can't be done without it, stop and tell them to answer it."
+            }
+        }
+        return nil
     }
 
     /// macOS sends a frame whenever a window draws anything, so none for a while after the last step means that it is done.
@@ -173,24 +239,117 @@ enum WindowLook {
 
     /// A closing panel and the window that replaces it can each hold still for a frame or two.
     private static let steadyFor: Duration = .milliseconds(90)
+    /// Some pages go on loading adverts for as long as they are open.
+    private static let steadyPageFor: Duration = .milliseconds(600), emptyPageFor: Duration = .seconds(4)
+    /// A page says that it has loaded while it is still blank.
+    private static let blankPageFor: Duration = .milliseconds(1500)
+    static let pageLimit: Duration = .seconds(8)
+
+    private static let partly = "\n(the window holds more than Perry read: its picture shows the rest)"
+    /// The window whose list was still empty after a full wait, so it isn't waited for as long again.
+    private static let emptyWindow = OSAllocatedUnfairLock<Int64?>(initialState: nil), knownEmptyLimit: Duration = .milliseconds(400)
+    /// The page whose whole text the model has had.
+    private static let lastPage = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private static let maxElsewhere = 6000
+
+    /// What a page says that can't be seen without scrolling. Told once for each page: the model would spend a turn on every scroll.
+    private static func goesOn(_ page: [String], past shown: [String]) -> Bool {
+        let seen = shown.map(PreparedText.key), names = Set(seen), long = Set(seen.filter { $0.count >= 12 })
+        return page.contains { line in
+            let key = PreparedText.key(line)
+            return !names.contains(key) && !long.contains { key.contains($0) || $0.contains(key) }
+        }
+    }
+
+    private static let seeAll = "(and more: screen.observe reads the whole page at once, without scrolling)"
+
+    /// A web page as it is laid out, so that each button stands beside what it belongs to.
+    static func lines(of page: [VerifiedControl], words: [String: String] = [:], among everything: [VerifiedControl]? = nil, maxBytes: Int) -> String {
+        let numbers = SpotRunner.numbers(of: page, among: everything ?? page), menu = page.filter { $0.role == "AXMenuItem" }
+        let (lines, isCut) = laidOut(page.filter { $0.role != "AXMenuItem" }, words: words, numbers: numbers, maxBytes: maxBytes)
+        // Pages write a menu far from what opened it, where its choices look like more of the same names.
+        let choices = menu.isEmpty ? "" : "In its menu: \(laidOut(menu, words: words, numbers: numbers, maxBytes: maxBytes).lines.joined(separator: " "))\n"
+        return "The page on screen, line by line ([name] can be pressed, ▾ opens a menu, ✎ takes text, ☑ is on, ☐ is off):\n" + choices + lines.joined(separator: "\n") + (isCut ? "\n(and more: screen.observe lists it)" : "")
+    }
+
+    private static func lines(ofPopover controls: [VerifiedControl]) -> String {
+        var rows: [(top: CGFloat, bottom: CGFloat, controls: [VerifiedControl])] = []
+        for control in controls.sorted(by: { $0.frame.midY < $1.frame.midY }) {
+            if let last = rows.last, (last.top...last.bottom).contains(control.frame.midY) { rows[rows.count - 1].controls.append(control) } else { rows.append((control.frame.minY, control.frame.maxY, [control])) }
+        }
+        return "In it, line by line ([name] can be pressed, ▾ opens a menu, ✎ takes text, ☑ is on, ☐ is off):\n"
+            + laidOut(rows.flatMap { $0.controls.sorted { $0.frame.minX < $1.frame.minX } }, words: [:], maxBytes: 4000).lines.joined(separator: "\n")
+    }
+
+    private static func laidOut(_ page: [VerifiedControl], words: [String: String], numbers: [String: Int] = [:], maxBytes: Int) -> (lines: [String], isCut: Bool) {
+        let usable = Set(OnePlan.usable(page).map(\.id))
+        var lines: [String] = [], line = "", span: ClosedRange<CGFloat>?, right: CGFloat = 0, bytes = 0, isCut = false, around: [VerifiedControl] = []
+        for control in page {
+            let isText = control.role == "AXStaticText", frame = control.frame
+            let said: String
+            if isText {
+                let text = PreparedText.shown(control.value ?? control.label), key = PreparedText.key(text)
+                guard !text.isEmpty, !around.contains(where: { (VerifiedPlan.isBox($0.role) || $0.role == DateBox.role) && $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) || $0.frame.insetBy(dx: -2, dy: -2).contains(CGPoint(x: frame.minX, y: frame.midY)) && PreparedText.key($0.label + (words[$0.id] ?? "")).contains(key) }) else { continue }
+                said = text
+            } else {
+                guard let mark = marked(control, words: words, usable: usable, number: numbers[control.id]) else { continue }
+                around = around.suffix(5) + [control]
+                said = mark
+            }
+            bytes += said.utf8.count + 3
+            guard bytes <= maxBytes else { isCut = true; break }
+            let overlap = span.map { min($0.upperBound, frame.maxY) - max($0.lowerBound, frame.minY) } ?? 0
+            if !line.isEmpty, overlap >= min(frame.height, span.map { $0.upperBound - $0.lowerBound } ?? 0) * 0.5 {
+                line += (isText && frame.minX - right < 12 ? " " : frame.minX - right > 24 ? " | " : " ") + said
+            } else {
+                if !line.isEmpty { lines.append(line) }
+                (line, span) = (said, frame.minY...max(frame.minY, frame.maxY))
+            }
+            right = frame.maxX
+        }
+        if !line.isEmpty { lines.append(line) }
+        return (lines, isCut)
+    }
+
+    /// How a control is shown among the words of a page.
+    private static func marked(_ control: VerifiedControl, words: [String: String], usable: Set<String>, number: Int? = nil) -> String? {
+        let isField = VerifiedPlan.isBox(control.role), isSecret = isField && PreparedText.isPassword(control.label), isSlider = VerifiedAXSession.sliderRoles.contains(control.role), isDate = control.role == DateBox.role
+        guard control.role != "AXStaticText", isSecret || isSlider || isDate || usable.contains(control.id) else { return nil }
+        let name = "[\(cut(control.label, 160))\(number.map { " #\($0)" } ?? "")]"
+        if isSecret { return "✎\(name) (only the user types here)" }
+        if isField { return "✎\(name)\(PreparedText.isSecret(control.label) ? "" : state(control, 400))" }
+        if isDate { return "✎\(name)\(state(control, 80))" }
+        if isSlider { return "slider \(name)\(state(control, 80))" }
+        return switch control.role {
+        case "AXCheckBox", "AXRadioButton": (control.value == "1" ? "☑" : "☐") + name
+        case "AXPopUpButton", "AXMenuButton": "▾\(name)\(state(control, 80))"
+        default: name + (words[control.id].map { " “\(cut($0, 200))”" } ?? "")
+        }
+    }
 
     static func told(_ document: String, isThorough: Bool = false) -> String {
         if document.allSatisfy(\.isWhitespace) { return "The cursor is in an empty document. type \"<text>\" writes in it." }
-        // Line by line: one pattern for the whole line takes seconds on a long paragraph.
-        let secret = #/(?i)passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=]/#
-        let document = document.split(separator: "\n", omittingEmptySubsequences: false).map { $0.firstMatch(of: secret) == nil ? $0 : "(a line about a password or a key, which Perry doesn't pass on)" }.joined(separator: "\n")
+        let document = withoutSecrets(document)
         let start = String(decoding: document.utf8.prefix(isThorough ? 60_000 : CursorText.maxShownBytes), as: UTF8.self)
         return "The cursor is in a document that says\(start.utf8.count < document.utf8.count ? " (the start of it\(isThorough ? "" : ", screen.observe reads more"))" : ""):\n\(start)"
     }
 
+    private static func withoutSecrets(_ document: String) -> String {
+        // Line by line: one pattern for the whole line takes seconds on a long paragraph.
+        let secret = #/(?i)passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=]/#
+        return document.split(separator: "\n", omittingEmptySubsequences: false).map { $0.firstMatch(of: secret) == nil ? $0 : "(a line about a password or a key, which Perry doesn't pass on)" }.joined(separator: "\n")
+    }
+
+    private static let maxPaperBytes = 6000
+
     private static func hasState(_ control: VerifiedControl) -> Bool {
-        (VerifiedPlan.isField(control.role) || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(control.role) || VerifiedAXSession.sliderRoles.contains(control.role)) && !PreparedText.isSecret(control.label)
+        (VerifiedPlan.isBox(control.role) || ["AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXButton"].contains(control.role) || control.role == DateBox.role || VerifiedAXSession.sliderRoles.contains(control.role)) && !PreparedText.isSecret(control.label)
     }
 
     private static let maxControls = 120, maxTexts = 60, maxShownBytes = 4000, maxRows = 30, maxCellBytes = 3000
 
     static func describe(
-        _ everything: [VerifiedControl], app: String, title: String, cells: VerifiedAXSession.Cells = .init(), isThorough: Bool = false
+        _ everything: [VerifiedControl], app: String, title: String, place: String? = nil, cells: VerifiedAXSession.Cells = .init(), isThorough: Bool = false
     ) -> String {
         // Asking to look means that the usual list was not enough.
         let maxControls = isThorough ? 600 : maxControls, maxTexts = isThorough ? 600 : maxTexts, maxShownBytes = isThorough ? 40_000 : maxShownBytes, maxCellBytes = isThorough ? 20_000 : maxCellBytes, maxName = isThorough ? 400 : 100
@@ -207,11 +366,12 @@ enum WindowLook {
         usable += everything.filter { VerifiedPlan.isField($0.role) && $0.enabled && PreparedText.isPassword($0.label) }.map {
             VerifiedControl(id: $0.id, role: $0.role, label: $0.label + " (only the user types here)", value: nil, enabled: true, frame: $0.frame)
         }
-        usable += everything.filter { VerifiedAXSession.sliderRoles.contains($0.role) && $0.enabled }
+        usable += everything.filter { (VerifiedAXSession.sliderRoles.contains($0.role) || $0.role == DateBox.role) && $0.enabled }
         var groups: [(kind: String, names: [String])] = []
+        let namesakes = namesakes(among: usable, in: everything, cells: cells)
         for control in usable.prefix(maxControls) {
             let kind = QuickPick.kind(control.role)
-            let name = cut(control.label, maxName) + (hasState(control) ? state(control, isThorough ? 2000 : 80) : cells.selected.contains(control.id) ? " (selected)" : "")
+            let name = (namesakes[control.id] ?? cut(control.label, maxName)) + (hasState(control) ? state(control, isThorough ? 2000 : 80) : cells.selected.contains(control.id) ? " (selected)" : "")
             if let index = groups.firstIndex(where: { $0.kind == kind }) { groups[index].names.append(name) } else { groups.append((kind, [name])) }
         }
         var texts: [String] = [], bytes = 0, isCut = false
@@ -220,7 +380,7 @@ enum WindowLook {
             guard bytes <= maxShownBytes, texts.count < maxTexts else { isCut = true; break }
             texts.append(text)
         }
-        return "In front: \(app)\(title.isEmpty || title == app ? "" : ", “\(title)”")\n"
+        return "In front: \(app)\(title.isEmpty || title == app ? "" : ", “\(title)”")\(place.map { " (\($0))" } ?? "")\n"
             + groups.map { "\($0.kind): \(folded($0.names).joined(separator: " | "))" }.joined(separator: "\n")
             + (usable.count > maxControls ? "\n(\(usable.count - maxControls) more controls\(isThorough ? "" : ": screen.observe lists them"))" : "")
             + (table.isEmpty ? "" : "\nlist rows\(cells.columns.contains { !$0.isEmpty } ? " (\(cells.columns.joined(separator: " | ")))" : "")\(extent(of: table.count, cells)):\n" + table.joined(separator: "\n"))
@@ -239,6 +399,29 @@ enum WindowLook {
             } else {
                 told.append(text)
                 caption = text.hasSuffix(":") ? control.frame : nil
+            }
+        }
+        return told
+    }
+
+    /// "Edit Details #2 (Head torch)" for the second of three buttons called Edit Details, when what they stand beside tells them apart.
+    private static func namesakes(among usable: [VerifiedControl], in everything: [VerifiedControl], cells: VerifiedAXSession.Cells) -> [String: String] {
+        let pressable = usable.filter { ["AXButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton", "AXLink", "AXTextField"].contains($0.role) }
+        let rows = everything.filter { $0.role == "AXRow" }, texts = everything.filter { $0.role == "AXStaticText" }
+        var told: [String: String] = [:]
+        for (_, same) in Dictionary(grouping: pressable, by: { PreparedText.key($0.label) }) where (2...20).contains(same.count) {
+            let beside = same.map { control -> String? in
+                let center = CGPoint(x: control.frame.midX, y: control.frame.midY)
+                if let row = rows.last(where: { $0.frame.contains(center) }) { return cells.rows[row.id]?.first ?? row.label }
+                return texts.filter { $0.frame.maxX <= control.frame.minX + 2 && ($0.frame.minY...$0.frame.maxY).contains(center.y) }.max { $0.frame.maxX < $1.frame.maxX }.map { $0.value ?? $0.label }
+            }
+            guard Set(beside.compactMap(\.self)).count > 1 else {
+                // Two days that begin with T, side by side after the same word.
+                if same.count <= 3 { for control in same { told[control.id] = SpotRunner.numbered(cut(control.label, 100), control, in: everything) } }
+                continue
+            }
+            for (control, beside) in zip(same, beside) {
+                if let beside { told[control.id] = "\(SpotRunner.numbered(cut(control.label, 100), control, in: everything)) (\(cut(beside, 40)))" }
             }
         }
         return told
@@ -270,6 +453,8 @@ enum WindowLook {
     private static func state(_ control: VerifiedControl, _ most: Int) -> String {
         guard let value = control.value, !value.isEmpty else { return "" }
         if ["AXCheckBox", "AXRadioButton"].contains(control.role) { return value == "1" ? " (on)" : value == "0" ? " (off)" : "" }
+        // "Input Unit" is a button that opens a menu, and only its value says which unit was chosen.
+        if control.role == "AXButton", !value.contains(where: \.isLetter) || value == control.label { return "" }
         return " = \(cut(value, most))"
     }
 }

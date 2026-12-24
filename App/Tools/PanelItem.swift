@@ -1,7 +1,7 @@
 import AppKit
 import os
 
-/// Anything in an Open or Save panel. A process of macOS draws the files there, so a click sent to the app never reaches them.
+/// Anything in an Open or Save panel, or in a sheet that may hold one. A process of macOS draws the files there, so a click sent to the app never reaches them.
 struct PanelItem: @unchecked Sendable {
     private let element: AXUIElement
 
@@ -12,11 +12,26 @@ struct PanelItem: @unchecked Sendable {
         let app = AXUIElementCreateApplication(window.processID)
         AXUIElementSetMessagingTimeout(app, 0.1)
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit, AXQuery.string(hit, kAXRoleAttribute) == kAXSplitGroupRole || isPanel(hit),
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit,
+              AXQuery.string(hit, kAXRoleAttribute) == kAXSplitGroupRole || isPanel(hit) || AXQuery.frontWindow(app).flatMap({ AXQuery.string($0, kAXRoleAttribute) }) == kAXSheetRole,
               case .controls(let controls, let session, _, _) = await SharedLook.open(EnvironmentProbe.frontmostTarget(), runID: runID),
               let item = controls.first(where: { $0.role != kAXImageRole && VerifiedPlan.pressableRoles.contains($0.role) && $0.frame.contains(point) })
                 ?? controls.first(where: { $0.role == kAXImageRole && $0.frame.insetBy(dx: -12, dy: -4).union($0.frame.height > 40 ? $0.frame.offsetBy(dx: 0, dy: 24) : $0.frame).contains(point) }) else { return nil }
         return await session.panelItem(item.id)
+    }
+
+    /// The name under a button in a toolbar counts as part of the button, and in some apps only its picture takes clicks.
+    static func inToolbar(at point: CGPoint, runID: UUID) async -> PanelItem? {
+        guard case .controls(let controls, let session, _, _) = await SharedLook.open(EnvironmentProbe.frontmostTarget(), runID: runID),
+              let control = controls.first(where: { $0.enabled && [kAXButtonRole, kAXCheckBoxRole, kAXMenuButtonRole, kAXPopUpButtonRole].contains($0.role) && $0.frame.contains(point) }),
+              let item = await session.panelItem(control.id) else { return nil }
+        var holder = AXQuery.element(item.element, kAXParentAttribute)
+        for _ in 0..<4 {
+            guard let parent = holder else { return nil }
+            if AXQuery.string(parent, kAXRoleAttribute) == kAXToolbarRole { return item }
+            holder = AXQuery.element(parent, kAXParentAttribute)
+        }
+        return nil
     }
 
     static func isPanel(_ window: AXUIElement) -> Bool { ["open-panel", "save-panel", "GoToWindow"].contains(AXQuery.string(window, kAXIdentifierAttribute) ?? "") }

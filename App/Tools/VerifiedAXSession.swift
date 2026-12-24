@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import PerryCore
+import os
 
 /// Reads and acts on one window's accessibility tree, and proves on every call that the window is still the
 /// one it was given. Every read and perform blocks on the target app, and any doubt throws instead of guessing.
@@ -34,17 +35,21 @@ actor VerifiedAXSession {
         /// The part of the screen it can be seen in.
         let clip: CGRect
         var palette: Palette?
+        var isInPage = false
+        var date: DateBox?
     }
 
     /// What floats above the window and leaves it the focus: Colours, Fonts, an inspector.
     private struct Palette {
         let element: AXUIElement, id: CGWindowID, frame: CGRect
+        /// Part of the window, and on top of it until it closes.
+        var isPopover = false
     }
 
     /// The app's floating panels, by their titles, and the controls of the last reading that are in them.
-    func panels() -> [(title: String, controls: Set<String>)] {
+    func panels() -> [(title: String, isPopover: Bool, controls: Set<String>)] {
         Dictionary(grouping: held.values.filter { $0.palette != nil }) { $0.palette!.id }.sorted { $0.key < $1.key }.map { _, held in
-            (AXQuery.string(held[0].palette!.element, kAXTitleAttribute) ?? "", Set(held.map(\.control.id)))
+            held[0].palette!.isPopover ? ("", true, Set(held.map(\.control.id))) : (AXQuery.string(held[0].palette!.element, kAXTitleAttribute) ?? "", false, Set(held.map(\.control.id)))
         }
     }
 
@@ -88,6 +93,9 @@ actor VerifiedAXSession {
     private var smallContainers = Set<AXUIElement>()
     private var held: [String: Held] = [:]
     private var readWindow: (element: AXUIElement, frame: CGRect)?
+    private var page: AXUIElement?
+    private var pageArea = CGRect.infinite
+    private var paper: [(element: AXUIElement, frame: CGRect, isOnScreen: Bool)] = []
 
     init(target: ScreenWindowTarget, spokenLabels: Bool = false, quick: Bool = false) {
         self.quick = quick
@@ -134,33 +142,75 @@ actor VerifiedAXSession {
     private func scan(valueLabels: Set<String>, deadline: ContinuousClock.Instant) throws -> [VerifiedControl] {
         if readMark != nil { readMark = changes.changeCount }
         held = [:]
-        isPartial = false
-        readWindow = nil
+        (isPartial, isWorking) = (false, false)
+        (readWindow, page, paper) = (nil, nil, [])
         generation += 1
         let (window, frame, root) = try focusedRoot()
 
-        var found: [Held] = [], unnamed: [(node: Node, clip: CGRect, palette: Palette?)] = [], hinted: [(index: Int, node: Node)] = []
+        var found: [Held] = [], unnamed: [(node: Node, clip: CGRect, palette: Palette?, isInPage: Bool)] = [], nameless = unnamed, hinted: [(index: Int, node: Node)] = []
         var nextSmall = Set<AXUIElement>()
         var queue: [(element: AXUIElement, depth: Int, clip: CGRect, isItem: Bool, palette: Palette?)] = [(window, 0, frame, false, nil)]
-        if quick { queue += palettes().map { ($0.element, 1, $0.frame, false, $0) } }
+        var inPage = Set<AXUIElement>(), dates: [(piece: DateBox.Piece, at: Int, node: Node, clip: CGRect, palette: Palette?, isInPage: Bool)] = [], dateAreas: [(frame: CGRect, title: String)] = []
+        if quick { queue += (palettes() + FloatingPiece.lists(over: target).map { Palette(element: $0.element, id: $0.id, frame: $0.frame, isPopover: true) }).map { ($0.element, 1, $0.frame, false, $0) } }
         var seen: [CFHashCode: [AXUIElement]] = [:]
-        var index = 0
-        while index < queue.count {
+        var index = 0, hasPointed = false
+        while true {
+            if index == queue.count {
+                // A page from another site is drawn by another process, and the window can go on naming the page before it, which is gone.
+                guard quick, inPage.isEmpty, !hasPointed, AppTools.isBrowser(target.bundleID) else { break }
+                hasPointed = true
+                guard let shown = pageUnder(CGPoint(x: frame.midX, y: frame.midY)), page.map({ !CFEqual($0, shown) }) ?? true else { break }
+                PerfMark.mark("quick.page_by_place")
+                page = nil
+                queue.append((shown, 1, frame, false, nil))
+            }
             try Self.check(deadline)
-            let (element, depth, clip, isItem, palette) = queue[index]
+            var (element, depth, clip, isItem, palette) = queue[index]
             index += 1
             var owner: pid_t = 0
             guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID || PanelItem.isTrusted(owner) else { continue }
-            let node = try depth == 0 ? root : Node(element, extra: smallContainers.contains(element) ? .children : .none)
-            if node.hidden { continue }
+            let isInPage = inPage.contains(element)
+            let read = isInPage ? try? Node(element, extra: .none) : try depth == 0 ? root : Node(element, extra: smallContainers.contains(element) ? .children : .none)
+            // A page replaces its pieces all the time, so one that has gone says nothing about the rest.
+            guard let node = read, !node.hidden else { continue }
             let role = node.role
-            if role != kAXImageRole || isItem, let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: quick, isItem: isItem) {
-                if quick, node.isNamedByHint { hinted.append((found.count, node)) }
-                found.append(Held(element: element, control: control, clip: clip, palette: palette))
+            if role == "AXWebArea", page == nil { (page, pageArea) = (element, clip) }
+            if role == "AXPage" {
+                let isOnScreen = node.frame.map { $0.intersects(clip) } ?? false
+                paper.append((element, node.frame ?? .zero, isOnScreen))
+                if !isOnScreen { continue }
+            }
+            if isInPage, Self.workingRoles.contains(role), AXQuery.raw(element, kAXValueAttribute) == nil { isWorking = true }
+            if quick, role == DateBox.role || isInPage && role == kAXIncrementorRole, let area = node.frame, clip.intersects(area) {
+                if role == DateBox.role, isInPage {
+                    dateAreas.append((area, node.title ?? ""))
+                    continue
+                }
+                if let piece = DateBox.Piece(element, role: role, name: node.title, frame: area) {
+                    dates.append((piece, found.count, node, clip, palette, isInPage))
+                    continue
+                }
+            }
+            if role != kAXImageRole || isItem, let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: quick, isItem: isItem, isInPage: isInPage) {
+                if quick, node.isNamedByHint || node.isNamedByChoice { hinted.append((found.count, node)) }
+                found.append(Held(element: element, control: control, clip: clip, palette: palette, isInPage: isInPage))
             } else if quick, Self.captionedRoles.contains(role), node.values[1] as? String != kAXSecureTextFieldSubrole {
-                unnamed.append((node, clip, palette))
+                unnamed.append((node, clip, palette, isInPage))
+            } else if quick, Self.pressedRoles.contains(role), !Self.windowParts.contains(node.values[1] as? String ?? ""), node.values[3] as? Bool != false {
+                nameless.append((node, clip, palette, isInPage))
             }
             if Self.childlessRoles.contains(role) { continue }
+            if quick, role == kAXPopoverRole, let area = node.frame, let piece = FloatingPiece.at(CGPoint(x: area.midX, y: area.midY), over: target) {
+                (depth, clip, palette) = (1, area, Palette(element: element, id: piece.id, frame: piece.frame, isPopover: true))
+            }
+            if quick, role == "AXWebArea", let shown = Self.shown(on: element) {
+                for piece in shown where !inPage.contains(piece) {
+                    inPage.insert(piece)
+                    queue.append((piece, depth + 1, clip, false, palette))
+                }
+                continue
+            }
+            if isInPage { continue }
             var children = quick && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
                 ? AXQuery.elements(element, kAXVisibleRowsAttribute) : node.children
             if quick, ["AXTable", "AXOutline"].contains(role), let header = AXQuery.element(element, kAXHeaderAttribute) {
@@ -185,12 +235,26 @@ actor VerifiedAXSession {
         }
         guard CFEqual(try verifiedWindow().window, window) else { throw Failure.windowChanged }
         if !unnamed.isEmpty {
-            let texts = found.map(\.control).filter { $0.role == "AXStaticText" }
-            for (node, clip, palette) in unnamed {
-                let isSlider = Self.sliderRoles.contains(node.role)
-                guard let beside = node.frame.flatMap({ Self.caption(of: $0, among: texts) ?? (isSlider ? Self.captionAbove(or: $0, among: texts) ?? "slider" : nil) }),
-                      let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside) else { continue }
-                found.append(Held(element: node.element, control: control, beside: beside, clip: clip, palette: palette))
+            let boxes = unnamed.compactMap { $0.node.frame }
+            let everyText = byColumn(found.filter { $0.control.role == "AXStaticText" }, near: boxes)
+            for (node, clip, palette, isInPage) in unnamed {
+                // Words outside the list a box is in are about something else.
+                let texts = everyText.filter { clip.intersects($0.frame) }
+                let isSlider = Self.sliderRoles.contains(node.role), isBox = node.role == kAXCheckBoxRole, isField = node.role == kAXTextFieldRole
+                guard let beside = node.frame.flatMap({ (isBox ? Self.captionAfter($0, among: texts) : nil) ?? Self.caption(of: $0, among: texts) ?? (isField ? Self.captionOver($0, among: texts) : nil) ?? (isSlider ? Self.captionAbove(or: $0, among: texts) ?? Self.unit(of: node.element) ?? "slider" : nil) ?? (paper.isEmpty ? nil : Self.captionFar(from: $0, among: texts, boxes: boxes)) }),
+                      let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside, isInPage: isInPage) else { continue }
+                found.append(Held(element: node.element, control: control, beside: beside, clip: clip, palette: palette, isInPage: isInPage))
+            }
+        }
+        if !nameless.isEmpty {
+            let known = found.map(\.control), texts = known.filter { $0.role == "AXStaticText" && $0.label.contains(where: \.isLetter) }
+            var told = 0
+            for (node, clip, palette, isInPage) in nameless where told < Self.maxNameless {
+                guard let area = node.frame, area.width >= 10, area.height >= 10, area.width <= 240, area.height <= 120, clip.contains(CGPoint(x: area.midX, y: area.midY)),
+                      !known.contains(where: { $0.role != "AXStaticText" && area.insetBy(dx: -2, dy: -2).contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }),
+                      let control = node.reading(id: "g\(generation).\(found.count)", clip: clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: Self.placeName(area, in: frame, among: isInPage ? [] : texts), isInPage: isInPage) else { continue }
+                told += 1
+                found.append(Held(element: node.element, control: control, clip: clip, palette: palette, isInPage: isInPage))
             }
         }
         if !hinted.isEmpty {
@@ -198,27 +262,338 @@ actor VerifiedAXSession {
             for (index, node) in hinted {
                 let held = found[index]
                 guard let beside = node.frame.flatMap({ Self.caption(of: $0, among: texts) }),
-                      let control = node.reading(id: held.control.id, clip: held.clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside) else { continue }
-                found[index] = Held(element: held.element, control: control, beside: beside, clip: held.clip, palette: held.palette)
+                      let control = node.reading(id: held.control.id, clip: held.clip, valueLabels: valueLabels, spokenLabels: spokenLabels, rows: true, beside: beside, isInPage: held.isInPage) else { continue }
+                found[index] = Held(element: held.element, control: control, beside: beside, clip: held.clip, palette: held.palette, isInPage: held.isInPage)
             }
         }
-        if found.contains(where: { $0.palette != nil }) {
+        if !dates.isEmpty {
+            let texts = found.map(\.control).filter { $0.role == "AXStaticText" }
+            var boxes: [(at: Int, held: Held)] = []
+            for box in DateBox.grouped(dates.map(\.piece)) {
+                guard let (_, at, node, clip, palette, isInPage) = dates.first(where: { CFEqual($0.piece.element, box.pieces[0].element) }) else { continue }
+                let area = dateAreas.first { $0.frame.insetBy(dx: -2, dy: -2).contains(box.frame) }, own = box.isWritten ? area?.title : node.title
+                let label = own.flatMap { $0.isEmpty ? nil : $0 } ?? Self.caption(of: area?.frame ?? box.frame, among: texts) ?? (box.hasDate ? "Date" : "Time")
+                let control = VerifiedControl(id: "g\(generation).d\(boxes.count)", role: DateBox.role, label: label, value: box.told ?? "", enabled: node.values[3] as? Bool != false, frame: clip.intersection(box.frame))
+                boxes.append((at, Held(element: node.element, control: control, clip: clip, palette: palette, isInPage: isInPage, date: box)))
+            }
+            for (at, held) in boxes.sorted(by: { $0.at > $1.at }) { found.insert(held, at: at) }
+        }
+        if found.contains(where: { $0.palette?.isPopover == true }) {
+            let names = Set(found.filter { $0.palette?.isPopover == true && $0.control.role != "AXStaticText" }.map { PreparedText.key($0.control.label) })
+            found.removeAll { $0.palette?.isPopover != true && $0.control.role != "AXStaticText" && names.contains(PreparedText.key($0.control.label)) }
+        }
+        if found.contains(where: { $0.palette?.isPopover == false }) {
             // A name means what it did before the palette opened.
-            let names = Set(found.filter { $0.palette == nil && $0.control.role != "AXStaticText" }.map { PreparedText.key($0.control.label) })
-            found.removeAll { $0.palette != nil && names.contains(PreparedText.key($0.control.label)) }
+            let names = Set(found.filter { $0.palette?.isPopover != false && $0.control.role != "AXStaticText" }.map { PreparedText.key($0.control.label) })
+            found.removeAll { $0.palette?.isPopover == false && names.contains(PreparedText.key($0.control.label)) }
         }
         if found.contains(where: { Self.sliderRoles.contains($0.control.role) }) {
             // The box beside a slider takes the same number, and says it the way people do.
-            let boxes = Set(found.filter { VerifiedPlan.isField($0.control.role) }.map(\.control.label))
+            let boxes = Set(found.filter { VerifiedPlan.isBox($0.control.role) }.map(\.control.label))
             found.removeAll { Self.sliderRoles.contains($0.control.role) && boxes.contains($0.control.label) }
         }
+        pageIDs = found.filter(\.isInPage).map(\.control.id)
+        if !isWorking { isWorking = found.contains { $0.isInPage && $0.control.role == "AXStaticText" && ($0.control.value ?? $0.control.label).wholeMatch(of: Self.workingWords) != nil } }
         held = Dictionary(uniqueKeysWithValues: found.map { ($0.control.id, $0) })
         smallContainers = nextSmall
         readWindow = (window, frame)
         return found.map(\.control)
     }
 
+    private func pageUnder(_ point: CGPoint) -> AXUIElement? {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        for _ in 0..<60 {
+            guard let element = hit else { return nil }
+            if AXQuery.string(element, kAXRoleAttribute) == "AXWebArea" { return element }
+            hit = AXQuery.element(element, kAXParentAttribute)
+        }
+        return nil
+    }
+
+    private static let maxShown = 1500
+
+    /// What a web page shows right now, in reading order. Safari and Chrome both answer this in one go, where walking a long page takes thousands of
+    /// questions and leaves the browser too busy for anything else.
+    private static func shown(on page: AXUIElement) -> [AXUIElement]? {
+        pieces(of: page, ["AXResultsLimit": maxShown, "AXVisibleOnly": true])
+    }
+
+    private static func pieces(of page: AXUIElement, _ wanted: [String: Any]) -> [AXUIElement]? {
+        let question = ["AXSearchKey": ["AXAnyTypeSearchKey"], "AXDirection": "AXDirectionNext"].merging(wanted) { $1 }
+        var answer: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(page, "AXUIElementsForSearchPredicate" as CFString, question as CFDictionary, &answer) == .success,
+              let pieces = answer as? [AXUIElement], !pieces.isEmpty else { return nil }
+        return pieces
+    }
+
+    var hasPage: Bool { page != nil }
+
+    /// What the web page of the last read shows, in the order it was written.
+    private(set) var pageIDs: [String] = []
+    /// The page says that part of it is still on its way.
+    private(set) var isWorking = false
+    private static let workingRoles: Set<String> = [kAXBusyIndicatorRole, kAXProgressIndicatorRole]
+    private static let workingWords = #/(?i)\W*(?:loading|please wait|wird geladen|laden|chargement|cargando|caricamento|carregando)\b.{0,30}/#
+
+    var pageAddress: String? { page.flatMap { (AXQuery.raw($0, kAXURLAttribute) as? URL)?.absoluteString } }
+
+    /// Everything on the page in the order it was written, as far as the time allows. What is on screen has the names of the last read. None of the
+    /// rest can be acted on from this reading: `reveal` brings it into view first.
+    func wholePage(budget: Duration) -> [VerifiedControl] {
+        guard let page, let pieces = Self.pieces(of: page, ["AXResultsLimit": Self.maxShown]) else { return [] }
+        let deadline = ContinuousClock.now + budget, shown = Dictionary(held.values.filter(\.isInPage).map { ($0.element, $0.control) }) { first, _ in first }
+        let rest = Set(held.values.compactMap(\.date).flatMap { $0.pieces.dropFirst().map(\.element) })
+        far = [:]
+        return pieces.enumerated().compactMap { index, piece in
+            if let control = shown[piece] { return control }
+            if rest.contains(piece) { return nil }
+            guard ContinuousClock.now < deadline, !Task.isCancelled, let control = try? Node(piece, extra: .none).reading(id: "far.\(index)", clip: .infinite, rows: quick, isInPage: true) else { return nil }
+            far[control.id] = piece
+            return control
+        }
+    }
+
+    private var far: [String: AXUIElement] = [:]
+
+    /// Which way the page of the last read goes on. Both ways when it scrolls in a box of its own, whose place can't be told.
+    var goesOn: (up: Bool, down: Bool) {
+        guard let page, let frame = AXQuery.frame(of: page), frame.height > pageArea.height + 8 else { return (true, true) }
+        return (frame.minY < pageArea.minY - 8, frame.maxY > pageArea.maxY + 8)
+    }
+
+    /// What can be seen on each of these, which is nothing for one that is only a picture.
+    func seen(on controls: [VerifiedControl], budget: Duration = .milliseconds(40)) -> [String: String] {
+        let deadline = ContinuousClock.now + budget
+        var seen: [String: String] = [:]
+        for control in controls where ["AXButton", "AXLink", "AXPopUpButton", "AXMenuButton", "AXCheckBox", "AXRadioButton"].contains(control.role) {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { break }
+            seen[control.id] = (held[control.id]?.element ?? far[control.id]).flatMap(Self.said)
+        }
+        return seen
+    }
+
+    /// The words that can be seen on these, where their names say something else: "Edit title of card 9" can show "Coffee machine lease".
+    static func words(on controls: [VerifiedControl], seen: [String: String]) -> [String: String] {
+        var words: [String: String] = [:]
+        for control in controls where !["AXCheckBox", "AXRadioButton"].contains(control.role) {
+            guard let said = seen[control.id] else { continue }
+            let known = PreparedText.key(control.label), new = said.split { !$0.isLetter }.filter { $0.count > 2 && !known.contains(PreparedText.key(String($0))) }
+            // Safari runs a row's columns together, as in "financeInvoice due".
+            let isTold = PreparedText.gist(control.label).contains(PreparedText.gist(said))
+            if !new.isEmpty, !isTold { words[control.id] = said.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        }
+        return words
+    }
+
+    /// Everything this shows, as copying it would give it. Safari and Chrome both answer that for a whole page within a millisecond or two.
+    private static func said(by element: AXUIElement) -> String? {
+        var range: CFTypeRef?, text: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, "AXTextMarkerRangeForUIElement" as CFString, element, &range) == .success, let range,
+              AXUIElementCopyParameterizedAttributeValue(element, "AXStringForTextMarkerRange" as CFString, range, &text) == .success else { return nil }
+        return (text as? String)?.replacing("\u{fffc}", with: "")
+    }
+
+    /// Presses a control that something of the same window lies over, such as a cookie notice, so that a click would go to that instead. Nil when nothing does.
+    func pressCovered(_ control: VerifiedControl) -> Bool? {
+        guard let element = held[control.id]?.element, case let point = CGPoint(x: control.frame.midX, y: control.frame.midY) else { return nil }
+        var top: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &top) == .success, let hit = top else { return nil }
+        func holds(_ outer: AXUIElement, _ inner: AXUIElement) -> Bool {
+            var at: AXUIElement? = inner
+            for _ in 0..<25 {
+                guard let now = at else { return false }
+                if CFEqual(now, outer) { return true }
+                at = AXQuery.element(now, kAXParentAttribute)
+            }
+            return false
+        }
+        guard !holds(element, hit), !holds(hit, element) else { return nil }
+        PerfMark.mark("steps.covered")
+        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+    }
+
+    /// Those of them that nothing lies over.
+    func onTop(_ controls: [VerifiedControl]) -> [VerifiedControl] {
+        controls.filter { control in
+            guard let element = held[control.id]?.element else { return false }
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(app, Float(control.frame.midX), Float(control.frame.midY), &hit) == .success, var at = hit else { return false }
+            for _ in 0..<8 {
+                if CFEqual(at, element) { return true }
+                guard let parent = AXQuery.element(at, kAXParentAttribute) else { return false }
+                at = parent
+            }
+            return false
+        }
+    }
+
+    func leadToTheSame(_ controls: [VerifiedControl]) -> Bool {
+        let addresses = controls.map { control in held[control.id].flatMap { AXQuery.raw($0.element, kAXURLAttribute) as? URL } }
+        return addresses.allSatisfy { $0 != nil } && Set(addresses).count == 1
+    }
+
+    /// Whether the web page of the last read says this anywhere, further down too.
+    func pageSays(_ text: String) -> Bool {
+        page.flatMap { Self.pieces(of: $0, ["AXResultsLimit": 1, "AXSearchText": text]) } != nil
+    }
+
+    private static let reachable = ["AXLinkSearchKey", "AXButtonSearchKey", "AXControlSearchKey", "AXTextFieldSearchKey"]
+
+    /// Brings what goes by this name on the web page into view, from wherever on it that is. Returns how many go by it: one is in view, several are
+    /// left where they are, and none may just not be there yet.
+    func reveal(_ name: String, onlyExact: Bool = false, budget: Duration = .milliseconds(400)) async -> Int {
+        guard let page else { return 0 }
+        let deadline = ContinuousClock.now + budget
+        func called(_ name: String, among pieces: [AXUIElement]) -> [AXUIElement] {
+            var elements: [String: AXUIElement] = [:]
+            let controls = pieces.prefix { _ in ContinuousClock.now < deadline && !Task.isCancelled }.enumerated().compactMap { index, piece -> VerifiedControl? in
+                guard let control = try? Node(piece, extra: .none).reading(id: "\(index)", clip: .infinite, isInPage: true), control.enabled, control.role != "AXStaticText" else { return nil }
+                elements[control.id] = piece
+                return control
+            }
+            return SpotRunner.called(name, in: controls).filter { !onlyExact || PreparedText.key($0.label) == PreparedText.key(name) }.compactMap { elements[$0.id] }
+        }
+        var pieces = called(name, among: Self.pieces(of: page, ["AXSearchKey": Self.reachable, "AXSearchText": SpotRunner.numbered(name)?.name ?? name, "AXResultsLimit": 200]) ?? [])
+        if pieces.isEmpty { pieces = called(name, among: Self.pieces(of: page, ["AXSearchKey": Self.reachable, "AXResultsLimit": Self.maxShown]) ?? []) }
+        let addresses = pieces.map { AXQuery.raw($0, kAXURLAttribute) as? URL }
+        guard let piece = pieces.first, pieces.count == 1 || addresses.allSatisfy({ $0 != nil && $0 == addresses[0] }) else { return pieces.count }
+        guard AXUIElementPerformAction(piece, "AXScrollToVisible" as CFString) == .success else { return 0 }
+        // Some pages glide there.
+        var last: CGRect?
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(16))
+            let now = AXQuery.frame(of: piece)
+            if now == last { break }
+            last = now
+        }
+        return 1
+    }
+
+    /// Everything the web page of the last read says, from top to bottom.
+    func pageText(maxBytes: Int, budget: Duration = .milliseconds(500)) -> [String] {
+        if let page, let said = Self.said(by: page), !said.allSatisfy(\.isWhitespace) {
+            let lines = said.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces).replacing("\t", with: " | ") }.filter { $0.contains { $0.isLetter || $0.isNumber } }.map(PreparedText.shown)
+            var bytes = 0
+            return Array(lines.prefix { bytes += $0.utf8.count + 1; return bytes <= maxBytes })
+        }
+        guard let page, let pieces = Self.pieces(of: page, ["AXSearchKey": ["AXStaticTextSearchKey"], "AXResultsLimit": 4000]) else { return [] }
+        let deadline = ContinuousClock.now + budget
+        var said: [String] = [], bytes = 0
+        for piece in pieces {
+            guard bytes < maxBytes, ContinuousClock.now < deadline, !Task.isCancelled else { break }
+            guard let text = AXQuery.string(piece, kAXValueAttribute).map(PreparedText.shown), text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+            said.append(text)
+            bytes += text.utf8.count
+        }
+        return said
+    }
+
+    func isOnPaper(_ control: VerifiedControl) -> Bool { paper.contains { $0.frame.contains(CGPoint(x: control.frame.midX, y: control.frame.midY)) } }
+
+    private static let slowPaper = OSAllocatedUnfairLock<Int64?>(initialState: nil)
+
+    /// What a PDF says, from the first page on screen on, each page with its number.
+    func paperText(maxBytes: Int, budget: Duration = .milliseconds(400)) -> [String] {
+        guard !paper.isEmpty, Self.slowPaper.withLock({ $0 }) != target.windowID else { return [] }
+        let deadline = ContinuousClock.now + budget, start = paper.firstIndex(where: \.isOnScreen) ?? 0
+        var said: [String] = [], bytes = 0
+        for sheet in paper.dropFirst(start) {
+            guard bytes < maxBytes, ContinuousClock.now < deadline, !Task.isCancelled else { break }
+            let asking = ContinuousClock.now
+            // Pages of nothing but odd symbols keep the app busy for seconds.
+            defer { if asking.duration(to: .now) > .milliseconds(200) { Self.slowPaper.withLock { $0 = target.windowID }; PerfMark.mark("quick.slow_paper") } }
+            guard let count = AXQuery.raw(sheet.element, kAXNumberOfCharactersAttribute) as? Int, count > 0 else { continue }
+            var range = CFRange(location: 0, length: min(count, maxBytes)), answer: CFTypeRef?
+            guard let asked = AXValueCreate(.cfRange, &range),
+                  AXUIElementCopyParameterizedAttributeValue(sheet.element, kAXAttributedStringForRangeParameterizedAttribute as CFString, asked, &answer) == .success,
+                  let text = (answer as? NSAttributedString)?.string else { continue }
+            let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            guard !lines.isEmpty else { continue }
+            let place = AXQuery.batch(sheet.element, ["AXPageIndex", "AXTotalPagesDescription"])
+            said.append("Page \((place?[0] as? Int).map { "\($0 + 1)" } ?? "")\((place?[1] as? String)?.firstMatch(of: #/\d+/#).map { " of \($0.0)" } ?? ""):")
+            for line in lines {
+                bytes += line.utf8.count + 1
+                guard bytes <= maxBytes else { break }
+                said.append(line)
+            }
+        }
+        return said
+    }
+
+    /// A printed form gives whole lines, across every column: "Dog" and "Breed" are one text, with a box between them.
+    private func byColumn(_ texts: [Held], near boxes: [CGRect]) -> [VerifiedControl] {
+        guard !paper.isEmpty else { return texts.map(\.control) }
+        let near = texts.filter { text in isOnPaper(text.control) && text.control.label.contains(" ") && boxes.contains { $0.insetBy(dx: -240, dy: -20).intersects(text.control.frame) } }
+        let key = "\(target.windowID) \(near.map { "\($0.control.label)\($0.control.frame.origin)" })"
+        let deadline = ContinuousClock.now + .milliseconds(150)
+        let known = Self.columns.withLock { $0?.key == key ? $0?.pieces : nil }
+        let pieces = known ?? Dictionary(near.compactMap { text in ContinuousClock.now < deadline ? Self.pieces(of: text).map { (text.control.label, $0) } : nil }, uniquingKeysWith: +)
+        if known == nil { Self.columns.withLock { [pieces] in $0 = (key, pieces) } }
+        let split = Set(near.map(\.control.id))
+        return texts.flatMap { text in
+            split.contains(text.control.id) ? pieces[text.control.label]?.filter { text.control.frame.insetBy(dx: -4, dy: -4).contains($0.frame) } ?? [text.control] : [text.control]
+        }
+    }
+
+    private static func pieces(of text: Held) -> [VerifiedControl]? {
+        guard let words = AXQuery.string(text.element, kAXValueAttribute) else { return nil }
+        var pieces: [(words: String, frame: CGRect)] = []
+        for word in words.split(whereSeparator: \.isWhitespace) {
+            let at = NSRange(word.startIndex..<word.endIndex, in: words)
+            var spot = CFRange(location: at.location, length: at.length), place: CFTypeRef?, frame = CGRect.zero
+            guard let asked = AXValueCreate(.cfRange, &spot),
+                  AXUIElementCopyParameterizedAttributeValue(text.element, kAXBoundsForRangeParameterizedAttribute as CFString, asked, &place) == .success,
+                  let place, CFGetTypeID(place) == AXValueGetTypeID(), AXValueGetValue(unsafeDowncast(place, to: AXValue.self), .cgRect, &frame),
+                  !frame.isEmpty, text.control.frame.height < frame.height * 1.8 else { return nil }
+            if let last = pieces.last, (-2...max(frame.height, 10)).contains(frame.minX - last.frame.maxX) {
+                pieces[pieces.count - 1] = (last.words + " " + word, last.frame.union(frame))
+            } else {
+                pieces.append((String(word), frame))
+            }
+        }
+        guard pieces.count > 1 else { return nil }
+        return pieces.map { VerifiedControl(id: text.control.id, role: text.control.role, label: $0.words, value: nil, enabled: true, frame: $0.frame) }
+    }
+
+    private static let columns = OSAllocatedUnfairLock<(key: String, pieces: [String: [VerifiedControl]])?>(initialState: nil)
+
+    /// The words a box is for can stand well before it on its line, with nothing between.
+    private static func captionFar(from frame: CGRect, among texts: [VerifiedControl], boxes: [CGRect]) -> String? {
+        guard let near = texts.filter({ abs($0.frame.midY - frame.midY) <= 6 && (-4...240).contains(frame.minX - $0.frame.maxX) }).max(by: { $0.frame.maxX < $1.frame.maxX }),
+              !boxes.contains(where: { $0 != frame && abs($0.midY - frame.midY) <= 6 && $0.minX >= near.frame.maxX - 4 && $0.maxX <= frame.minX + 4 }) else { return nil }
+        return asName(near.label)
+    }
+
     private static let childlessRoles: Set<String> = ["AXStaticText", "AXCheckBox", "AXRadioButton", "AXSlider"]
+
+    /// Whether the web page of the last read is still on its way. Its window holds still meanwhile, or shows the page before it.
+    func isLoadingPage() -> Bool {
+        guard let page, let values = AXQuery.batch(page, ["AXLoaded", "AXLoadingProgress"]) else { return false }
+        return values[0] as? Bool == false || (values[1] as? NSNumber).map { $0.doubleValue < 1 } == true
+    }
+
+    func isEmptyPage() -> Bool {
+        page != nil && pageIDs.isEmpty && ["", "http", "abou"].contains(String((pageAddress ?? "").prefix(4))) && pageText(maxBytes: 200).isEmpty
+    }
+
+    func isComing() -> Bool { isLoadingPage() || isFilling() }
+
+    /// Whether the page says itself that something is still to come. Some spin for as long as they are open.
+    func isFilling() -> Bool {
+        let key = "\(target.windowID) \(pageAddress ?? "")", now = ContinuousClock.now, isWorking = isWorking
+        return Self.spinning.withLock { spinning in
+            guard isWorking else { spinning[key] = nil; return false }
+            if spinning[key] == nil {
+                if spinning.count > 40 { spinning.removeAll() }
+                spinning[key] = now
+            }
+            return now - spinning[key]! < Self.spinLimit
+        }
+    }
+
+    private static let spinning = OSAllocatedUnfairLock(initialState: [String: ContinuousClock.Instant]())
+    private static let spinLimit: Duration = .seconds(5)
 
     func panelItem(_ id: String) -> PanelItem? { held[id].map { PanelItem($0.element) } }
 
@@ -228,8 +603,9 @@ actor VerifiedAXSession {
             if Self.sliderRoles.contains(control.role), let range = range(of: control.id) {
                 return VerifiedControl(id: control.id, role: control.role, label: control.label, value: "\(range)", enabled: control.enabled, frame: control.frame)
             }
+            if control.role == DateBox.role { return control }
             guard wanted(control), let element = held[control.id]?.element,
-                  let value = VerifiedPlan.isField(control.role) ? AXQuery.string(element, kAXValueAttribute)
+                  let value = VerifiedPlan.isBox(control.role) ? AXQuery.string(element, kAXValueAttribute)
                     : (AXQuery.raw(element, kAXValueAttribute) as? NSNumber)?.stringValue ?? AXQuery.string(element, kAXValueAttribute), value != control.label else { return control }
             return VerifiedControl(id: control.id, role: control.role, label: control.label, value: value, enabled: control.enabled, frame: control.frame)
         }
@@ -237,18 +613,56 @@ actor VerifiedAXSession {
 
     private static let captionedRoles: Set<String> = ["AXPopUpButton", "AXTextField", "AXCheckBox", kAXSliderRole, kAXIncrementorRole]
 
+    private static let pressedRoles: Set<String> = ["AXButton", "AXMenuButton", "AXRadioButton", "AXLink"], maxNameless = 16
+    private static let windowParts: Set<String> = [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole, kAXIncrementArrowSubrole, kAXDecrementArrowSubrole, kAXIncrementPageSubrole, kAXDecrementPageSubrole]
+
+    /// A button that is only a picture, and that its app gives no name, goes by where it is in its window.
+    private static func placeName(_ area: CGRect, in window: CGRect, among texts: [VerifiedControl]) -> String {
+        let before = texts.filter { abs($0.frame.midY - area.midY) <= 10 && $0.frame.maxX <= area.minX + 4 && area.minX - $0.frame.maxX <= 160 }.max { $0.frame.maxX < $1.frame.maxX }
+        let above = texts.filter { $0.frame.maxY <= area.minY + 4 && area.minY - $0.frame.maxY < 60 && $0.frame.minX <= area.maxX + 80 && $0.frame.maxX >= area.minX - 160 }.max { $0.frame.maxY < $1.frame.maxY }
+        let place = before.map { " beside “\($0.label.prefix(40))”" } ?? above.map { " under “\($0.label.prefix(40))”" } ?? ""
+        let across = Int((area.midX - window.minX) / window.width * 100), down = Int((area.midY - window.minY) / window.height * 100)
+        return "unnamed\(place), \(across)% across and \(down)% down"
+    }
+
     /// Many apps leave a control without a name when the words right before it say what it is, as in "Size: [12]".
     static func caption(of frame: CGRect, among texts: [VerifiedControl]) -> String? {
         let row = texts.filter { abs($0.frame.midY - frame.midY) <= 6 && $0.frame.maxX <= frame.minX + 4 && frame.minX - $0.frame.maxX <= 40 }
-        guard let nearest = row.max(by: { $0.frame.maxX < $1.frame.maxX }) else { return nil }
-        let words = nearest.label.trimmingCharacters(in: .whitespaces.union([":"]))
-        return (2...60).contains(words.count) && words.contains(where: \.isLetter) ? words : nil
+        return row.max(by: { $0.frame.maxX < $1.frame.maxX }).flatMap { asName($0.label) }
+    }
+
+    /// A box to tick on a printed form has its words after it.
+    private static func captionAfter(_ frame: CGRect, among texts: [VerifiedControl]) -> String? {
+        let row = texts.filter { abs($0.frame.minY - frame.minY) <= 8 && $0.frame.minX >= frame.maxX - 2 && $0.frame.minX - frame.maxX <= 16 }
+        return row.min(by: { $0.frame.minX < $1.frame.minX }).flatMap { asName($0.label) }
+    }
+
+    /// A box to write in on a printed form often has its words over it, at its left end. Several boxes for one number share them.
+    private static func captionOver(_ frame: CGRect, among texts: [VerifiedControl]) -> String? {
+        let near = texts.filter { (-6...14).contains(frame.minY - $0.frame.maxY) && $0.frame.minX <= frame.minX + 30 && $0.label.contains { $0.isLetter } }
+        // Forms number their boxes: "5 Address".
+        return near.max(by: { ($0.frame.minX, $0.frame.maxY) < ($1.frame.minX, $1.frame.maxY) }).flatMap { asName($0.label) }?.replacing(#/^\d{1,2}[a-z]?[.)]? (?=\p{L})/#, with: "")
+    }
+
+    private static func asName(_ words: String) -> String? {
+        let words = words.split(whereSeparator: \.isWhitespace).joined(separator: " ").trimmingCharacters(in: .whitespaces.union([":"]))
+        guard words.count > 1, words.contains(where: \.isLetter) else { return nil }
+        guard words.count > 60 else { return words }
+        let sentence = words.prefix(while: { $0 != "." && $0 != "(" && $0 != ":" }).trimmingCharacters(in: .whitespaces)
+        if (8...60).contains(sentence.count) { return sentence }
+        let start = words.prefix(60)
+        return start.lastIndex(of: " ").map { String(start[..<$0]) }
     }
 
     /// A slider often has its name over or under the middle of it.
     static func captionAbove(or frame: CGRect, among texts: [VerifiedControl]) -> String? {
         let near = texts.filter { abs($0.frame.midX - frame.midX) <= 30 && min(abs($0.frame.minY - frame.maxY), abs(frame.minY - $0.frame.maxY)) <= 14 && $0.label.contains { $0.isLetter } }
         return near.count == 1 ? near[0].label.trimmingCharacters(in: .whitespaces.union([":"])) : nil
+    }
+
+    /// A wheel that says "8 minutes" and nothing else is the one for minutes.
+    private static func unit(of slider: AXUIElement) -> String? {
+        AXQuery.string(slider, kAXValueAttribute)?.wholeMatch(of: #/\s*-?[\d.,]+\s*(\p{L}[\p{L} ]+)/#).map { String($0.1) }
     }
 
     /// Where a slider or a stepper stands.
@@ -258,7 +672,9 @@ actor VerifiedAXSession {
         private let isLogarithm: Bool
 
         init?(_ element: AXUIElement) {
-            func number(_ name: String) -> Double? { (AXQuery.raw(element, name) as? NSNumber)?.doubleValue }
+            func number(_ name: String) -> Double? {
+                (AXQuery.raw(element, name) as? NSNumber)?.doubleValue ?? AXQuery.string(element, name)?.firstMatch(of: #/^\s*(-?\d+(?:\.\d+)?)\b/#).flatMap { Double($0.1) }
+            }
             guard let value = number(kAXValueAttribute) else { return nil }
             let ends = [number(kAXMinValueAttribute), number(kAXMaxValueAttribute)]
             // The ends come cut to six digits, so 256 reads as 255.9999.
@@ -266,7 +682,8 @@ actor VerifiedAXSession {
             func size(_ end: Double) -> Double { isLogarithm ? exp(end).rounded() : end }
             self.isLogarithm = isLogarithm
             self.value = ends.contains(value) ? size(value) : isLogarithm ? (exp(value) * 1e4).rounded() / 1e4 : value
-            (least, most) = (ends[0].map(size), ends[1].map(size))
+            let isRange = if let least = ends[0], let most = ends[1] { least < most } else { true }
+            (least, most) = isRange ? (ends[0].map(size), ends[1].map(size)) : (nil, nil)
         }
 
         /// The number the app itself takes for one of these.
@@ -284,8 +701,18 @@ actor VerifiedAXSession {
 
     /// Puts a slider or a stepper at a value, in one go where the app allows it and step by step where it doesn't. Returns where it then stands.
     func slide(_ id: String, to wanted: Double, didSend: () -> Void) async throws -> Range? {
-        guard let element = held[id]?.element, var now = Range(element) else { return nil }
+        guard let slider = held[id], var now = Range(slider.element) else { return nil }
+        var element = slider.element
         _ = try verifiedWindow()
+        /// A page can draw itself anew at every step, with a new slider where this one was.
+        func hasNewOne() -> Bool {
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(app, Float(slider.control.frame.midX), Float(slider.control.frame.midY), &hit) == .success, let hit,
+                  let new = sequence(first: hit, next: { AXQuery.element($0, kAXParentAttribute) }).prefix(3).first(where: { AXQuery.string($0, kAXRoleAttribute).map(Self.sliderRoles.contains) == true }),
+                  !CFEqual(new, element), let read = Range(new), read.value != now.value else { return false }
+            (element, now) = (new, read)
+            return true
+        }
         func isThere(_ range: Range) -> Bool { abs(range.value - wanted) <= max(1e-6, ((range.most ?? 0) - (range.least ?? 0)) / 1000) }
         if isThere(now) { return now }
         var isSettable: DarwinBoolean = false
@@ -299,6 +726,7 @@ actor VerifiedAXSession {
                 if isThere(read) || hasMoved { return read }
                 try await Task.sleep(for: .milliseconds(8))
             }
+            if hasNewOne(), isThere(now) { return now }
         }
         for _ in 0..<2000 {
             try Task.checkCancellation()
@@ -310,10 +738,49 @@ actor VerifiedAXSession {
                 if now.value != before { break }
                 try await Task.sleep(for: .milliseconds(8))
             }
+            if now.value == before { _ = hasNewOne() }
             // Past it counts too: the steps the app takes don't include every number.
             if now.value == before || isThere(now) || (before < wanted) != (now.value < wanted) { break }
         }
+        // A wheel, as for a timer's minutes, says it can be moved and isn't. It takes the number from the keyboard.
+        let frame = held[id]?.control.frame ?? .null
+        guard !isThere(now), AXQuery.raw(element, kAXValueAttribute) is String, wanted >= 0, wanted == wanted.rounded(), wanted < 1e6,
+              let events = Self.clickEvents(at: CGPoint(x: frame.midX, y: frame.midY), in: target, window: target.frame, hoverFirst: true) else { return now }
+        didSend()
+        await Self.userLetsGo()
+        for event in events { event.postToPid(target.processID) }
+        try await Task.sleep(for: .milliseconds(40))
+        guard try await Keys.type(String(Int(wanted)), to: target.processID, bundleID: target.bundleID, isInField: true) else { return now }
+        for _ in 0..<60 {
+            if let read = Range(element) { now = read }
+            if isThere(now) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         return now
+    }
+
+    /// The date box the cursor is in, which takes a whole date as well as the part under the cursor.
+    func dateAtCursor() -> VerifiedControl? {
+        guard held.values.contains(where: { $0.date != nil }), let focused = AXQuery.element(app, kAXFocusedUIElementAttribute) else { return nil }
+        return held.values.first { $0.date?.pieces.contains { CFEqual($0.element, focused) } == true }?.control
+    }
+
+    /// Returns what the box then says.
+    func setDate(_ id: String, to words: DateWords, didSend: () -> Void) async throws -> (told: String, isRight: Bool)? {
+        guard let box = held[id]?.date else { return nil }
+        _ = try verifiedWindow()
+        if let told = box.told, box.says(words) { return (told, true) }
+        didSend()
+        if box.isWritten {
+            for (element, text, number) in box.keys(for: words) {
+                AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                guard try await Keys.type(text, to: target.processID, bundleID: target.bundleID, isInField: true) else { break }
+                // The next part gets the cursor at once, and keys still on their way would follow it there.
+                for _ in 0..<30 where (AXQuery.raw(element, kAXValueAttribute) as? NSNumber)?.intValue != number { try await Task.sleep(for: .milliseconds(5)) }
+            }
+        } else { box.set(words) }
+        for _ in 0..<50 where !box.says(words) { try await Task.sleep(for: .milliseconds(10)) }
+        return (box.told ?? "", box.says(words))
     }
 
     struct Cells: Sendable {
@@ -348,6 +815,7 @@ actor VerifiedAXSession {
                 guard ContinuousClock.now < deadline, !Task.isCancelled else { return found }
                 guard let values = AXQuery.batch(queue[index], [kAXRoleAttribute, kAXValueAttribute, kAXChildrenAttribute]) else { break }
                 index += 1
+                if values[0] as? String == kAXPopoverRole { continue }
                 if ["AXStaticText", "AXTextField"].contains(values[0] as? String), let text = values[1] as? String, !text.isEmpty { texts.append(text) }
                 queue += values[2] as? [AXUIElement] ?? []
             }
@@ -400,6 +868,13 @@ actor VerifiedAXSession {
         return (window, frame, root)
     }
 
+    /// Some pages keep the cursor where it was when a box of theirs is clicked.
+    func placeCursor(in box: VerifiedControl) {
+        // The window may have been read again since, and then the same box goes by another number.
+        guard let element = (held[box.id] ?? held.values.first { $0.control.role == box.role && $0.control.label == box.label && Self.near($0.control.frame, box.frame) })?.element else { return }
+        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    }
+
     func perform(_ action: VerifiedAction, _ control: VerifiedControl) throws {
         let deadline = ContinuousClock.now.advanced(by: Self.performBudget)
         guard let entry = held[control.id], entry.control == control, let (window, _) = readWindow else {
@@ -422,9 +897,9 @@ actor VerifiedAXSession {
         let element = entry.element
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == target.processID || PanelItem.isTrusted(owner) else { throw Failure.controlChanged }
-        let node = try Node(element, extra: .window(entry.palette?.element ?? window))
+        let node = try Node(element, extra: .window(entry.palette.flatMap { $0.isPopover ? nil : $0.element } ?? window))
         let embedded = node.embedded
-        guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : entry.clip, rows: quick, beside: entry.beside, isItem: control.role == kAXImageRole),
+        guard let current = node.reading(id: control.id, clip: control.role == kAXMenuItemRole ? control.frame : entry.clip, rows: quick, beside: entry.beside, isItem: control.role == kAXImageRole, isInPage: entry.isInPage),
               current == control, current.enabled else { throw Failure.controlChanged }
 
         var takesPress = true
@@ -465,9 +940,10 @@ actor VerifiedAXSession {
                 : AXUIElementPerformAction(element, kAXPressAction as CFString)
         case .setValue(let text):
             // A search box that isn't focused can take the words and never run the search.
-            // One holding an amount keeps the old one until the new one is entered.
+            // One holding an amount keeps the old one until the new one is entered. A page takes the words without the cursor
+            // and drops them.
             let runs = VerifiedPlan.runsWhenFilled(control) || (!embedded && VerifiedPlan.amount(control.value ?? "") != nil && VerifiedPlan.amount(text) != nil)
-            if runs { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
+            if runs || entry.isInPage { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
             AXUIElementSetMessagingTimeout(element, 1)
             result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
             if result == .success, runs { AXUIElementPerformAction(element, kAXConfirmAction as CFString) }
@@ -475,7 +951,7 @@ actor VerifiedAXSession {
         if result != .success { PerfMark.markDynamic("plan.ax_error.\(result.rawValue)") }
         // An app that replaces the button while handling the press can answer "cannot complete" after doing it.
         // The plan's proof decides, and nothing is pressed twice.
-        guard result == .success || (action == .click && result == .cannotComplete) else { throw Failure.rejected }
+        guard result == .success || (action == .click && [.cannotComplete, .attributeUnsupported].contains(result)) else { throw Failure.rejected }
     }
 
     // AXPress can hold its caller for 100 ms after AppKit has invoked the button handler.
@@ -570,7 +1046,7 @@ actor VerifiedAXSession {
         guard let windows = appValues[2] as? [AXUIElement], let children = values[4] as? [AXUIElement] else {
             throw Failure.ambiguousWindow
         }
-        guard front.id == target.windowID, Self.near(frame, front.bounds) else { throw Failure.windowChanged }
+        guard front.id == target.windowID, Self.near(frame, front.bounds) || (quick && AXQuery.windowID(window) == front.id) else { throw Failure.windowChanged }
         if !quick, let name = front.name, !name.isEmpty, name != target.title { throw Failure.windowChanged }
 
         var matches = 0
@@ -596,11 +1072,14 @@ actor VerifiedAXSession {
                 matches += 1
             }
         }
-        // A sheet is not in the app's window list. It counts only while the window it belongs to is.
-        if quick, !containsFocused, AXQuery.string(window, kAXRoleAttribute) == kAXSheetRole,
-           let owner = AXQuery.element(window, kAXParentAttribute), windows.contains(where: { CFEqual($0, owner) }) {
-            matches += 1
-            containsFocused = true
+        // A sheet is not in the app's window list. It counts only while the window it belongs to is. "Replace the file?" is a sheet on the sheet for saving.
+        if quick, !containsFocused {
+            var owner = window
+            for _ in 0..<3 where AXQuery.string(owner, kAXRoleAttribute) == kAXSheetRole { owner = AXQuery.element(owner, kAXParentAttribute) ?? owner }
+            if windows.contains(where: { CFEqual($0, owner) }) {
+                matches += 1
+                containsFocused = true
+            }
         }
         guard matches == 1, containsFocused else { throw Failure.ambiguousWindow }
 
@@ -667,7 +1146,8 @@ actor VerifiedAXSession {
               let title = windowTitle(front, hint: hint, pid: pid, quick: quick),
               ![title, front.name ?? ""].contains(where: { TrustGuard().isWindowBlocked(WindowContext(appBundleID: bundle, title: $0)) })
         else { return nil }
-        let bounds = front.bounds
+        // The window server moves and grows a window on its way to the front, while the app already goes by the place it ends up.
+        let bounds = (quick ? WindowFlight.end(of: number, pid: pid) : nil) ?? front.bounds
         let target = ScreenWindowTarget(
             bundleID: bundle, processID: pid, windowID: number, 
             title: title, x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height, isOnScreen: true
@@ -844,7 +1324,8 @@ actor VerifiedAXSession {
         }
 
         var children: [AXUIElement] {
-            if let visible = values[9] as? [AXUIElement] { return visible }
+            // The holder of a PDF's pages in Safari says that none of them is visible.
+            if let visible = values[9] as? [AXUIElement], !visible.isEmpty || role != kAXGroupRole { return visible }
             if virtualizedRoles.contains(role) { return [] }
             if values.count == Self.withChildren.count {
                 if let all = values[11] as? [AXUIElement] { return all }
@@ -882,8 +1363,19 @@ actor VerifiedAXSession {
                 && AXQuery.element(values[10]) == nil && (values[8] as? String)?.isEmpty == false
         }
 
+        /// All that names a menu button is what is chosen in it, which is another name as soon as something else is.
+        var isNamedByChoice: Bool {
+            role == "AXPopUpButton" && AXQuery.element(values[10]) == nil && (values[7] as? String)?.isEmpty != false
+                && ((values[6] as? String)?.isEmpty != false || values[6] as? String == AXQuery.string(element, kAXValueAttribute))
+        }
+
         private func unnamedSearchField(_ quick: Bool) -> String? {
             quick && role == "AXTextField" && values[1] as? String == "AXSearchField" ? "Search field" : nil
+        }
+
+        /// A page's editor often has no name at all, and it is what the page is for.
+        private func unnamedBox(_ quick: Bool, _ isInPage: Bool) -> String? {
+            quick && isInPage && (role == kAXTextAreaRole || role == kAXComboBoxRole) ? "text box" : nil
         }
 
         /// A menu button nobody named shows what is chosen in it.
@@ -906,24 +1398,24 @@ actor VerifiedAXSession {
             return nil
         }
 
-        func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false, beside: String? = nil, isItem: Bool = false) -> VerifiedControl? {
+        func reading(id: String, clip: CGRect, valueLabels: Set<String>? = nil, spokenLabels: Bool = false, rows: Bool = false, beside: String? = nil, isItem: Bool = false, isInPage: Bool = false) -> VerifiedControl? {
             // In columns the name of a file is a box for words, for when it is renamed.
             let isName = isItem && role == "AXTextField" && values[1] as? String != kAXSecureTextFieldSubrole
             // A heading often shares its name with a tab.
             let isHeading = values[1] as? String == kAXSortButtonSubrole
             let isRow = rows && role == "AXRow" && rowSubroles.contains(values[1] as? String ?? "")
             guard !hidden, isRow || collectedRoles.contains(role) || (rows && [kAXMenuItemRole, kAXImageRole].contains(role)), let frame, !frame.isEmpty, clip.intersects(frame),
-                  let label = isRow ? rowLabel() : isName ? text(element, kAXValueAttribute) : isHeading ? label().map { $0 + " column" } : (isNamedByHint ? beside : nil) ?? label() ?? unnamedSearchField(rows) ?? beside ?? unnamedChoice(rows), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
+                  let label = isRow ? rowLabel() : isName ? text(element, kAXValueAttribute) : isHeading ? label().map { $0 + " column" } : (beside != nil && (isNamedByHint || isNamedByChoice) ? beside : nil) ?? label() ?? unnamedSearchField(rows) ?? beside ?? unnamedChoice(rows) ?? unnamedBox(rows, isInPage), !label.isEmpty, label.utf16.count <= maxLabelLength else { return nil }
             let subrole = values[1] as? String ?? ""
             // "Edit field" is what Calculator calls its display. What it shows is the value.
             let display = rows && role == "AXStaticText" && [6, 7].contains { (values[$0] as? String)?.isEmpty == false }
             let plain = role == "AXTextField" && subrole.isEmpty
-            let reported = isName ? kAXImageRole : role == "AXTextField" && !plain ? "AXTextField." + subrole : role
+            let reported = isName ? kAXImageRole : role == "AXTextField" && !plain ? "AXTextField." + subrole : isInPage && [kAXTextAreaRole, kAXComboBoxRole].contains(role) ? "AXTextField." + role : role
             let state = isRow ? kAXSelectedAttribute : role == "AXCheckBox" || role == "AXRadioButton" ? kAXValueAttribute : nil
             let wantsValue = valueLabels?.contains { $0 == label || (spokenLabels && $0.caseInsensitiveCompare(label) == .orderedSame) } ?? true
             return VerifiedControl(
                 id: id, role: reported, label: label,
-                value: display ? text(element, kAXValueAttribute) : !wantsValue ? nil : VerifiedPlan.isField(reported) ? AXQuery.string(element, kAXValueAttribute)
+                value: display ? text(element, kAXValueAttribute) : !wantsValue ? nil : VerifiedPlan.isBox(reported) ? AXQuery.string(element, kAXValueAttribute)
                     : state.flatMap { (AXQuery.raw(element, $0) as? NSNumber)?.stringValue },
                 enabled: isRow || values[3] as? Bool != false, frame: clip.intersection(frame))
         }

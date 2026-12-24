@@ -10,16 +10,26 @@ enum CursorText {
 
     /// What the document the cursor is in says. Nil when the cursor is anywhere else.
     static func document(_ pid: pid_t?) -> String? {
-        guard let pid, let field = field(pid), let values = AXQuery.batch(field, [kAXRoleAttribute, kAXValueAttribute]),
-              values[0] as? String == kAXTextAreaRole else { return nil }
-        return values[1] as? String
+        guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return nil }
+        return AXQuery.words(field)
     }
 
     /// Where the cursor was at one moment.
     struct Place: @unchecked Sendable {
         private let element: AXUIElement?
+        private let text: String?
 
-        init(_ pid: pid_t?) { element = pid.flatMap(CursorText.field) }
+        init(_ pid: pid_t?) {
+            element = pid.flatMap(CursorText.field)
+            text = element.flatMap { AXQuery.string($0, kAXValueAttribute) }
+        }
+
+        /// Return can start a new line in a list a moment after it was pressed, and until then words would run on in the old one.
+        func leavesLine(_ pid: pid_t?) async throws {
+            guard let pid, let element, let text, !text.isEmpty else { return }
+            let limit = ContinuousClock.now + .milliseconds(700)
+            while ContinuousClock.now < limit, let now = CursorText.field(pid), CFEqual(element, now), AXQuery.string(now, kAXValueAttribute) == text { try await Task.sleep(for: .milliseconds(15)) }
+        }
 
         /// It has moved into a box since then.
         func hasLeft(forBoxIn pid: pid_t?) -> Bool {
@@ -33,6 +43,19 @@ enum CursorText {
         return [kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(field, kAXRoleAttribute))
     }
 
+    /// What the box with the cursor in it says.
+    static func inField(_ pid: pid_t) -> String? { isInField(pid) ? field(pid).flatMap { AXQuery.string($0, kAXValueAttribute) } : nil }
+
+    /// Where the box is, when the page says that things are chosen in it. A search takes what is typed.
+    static func choosing(_ pid: pid_t) -> CGRect? {
+        guard let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXComboBoxRole || ["list", "both"].contains(AXQuery.string(field, "AXAutocompleteValue") ?? ""),
+              AXQuery.string(field, kAXSubroleAttribute) != kAXSearchFieldSubrole,
+              ![kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].contains(where: { AXQuery.string(field, $0)?.localizedCaseInsensitiveContains("search") == true }) else { return nil }
+        return AXQuery.frame(of: field)
+    }
+
+    static func fieldFrame(_ pid: pid_t?) -> CGRect? { isInField(pid) ? pid.flatMap(field).flatMap(AXQuery.frame(of:)) : nil }
+
     /// False when the cursor is still in some other text. An app that won't say where it is gets the benefit of the doubt.
     static func arrives(in box: CGRect, _ pid: pid_t) async throws -> Bool {
         let clock = ContinuousClock(), limit = clock.now + .milliseconds(200)
@@ -42,6 +65,20 @@ enum CursorText {
         }
         return true
     }
+
+    /// False when the box the cursor is in goes on saying only part of this, or this after what was there. One that writes it its own way, or says nothing, may be right.
+    static func holds(_ text: String, _ pid: pid_t) async throws -> Bool {
+        let clock = ContinuousClock(), limit = clock.now + .milliseconds(300)
+        while let value = field(pid).flatMap({ AXQuery.string($0, kAXValueAttribute) }), value != text {
+            guard text.contains(value) || value.hasSuffix(text) else { return true }
+            guard clock.now < limit else { return value.isEmpty }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        return true
+    }
+
+    static func shown(_ pid: pid_t) -> String? { field(pid).flatMap(AXQuery.words) }
+    static func says(_ text: String, _ pid: pid_t) -> Bool { shown(pid) == text }
 
     /// A box that belongs to no window, such as the one a file's name is edited in.
     static func isFloating(_ field: AXUIElement, over app: AXUIElement) -> Bool {
@@ -58,6 +95,14 @@ enum CursorText {
     static func floating(_ pid: pid_t?) -> String? {
         guard let pid, let field = field(pid), isFloating(field, over: AXUIElementCreateApplication(pid)), isInField(pid) else { return nil }
         return AXQuery.string(field, kAXValueAttribute) ?? ""
+    }
+
+    /// Where typed words would go, when that box has no name to be told by: the title of a new reminder.
+    static func unnamed(_ pid: pid_t?, among controls: [VerifiedControl]) -> String? {
+        guard let pid, let at = fieldFrame(pid), !at.isEmpty, !Keys.isInPassword(pid),
+              !controls.contains(where: { VerifiedPlan.isBox($0.role) && $0.frame.contains(CGPoint(x: at.midX, y: at.midY)) }) else { return nil }
+        let said = (field(pid).flatMap { AXQuery.string($0, kAXValueAttribute) } ?? "").prefix(300)
+        return said.isEmpty ? "The cursor is in an empty box without a name. type \"<text>\" writes in it." : "The cursor is in a box without a name, which says “\(said)”."
     }
 
     /// The cursor is in a filled box of a pop-up, or in a name being edited in place. Most apps take what is in it only once it closes.
@@ -272,6 +317,13 @@ enum CursorText {
         guard let pid, let field = field(pid), let values = AXQuery.batch(field, [kAXValueAttribute, kAXSelectedTextRangeAttribute]),
               let text = values[0] as? String, let selected = range(values[1]) else { return false }
         return isListed(text, at: selected.location)
+    }
+
+    /// Put into an empty note all at once, every line takes the look of its title. Lines with a shape of their own go in as they are.
+    static func startsWithTitle(_ text: String, _ pid: pid_t?) -> Bool {
+        let lines = text.split(separator: "\n")
+        guard lines.count > 1, lines.count <= 40, lines.allSatisfy({ $0.first?.isLetter == true }) else { return false }
+        return document(pid) == ""
     }
 
     static func isListed(_ text: String, at location: Int) -> Bool {
