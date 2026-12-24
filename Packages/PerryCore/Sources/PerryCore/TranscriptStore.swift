@@ -166,11 +166,19 @@ public actor TranscriptStore {
         let remaining = entries.filter { !ids.contains($0.id) }
 
         if let directory {
-            let touchedNames = Set(doomed.map { Self.fileName(for: $0.finishedAt) })
+            let formatter = Self.fileNameFormatter()
+            let touchedNames = Set(doomed.map { Self.fileName(for: $0.finishedAt, using: formatter) })
+            var survivorsByName: [String: [TranscriptEntry]] = [:]
+            for entry in remaining {
+                let name = Self.fileName(for: entry.finishedAt, using: formatter)
+                if touchedNames.contains(name) {
+                    survivorsByName[name, default: []].append(entry)
+                }
+            }
+
             for name in touchedNames {
                 let url = directory.appendingPathComponent(name)
-                let survivors = remaining
-                    .filter { Self.fileName(for: $0.finishedAt) == name }
+                let survivors = survivorsByName[name, default: []]
                     .sorted { $0.finishedAt < $1.finishedAt }
                 do {
                     if survivors.isEmpty {
@@ -334,11 +342,15 @@ public actor TranscriptStore {
         """
     }
 
-    private static func fileName(for date: Date) -> String {
+    private static func fileNameFormatter() -> DateFormatter {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }
+
+    private static func fileName(for date: Date, using formatter: DateFormatter = fileNameFormatter()) -> String {
         return "\(formatter.string(from: date)).md"
     }
 
