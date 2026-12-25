@@ -40,6 +40,7 @@ if grep -ERq 'uses:[[:space:]]+[^[:space:]]+@v[0-9]+([[:space:]]|$)' "${REPO_ROO
   exit 1
 fi
 grep -Fq 'runs-on: xcode-27' "${REPO_ROOT}/.github/workflows/ci.yml"
+grep -Fq 'runs-on: xcode-27' "${REPO_ROOT}/.github/workflows/release.yml"
 grep -Fq 'environment: release' "${REPO_ROOT}/.github/workflows/release.yml"
 grep -Fq 'run: ./scripts/package-release.sh' "${REPO_ROOT}/.github/workflows/release.yml"
 grep -Fq 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' \
