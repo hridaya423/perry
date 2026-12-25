@@ -377,6 +377,7 @@ public actor AgentLoop {
             var mayAnswerEarly = await isUnsure()
             var waits: Bool { mayPush || mayAnswerEarly || hasPushed && helper != nil }
             var held: String? = waits ? "" : nil
+            var refusalConfirmed = false
             var isHeldAsCall = false
             var callsBeforeHeld = toolCallCount
             let (previews, preview) = AsyncStream<ToolResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -392,6 +393,7 @@ public actor AgentLoop {
             func release() {
                 if let text = held, !text.isEmpty { sink.yield(.textDelta(separated(text))) }
                 held = nil
+                refusalConfirmed = false
             }
 
             func keepTurn() {
@@ -546,9 +548,12 @@ public actor AgentLoop {
                         }
                         let mayBeCall = !provider.executesTools && WrittenCall.isBegun(in: text)
                         if held == nil, mayBeCall, text == delta { (held, isHeldAsCall) = ("", true) }
-                        if let start = held {
-                            held = start + delta
-                            if !mayBeCall, isHeldAsCall || !mayAnswerEarly && GivingUp.isRuledOut(start + delta) { release() }
+                        if held != nil {
+                            held?.append(delta)
+                            if !mayBeCall, let held,
+                               isHeldAsCall || !mayAnswerEarly && !refusalConfirmed && GivingUp.isRuledOut(held, confirmed: &refusalConfirmed) {
+                                release()
+                            }
                         } else {
                             sink.yield(.textDelta(separated(delta)))
                         }
@@ -1157,7 +1162,12 @@ public enum GivingUp {
     static func isIn(_ text: String) -> Bool { text.firstMatch(of: pattern) != nil }
 
     /// The first sentence is in, and it isn't giving up.
-    static func isRuledOut(_ start: String) -> Bool {
-        (start.firstMatch(of: #/[.!?…:][”"')]*\s|\n/#) != nil || start.utf8.count > 240) && !isIn(start)
+    static func isRuledOut(_ start: String, confirmed: inout Bool) -> Bool {
+        guard start.utf8.count > 240 || start.firstMatch(of: #/[.!?…:][”"')]*\s|\n/#) != nil else { return false }
+        guard let match = start.firstMatch(of: pattern) else { return true }
+        // Appending can undo a trailing word boundary, even across an apostrophe.
+        // A space inside the stream fixes both the preceding grapheme and the boundary.
+        confirmed = start[match.range.upperBound...].first == " "
+        return false
     }
 }
