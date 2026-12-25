@@ -629,9 +629,9 @@ struct NamedStepsTool: DraftedToolExecutor {
         let start = ContinuousClock.now, deadline = start + .seconds(min(seconds, 900)), told = Int(seconds.rounded(.up))
         // "wait 1" after most clicks is a habit, and "wait 5" means that something is on its way.
         let rest: Duration = .milliseconds(seconds <= 2 ? 250 : 500)
-        var turn = 0, text = text, awaited = await emptyList(context.runID), said: (words: [String], since: ContinuousClock.Instant)?
+        var turn = 0, text = text, awaited = await emptyList(context.runID), said: (words: [String], since: ContinuousClock.Instant)?, read: Reading?
         // "Energy Impact" over a list with nothing in it is what its column is called, and no sign that it has loaded.
-        if awaited != nil, let named = text { if await isShown(named, looksHard: false, runID: context.runID) { text = nil } else { awaited = nil } }
+        if awaited != nil, let named = text { if await isShown(named, looksHard: false, read: &read, runID: context.runID) { text = nil } else { awaited = nil } }
         while true {
             try await context.checkContinuation()
             if let list = awaited, turn % 10 == 9, await !list.hasEmptyList() {
@@ -639,7 +639,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                 if await emptyList(context.runID) == nil { return "The list has rows now." }
                 awaited = await emptyList(context.runID)
             }
-            if let text, await isShown(text, looksHard: turn % 5 == 0, runID: context.runID) { return "“\(text)” came up." }
+            if let text, await isShown(text, looksHard: turn % 5 == 0, read: &read, runID: context.runID) { return "“\(text)” came up." }
             guard ContinuousClock.now < deadline else { break }
             if text == nil, awaited == nil, seconds <= 30, start.duration(to: .now) >= rest, hasCome(toRest: rest, since: start, runID: context.runID), await !isComing(context.runID) {
                 PerfMark.write("do.waited_enough", runID: context.runID)
@@ -711,7 +711,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         return drawn.duration(to: .now) >= quiet && Keys.isAnswering(pid)
     }
 
-    private func isShown(_ text: String, looksHard: Bool, runID: UUID) async -> Bool {
+    private func isShown(_ text: String, looksHard: Bool, read: inout Reading?, runID: UUID) async -> Bool {
         SharedLook.forget()
         guard let front = await front(runID) else { return false }
         let wanted = PreparedText.key(text)
@@ -723,7 +723,39 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
         guard looksHard || WindowEyes.isBlind(front.bundleID), let (camera, image) = await Self.camera(front, runID: runID) else { return false }
         let size = CGSize(width: camera.target.width, height: camera.target.height)
-        return await Task.detached { WindowEyes.readText(image, size: size).contains { PreparedText.key($0.text).contains(wanted) } }.value
+        let last = read
+        let reading = await Task.detached { Reading(image, size: size, after: last) }.value
+        read = reading
+        return reading.text.contains { PreparedText.key($0.text).contains(wanted) }
+    }
+
+    /// What a picture of a window says. Reading it takes far longer than telling that it is the very picture read before.
+    struct Reading: Sendable {
+        let text: [WindowEyes.SeenText]
+        private let pixels: Data?
+        private let width: Int, height: Int, rowBytes: Int, bitsPerPixel: Int
+        private let size: CGSize
+        /// The careful reader may be ready only after a wait has begun.
+        private let isCareful: Bool
+
+        init(_ image: CGImage, size: CGSize, after last: Reading?) {
+            (width, height, rowBytes, bitsPerPixel) = (image.width, image.height, image.bytesPerRow, image.bitsPerPixel)
+            (self.size, isCareful, pixels) = (size, WindowEyes.isCareful, image.dataProvider?.data as Data?)
+            if let last, (last.width, last.height, last.rowBytes, last.bitsPerPixel) == (width, height, rowBytes, bitsPerPixel),
+               last.size == size, last.isCareful == isCareful, Self.isSame(last.pixels, pixels, width * bitsPerPixel / 8, height, rowBytes) {
+                text = last.text
+            } else {
+                text = WindowEyes.readText(image, size: size)
+            }
+        }
+
+        /// Row by row, because what pads out a row is not part of the picture.
+        private static func isSame(_ old: Data?, _ new: Data?, _ length: Int, _ rows: Int, _ rowBytes: Int) -> Bool {
+            guard let old, let new, min(old.count, new.count) >= rows * rowBytes else { return false }
+            return old.withUnsafeBytes { old in
+                new.withUnsafeBytes { new in (0..<rows).allSatisfy { memcmp(old.baseAddress! + $0 * rowBytes, new.baseAddress! + $0 * rowBytes, length) == 0 } }
+            }
+        }
     }
 
     private func hold(_ keys: String, _ seconds: Double, context: ToolContext) async throws -> String {
