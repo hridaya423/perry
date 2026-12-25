@@ -329,15 +329,27 @@ enum WindowLook {
 
     static func told(_ document: String, isThorough: Bool = false) -> String {
         if document.allSatisfy(\.isWhitespace) { return "The cursor is in an empty document. type \"<text>\" writes in it." }
-        let document = withoutSecrets(document)
-        let start = String(decoding: document.utf8.prefix(isThorough ? 60_000 : CursorText.maxShownBytes), as: UTF8.self)
+        let limit = isThorough ? 60_000 : CursorText.maxShownBytes
+        // Replacing a partial UTF-8 scalar can add two bytes before the length comparison.
+        let document = withoutSecrets(document, stoppingAfter: limit + 2)
+        let start = String(decoding: document.utf8.prefix(limit), as: UTF8.self)
         return "The cursor is in a document that says\(start.utf8.count < document.utf8.count ? " (the start of it\(isThorough ? "" : ", screen.observe reads more"))" : ""):\n\(start)"
     }
 
-    private static func withoutSecrets(_ document: String) -> String {
+    private static func withoutSecrets(_ document: String, stoppingAfter limit: Int = .max) -> String {
         // Line by line: one pattern for the whole line takes seconds on a long paragraph.
         let secret = #/(?i)passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=]/#
-        return document.split(separator: "\n", omittingEmptySubsequences: false).map { $0.firstMatch(of: secret) == nil ? $0 : "(a line about a password or a key, which Perry doesn't pass on)" }.joined(separator: "\n")
+        var remaining = document[...]
+        var result = ""
+        while true {
+            let end = remaining.firstIndex(of: "\n") ?? remaining.endIndex
+            let line = remaining[..<end]
+            result += line.firstMatch(of: secret) == nil ? line : "(a line about a password or a key, which Perry doesn't pass on)"
+            if end == remaining.endIndex { return result }
+            result.append("\n")
+            if result.utf8.count > limit { return result }
+            remaining = remaining[remaining.index(after: end)...]
+        }
     }
 
     private static let maxPaperBytes = 6000
