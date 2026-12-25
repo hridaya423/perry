@@ -384,7 +384,7 @@ final class TalkSession: ObservableObject {
                 try? await Task.sleep(for: self?.input?.isPausing == true ? .milliseconds(5) : Self.burst, tolerance: .zero)
                 await self?.waitForPause()
             }
-            guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
+            guard !Task.isCancelled, let observation = try? await self?.lookOrGoWithout(pinned, { try await captureTask.value }), !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
@@ -586,13 +586,7 @@ final class TalkSession: ObservableObject {
             }
             guard case .talking(let original) = sessionController.state else { throw CancellationError() }
             var hint = services.targetHint()
-            let contextKey: TalkContextKey?
-            if let processID = hint.processID, let windowID = hint.windowID {
-                contextKey = TalkContextKey(processID: processID, windowID: windowID)
-            } else {
-                contextKey = nil
-            }
-            let accepted = services.acceptInput(transcript, original.threadID, contextKey)
+            let accepted = services.acceptInput(transcript, original.threadID, TalkContextKey(hint.processID, hint.windowID))
             let runID = accepted.request.id
             PerfMark.write("voice.accepted", runID: runID)
             if let lastVoice, lastVoice > 0, lastVoice <= Double(transcriptReady) / 1e9 {

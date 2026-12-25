@@ -7,8 +7,8 @@ final class EarlyTurn: Sendable {
     struct Question: Equatable, Sendable {
         let goal: String
         let threadID: UUID
-        let processID: pid_t
-        let windowID: Int64
+        let processID: pid_t?
+        let windowID: Int64?
     }
 
     /// What the brain was told besides the conversation. The rest of the run tells it the same, so a provider can reuse what it has read.
@@ -21,8 +21,12 @@ final class EarlyTurn: Sendable {
     let opening: Opening
     private let events: OSAllocatedUnfairLock<AsyncThrowingStream<ModelEvent, Error>?>
 
-    init(opening: Opening, events: AsyncThrowingStream<ModelEvent, Error>) {
+    /// Set when the brain runs its tools itself.
+    fileprivate let tools: HeldTools?
+
+    init(opening: Opening, events: AsyncThrowingStream<ModelEvent, Error>, tools: HeldTools? = nil) {
         self.opening = opening
+        self.tools = tools
         self.events = .init(uncheckedState: events)
     }
 
@@ -32,6 +36,32 @@ final class EarlyTurn: Sendable {
             return events
         }
     }
+
+    deinit { tools?.drop() }
+}
+
+/// Keeps every tool call waiting until the user has let go and the run it belongs to has begun.
+final class HeldTools: Sendable {
+    private let release: AsyncStream<ToolExecutionHandler>.Continuation, handler: Task<ToolExecutionHandler?, Never>
+    private let ran = OSAllocatedUnfairLock(initialState: false)
+    var haveRun: Bool { ran.withLock { $0 } }
+
+    init() {
+        let (handlers, release) = AsyncStream<ToolExecutionHandler>.makeStream()
+        self.release = release
+        handler = Task { await handlers.first { _ in true } }
+    }
+
+    func run(_ call: ToolCall) async throws -> ToolResult {
+        guard let handler = await handler.value else { throw CancellationError() }
+        ran.withLock { $0 = true }
+        return try await handler(call)
+    }
+
+    func run(with handler: @escaping ToolExecutionHandler) { release.yield(handler) }
+
+    /// Calls still waiting fail. Nothing changes once the run has begun.
+    func drop() { release.finish() }
 }
 
 struct EarlyTurnProvider: ModelProvider {
@@ -46,11 +76,22 @@ struct EarlyTurnProvider: ModelProvider {
     func prepare(for request: ModelRequest) async { await base.prepare(for: request) }
     func contextWindow(for tier: ModelTier) async throws -> Int? { try await base.contextWindow(for: tier) }
 
-    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> { replay(request) { base.stream(request) } }
+
+    func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
+        replay(request, executeTool) { base.stream(request, executeTool: executeTool) }
+    }
+
+    func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler, overlaps: @escaping ToolOverlapPredicate) -> AsyncThrowingStream<ModelEvent, Error> {
+        replay(request, executeTool) { base.stream(request, executeTool: executeTool, overlaps: overlaps) }
+    }
+
+    private func replay(_ request: ModelRequest, _ executeTool: ToolExecutionHandler? = nil, orAsk ask: @escaping @Sendable () -> AsyncThrowingStream<ModelEvent, Error>) -> AsyncThrowingStream<ModelEvent, Error> {
         // Once something was done, the brain has to hear about it.
         let isFirst = !request.messages.contains { if case .toolResult = $0 { true } else { false } }
-        guard let early = turn.take(), isFirst else { return base.stream(request) }
+        guard let early = turn.take(), isFirst else { return ask() }
         PerfMark.mark("turn.early")
+        if let executeTool { turn.tools?.run(with: executeTool) }
         return AsyncThrowingStream { continuation in
             let task = Task {
                 var hasBegun = false
@@ -60,9 +101,9 @@ struct EarlyTurnProvider: ModelProvider {
                         continuation.yield(event)
                     }
                     continuation.finish()
-                } catch where !hasBegun && !Task.isCancelled {
+                } catch where !hasBegun && !Task.isCancelled && turn.tools?.haveRun != true {
                     do {
-                        for try await event in base.stream(request) { continuation.yield(event) }
+                        for try await event in ask() { continuation.yield(event) }
                         continuation.finish()
                     } catch { continuation.finish(throwing: error) }
                 } catch { continuation.finish(throwing: error) }

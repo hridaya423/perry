@@ -464,9 +464,11 @@ final class HomeController {
         }
     }
 
-    /// The conversation that words spoken over this window will go to.
-    func spokenThread(for key: TalkContextKey) -> UUID {
-        talkContextStore.thread(for: key).flatMap { id in homeModel.threads.contains { $0.id == id } ? id : nil } ?? nextThreadID
+    /// The conversation that words spoken over this window will go to. Without a window that is the one last used.
+    func spokenThread(for key: TalkContextKey?) -> UUID {
+        if let key { return talkContextStore.thread(for: key).flatMap { id in homeModel.threads.contains { $0.id == id } ? id : nil } ?? nextThreadID }
+        if case .thread(let selected) = homeModel.sidebarSelection { return selected }
+        return nextThreadID
     }
 
     func acceptInput(_ text: String, threadID requestedThreadID: UUID? = nil, contextKey: TalkContextKey? = nil, waitingInputID: UUID? = nil) -> AcceptedInput {
@@ -479,18 +481,9 @@ final class HomeController {
             threadID = UUID()
         } else if let requestedThreadID {
             threadID = requestedThreadID
-        } else if let contextKey {
-            if let mapped = talkContextStore.thread(for: contextKey),
-               homeModel.threads.contains(where: { $0.id == mapped }) {
-                threadID = mapped
-            } else {
-                threadID = nextThreadID
-                nextThreadID = UUID()
-            }
-        } else if case .thread(let selected) = homeModel.sidebarSelection {
-            threadID = selected
         } else {
-            threadID = UUID()
+            threadID = spokenThread(for: contextKey)
+            if threadID == nextThreadID { nextThreadID = UUID() }
         }
         if let contextKey { talkContextStore.record(contextKey, threadID: threadID) }
         let request = PerryThread.WaitingInput(id: waitingInputID ?? UUID(), text: text)

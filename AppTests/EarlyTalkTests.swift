@@ -40,6 +40,7 @@ final class EarlyTalkTests: XCTestCase {
     private var asked: [String] = [], ran: [(said: String, early: [String])] = [], pins = 0
     private var planned: [String] = [], askedAhead: [String] = [], canPlan = true
     private var cut: [String] = [], planningTakes: Duration = .zero, runTakes: Duration = .zero
+    private var hasWindow = true
     private var gate: (() async -> Void)?, answers: [String: EarlySteps.Outcome] = [:], steerable = false, reply = "Done."
     /// The session only holds these weakly.
     private var kept: TalkSession?
@@ -48,7 +49,8 @@ final class EarlyTalkTests: XCTestCase {
         var services = TalkSession.Services(
             makeInput: { self.input }, output: voice,
             capture: {
-                GuideObservation(
+                guard self.hasWindow else { throw ScreenError.noTargetWindow }
+                return GuideObservation(
                     snapshot: AXSnapshot(appBundleID: "com.example.Editor", windowTitle: "Document", elements: []), processID: 42,
                     windowID: 7, windowBounds: AXElementFrame(x: 0, y: 0, width: 800, height: 600), observationID: "1"
                 )
@@ -70,7 +72,7 @@ final class EarlyTalkTests: XCTestCase {
             await self.gate?()
             return self.answers[step] ?? .done("Did \(step).")
         }
-        services.targetHint = { ScreenTargetHint(bundleID: "com.example.Editor", processID: 42, windowID: 7, windowTitle: "Document") }
+        services.targetHint = { ScreenTargetHint(bundleID: "com.example.Editor", processID: 42, windowID: self.hasWindow ? 7 : nil, windowTitle: self.hasWindow ? "Document" : nil) }
         services.planAhead = { goal, _, isFinal in
             guard !isFinal else { return self.canPlan }
             self.planned.append(goal)
@@ -113,6 +115,17 @@ final class EarlyTalkTests: XCTestCase {
             XCTAssertEqual(asked, steps, words)
             talk.cancel()
         }
+    }
+
+    func testAnEmptyDesktopIsNoReasonToWaitForTheKey() async {
+        hasWindow = false
+        canPlan = false
+        input.isPausing = true
+        let talk = talk()
+        input.onHeard?("Find a quiet cafe near me")
+        for _ in 0..<100 where askedAhead.isEmpty { await pause(10) }
+        XCTAssertEqual(askedAhead, ["Find a quiet cafe near me"])
+        talk.cancel()
     }
 
     func testPerrySpeaksOnlyWhenThereIsSomethingToHear() async {

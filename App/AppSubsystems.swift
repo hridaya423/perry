@@ -233,8 +233,8 @@ final class AppSubsystems {
                     return await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
                 },
                 askAhead: { [unowned self] goal, observation in
-                    guard PerryPreferences.actsWhileTalking, let pid = observation.processID, let window = observation.windowID else { return }
-                    let threadID = self.homeController.spokenThread(for: .init(processID: pid, windowID: window))
+                    guard PerryPreferences.actsWhileTalking else { return }
+                    let threadID = self.homeController.spokenThread(for: .init(observation.processID, observation.windowID))
                     await self.agentCoordinator.askAhead(goal, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
                 },
                 lookFor: { step, hint in

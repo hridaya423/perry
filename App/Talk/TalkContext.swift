@@ -3,6 +3,13 @@ import Foundation
 struct TalkContextKey: Hashable {
     var processID: Int32
     var windowID: Int64
+
+    init(processID: Int32, windowID: Int64) { (self.processID, self.windowID) = (processID, windowID) }
+
+    init?(_ processID: Int32?, _ windowID: Int64?) {
+        guard let processID, let windowID else { return nil }
+        self.init(processID: processID, windowID: windowID)
+    }
 }
 
 @MainActor
