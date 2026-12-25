@@ -17,8 +17,6 @@ final class TypedExecutionPlanTests: XCTestCase {
                 window: .init(bundleID: "com.apple.TextEdit", processID: 123, windowID: 456),
                 command: .typeText(text, target: .accessibilityID("editor"))
             ), .elementValue(text)),
-            (.integration(accountID: "workspace-one:user-two", command: .slackSendMessage(channelID: "C123", text: text)),
-             .integrationResource(identifier: "message-123", expectedText: text)),
             (.shell(
                 workspace: workspace,
                 executable: .init(path: URL(fileURLWithPath: "/opt/perry/codex"), version: "fixture-1", sha256: String(repeating: "a", count: 64)),
@@ -129,21 +127,11 @@ final class TypedExecutionPlanTests: XCTestCase {
     }
 
     func testPolicyFloorsRejectWeakApprovalOnRiskyOperations() throws {
-        let riskyOperations: [ExecutableAction.Operation] = [
-            .transform(workspace: workspace, command: .moveToTrash(path: "old.txt")),
-            .integration(accountID: "account", command: .slackSendMessage(channelID: "C1", text: "hi")),
-        ]
-        for operation in riskyOperations {
-            let postcondition: ExecutableAction.Postcondition = switch operation {
-            case .transform: .trashedItem(device: 1, inode: 2)
-            case .integration: .integrationResource(identifier: "r", expectedText: "hi")
-            default: .answered
-            }
-            XCTAssertThrowsError(try ExecutableAction(
-                id: "risky", summary: "Risky", approvalRequirement: .plan,
-                operation: operation, postcondition: postcondition
-            ), "\(operation.kind.rawValue) accepted plan-scoped approval below its floor")
-        }
+        XCTAssertThrowsError(try ExecutableAction(
+            id: "risky", summary: "Risky", approvalRequirement: .plan,
+            operation: .transform(workspace: workspace, command: .moveToTrash(path: "old.txt")),
+            postcondition: .trashedItem(device: 1, inode: 2)
+        ), "trash accepted plan-scoped approval below its floor")
         for scope in [ApprovalScope.none, .plan] {
             XCTAssertThrowsError(try ExecutableAction(
                 id: "question", summary: "Ask", approvalRequirement: scope,

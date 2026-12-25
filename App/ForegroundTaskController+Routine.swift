@@ -59,8 +59,7 @@ extension ForegroundTaskController {
             plan,
             capabilities: ExecutionPlanValidator.Capabilities(
                 supportedOperations: Set(ExecutableAction.Operation.Kind.allCases),
-                workspace: workspaceURL,
-                integrationAccounts: remoteIntegrationExecutor.executableAccountIDs
+                workspace: workspaceURL
             )
         )
         guard taskStartIsCurrent(attemptID) else { return .notStarted }
@@ -156,7 +155,6 @@ extension ForegroundTaskController {
         return TypedActionRouter(
             worker: worker,
             workspace: workspace,
-            remoteIntegrations: remoteIntegrationExecutor,
             askUser: { prompt, choices in
                 if let askUserOverride { return try await askUserOverride(prompt, choices) }
                 try await Self.presentAskUser(prompt: prompt, choices: choices)
@@ -190,7 +188,6 @@ extension ForegroundTaskController {
         for claim in plan.actions.flatMap({ $0.policy.claims }) {
             switch claim {
             case .application(let bundleID): resources.insert(.application(bundleID))
-            case .integration(let accountID): resources.insert(.integration(accountID))
             case .workspace(let workspace): resources.insert(.workspace(workspace.standardizedFileURL.path))
             }
         }

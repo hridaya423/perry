@@ -8,22 +8,14 @@ struct PeekRow: Equatable, Identifiable {
         case needsYou
         case setup
         case task(working: Bool)
-        case perry
-        case suggestion
     }
 
     let id: String
     let kind: Kind
     let title: String
     let status: String
-    var brand: String? = nil
 
     static let setup = PeekRow(id: "perry.setup", kind: .setup, title: "Finish setup", status: "Pick up where you left off")
-
-    static func rows(needsYou: PeekRow?, setup: PeekRow? = nil, tasks: [PeekRow], perrys: [PeekRow], suggestions: [PeekRow]) -> [PeekRow] {
-        let urgent = Array(([needsYou, setup].compactMap { $0 } + tasks).prefix(2))
-        return urgent.isEmpty ? Array((perrys + suggestions).prefix(2)) : urgent
-    }
 
     @MainActor
     static func rows(model: HomeModel, presentation: NotchPresentation, setupParked: Bool = OnboardingCoordinator.isParked, now: Date = .now) -> [PeekRow] {
@@ -43,7 +35,7 @@ struct PeekRow: Equatable, Identifiable {
             PeekRow(id: "\($0.id)", kind: .task(working: true), title: $0.goal, status: "Working in the background")
         }
         let threads = model.threads
-            .filter { model.workingThreads.contains($0.id) || now.timeIntervalSince($0.updatedAt) < 86_400 }
+            .filter { model.workingThreads.contains($0.id) || (now.timeIntervalSince($0.updatedAt) < 86_400 && !HomeModel.onlyActed($0)) }
             .sorted { (model.workingThreads.contains($0.id) ? 1 : 0, $0.updatedAt) > (model.workingThreads.contains($1.id) ? 1 : 0, $1.updatedAt) }
             .map { thread in
                 let working = model.workingThreads.contains(thread.id)
@@ -54,15 +46,7 @@ struct PeekRow: Equatable, Identifiable {
                 return PeekRow(id: thread.id.uuidString, kind: .task(working: working),
                                title: thread.title.isEmpty ? last?.question ?? "Conversation" : thread.title, status: status)
             }
-        return rows(
-            needsYou: waiting,
-            setup: setupParked ? setup : nil,
-            tasks: running + threads,
-            perrys: model.perrys.map { PeekRow(id: $0.id.uuidString, kind: .perry, title: $0.name, status: $0.job) },
-            suggestions: model.suggestions.map {
-                PeekRow(id: $0.id.uuidString, kind: .suggestion, title: $0.title, status: $0.body, brand: $0.sourceServiceID)
-            }
-        )
+        return Array(([waiting, setupParked ? setup : nil].compactMap { $0 } + running + threads).prefix(2))
     }
 
     private static func lastLine(_ text: String) -> String? {
@@ -77,7 +61,6 @@ struct NotchPeekView: View {
     let onOpen: (PeekRow) -> Void
     let onExpand: () -> Void
     let onSettings: () -> Void
-    let onApps: () -> Void
 
     var body: some View {
         Group {
@@ -111,7 +94,6 @@ struct NotchPeekView: View {
                         .foregroundStyle(PerryTheme.Colors.textTertiary)
                 }
                 Spacer()
-                WindowControlButton(systemImage: "square.grid.2x2", label: "Apps", action: onApps)
                 WindowControlButton(systemImage: "gearshape", label: "Settings", action: onSettings)
                 WindowControlButton(systemImage: "arrow.up.left.and.arrow.down.right", label: "Open Perry", action: onExpand)
             }
@@ -138,7 +120,7 @@ private struct PeekConversation: View {
                 WindowControlButton(systemImage: "arrow.up.left.and.arrow.down.right", label: "Open in Perry", action: onExpand)
             }
             .padding(.horizontal, -6)
-            HomeConversationView(thread: thread, model: model, focusComposer: true)
+            HomeConversationView(thread: thread, model: model, focusComposer: true, compact: true)
                 .frame(height: 260)
                 .padding(.horizontal, -NotchLayout.peekInset + 8)
         }
@@ -199,13 +181,6 @@ private struct PeekRowView: View {
         case .needsYou: face(PerryTheme.Colors.caution, face: .wide)
         case .task(working: true): face(PerryCharacterView.tint, face: .focused)
         case .task(working: false), .setup: face(PerryCharacterView.tint, face: .happy)
-        case .perry: face(PerryCharacterView.tint, face: .open)
-        case .suggestion:
-            if let brand = row.brand {
-                BrandMark(id: brand, size: PeekRowMetrics.tile)
-            } else {
-                SymbolTile(systemImage: "lightbulb.fill", size: PeekRowMetrics.tile)
-            }
         }
     }
 

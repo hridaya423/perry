@@ -189,6 +189,19 @@ struct WorkspaceEmptyState: View {
             }
         }
         .accessibilityElement(children: .contain)
+        .countsTowardPageHeight(80)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// How tall a page wants to be. The notch grows to it and no further. A page that says nothing gets the full height.
+struct PageHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
+}
+
+extension View {
+    func countsTowardPageHeight(_ extra: CGFloat = 0) -> some View {
+        background(GeometryReader { Color.clear.preference(key: PageHeight.self, value: $0.size.height + extra) })
     }
 }

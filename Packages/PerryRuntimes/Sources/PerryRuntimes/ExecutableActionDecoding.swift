@@ -6,7 +6,6 @@ extension ExecutableAction.Operation {
             decoder,
             cases: [
                 "computer": ["window", "command"],
-                "integration": ["accountID", "command"],
                 "shell": ["workspace", "executable", "confinement", "command"],
                 "transform": ["workspace", "command"],
                 "askUser": ["prompt", "choices"],
@@ -17,11 +16,6 @@ extension ExecutableAction.Operation {
             return .computer(
                 window: try ExecutableAction.WindowIdentity.decodeStrict(from: payload.fields.decoder("window")),
                 command: try ExecutableAction.ComputerCommand.decodeStrict(from: payload.fields.decoder("command"))
-            )
-        case "integration":
-            return .integration(
-                accountID: try payload.fields.decode(String.self, "accountID"),
-                command: try ExecutableAction.IntegrationCommand.decodeStrict(from: payload.fields.decoder("command"))
             )
         case "shell":
             return .shell(
@@ -143,50 +137,6 @@ extension ExecutableAction.ComputerCommand {
     }
 }
 
-extension ExecutableAction.IntegrationCommand {
-    static func decodeStrict(from decoder: Decoder) throws -> Self {
-        let payload = try PlanDecodingFields.enumPayload(
-            decoder,
-            cases: [
-                "slackSendMessage": ["channelID", "text"],
-                "notionCreatePage": ["parentID", "title"],
-                "notionUpdatePage": ["pageID", "title"],
-                "notionAppendBlock": ["blockID", "text"],
-                "linearUpdateIssue": ["issueID", "title"],
-            ]
-        )
-        switch payload.name {
-        case "slackSendMessage":
-            return .slackSendMessage(
-                channelID: try payload.fields.decode(String.self, "channelID"),
-                text: try payload.fields.decode(String.self, "text")
-            )
-        case "notionCreatePage":
-            return .notionCreatePage(
-                parentID: try payload.fields.decode(String.self, "parentID"),
-                title: try payload.fields.decode(String.self, "title")
-            )
-        case "notionUpdatePage":
-            return .notionUpdatePage(
-                pageID: try payload.fields.decode(String.self, "pageID"),
-                title: try payload.fields.decode(String.self, "title")
-            )
-        case "notionAppendBlock":
-            return .notionAppendBlock(
-                blockID: try payload.fields.decode(String.self, "blockID"),
-                text: try payload.fields.decode(String.self, "text")
-            )
-        case "linearUpdateIssue":
-            return .linearUpdateIssue(
-                issueID: try payload.fields.decode(String.self, "issueID"),
-                title: try payload.fields.decode(String.self, "title")
-            )
-        default:
-            throw ExecutablePlanError.invalid("unknown integration command variant")
-        }
-    }
-}
-
 extension ExecutableAction.ExecutableIdentity {
     static func decodeStrict(from decoder: Decoder) throws -> Self {
         let fields = try PlanDecodingFields(decoder, allowed: ["path", "version", "sha256"])
@@ -270,7 +220,6 @@ extension ExecutableAction.Postcondition {
                 "trashedItem": ["device", "inode"],
                 "elementValue": ["_0"],
                 "visualChange": ["baselineSHA256"],
-                "integrationResource": ["identifier", "expectedText"],
                 "workspaceFileContents": ["path", "contents"],
                 "answered": [],
             ]
@@ -294,11 +243,6 @@ extension ExecutableAction.Postcondition {
             return .elementValue(try payload.fields.decode(String.self, "_0"))
         case "visualChange":
             return .visualChange(baselineSHA256: try payload.fields.decode(String.self, "baselineSHA256"))
-        case "integrationResource":
-            return .integrationResource(
-                identifier: try payload.fields.decode(String.self, "identifier"),
-                expectedText: try payload.fields.decode(String.self, "expectedText")
-            )
         case "workspaceFileContents":
             return .workspaceFileContents(
                 path: try payload.fields.decode(String.self, "path"),
