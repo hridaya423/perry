@@ -1,5 +1,6 @@
 import EventKit
 import Foundation
+import PerryBrain
 
 enum CalendarAccessState: Equatable, Sendable {
     case notAsked
@@ -20,7 +21,7 @@ enum SystemCalendarError: Error, Equatable, LocalizedError {
     case accessNotGranted
 
     var errorDescription: String? {
-        "Calendar access is off. Turn it on in Perry Settings > Apps."
+        "Calendar access is off. Turn it on in System Settings > Privacy & Security > Calendars."
     }
 }
 
@@ -104,5 +105,21 @@ struct SystemCalendar: Sendable {
         formatter.timeZone = timeZone
         formatter.dateFormat = format
         return formatter
+    }
+}
+
+struct CalendarTool: ToolExecutor {
+    var calendar = SystemCalendar()
+    let spec = ToolSpec(
+        name: "calendar.upcoming",
+        description: "Read upcoming events from the calendar on this Mac.",
+        inputSchema: .object(["type": .string("object"), "properties": .object(["days": .object(["type": .string("integer")])])]),
+        surfaces: [.agent], readOnly: true
+    )
+
+    func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+        _ = try await calendar.connect()
+        let days = call.arguments["days"]?.doubleValue.map { Int(min(max($0, 1), Double(SystemCalendar.maxDays))) } ?? 7
+        return .text(call.id, try calendar.upcoming(days: days))
     }
 }

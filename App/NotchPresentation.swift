@@ -103,36 +103,3 @@ private final class PendingAnswer<Answer> {
         continuation = nil
     }
 }
-
-final class FirstClickPopUpButton: NSPopUpButton {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-struct NotchCommandsMenu: NSViewRepresentable {
-    let controller: AppController
-
-    func makeNSView(context: Context) -> NSPopUpButton {
-        let button = FirstClickPopUpButton(frame: .zero, pullsDown: true)
-        button.bezelStyle = .inline
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
-        button.contentTintColor = PerryTheme.Colors.iconNS
-        button.menu = Self.menu(for: controller)
-        button.setAccessibilityLabel("More Perry controls")
-        return button
-    }
-
-    func updateNSView(_ nsView: NSPopUpButton, context: Context) {
-        nsView.menu = Self.menu(for: controller)
-    }
-
-    private static func menu(for controller: AppController) -> NSMenu {
-        let menu = controller.buildMenu()
-        let face = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        face.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "More")?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        menu.insertItem(face, at: 0)
-        return menu
-    }
-}

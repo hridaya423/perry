@@ -224,7 +224,7 @@ struct BrowserTools {
     private static let inspectURL = URL(string: "chrome://inspect/#remote-debugging")!
 
     private static func connect(name: String?, lane: BrowserLane, worker: ToolWorkerContext, run: UUID) async throws -> String {
-        if name == nil { try BrowserLane.checkBrowser() }
+        if name == nil { try lane.checkBrowser() }
         do {
             _ = try await lane.devTools.send("Browser.getVersion", timeout: .seconds(120))
             PerryPreferences.browserIsConnected = true

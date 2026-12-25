@@ -10,8 +10,8 @@ enum AppToolHost {
         workers: ScreenWorkerService,
         lease: ForegroundWorkerLease,
         supportDirectory: URL?,
-        integrationBackend: AppIntegrationBackend,
         perryStore: PerryStore?,
+        work: PerryWork,
         openSettings: @escaping @MainActor (SettingsPage) -> Void
     ) -> PerryToolHost {
         let observations = AgentObservationStore.shared
@@ -28,10 +28,11 @@ enum AppToolHost {
             ))] : [])
             + DocumentTools(workers: workers, lease: lease, observations: observations).executors
             + AppTools(observations: observations).executors
+            + [CalendarTool()]
+            + PerryWork.tools(work)
             + BrowserTools(lane: .shared, worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations)).executors
             + packageExecutors(
                 supportDirectory: supportDirectory,
-                integrationBackend: integrationBackend,
                 perryStore: perryStore,
                 openSettings: openSettings
             )
@@ -40,13 +41,13 @@ enum AppToolHost {
 
     private static func packageExecutors(
         supportDirectory: URL?,
-        integrationBackend: AppIntegrationBackend,
         perryStore: PerryStore?,
         openSettings: @escaping @MainActor (SettingsPage) -> Void
     ) -> [any ToolExecutor] {
         guard let support = supportDirectory else { return [] }
         var executors: [any ToolExecutor] = []
         let workspace = support.appendingPathComponent("workspace", isDirectory: true)
+        try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         if let files = try? LocalWorkspaceFiles(root: workspace) {
             executors += FileToolExecutors.make(backend: files)
         }
@@ -54,7 +55,6 @@ enum AppToolHost {
             files: MemoryFiles(directory: support.appendingPathComponent("memory", isDirectory: true)),
             pronunciations: PronunciationStore(directory: support)
         )
-        executors += IntegrationToolExecutors.make(backend: integrationBackend)
         if let perryStore {
             executors += PerryToolExecutors.make(
                 store: perryStore,

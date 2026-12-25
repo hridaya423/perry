@@ -118,6 +118,8 @@ final class TalkSession: ObservableObject {
     private var clickTurnTask: Task<Void, Never>?
     private var clickOpenedForReply = false
     private var clickThreadID: UUID?
+    /// The last click-to-talk answer, when it should have been spoken and the sound was off.
+    private(set) var unheardAnswer: (threadID: UUID, text: String)?
     private var clickSubmitted = false
     private let endpointer = ClickEndpointer()
     private var speculation: Task<Void, Never>?
@@ -868,6 +870,7 @@ final class TalkSession: ObservableObject {
         answer = ""
         error = nil
         clickThreadID = nil
+        unheardAnswer = nil
         clickState = .requestingPermission
         let endpointer = self.endpointer
         let input = services.makeClickInput(
@@ -1133,6 +1136,7 @@ final class TalkSession: ObservableObject {
                 await waitForClickSpeechEnd()
             }
             guard clickGeneration == generation else { return }
+            if clickState == .speaking, !VoiceController.speechIsAudible() { unheardAnswer = clickThreadID.map { ($0, answer) } }
             clickThreadID = nil
             clickState = .idle
             onTurnCompleted?()

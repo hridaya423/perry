@@ -161,31 +161,9 @@ enum AppIcons {
 }
 
 enum BrandCatalog {
-    struct Entry {
-        let bundleIDs: [String]
-        let asset: String?
-        let tile: Tile
-    }
-
-    enum Tile {
-        case native
-        case rounded
-        case dark
-        case light
-    }
-
-    static let entries: [String: Entry] = [
-        "notion": Entry(bundleIDs: ["notion.id"], asset: "brand-notion", tile: .native),
-        "slack": Entry(bundleIDs: ["com.tinyspeck.slackmacgap"], asset: "brand-slack", tile: .light),
-        "linear": Entry(bundleIDs: ["com.linear"], asset: "brand-linear", tile: .rounded),
-        "github": Entry(bundleIDs: ["com.github.GitHubClient"], asset: "brand-github", tile: .dark),
-        "google-drive": Entry(bundleIDs: ["com.google.drivefs"], asset: "brand-google-drive", tile: .native),
-        "google-calendar": Entry(bundleIDs: [], asset: "brand-google-calendar", tile: .native),
-        "google-gmail": Entry(bundleIDs: [], asset: "brand-google-gmail", tile: .native),
-        "microsoft": Entry(bundleIDs: ["com.microsoft.Outlook"], asset: "brand-microsoft", tile: .native),
-        "apple-calendar": Entry(bundleIDs: ["com.apple.iCal"], asset: nil, tile: .native),
-        "chatgpt": Entry(bundleIDs: ["com.openai.chat", "com.openai.codex"], asset: nil, tile: .native),
-        "claude": Entry(bundleIDs: ["com.anthropic.claudefordesktop"], asset: nil, tile: .native),
+    static let bundleIDs = [
+        "chatgpt": ["com.openai.chat", "com.openai.codex"],
+        "claude": ["com.anthropic.claudefordesktop"],
     ]
 }
 
@@ -194,8 +172,6 @@ struct BrandMark: View {
     var name: String?
     var bundleID: String?
     var size = PerryTheme.Icon.slot
-
-    private var entry: BrandCatalog.Entry? { BrandCatalog.entries[id] }
 
     var body: some View {
         mark
@@ -207,37 +183,15 @@ struct BrandMark: View {
     private var mark: some View {
         if let image = installedIcon {
             Image(nsImage: image).resizable().scaledToFit()
-        } else if let asset = entry?.asset {
-            bundled(asset)
         } else {
             monogram
         }
     }
 
     private var installedIcon: NSImage? {
-        ((entry?.bundleIDs ?? []) + [bundleID].compactMap { $0 }).lazy
+        ((BrandCatalog.bundleIDs[id] ?? []) + [bundleID].compactMap { $0 }).lazy
             .compactMap { AppIcons.installed(bundleID: $0) }
             .first
-    }
-
-    @ViewBuilder
-    private func bundled(_ asset: String) -> some View {
-        switch entry?.tile ?? .native {
-        case .native:
-            Image(asset).resizable().scaledToFit()
-        case .rounded:
-            Image(asset).resizable().scaledToFit().clipShape(shape)
-        case .dark:
-            ZStack {
-                shape.fill(Color.black)
-                Image(asset).resizable().scaledToFit().padding(size * 0.2)
-            }
-        case .light:
-            ZStack {
-                shape.fill(Color.white)
-                Image(asset).resizable().scaledToFit().padding(size * 0.2)
-            }
-        }
     }
 
     private var shape: RoundedRectangle {

@@ -50,7 +50,7 @@ final class ProviderRouterTests: XCTestCase {
         XCTAssertEqual(decision.provider.id, .codex, "cancelling a turn must not count against provider health")
     }
 
-    func testExplicitProviderCannotFallBackWhenMissingIncapableOrUnhealthy() async throws {
+    func testExplicitProviderCannotFallBackWhenMissingOrIncapable() async throws {
         let router = router([
             StubProvider(id: .openAI, displayName: "OpenAI", capabilities: [.vision, .tools, .streaming]),
             StubProvider(id: "local.text", displayName: "Local text", capabilities: [.local, .streaming]),
@@ -59,10 +59,11 @@ final class ProviderRouterTests: XCTestCase {
         XCTAssertEqual(selected.provider.id, "local.text")
         await router.reportFailure("local.text")
         await router.reportFailure("local.text")
+        let again = try await router.route(RouteRequirement(providerID: "local.text"))
+        XCTAssertEqual(again.provider.id, "local.text", "The only brain someone picked is tried again, not switched off for a minute")
         for requirement in [
             RouteRequirement(providerID: "missing"),
             RouteRequirement(capabilities: [.vision], providerID: "local.text"),
-            RouteRequirement(providerID: "local.text"),
             RouteRequirement(capabilities: [.local, .vision])
         ] {
             do {

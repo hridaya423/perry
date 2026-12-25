@@ -296,7 +296,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
                 let detail = payload["result"]?.stringValue ?? payload["subtype"]?.stringValue ?? "unknown error"
                 let lowered = detail.lowercased()
                 let kind: ModelProviderError.Kind = lowered.contains("login") || lowered.contains("auth") ? .unauthenticated : .unavailable
-                return .failure(ModelProviderError(kind: kind, provider: provider, message: "Claude Code stopped: \(detail)"))
+                return .failure(ModelProviderError(kind: kind, provider: provider, message: detail.hasPrefix("Claude") ? detail : "Claude Code stopped: \(detail)"))
             }
             return .done(payload["stop_reason"]?.stringValue == "max_tokens" ? .maxTokens : .endTurn)
         default:

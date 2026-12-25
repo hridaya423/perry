@@ -62,7 +62,18 @@ struct GeneralSettingsPage: View {
                 SettingsRow(title: "What’s new") {
                     Button("Show") { controller.showWhatsNew() }
                 }
+                SettingsDivider()
+                SettingsRow(title: "Quit Perry") {
+                    Button("Quit") { NSApp.terminate(nil) }
+                }
             }
+#if DEBUG
+            SettingsCard(title: "Developer") {
+                SettingsRow(title: "Failure drills and fixtures") {
+                    DeveloperMenuButton(controller: controller).frame(width: 28, height: 28)
+                }
+            }
+#endif
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             opensAtLogin = LoginItem.isEnabled

@@ -170,7 +170,7 @@ final class SessionPanelPresenter {
 }
 
 extension AppController {
-    func presentPrompt(prefill: String, mode: HomeModel.ComposerMode = .ask) {
+    func presentPrompt(prefill: String, mode: HomeModel.ComposerMode = .now) {
         let model = subsystems.homeController.homeModel
         model.sidebarSelection = nil
         model.updateNewDraft(prefill)
@@ -187,8 +187,15 @@ extension AppController {
         showPanel(activate: false, peek: true)
     }
 
+    /// The voice view closes with the notch, so the page behind it doesn't show through on the way out.
+    private func removeFinishedVoice() {
+        if subsystems.talkSession.clickState == .idle { NotchPresentation.shared.remove(Self.voiceEntryID) }
+    }
+
     func showPanel(activate: Bool, peek: Bool = false) {
+        removeFinishedVoice()
         sessionPanel.expansion.peeking = peek
+        if !peek { subsystems.homeController.stayOnPage() }
         subsystems.probe.pinInvocationTargetIfNeeded()
         subsystems.homeController.prepareConversation(target: subsystems.probe.presentationTarget())
         subsystems.notchPresence.setConversationVisible(true)
@@ -205,7 +212,7 @@ extension AppController {
         let window = NotchLayout.windowFrame(screen: screen.frame, centerX: NotchGeometry(screen: screen).centerX)
         let expansion = sessionPanel.expansion
         let showsPeek = expansion.peeking && subsystems.homeController.homeModel.onboarding == nil
-        let size = NotchLayout.size(NotchLayout.mode(presentation, expansion: expansion, showsPeek: showsPeek), cameraInset: NotchGeometry(screen: screen).cameraInset, screen: screen.frame.size)
+        let size = NotchLayout.size(NotchLayout.mode(presentation, expansion: expansion, selection: subsystems.homeController.homeModel.sidebarSelection, showsPeek: showsPeek), cameraInset: NotchGeometry(screen: screen).cameraInset, screen: screen.frame.size)
         presentation.frame = NotchLayout.visibleFrame(size, in: window)
         return (window, presentation.frame)
     }
@@ -216,13 +223,17 @@ extension AppController {
         let presentation = NotchPresentation.shared
         switch state {
         case .idle:
-            presentation.remove(Self.voiceEntryID)
-            if voiceOpenedNotch, presentation.current == nil { hidePanel() }
+            if voiceOpenedNotch, presentation.current?.id == Self.voiceEntryID {
+                hidePanel()
+                if let unheard = subsystems.talkSession.unheardAnswer { comeBack(to: unheard.threadID, answer: unheard.text) }
+            } else {
+                presentation.remove(Self.voiceEntryID)
+            }
             voiceOpenedNotch = false
         case .requestingPermission:
             break
         case .listening, .thinking, .speaking, .failed:
-            guard subsystems.homeController.homeModel.onboarding == nil, !presentation.contains(Self.voiceEntryID) else { break }
+            guard subsystems.homeController.homeModel.onboarding == nil, !presentation.contains(Self.voiceEntryID) || !sessionPanel.isVisible else { break }
             voiceOpenedNotch = !sessionPanel.isVisible
             presentation.present(
                 id: Self.voiceEntryID,
@@ -315,13 +326,38 @@ extension AppController {
     private func hideSurfaces() {
         subsystems.overlayState.panelScreenFrame = nil
         sessionPanel.hide { [weak self] in
+            self?.removeFinishedVoice()
             self?.sessionPanel.expansion.peekThread = nil
             self?.subsystems.notchPresence.setConversationVisible(false)
             self?.subsystems.notchStatus.setConversationVisible(false)
+            self?.subsystems.homeController.leavePage()
+        }
+    }
+
+    /// Perry is about to work on the screen, so the chat that asked for it gets out of the way.
+    func stepAside(from threadID: UUID) -> Bool {
+        let model = subsystems.homeController.homeModel
+        guard sessionPanel.isVisible, model.sidebarSelection == .thread(threadID), (model.drafts[threadID] ?? "").isEmpty else { return false }
+        hideSurfaces()
+        return true
+    }
+
+    /// A line fits under the notch. Anything longer, or a failure, needs the chat back.
+    func comeBack(to threadID: UUID, answer: String?) {
+        guard !sessionPanel.isVisible else { return }
+        let line = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let line, line.count <= 140, !line.contains("\n"), !TalkSession.asksForReply(line) else {
+            subsystems.homeController.homeModel.sidebarSelection = .thread(threadID)
+            return showPanel(activate: false)
+        }
+        guard !line.isEmpty else { return }
+        subsystems.notchStatus.show(line) { [weak self] in
+            self?.subsystems.homeController.openHome(selection: .thread(threadID))
         }
     }
 
     func showBackgroundTasks() {
-        subsystems.homeController.openHome(selection: .tasks)
+        let home = subsystems.homeController
+        home.openHome(selection: home.homeModel.unfinishedTasks.isEmpty ? .chats : .tasks)
     }
 }
