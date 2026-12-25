@@ -156,7 +156,16 @@ final class ClaudeCodeProviderTests: XCTestCase {
     }
 
     func testACallStartedWhileBeingWrittenRunsOnceAndIsNotAskedForAgain() async throws {
-        for isDropped in [false, true] {
+        let lost = AgentFinish.providerError("The model dropped a call after Perry had started on it. Check what is done before you ask again.")
+        // What Claude Code does once the first step is under way: nothing, or one of the ways a reply is lost.
+        let endings: [(then: String, silence: Duration)] = [
+            ("", .seconds(30)),
+            (#"printf '%s\n' '{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}'; exec sleep 1"#, .seconds(30)),
+            (#"printf '%s\n' '{"type":"system","subtype":"api_retry","attempt":3,"error_status":null}'; exec sleep 1"#, .seconds(30)),
+            ("exec sleep 1", .milliseconds(400)),
+        ]
+        for (then, silence) in endings {
+            let isDropped = !then.isEmpty
             let answered = FileManager.default.temporaryDirectory.appendingPathComponent("answered-\(UUID().uuidString)")
             let log = FileManager.default.temporaryDirectory.appendingPathComponent("starts-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: answered); try? FileManager.default.removeItem(at: log) }
@@ -166,7 +175,7 @@ final class ClaudeCodeProviderTests: XCTestCase {
             printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"mcp__perry__ui_do"}},"parent_tool_use_id":null}'
             printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"steps\\":[\\"one\\","}},"parent_tool_use_id":null}'
             while [ ! -f '\(answered.path)' ]; do sleep 0.01; done
-            \(isDropped ? #"printf '%s\n' '{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}'; exec sleep 1"# : "")
+            \(then)
             printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
             """)
             let scopes = Scopes(), steps = Steps()
@@ -178,7 +187,7 @@ final class ClaudeCodeProviderTests: XCTestCase {
                     FileManager.default.createFile(atPath: answered.path, contents: nil)
                 }
             }
-            let loop = AgentLoop(provider: ClaudeCodeProvider(executable: tool, helper: tool, scopes: scopes), host: PerryToolHost(executors: [steps]))
+            let loop = AgentLoop(provider: ClaudeCodeProvider(executable: tool, helper: tool, scopes: scopes, silenceLimit: silence), host: PerryToolHost(executors: [steps]))
             var finished: [String] = [], end: AgentFinish?
             for await event in loop.run(system: "s", messages: [.user([.text("go")])], context: ToolContext(surface: .agent)) {
                 if case .toolCallFinished(let result) = event, case .text(let text)? = result.content.first { finished.append(text) }
@@ -186,7 +195,6 @@ final class ClaudeCodeProviderTests: XCTestCase {
             }
             XCTAssertEqual(steps.did, isDropped ? ["one"] : ["one", "two"])
             XCTAssertEqual(finished.count, 1, "\(finished)")
-            let lost = AgentFinish.providerError("The model dropped a call after Perry had started on it. Check what is done before you ask again.")
             XCTAssertEqual(end, isDropped ? lost : .completed)
             XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "start\n")
         }
@@ -201,8 +209,10 @@ final class ClaudeCodeProviderTests: XCTestCase {
         var didStart: @Sendable () -> Void = {}
 
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+            var taken = 0
             func take(_ items: [String]) {
-                for step in items.dropFirst(did.count) {
+                for step in items.dropFirst(taken) {
+                    taken += 1
                     lock.withLock { log.append(step) }
                     if did.count == 1 { didStart() }
                 }

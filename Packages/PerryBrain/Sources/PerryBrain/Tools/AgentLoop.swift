@@ -665,9 +665,12 @@ public actor AgentLoop {
             } catch {
                 if Task.isCancelled || interrupted { await quit(.interrupted); return }
                 if steerCount == epoch {
+                    let isDroppedMidCall = provider.executesTools && drafted?.run != nil && drafted?.isClaimed == false
                     let wasDrafted = await endDraft()
                     if wasDrafted { executed = true }
                     if error is CancellationError { finish(.interrupted); return }
+                    // A lost connection is no exception: asking again would not tell the provider what that call had done.
+                    if isDroppedMidCall { release(); finish(.providerError(Self.droppedCall)); return }
                     // A connection drops now and then, and nothing of this turn is lost by asking again.
                     if let error = error as? ModelProviderError, wasDrafted || !executed && nativeExchanges.isEmpty,
                        let wait = Self.pause(after: error, times: timesDropped, isUnderWay: toolCallCount > 0) {
@@ -693,7 +696,7 @@ public actor AgentLoop {
             if provider.executesTools, steerCount == epoch, !isHandingOver || stopReason != nil, drafted?.run != nil, drafted?.isClaimed == false {
                 _ = await endDraft()
                 release()
-                finish(.providerError("The model dropped a call after Perry had started on it. Check what is done before you ask again."))
+                finish(.providerError(Self.droppedCall))
                 return
             }
             timesDropped = 0
@@ -889,6 +892,7 @@ public actor AgentLoop {
     private struct Superseded: Error {}
     private static let supersededResult = "Not run: the user sent a correction first."
     private static let lostCall = "Not run: an earlier call broke off after some of it was done."
+    private static let droppedCall = "The model dropped a call after Perry had started on it. Check what is done before you ask again."
 
     private static func words(of result: ToolResult) -> String {
         result.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " ")
