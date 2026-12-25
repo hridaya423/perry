@@ -230,7 +230,7 @@ def handle_request(message):
             def reason():
                 notify("item/started", dict(turn, item={"type": "reasoning", "id": "rs_1"}))
             def finish():
-                time.sleep(0.4)
+                time.sleep(0.24)
                 notify("item/agentMessage/delta", dict(turn, itemId="it_1", delta="Recovered."))
                 notify("turn/completed", {"threadId": tid, "turn": {"id": "turn_1", "status": "completed", "items": []}})
             if scenario == "usage":
@@ -242,7 +242,7 @@ def handle_request(message):
             else:
                 error("Reconnecting... waiting for network", {"responseStreamDisconnected": {}}, True)
                 if scenario == "recovers":
-                    time.sleep(0.1)
+                    time.sleep(0.04)
                     reason()
                     finish()
         return

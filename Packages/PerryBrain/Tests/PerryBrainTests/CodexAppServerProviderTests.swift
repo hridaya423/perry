@@ -262,7 +262,7 @@ final class CodexAppServerProviderTests: XCTestCase {
                         _ = try await withTimeout(5) {
                             // The tool takes longer than any limit on silence, as an unanswered approval would.
                             try await drain(provider.stream(sampleRequest(tools: [sampleTool])) { call in
-                                try await Task.sleep(for: .milliseconds(350))
+                                try await Task.sleep(for: .milliseconds(240))
                                 return .text(call.id, "sunny")
                             })
                         }
@@ -295,8 +295,8 @@ final class CodexAppServerProviderTests: XCTestCase {
 
     func testAHealthyQuietTurnIsNotCutOff() async throws {
         var back = CodexWaitLimits(), tool = CodexWaitLimits()
-        (back.reconnecting, back.quietBeforeOutput) = (.milliseconds(300), .milliseconds(150))
-        (tool.quietBeforeOutput, tool.quietAtWork) = (.milliseconds(250), .milliseconds(250))
+        (back.reconnecting, back.quietBeforeOutput) = (.milliseconds(180), .milliseconds(150))
+        (tool.quietBeforeOutput, tool.quietAtWork) = (.milliseconds(160), .milliseconds(160))
         let failures = try await outcomes([("recovers", back), ("c", tool)])
         XCTAssertEqual(failures.mapValues(\.message), [:])
     }
