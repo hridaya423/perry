@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import PerryBrain
 
 /// Asks a fast model once for every step of a request, using the names of the controls already on screen.
@@ -42,7 +43,7 @@ struct OnePlan: Equatable, Sendable {
 
         /// Taking a request apart and joining it up again puts "then" where the user said "and", or only paused.
         static func key(_ goal: String) -> String {
-            SpokenNumbers.key(goal).split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
+            SpokenNumbers.rehearsalKey(goal, ignoringConnectors: true)
         }
 
         func changed(to new: Question) -> String {
@@ -279,9 +280,12 @@ struct OnePlan: Equatable, Sendable {
     static func ask(_ provider: any ModelProvider, _ prompt: String, mayBeDone: Bool = false) async -> OnePlan? {
         let (steps, begun) = AsyncStream<[Step]>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let whole = Task {
+            let released = OSAllocatedUnfairLock(initialState: false)
             defer { begun.finish() }
             return await QuickPick.reply(provider, request(prompt), limit: limit, maxBytes: 1600) { text in
-                if let steps = Self.begun(text) { begun.yield(steps) }
+                guard !released.withLock({ $0 }), let steps = Self.begun(text) else { return }
+                released.withLock { $0 = true }
+                begun.yield(steps)
             }
         }
         return await withTaskCancellationHandler {
@@ -301,9 +305,19 @@ struct OnePlan: Equatable, Sendable {
 
     /// The control a planned name means, if exactly one does and the user could have meant it.
     static func control(_ name: String, for goal: String, in controls: [VerifiedControl]) -> VerifiedControl? {
-        if let key = calculatorKey(name, in: controls) { return key }
+        control(name, for: goal, in: controls, calculator: calculatorButtons(controls), labels: nil)
+    }
+
+    private static func control(_ name: String, for goal: String, in controls: [VerifiedControl],
+                                calculator: [String: [VerifiedControl]]?, labels: [String: [VerifiedControl]]?) -> VerifiedControl? {
+        if let calculator, let key = calculatorKey(name, in: calculator) { return key }
+        func matching(_ label: String) -> [VerifiedControl] {
+            let key = PreparedText.key(label)
+            if let labels { return labels[key] ?? [] }
+            return controls.filter { PreparedText.key($0.label) == key }
+        }
         let found: VerifiedControl
-        let named = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, all = named.filter { buttonRoles.contains($0.role) }
+        let named = matching(name), all = named.filter { buttonRoles.contains($0.role) }
         // A menu often goes by what is chosen in it, as the one for the font's style does beside the button called bold.
         let own = all.filter { $0.role != "AXPopUpButton" }, buttons = own.isEmpty ? all : own
         // A file can be called New Document too. Pressing is what buttons are for.
@@ -324,7 +338,7 @@ struct OnePlan: Equatable, Sendable {
             guard alike.count == 1 else { return nil }
             found = alike[0]
         }
-        guard isClear || controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isBox(found.role) ? PreparedText.isPassword(found.label) : PreparedText.isSensitive(found.label)),
+        guard isClear || matching(found.label).count == 1, !(VerifiedPlan.isBox(found.role) ? PreparedText.isPassword(found.label) : PreparedText.isSensitive(found.label)),
               !words(found.label).split(separator: " ").contains("back") || words(goal).split(separator: " ").contains("back") else { return nil }
         return !SpokenSteps.isConsequential(found.label) || wasSaid(found.label, in: goal) ? found : nil
     }
@@ -340,10 +354,13 @@ struct OnePlan: Equatable, Sendable {
         return ((0...9).map(String.init) + ["equals"]).allSatisfy { name in names.count { $0 == name } == 1 }
     }
 
-    /// On a calculator every key is harmless, whatever its name would mean elsewhere.
-    private static func calculatorKey(_ name: String, in controls: [VerifiedControl]) -> VerifiedControl? {
+    private static func calculatorButtons(_ controls: [VerifiedControl]) -> [String: [VerifiedControl]]? {
         guard isCalculator(controls) else { return nil }
-        let buttons = Dictionary(grouping: controls.filter { $0.role == "AXButton" }) { symbol($0.label) }
+        return Dictionary(grouping: controls.filter { $0.role == "AXButton" }) { symbol($0.label) }
+    }
+
+    /// On a calculator every key is harmless, whatever its name would mean elsewhere.
+    private static func calculatorKey(_ name: String, in buttons: [String: [VerifiedControl]]) -> VerifiedControl? {
         let wanted = symbol(name)
         guard calculatorKeys.contains(wanted), let found = buttons[wanted] else { return nil }
         // C is also a digit when counting in sixteens.
@@ -400,7 +417,36 @@ struct OnePlan: Equatable, Sendable {
 
     /// Typing something the user never said needs the full agent.
     static func wasDictated(_ text: String, in goal: String) -> Bool {
-        " \(words(SpokenNumbers.key(goal))) ".contains(" \(words(SpokenNumbers.key(text))) ")
+        let spoken = SpokenNumbers.key(goal), typed = SpokenNumbers.key(text)
+        guard " \(words(spoken)) ".contains(" \(words(typed)) ") else { return false }
+
+        let prose = #/(?:\p{L}+[.,!?;:]?(?:\s+|$))+/#
+        if goal.wholeMatch(of: prose) != nil && text.wholeMatch(of: prose) != nil {
+            return !typed.isEmpty && " \(spoken) ".contains(" \(typed) ")
+        }
+
+        // Normalize speech within runs of words. Keep signs, operators and embedded punctuation in place.
+        func value(_ input: String) -> String {
+            input.lowercased()
+                .replacing(#/(\d)[,\u{202F}](?=\d{3}(?:[,\u{202F}]\d{3})*\b)/#) { String($0.1) }
+                .replacing(#/[.,!?;:]+(?=\s|$)/#, with: "")
+                .replacing(#/\b\p{L}+-\p{L}+\b/#) { match in
+                    let number = SpokenNumbers.key(String(match.0))
+                    return Int(number) == nil ? String(match.0) : number
+                }
+                .replacing(#/[\p{L}\p{N}'’]+(?:\s+[\p{L}\p{N}'’]+)*/#) { SpokenNumbers.key(String($0.0)) }
+                .replacing(#/([+\-−×÷*/=\p{Sc}])\s+(?=\d)/#) { String($0.1) }
+                .replacing(#/(\d)\s+(?=[%+\-−×÷*/=])/#) { String($0.1) }
+                .replacing(#/\s+/#, with: " ")
+        }
+        let wanted = value(text)
+        guard !wanted.isEmpty else { return false }
+        if " \(value(goal)) ".contains(" \(wanted) ") { return true }
+
+        // Quotes can delimit dictated text. A lone quote can be a unit of measure.
+        return goal.matches(of: #/(?:^|\s)(“[^”]+”|"[^"]+"|‘.+?’|'.+?')(?=[.,!?;:]?(?:\s|$))/#).contains {
+            value(String($0.1.dropFirst().dropLast())) == wanted
+        }
     }
 
     private static func mayType(_ text: String, into field: VerifiedControl, goal: String) -> Bool {
@@ -424,7 +470,9 @@ struct OnePlan: Equatable, Sendable {
 
     /// "Works out 450 divided by 6" is =450/6 in a cell.
     private static func isDictatedSum(_ text: String, in goal: String) -> Bool {
-        text.wholeMatch(of: #/=[\d\s.+\-*\/()%]+/#) != nil && isBorneOut(text, goal: goal, by: [])
+        guard text.wholeMatch(of: #/=[\d\s.+\-*\/()%]+/#) != nil, isBorneOut(text, goal: goal, by: []) else { return false }
+        // An explicit expression must match even when the plan supplies the spreadsheet's leading equals sign.
+        return !goal.contains(#/[=+−×÷*%\/]|\-\s*\d/#) || wasDictated(String(text.dropFirst()), in: goal)
     }
 
     /// Speech is matched in lower case and without its commas, and what gets typed should look the way the user said it.
@@ -534,7 +582,9 @@ struct OnePlan: Equatable, Sendable {
             return field(nil, in: controls, isAsked: isAsked).flatMap { isForCells ? nil : fill($0, text, count: 1, isGuess: true) }
         }
 
-        var wire: [JSONValue] = [], receipts: [String] = [], found: [Step] = [], namesContent = isCalculator(controls), index = 0
+        let calculator = calculatorButtons(controls)
+        lazy var labels = calculator == nil && steps.count > 1 ? Dictionary(grouping: controls) { PreparedText.key($0.label) } : nil
+        var wire: [JSONValue] = [], receipts: [String] = [], found: [Step] = [], namesContent = calculator != nil, index = 0
         while index < steps.count, wire.count < VerifiedPlan.maxSteps, case .press(let name) = steps[index] {
             // "Press Search, press Search, type": the box and its button share a name.
             if index + 2 < steps.count, steps[index] == steps[index + 1], case .type = steps[index + 2] { index += 1 }
@@ -542,7 +592,7 @@ struct OnePlan: Equatable, Sendable {
                 guard wire.isEmpty else { break }
                 return fill(field, text, count: index + 2)
             }
-            guard let control = control(name, for: goal, in: controls), !VerifiedPlan.isBox(control.role) else { break }
+            guard let control = control(name, for: goal, in: controls, calculator: calculator, labels: labels), !VerifiedPlan.isBox(control.role) else { break }
             // "Clear" takes back one number, and then turns into "All Clear".
             let clears = control.label == "Clear"
             guard !clears || wire.count + 2 <= VerifiedPlan.maxSteps else { break }
@@ -558,13 +608,60 @@ struct OnePlan: Equatable, Sendable {
         return wire.isEmpty ? nil : Batch(count: index, wire: wire, receipt: receipts.joined(separator: " "), found: found, namesContent: namesContent)
     }
 
+    private static let numericClaim = try! NSRegularExpression(
+        pattern: #"(?i)((?<!\d)[−-]\h*|\bminus\b\h*|\bnegative\b\h*)?(?:(\p{Sc})\h*([−-]\h*)?)?(\d+(?:[.,\x{202F}\x{00A0}]\d+)*|[.,]\d+)(?:e([+−-]?\d+))?(?:\h*(%|percent\b|\p{Sc}(?!\h*\d)))?"#
+    )
+
     /// Every number in the sentence is one the user said or one on screen now.
     static func isBorneOut(_ say: String, goal: String, by shown: [String]) -> Bool {
         func numbers(_ text: String) -> [String] {
-            text.matches(of: #/\d[\d,.\u{202F}\u{00A0}]*/#).map { String($0.output).filter { $0.isNumber || $0 == "." }.trimmingCharacters(in: .init(charactersIn: ".")) }
+            numericClaim.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+                func part(_ index: Int) -> String {
+                    guard let range = Range(match.range(at: index), in: text) else { return "" }
+                    return String(text[range])
+                }
+                var value = part(4)
+                if value.contains(where: \.isWhitespace),
+                   value.wholeMatch(of: #/[1-9]\d{0,2}([\u{202F}\u{00A0}]\d{3})+([.,]\d+)?/#) != nil {
+                    value.removeAll(where: \.isWhitespace)
+                }
+                if let comma = value.lastIndex(of: ",") {
+                    if value.wholeMatch(of: #/[1-9]\d{0,2}(,\d{3})+(\.\d+)?/#) != nil {
+                        value = value.replacing(",", with: "")
+                    } else if value.wholeMatch(of: #/(\d*|[1-9]\d{0,2}(\.\d{3})+),\d+/#) != nil,
+                              comma == value.startIndex || value.hasPrefix("0,") || value.contains(".") || value[comma...].count != 4 {
+                        value = value.replacing(".", with: "").replacing(",", with: ".")
+                    }
+                }
+                if value.first == "." { value = "0" + value }
+                let prefix = part(1)
+                var negative = !prefix.isEmpty
+                if (prefix.first == "-" || prefix.first == "−"), let range = Range(match.range(at: 1), in: text) {
+                    negative = text[..<range.lowerBound].last(where: { !$0.isWhitespace })?.isNumber != true
+                }
+                let sign = negative || !part(3).isEmpty ? "-" : ""
+                if match.range(at: 5).location != NSNotFound {
+                    let exponent = part(5).replacing("−", with: "-")
+                    value += "e" + exponent.drop(while: { $0 == "+" })
+                }
+                let suffix = part(6)
+                let percent = suffix == "%" || suffix.count > 1
+                return sign + part(2) + (percent ? "" : suffix) + value + (percent ? "%" : "")
+            }
         }
-        let known = Set((shown + shown.map(SpokenNumbers.key) + [SpokenNumbers.key(goal)]).flatMap(numbers))
-        return numbers(say).allSatisfy(known.contains)
+        var remaining = Set(numbers(say))
+        guard !remaining.isEmpty else { return true }
+        func provesAll(_ text: String) -> Bool {
+            remaining.subtract(numbers(text))
+            if remaining.isEmpty { return true }
+            if SpokenNumbers.hasNumberWord(text) {
+                // SpokenNumbers.key strips signs and currencies. Never let it prove literal digits twice.
+                let words = String(text.map { $0.isNumber ? "x" : $0 })
+                remaining.subtract(numbers(SpokenNumbers.key(words)))
+            }
+            return remaining.isEmpty
+        }
+        return provesAll(goal) || shown.contains(where: provesAll)
     }
 }
 
@@ -576,14 +673,58 @@ enum SpokenNumbers {
     ].enumerated().map { ($1, $0) })
     private static let tens = ["twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90]
     private static let scales = ["thousand": 1_000, "million": 1_000_000]
+    private static let groupedDigits = #/(\d)[,\u{202F}](?=\d{3})/#
+
+    fileprivate static func hasNumberWord(_ text: String) -> Bool {
+        text.lowercased().split(whereSeparator: { !$0.isLetter }).contains {
+            units[String($0)] != nil || tens[String($0)] != nil
+        }
+    }
 
     private static func decimals(after index: Int, in words: [String]) -> [Int]? {
         let digits = words.dropFirst(index + 1).prefix { units[$0].map { $0 < 10 } == true }.compactMap { units[$0] }
         return digits.isEmpty ? nil : digits
     }
 
+    /// Operators and their positions can change the request even when all the words match.
+    static func rehearsalKey(_ text: String, ignoringConnectors: Bool = false) -> String {
+        let plain: String
+        if text.contains("-") {
+            plain = text.lowercased().replacing(#/\b(\p{L}+)-(\p{L}+)\b/#) { match in
+                guard tens[String(match.1)] != nil, let unit = units[String(match.2)], (1...9).contains(unit) else {
+                    return String(match.0)
+                }
+                return "\(match.1) \(match.2)"
+            }
+        } else {
+            plain = text
+        }
+        // A leading dot or embedded punctuation can identify a different value or file.
+        let checked = plain.replacing(#/\d+(?:,\d{3})*(?:\.\d+)?\b/#, with: "0")
+        if checked.contains(#/[.,!?]\S|\d!/#) || plain.contains(where: { !$0.isLetter && !$0.isNumber && !$0.isWhitespace && !".,!?%’'".contains($0) }) {
+            // SpokenNumbers.key never emits a slash.
+            return "/" + text
+        }
+        var words = key(text)
+        if ignoringConnectors {
+            words = words.split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
+        }
+        // Keep the case of unit symbols (Mb vs MB) without losing spoken number equivalence.
+        if words.contains(where: \.isNumber) {
+            let tokens = text.matches(of: #/\d+|\p{L}+/#).map { $0.0 }
+            for (value, symbol) in zip(tokens, tokens.dropFirst()) {
+                let number = value.lowercased()
+                guard value.first?.isNumber == true || units[number] != nil || tens[number] != nil || scales[number] != nil || number == "hundred" else { continue }
+                if symbol.lowercased().wholeMatch(of: #/[kmgtpnuµc]?(?:i?b|hz|w|v|g|m|l|s|pa|j)/#) != nil {
+                    words += "/" + symbol
+                }
+            }
+        }
+        return words
+    }
+
     static func key(_ text: String) -> String {
-        let words = QuickPick.spokenGoal(text).replacing(#/(\d)[,\u{202F}](?=\d{3})/#) { String($0.1) }.replacing("-", with: " ")
+        let words = QuickPick.spokenGoal(text).replacing(groupedDigits) { String($0.1) }.replacing("-", with: " ")
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "." && $0 != "%" }
             .map { $0.trimmingCharacters(in: .init(charactersIn: ".")) }.filter { !$0.isEmpty }
         var out: [String] = [], total = 0, current = 0, last: Int?, index = 0

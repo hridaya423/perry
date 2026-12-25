@@ -90,23 +90,6 @@ final class AgentObservationStore: @unchecked Sendable {
         var finished: (callID: String, text: String)?
     }
 
-    private struct TypingTarget {
-        let hint: ScreenTargetHint
-        let field: AXUIElement?
-
-        init(_ hint: ScreenTargetHint) {
-            self.hint = hint
-            guard let pid = hint.processID, let window = hint.windowID,
-                  let focused = CursorText.field(pid), AXQuery.windowID(focused) == window,
-                  [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(focused, kAXRoleAttribute)) else {
-                field = nil
-                return
-            }
-            field = focused
-        }
-    }
-
-    private var typingTargets: [UUID: TypingTarget] = [:]
     private var contexts: [UUID: Context] = [:]
     private var generations: [UUID: Int] = [:]
     private var errands: [UUID: Errand] = [:]
@@ -127,44 +110,9 @@ final class AgentObservationStore: @unchecked Sendable {
         memory.used(site: host)
     }
 
-    func typingTarget(runID: UUID) -> ScreenTargetHint? {
-        lock.withLock { typingTargets[runID]?.hint }
-    }
-
-    func recordNavigation(runID: UUID, withinWindow: Bool) {
-        let front = EnvironmentProbe.frontmostTarget()
-        guard let bundle = front.bundleID, front.windowID != nil,
-              !TrustGuard.systemPromptBundleIDs.contains(bundle.lowercased()) else { return }
-        let next = TypingTarget(front)
-        lock.withLock {
-            if let previous = typingTargets[runID] {
-                guard previous.hint.processID == front.processID, previous.hint.bundleID == bundle else { return }
-                if previous.hint.windowID != front.windowID {
-                    guard !withinWindow else { return }
-                } else if previous.field != nil, next.field == nil { return }
-            }
-            typingTargets[runID] = next
-        }
-    }
-
-    func checkTypingTarget(_ front: ScreenTargetHint, runID: UUID) throws {
-        guard let captured = lock.withLock({ typingTargets[runID] }) else { return }
-        let target = captured.hint
-        guard target.bundleID == front.bundleID, target.processID == front.processID,
-              target.windowID == front.windowID else { throw ScreenError.targetMismatch }
-        if let field = captured.field {
-            guard let pid = front.processID, let now = CursorText.field(pid), CFEqual(field, now) else {
-                throw ScreenError.targetMismatch
-            }
-        }
-    }
-
-    /// Passive reads can follow focus without authorizing a write in the newly observed field.
-    func setTarget(_ target: ScreenTargetHint, runID: UUID, selecting: Bool = false) {
-        let capture = target.windowID != nil && (selecting || typingTarget(runID: runID) == nil) ? TypingTarget(target) : nil
+    func setTarget(_ target: ScreenTargetHint, runID: UUID) {
         lock.lock()
         defer { lock.unlock() }
-        if let capture, selecting || typingTargets[runID] == nil { typingTargets[runID] = capture }
         // The last picture of this window still says where things are, though what it shows may have changed.
         if let context = contexts[runID], let snapshot = context.snapshot, snapshot.isStale || snapshot.screenshotData != nil,
            let window = snapshot.window?.windowID ?? context.target?.windowID, window == target.windowID {
@@ -174,8 +122,17 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    func begin(_ request: String, for model: ModelCapabilities, aim: Aim? = nil, runID: UUID) {
-        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model), aim: aim) }
+    func begin(_ request: String, for model: ModelCapabilities, aim: Aim? = nil, in window: ScreenTargetHint? = nil, runID: UUID) {
+        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model), aim: aim, writesIn: window) }
+    }
+
+    /// The next words are meant for this window. Nil when Perry has done something that may bring up another.
+    func writes(in window: ScreenTargetHint?, runID: UUID) { lock.withLock { errands[runID]?.writesIn = window } }
+
+    func hasStrayed(to front: ScreenTargetHint, runID: UUID) -> Bool {
+        errand(runID: runID).hasStrayed(to: front) { id in
+            WindowList.copy([])?.contains { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value == id && ($0[kCGWindowLayer as String] as? Int) == 0 } == true
+        }
     }
 
     /// Another model goes on with the task, from the next picture on in its own numbers.
@@ -187,6 +144,18 @@ final class AgentObservationStore: @unchecked Sendable {
     }
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
+
+    func prepareDocumentWrite(_ text: String, call: ToolCall, runID: UUID) {
+        lock.withLock { errands[runID]?.documentWrite = (call, text) }
+    }
+
+    func takeDocumentWrite(_ call: ToolCall, runID: UUID) -> StepFeed? {
+        lock.withLock {
+            guard let pending = errands[runID]?.documentWrite, pending.call == call else { return nil }
+            errands[runID]?.documentWrite = nil
+            return StepFeed(documentText: pending.text, call: call)
+        }
+    }
 
     func keep(own window: Int64, runID: UUID) { lock.withLock { errands[runID]?.keep(own: window) } }
 
@@ -339,10 +308,10 @@ final class AgentObservationStore: @unchecked Sendable {
     /// Records that an action did everything the user asked, proven by the window itself. The next observation clears it.
     /// When part of the request is still open it records nothing, and returns what to tell the model.
     @discardableResult
-    func markFinished(callID: String, text: String, afterActing: Bool = false, isUnsaved: Bool = false, runID: UUID) -> String? {
+    func markFinished(callID: String, text: String, afterActing: Bool = false, isUnsaved: Bool = false, readBack: String? = nil, runID: UUID) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        if let objection = errands[runID]?.objection(to: text, afterActing: afterActing, isUnsaved: isUnsaved) {
+        if let objection = errands[runID]?.objection(to: text, afterActing: afterActing, isUnsaved: isUnsaved, readBack: readBack) {
             PerfMark.write("agent.held_open", runID: runID)
             return objection
         }
@@ -370,7 +339,6 @@ final class AgentObservationStore: @unchecked Sendable {
     func remove(runID: UUID) {
         lock.lock()
         contexts[runID] = nil
-        typingTargets[runID] = nil
         generations[runID] = nil
         errands[runID] = nil
         lock.unlock()

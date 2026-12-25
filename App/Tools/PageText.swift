@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// A web page's own text in reading order, with what can be pressed marked where it stands in it.
@@ -20,6 +21,8 @@ struct PageText {
     private var cursor = 0
     /// What is left of the piece just found: what stands in a link comes after it as pieces of its own.
     private var inside = 0..<0
+    private var parentFrame = CGRect.null
+    private var wholeLength = 0
     private var isInsideMark = false
 
     init(_ said: [String]) {
@@ -36,20 +39,28 @@ struct PageText {
     }
 
     /// Pieces come in the order they were written.
-    mutating func add(_ piece: Piece) {
+    mutating func add(_ piece: Piece, frame: CGRect = .null) {
         for said in piece.said {
             let wanted = Self.keys(said)
             guard !wanted.isEmpty else { continue }
-            if let found = first(wanted, in: inside) {
+            // A short name can stand anywhere. Far off, it is somebody else's.
+            let far = wanted.count >= 12 ? 20_000 : 300
+            let ahead = cursor..<min(keys.count, cursor + far)
+            let nested = first(wanted, in: inside)
+            // A second control can repeat the whole label. Children can repeat just part of it.
+            let contained = !frame.isEmpty && !parentFrame.isInfinite && parentFrame.contains(frame)
+            let repeated = nested != nil && wanted.count == wholeLength && piece.mark != nil && !contained
+            let next = nested == nil || repeated ? first(wanted, in: ahead) : nil
+            if let found = nested, next == nil {
                 inside = found.upperBound..<inside.upperBound
                 if let mark = piece.mark, !piece.isOnScreen {
                     if isInsideMark { marked[marked.count - 1].text += " " + mark } else { marked.append((found, mark)) }
                 }
                 return
             }
-            // A short name can stand anywhere. Far off, it is somebody else's.
-            let far = wanted.count >= 12 ? 20_000 : 300
-            guard let found = first(wanted, in: cursor..<min(keys.count, cursor + far)) else { continue }
+            guard let found = next else { continue }
+            parentFrame = frame
+            wholeLength = found.count
             (cursor, inside, isInsideMark) = (found.upperBound, found, false)
             if piece.isOnScreen { for index in found { isSeen[index] = true } } else if let mark = piece.mark { marked.append((found, mark)); isInsideMark = true }
             return

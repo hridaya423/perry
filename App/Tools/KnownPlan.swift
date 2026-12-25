@@ -7,7 +7,7 @@ extension OnePlan {
     static func known(_ goal: String, in controls: [VerifiedControl]) -> OnePlan? {
         if isCalculator(controls) { return SpokenSum(goal)?.plan }
         let boxes = controls.filter(VerifiedPlan.runsWhenFilled)
-        guard boxes.count == 1, let text = VerifiedPlan.isAddressBar(boxes[0]) ? address(in: goal) ?? search(in: goal) : search(in: goal) else { return nil }
+        guard boxes.count == 1, let text = VerifiedPlan.isAddressBar(boxes[0]) ? address(in: goal) ?? search(in: goal, addressBar: true) : search(in: goal) else { return nil }
         return OnePlan(steps: [.press(boxes[0].label), .type(text)], say: nil)
     }
 
@@ -16,8 +16,10 @@ extension OnePlan {
     }
 
     /// The words after "search for", if they are plainly one thing to look for.
-    static func search(in goal: String) -> String? {
-        guard let match = said(goal).wholeMatch(of: #/(?i)(?:please )?(?:search(?: for)?|look up) (?:the word )?(.{2,60}?)(?: please| for me)?/#) else { return nil }
+    static func search(in goal: String, addressBar: Bool = false) -> String? {
+        // A browser may navigate even for a single word. Keep its original direct commands.
+        let request = addressBar ? said(goal) : said(goal).replacing(#/(?i)^(?:(?:hey )?perry,? )?(?:(?:can|could|would|will) you )?/#, with: "")
+        guard let match = request.wholeMatch(of: #/(?i)(?:please )?(?:search(?: for)?|look up) (?:the word )?(.{2,60}?)(?: please| for me)?/#) else { return nil }
         let text = String(match.1), words = text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
         return words.isEmpty || !unclear.isDisjoint(with: words) || text.contains(where: { ",;:\"“”".contains($0) }) ? nil : text
     }
@@ -42,7 +44,20 @@ struct SpokenSum: Equatable {
     let parts: [Part]
     private let words: String
 
+    private static func validated(_ goal: String) -> String? {
+        if goal.allSatisfy({ $0.isLetter || $0 == " " }) { return goal }
+        // SpokenSteps trims punctuation and SpokenNumbers drops symbols, including minus signs.
+        let input = goal.trimmingCharacters(in: .whitespacesAndNewlines).replacing(#/\?$/#, with: "")
+        let tokens = input.split(whereSeparator: \.isWhitespace)
+        guard tokens.allSatisfy({ token in
+            token.wholeMatch(of: #/(?i)(?:[a-z'’]+|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?:one|two|three|four|five|six|seven|eight|nine))[,.]?/#) != nil ||
+            token.wholeMatch(of: #/(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)[,.]?/#) != nil
+        }) else { return nil }
+        return input.replacing(#/(^|\s)\.(?=[0-9])/#) { String($0.1) + "0." }
+    }
+
     init?(_ goal: String) {
+        guard let goal = Self.validated(goal) else { return nil }
         var parts: [Part] = []
         for step in SpokenSteps(goal).steps {
             guard let part = Self.part(SpokenNumbers.key(step)), parts.isEmpty || part.first == nil else { return nil }
@@ -67,7 +82,7 @@ struct SpokenSum: Equatable {
 
     /// Said without a calculator. Nil unless the words are a whole sum and nothing else.
     static func answer(to goal: String) -> String? {
-        let asked = goal.replacing(#/(?i)^\s*(?:(?:hey )?perry,? )?(?:what is|what's|what’s|how much is) /#, with: "").replacing("?", with: "")
+        let asked = goal.replacing(#/(?i)^\s*(?:(?:hey )?perry,? )?(?:what is|what's|what’s|how much is) /#, with: "")
         guard let sum = Self(asked), sum.parts[0].first != nil, let value = sum.value, value.isFinite, let said = OnePlan.Result.spoken(value) else { return nil }
         return "\(sum.opener) \(said)."
     }

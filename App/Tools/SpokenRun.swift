@@ -315,10 +315,12 @@ struct SpokenRun {
         let clock = ContinuousClock(), started = clock.now
         var readableSince: ContinuousClock.Instant?
         while !Task.isCancelled, let front = await frontWindow(runID: runID) {
-            if case .type(let text) = step, OnePlan.mayWrite(text, for: plan.goal), CursorText.document(front.processID) != nil {
+            if case .type(let text) = step, CursorText.document(front.processID) != nil {
+                guard !NativeDocumentInput.terminals.contains(front.bundleID ?? ""),
+                      let choice = NamedStepsTool.documentWrite(text, goal: plan.goal, observations: observations, runID: runID) else { return .stuck }
                 queue.plan?.steps.removeFirst()
                 queue.plan?.trail = nil
-                return .press(NamedStepsTool.one(step, told: CursorText.receipt(text)))
+                return .press(choice)
             }
             if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
                 readableSince = readableSince ?? clock.now

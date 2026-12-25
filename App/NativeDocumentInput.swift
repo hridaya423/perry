@@ -1,5 +1,4 @@
 import AppKit
-import os
 
 /// Puts words where the cursor is and proves that they landed.
 enum NativeDocumentInput {
@@ -17,52 +16,19 @@ enum NativeDocumentInput {
         return (window, field)
     }
 
-    struct Destination: @unchecked Sendable {
-        let target: ScreenWindowTarget
-        let field: AXUIElement
-        let continuation = OSAllocatedUnfairLock<NSRange?>(initialState: nil)
-
-        func advance(from selection: NSRange, by text: String) {
-            let caret = NSRange(location: selection.location + text.utf16.count, length: 0)
-            continuation.withLock { $0 = caret }
-        }
-
-        init?(_ target: ScreenWindowTarget) throws {
-            let app = AXUIElementCreateApplication(target.processID)
-            AXUIElementSetMessagingTimeout(app, 0.2)
-            guard let current = focus(app) else { return nil }
-            self.target = target
-            field = current.field
-            try check()
-        }
-
-        func check() throws {
-            let app = AXUIElementCreateApplication(target.processID)
-            AXUIElementSetMessagingTimeout(app, 0.2)
-            var pid: pid_t = 0
-            guard let front = NSWorkspace.shared.frontmostApplication,
-                  front.processIdentifier == target.processID, front.bundleIdentifier == target.bundleID,
-                  AXUIElementGetPid(field, &pid) == .success, pid == target.processID,
-                  let current = focus(app), AXQuery.windowID(current.window) == target.windowID,
-                  CFEqual(field, current.field), AXQuery.windowID(field) == target.windowID else {
-                throw ScreenError.targetMismatch
-            }
-        }
-    }
-
     /// False when nothing was sent, because the cursor isn't in an editor that says what it holds.
-    static func insert(_ insertion: String, into destination: Destination) async throws -> Bool {
-        let target = destination.target
+    static func insert(_ insertion: String, into target: ScreenWindowTarget) async throws -> Bool {
         try Task.checkCancellation()
         guard target.isOnScreen, !insertion.isEmpty else { return false }
         PerfMark.write("editor.insert.begin")
         let app = AXUIElementCreateApplication(target.processID)
         AXUIElementSetMessagingTimeout(app, 0.2)
+        func focus() -> (window: AXUIElement, field: AXUIElement)? { Self.focus(app) }
 
-        try destination.check()
-        let field = destination.field
-        guard let window = AXQuery.element(app, kAXFocusedWindowAttribute),
-              AXQuery.windowID(window) == target.windowID else { throw ScreenError.targetMismatch }
+        guard let running = NSRunningApplication(processIdentifier: target.processID),
+              !running.isTerminated, running.bundleIdentifier == target.bundleID,
+              let (window, field) = focus(),
+              AXQuery.windowID(window) == target.windowID else { return false }
 
         let windowNames = [kAXTitleAttribute, kAXDocumentAttribute, kAXMinimizedAttribute, "AXModal", kAXChildrenAttribute]
         guard let info = AXQuery.batch(window, windowNames), (info[0] as? String ?? "") == target.title,
@@ -91,14 +57,26 @@ enum NativeDocumentInput {
               editable.boolValue,
               let before = AXQuery.words(field), before.utf8.count <= maxCompared else { return false }
 
-        guard role == kAXTextAreaRole || !insertion.contains(where: { $0 == "\n" || $0 == "\t" }),
+        guard CGPreflightPostEventAccess(),
+              role == kAXTextAreaRole || !insertion.contains(where: { $0 == "\n" || $0 == "\t" }),
               let selection = NativeInputPlan.range(attributes[3]),
-              let range = Range(selection, in: before), NSRange(range, in: before) == selection else { return false }
+              let range = Range(selection, in: before), NSRange(range, in: before) == selection,
+              let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
         let expected = before.replacingCharacters(in: range, with: insertion)
-        if expected.utf8.elementsEqual(before.utf8) {
-            try destination.check()
-            destination.advance(from: selection, by: insertion)
-            return true
+        // Boxes such as Go to Folder open with the last words in them, selected.
+        guard !expected.utf8.elementsEqual(before.utf8) else { return true }
+        let units = Array(insertion.utf16)
+        for event in [down, up] {
+            event.flags = []
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            if units.count > 64 {
+                var length = 0
+                var encoded = [UniChar](repeating: 0, count: units.count)
+                event.keyboardGetUnicodeString(maxStringLength: encoded.count, actualStringLength: &length, unicodeString: &encoded)
+                guard length == units.count, encoded == units else { return false }
+            }
         }
         // Subscribe before writing, so a value change that lands before the first read still wakes the wait.
         let changes = AXAppChangeMonitor()
@@ -108,23 +86,28 @@ enum NativeDocumentInput {
         guard let identity = AXQuery.batch(window, [kAXDocumentAttribute, kAXTitleAttribute]),
               identity[0] as? String == path, (identity[1] as? String ?? "") == target.title,
               let text = AXQuery.words(field), text.utf8.elementsEqual(before.utf8),
-              AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection else { throw ScreenError.targetMismatch }
+              AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection,
+              let current = focus(), CFEqual(current.field, field), CFEqual(current.window, window) else { throw ScreenError.targetMismatch }
         try Task.checkCancellation()
         let mark = changes.changeCount
-        // A PID-directed key can land in a different responder after the last focus check.
         PerfMark.write("editor.insert.dispatch")
-        try destination.check()
-        guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, insertion as CFString) == .success else {
-            throw ScreenError.targetMismatch
-        }
+        Keys.post([down, up], to: target.processID)
         let landed = try await SettleWait.until(
             signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16)
         ) {
             AXQuery.string(field, kAXValueAttribute)?.utf8.elementsEqual(expected.utf8) == true
         }
-        try destination.check()
-        guard landed else { throw ScreenError.targetMismatch }
-        destination.advance(from: selection, by: insertion)
+        if !landed {
+            // Editors correct words and swap quotes as they go in, and one that is saving takes a while to say anything.
+            await Keys.awaken(target.processID)
+            let wanted = WindowEyes.Writing.bare(expected), slack = max(8, insertion.count / 10)
+            let changed = try await SettleWait.until(signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16)) {
+                guard let now = AXQuery.words(field), now != before else { return false }
+                return abs(now.count - expected.count) <= slack || WindowEyes.Writing.bare(now) == wanted
+            }
+            guard changed else { throw ScreenError.toolRejected("Text was sent but could not be verified. Observe again before retrying.") }
+        }
+        if !landed { PerfMark.write("editor.insert.corrected") }
         PerfMark.write("editor.insert.verified")
         return true
     }

@@ -36,6 +36,20 @@ final class ErrandTests: XCTestCase {
         }
     }
 
+    func testWordsStayOutOfAWindowThatCameUpByItself() {
+        func window(_ id: Int64?, of app: Int32 = 1) -> ScreenTargetHint { .init(processID: app, windowID: id) }
+        let errand = Errand(writesIn: window(20))
+        for (front, isOpen, strayed) in [(window(20), true, false), (window(30, of: 2), true, true), (window(30, of: 2), false, true), (window(30), true, true),
+                                         (window(30), false, false), (window(10), false, true), (window(nil), true, false)] {
+            XCTAssertEqual(errand.hasStrayed(to: front) { _ in isOpen }, strayed, "\(front) with the first window \(isOpen ? "open" : "gone")")
+        }
+        for (receipt, strayed) in [("Typed “Dear Sam”.", true), ("Clicked New.", false), ("Pressed cmd+n.", false)] {
+            var errand = errand
+            errand.did(receipt)
+            XCTAssertEqual(errand.hasStrayed(to: window(30)) { _ in true }, strayed, "after \(receipt)")
+        }
+    }
+
     func testAHeldTaskIsNotFinished() {
         let store = AgentObservationStore(), run = UUID()
         store.begin("open Clock and start the stopwatch", for: .vision, runID: run)

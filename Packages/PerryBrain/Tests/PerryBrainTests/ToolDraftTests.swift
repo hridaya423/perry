@@ -181,6 +181,16 @@ final class ToolDraftTests: XCTestCase {
             }
         }
         XCTAssertTrue(hidden.contains("⟨"))
+
+        let names = ["First ⟨PERSON_2⟩ End", "Second ⟨PERSON_1⟩ End"]
+        let vault = Redactor(knownNames: names)
+        let tokens = names.map { vault.redact($0) }
+        let input = tokens.joined(separator: " ") + " ⟨PERSON_01⟩"
+        let expected = names.joined(separator: " ") + " ⟨PERSON_01⟩"
+        XCTAssertEqual(vault.restore(JSONValue.string(input)), .string(expected))
+        var arguments = RestoringArguments(redactor: vault)
+        let streamed = input.map { arguments.feed(String($0)) }.joined()
+        XCTAssertEqual(streamed, expected)
     }
 }
 

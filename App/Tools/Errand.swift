@@ -1,4 +1,5 @@
 import Foundation
+import PerryBrain
 
 /// What the user asked for and what Perry has done about it so far, kept for as long as the run lasts.
 struct Errand: Sendable {
@@ -7,6 +8,7 @@ struct Errand: Sendable {
     var places = Places.pixels
     var aim: Aim?
     var done: [String] = []
+    var documentWrite: (call: ToolCall, text: String)?
     var typed: [String] = []
     /// What was asked about already. Only the model can tell a reworded part from a missed one, so each is asked about once.
     var asked: Set<String> = []
@@ -20,7 +22,7 @@ struct Errand: Sendable {
     private static let maxAnswersHeld = 3
 
     /// Why a sentence from the model can't end the task yet, in words the model can act on.
-    mutating func objection(to say: String, afterActing: Bool, isUnsaved: Bool = false) -> String? {
+    mutating func objection(to say: String, afterActing: Bool, isUnsaved: Bool = false, readBack: String? = nil) -> String? {
         guard !request.isEmpty else { return nil }
         // Saying it again without steps always gets through, so this one is asked every time, within reason.
         if afterActing, answersHeld < Self.maxAnswersHeld, Self.wantsAnswer(request), !Self.isSum(request, say) {
@@ -29,7 +31,7 @@ struct Errand: Sendable {
         }
         let reason: String? = if isUnsaved {
             "the cursor is still in the box of a pop-up, and most apps save what is in it only once it closes. If it has to be saved, key Return does that."
-        } else if Self.isPromise(say) {
+        } else if Self.isPromise(say), !afterActing || !reportsWrite(say, readBack: readBack) {
             "say told the user what you will do, and the task ends when it is said."
         } else if Self.claimsUntyped(say, done: done + typed.map { "Typed “\($0)”." }) {
             "say told the user something was typed, and nothing has been."
@@ -63,7 +65,18 @@ struct Errand: Sendable {
     /// The window whose drawn page took the last words, with no box around them.
     var canvas: Int64?
 
-    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, isReported, deadSpot, menuAt, closeLooks, pastedRows) = (now, false, nil, nil, [:], nil) }
+    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, isReported, deadSpot, menuAt, closeLooks, pastedRows, writesIn) = (now, false, nil, nil, [:], nil, nil) }
+
+    /// The window the next words are meant for: the one the user spoke in, the model was last shown, or Perry last typed in.
+    /// Nil after anything else Perry does, because that may well bring up another one.
+    var writesIn: ScreenTargetHint?
+
+    /// Another window came to the front while Perry was doing nothing.
+    func hasStrayed(to front: ScreenTargetHint, isOpen: (Int64) -> Bool) -> Bool {
+        guard let writesIn, let meant = writesIn.windowID, let now = front.windowID, meant != now else { return false }
+        // An app may put a new window in the place of the old one. The system numbers them in the order they come.
+        return writesIn.processID != front.processID || now < meant || isOpen(meant)
+    }
 
     /// Rows of the table that has just gone into a sheet. All of it is still selected, so the next words would take its place.
     var pastedRows: Int?
@@ -109,11 +122,12 @@ struct Errand: Sendable {
     mutating func did(_ receipt: String, at now: ContinuousClock.Instant = .now) {
         done.append(receipt)
         if receipt.wholeMatch(of: Self.making) != nil { (hasMadeDocument, awaitsNew) = (true, true) } else if receipt.hasPrefix("Opened ") || receipt.contains("ouble-clicked") { (hasMadeDocument, awaitsNew) = (false, false) }
-        let deadSpot = deadSpot, menuAt = menuAt, pastedRows = pastedRows
+        let deadSpot = deadSpot, menuAt = menuAt, pastedRows = pastedRows, writesIn = writesIn
         acted(at: isReported ? now : actedAt ?? now)
         isReported = true
         if receipt.contains("Its menu opened") { self.menuAt = menuAt }
         if receipt.contains(SheetTable.selected) { self.pastedRows = pastedRows }
+        if receipt.hasPrefix("Typed ") { self.writesIn = writesIn }
         // The receipt for a click comes after what the click did is known.
         if receipt.contains("licked ") { self.deadSpot = deadSpot }
     }
@@ -342,39 +356,56 @@ struct Errand: Sendable {
 
     // MARK: Parts
 
+    private static let groupedDigits = #/(\d),(?=\d{3}\b)/#
+    private static let separator = #/[,;:.?!](?=\s|$)|\n|\b(?:and|then|also|but)\b/#.ignoresCase()
+    private static let remark = #/(?i)^(?:so |well |look |please )?(?:(?:don't|do not|without|no need to) (?!forget)|my \w+(?: \w+)? (?:is|are|was|keeps?|hurts?|can't|won't|isn't|aren't)|(?:i'm|i am|it's|it is|there's|because|cos|since|as) )/#
+    private static let answerRequest = #/(?i)\b(?:tell me|let me know|read me|read out|work out|calculate|figure out|add up)\b/#
+    private static let question = #/(?i)^(?:what|what's|which|who|who's|whose|how (?:much|many|long|big|old|far)|when|why|is|are|does|did|has|have i|have you)\b/#
+
     /// "Open a page, write Shopping, and make it bold" has three parts.
     static func parts(of request: String) -> [String] {
-        request.replacing(#/(\d),(?=\d{3}\b)/#) { String($0.1) }
-            .split(separator: #/[,;:.?!](?=\s|$)|\n|\b(?:and|then|also|but)\b/#.ignoresCase())
+        parsedParts(of: request).map(\.text)
+    }
+
+    private static func parsedParts(of request: String) -> [(text: String, words: Set<String>)] {
+        request.replacing(groupedDigits) { String($0.1) }
+            .split(separator: separator)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !content($0).isEmpty && !isRemark($0) }
+            .compactMap { part in
+                let words = content(part)
+                return words.isEmpty || isRemark(part) ? nil : (part, words)
+            }
     }
 
     /// "My eyes are struggling" says why, and "don't run it" says what to leave alone. Neither is a job.
     private static func isRemark(_ part: String) -> Bool {
-        part.replacing("’", with: "'").firstMatch(of: #/(?i)^(?:so |well |look |please )?(?:(?:don't|do not|without|no need to) (?!forget)|my \w+(?: \w+)? (?:is|are|was|keeps?|hurts?|can't|won't|isn't|aren't)|(?:i'm|i am|it's|it is|there's|because|cos|since|as) )/#) != nil
+        part.replacing("’", with: "'").firstMatch(of: remark) != nil
     }
 
     /// The first part nothing done so far, nor the sentence about it, mentions. A key like cmd+b
     /// doesn't say what it is for, so each one pressed may stand for a part nobody mentioned.
     static func missing(from request: String, done: [String], say: String?) -> String? {
-        let parts = parts(of: request), told = content((done + [say].compactMap(\.self)).joined(separator: " "))
-        if !wantsAnswer(request), let part = parts.first(where: { !figures($0).isSubset(of: told) }) { return part }
+        let parts = parsedParts(of: request), told = content((done + [say].compactMap(\.self)).joined(separator: " "))
+        let needsAnswer = wantsAnswer(request)
+        if !needsAnswer, let part = parts.first(where: { !figures($0.words).isSubset(of: told) }) { return part.text }
         guard parts.count > 1 else { return nil }
         // The answer itself shows that Perry got to where it was, whatever that place is called on screen.
-        let isAnswered = say != nil && wantsAnswer(request)
-        let left = parts.filter { part in !(isAnswered && part.firstMatch(of: onTheWay) != nil) && !content(part).contains { word in told.contains { alike($0, word) } } }
-        return left.count > done.count(where: isUnnamed) ? left.first : nil
+        let isAnswered = say != nil && needsAnswer
+        let left = parts.filter { part in
+            if isAnswered && part.text.firstMatch(of: onTheWay) != nil { return false }
+            return part.words.isDisjoint(with: told) && !part.words.contains { word in told.contains { alike($0, word) } }
+        }
+        return left.count > done.count(where: isUnnamed) ? left.first?.text : nil
     }
 
-    private static var onTheWay: Regex<Substring> { #/(?i)^(?:please )?(?:go (?:back )?to|open|visit|head (?:over )?to|navigate to|pull up|bring up|find|look (?:up|at|for)|search(?: up| for)?|check)\b/# }
+    private static let onTheWay = #/(?i)^(?:please )?(?:go (?:back )?to|open|visit|head (?:over )?to|navigate to|pull up|bring up|find|look (?:up|at|for)|search(?: up| for)?|check)\b/#
 
     private static func isUnnamed(_ step: String) -> Bool {
         step.hasPrefix("Pressed ") && step.firstMatch(of: #/(?i)^Pressed (?:return|enter|tab|esc|escape|cmd\+[as])\b/#) == nil
     }
 
     /// Numbers the user gave have to turn up somewhere. Small ones are left out, because "two more slides" can be done as "three in total".
-    private static func figures(_ part: String) -> Set<String> { content(part).filter { (Int($0) ?? 0) >= 10 } }
+    private static func figures(_ words: Set<String>) -> Set<String> { words.filter { (Int($0) ?? 0) >= 10 } }
 
     private static func alike(_ one: String, _ other: String) -> Bool {
         if one == other { return true }
@@ -407,6 +438,15 @@ struct Errand: Sendable {
         SpokenNumbers.key(request).replacing(#/(\d),(?=\d{3}\b)/#, with: { String($0.1) }).firstMatch(of: #/\b(\d{3,5})[ -]?words?\b/#).flatMap { Int($0.1) }
     }
 
+    private func reportsWrite(_ say: String, readBack: String?) -> Bool {
+        guard let text = readBack, typed.count == 1, done.count == 1,
+              typed[0].utf8.elementsEqual(text.utf8), done[0].utf8.elementsEqual(say.utf8),
+              say.utf8.elementsEqual("Typed “\(text)”.".utf8),
+              request.utf8.elementsEqual("Write “\(text)”".utf8) || request.utf8.elementsEqual("Type “\(text)”".utf8),
+              !text.contains(where: { $0.isNewline || "“”\"".contains($0) }) else { return false }
+        return !PreparedText.isSensitive(text) && !PreparedText.isSecret(text)
+    }
+
     static func isPromise(_ say: String) -> Bool {
         say.replacing("’", with: "'").firstMatch(of: #/(?i)\b(?:I'll|I will|let me|I'm going to|I am going to|I'm about to)\b/#) != nil
     }
@@ -418,8 +458,8 @@ struct Errand: Sendable {
 
     static func wantsAnswer(_ request: String) -> Bool {
         let request = request.replacing("’", with: "'")
-        return request.firstMatch(of: #/(?i)\b(?:tell me|let me know|read me|read out|work out|calculate|figure out|add up)\b/#) != nil || parts(of: request).contains {
-            $0.firstMatch(of: #/(?i)^(?:what|what's|which|who|who's|whose|how (?:much|many|long|big|old|far)|when|why|is|are|does|did|has|have i|have you)\b/#) != nil
+        return request.firstMatch(of: answerRequest) != nil || parts(of: request).contains {
+            $0.firstMatch(of: question) != nil
         }
     }
 
@@ -454,8 +494,9 @@ struct Errand: Sendable {
 
     /// What Perry says instead of typing over the user's own words. Nil when it may go ahead.
     func objection(toLosing text: String?) -> String? {
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !Self.asksToChangeText(request),
-              !([typed.joined()] + made).contains(where: { Self.bare($0).contains(Self.bare(text)) }) else { return nil }
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !Self.asksToChangeText(request) else { return nil }
+        let existing = Self.bare(text)
+        guard !([typed.joined()] + made).contains(where: { Self.bare($0).contains(existing) }) else { return nil }
         return "that would erase words the user already has there (“\(text.prefix(60))\(text.count > 60 ? "…" : "")”), and they didn't ask for that. Make a new document or note, or put the cursor after them with key cmd+down. If the user does want them changed, repeat the step with replaces set to true."
     }
 

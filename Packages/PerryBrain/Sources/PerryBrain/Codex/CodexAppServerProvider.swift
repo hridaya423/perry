@@ -260,25 +260,33 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 task.cancel()
                 guard let self else { return }
                 if case .cancelled = termination {
+                    self.finishTurn(box: box, cancelled: true)
                     Task { await self.interruptTurn(box) }
+                } else {
+                    self.finishTurn(box: box)
                 }
-                self.finishTurn(box: box)
             }
         }
     }
 
     private final class TurnIdentityBox: @unchecked Sendable {
         private let lock = NSLock()
-        private var _threadID: String?
-        private var _turnID: String?
-        private var _connection: JSONRPCConnection?
+        private var identity: (String, String, JSONRPCConnection)?
+        private var interrupted = false
 
-        var threadID: String? { lock.withLock { _threadID } }
-        var turnID: String? { lock.withLock { _turnID } }
-        var connection: JSONRPCConnection? { lock.withLock { _connection } }
-        func set(threadID: String) { lock.withLock { _threadID = threadID } }
-        func set(turnID: String) { lock.withLock { _turnID = turnID } }
-        func set(connection: JSONRPCConnection) { lock.withLock { _connection = connection } }
+        var turnID: String? { lock.withLock { identity?.1 } }
+
+        func set(_ threadID: String, _ turnID: String, _ connection: JSONRPCConnection) {
+            lock.withLock { identity = (threadID, turnID, connection) }
+        }
+
+        func takeInterrupt() -> (String, String, JSONRPCConnection)? {
+            lock.withLock {
+                guard let identity, !interrupted else { return nil }
+                interrupted = true
+                return identity
+            }
+        }
     }
 
     private func run(
@@ -345,9 +353,12 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                     request, threadID: threadID, consumed: consumed, reference: referenceInput,
                     tail: try await tail.value, connection: connection
                 )
-                box.set(threadID: threadID)
-                box.set(turnID: turnID)
-                box.set(connection: connection)
+                box.set(threadID, turnID, connection)
+                if Task.isCancelled {
+                    finishTurn(box: box, cancelled: true)
+                    Task { await self.interruptTurn(box) }
+                    return
+                }
                 if let key {
                     lock.withLock {
                         guard turns[threadID] === context else { return }
@@ -359,7 +370,12 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 }
                 return
             } catch {
-                lock.withLock { turns[threadID] = nil }
+                lock.withLock {
+                    if turns[threadID] === context { turns[threadID] = nil }
+                    if Task.isCancelled, let key, conversations[key]?.threadID == threadID {
+                        conversations[key] = nil
+                    }
+                }
                 guard reuse, mayRetry, !Task.isCancelled else { throw error }
                 mayRetry = false
                 conversation = nil
@@ -440,7 +456,14 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         }
         if let effort = effort(for: request.tier) { turnParams["effort"] = .string(effort) }
         mark("codex.turn.send")
-        let result = try await connection.request("turn/start", params: .object(turnParams))
+        let result = try await connection.request("turn/start", params: .object(turnParams)) { [weak connection] result in
+            guard let turnID = result["turn"]?["id"]?.stringValue else { return }
+            Task {
+                try? await connection?.sendFinalRequest("turn/interrupt", params: .object([
+                    "threadId": .string(threadID), "turnId": .string(turnID)
+                ]))
+            }
+        }
         mark("codex.turn.accepted")
         guard let turnID = result["turn"]?["id"]?.stringValue else {
             throw ModelProviderError(kind: .malformed, provider: id, message: "turn/start returned no turn id")
@@ -511,15 +534,17 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         return lines.joined(separator: "\n")
     }
 
-    private func finishTurn(box: TurnIdentityBox) {
-        guard let threadID = box.threadID else { return }
-        let context = lock.withLock { turns.removeValue(forKey: threadID) }
+    private func finishTurn(box: TurnIdentityBox, cancelled: Bool = false) {
+        let context = lock.withLock { () -> TurnContext? in
+            guard let threadID = turns.first(where: { $0.value.identity === box })?.key else { return nil }
+            if cancelled { conversations = conversations.filter { $0.value.threadID != threadID } }
+            return turns.removeValue(forKey: threadID)
+        }
         context?.cleanup()
     }
 
     private func interruptTurn(_ box: TurnIdentityBox) async {
-        guard let threadID = box.threadID, let turnID = box.turnID,
-              let connection = box.connection else { return }
+        guard let (threadID, turnID, connection) = box.takeInterrupt() else { return }
         _ = try? await connection.request("turn/interrupt", params: .object([
             "threadId": .string(threadID),
             "turnId": .string(turnID),
@@ -701,9 +726,13 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 mark("codex.tool.receipt")
                 context.continuation.finish(throwing: completion)
                 if let turnID = request.params["turnId"]?.stringValue ?? context.turnID {
-                    try? await connection.sendFinalRequest("turn/interrupt", params: .object([
-                        "threadId": .string(threadID), "turnId": .string(turnID)
-                    ]))
+                    do {
+                        try await connection.sendFinalRequest("turn/interrupt", params: .object([
+                            "threadId": .string(threadID), "turnId": .string(turnID)
+                        ]))
+                    } catch {
+                        mark("codex.turn.interrupt.failed")
+                    }
                 }
                 result = completion.result
             } catch {

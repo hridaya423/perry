@@ -39,6 +39,7 @@ public actor AgentLoop {
     private var looks: Set<String> = [], looksAgain = 0
     private var answerTail: Character?
     private var toolCallsAtLastText = 0
+    private var menuCache = ToolMenu.Cache()
     private var menu: ToolMenu?
     private var ahead: Reply?
     private var previewed: ToolResult?
@@ -261,7 +262,7 @@ public actor AgentLoop {
 
     private func request(system: String, messages: [ModelMessage], context: ToolContext, tier: ModelTier) -> ModelRequest {
         let tools = usable(host.specs(for: context.surface))
-        return ModelRequest(system: system, messages: messages, tools: ToolMenu(tools)?.offered ?? tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID)
+        return ModelRequest(system: system, messages: messages, tools: menuCache.menu(for: tools)?.offered ?? tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID)
     }
 
     public func prepareConversation(
@@ -361,7 +362,7 @@ public actor AgentLoop {
             let epoch = steerCount
             nativeExchanges.removeAll()
 
-            menu = initialToolNames == nil ? ToolMenu(available) : nil
+            menu = initialToolNames == nil ? menuCache.menu(for: available) : nil
             let tools = initialToolNames.map { names in available.filter { names.contains($0.name) } } ?? menu?.offered ?? available
             let allowedTools = initialToolNames == nil ? availableNames.union(menu == nil ? [] : [ToolMenu.name]) : Set(tools.map(\.name))
             var text = ""
@@ -731,8 +732,8 @@ public actor AgentLoop {
         }
     }
 
-    /// Only the newest picture matters. What older views said does too: a price read ten steps ago is still the answer. Those stay until
-    /// they grow too long, and then many go at once, so whatever a provider has cached still counts.
+    /// Keep pictures from the latest comparison. Older text can still answer a question, so trim it
+    /// in batches only when it grows too long, preserving the provider's cached prefix.
     static func trimStaleObservations(_ messages: inout [ModelMessage]) {
         var screens = Set<String>()
         var observed = [Int]()
@@ -763,15 +764,20 @@ public actor AgentLoop {
             guard bytes <= limit else { break }
             if isWords(index) { kept.insert(index) }
         }
+        let fresh = ModelMessage.freshObservationImages(in: messages)
         for (age, index) in observed.reversed().enumerated().dropFirst() {
             guard case .toolResult(let callID, let content, let isError) = messages[index] else { continue }
             let old = text(in: content)
             guard age > 1, !kept.contains(index) else {
+                if fresh.contains(index) { continue }
                 let kept = content.filter { if case .image = $0 { false } else { true } }
                 if kept.count < content.count { messages[index] = .toolResult(callID: callID, content: kept.isEmpty ? [.text("[Older picture removed.]")] : kept, isError: isError) }
                 continue
             }
-            messages[index] = .toolResult(callID: callID, content: [.text("\(old.prefix(staleHead))\n[Older screen removed. Its element ids are stale.]")], isError: isError)
+            let pictures = fresh.contains(index) ? content.filter { if case .image = $0 { true } else { false } } : []
+            let note = pictures.isEmpty ? "Older screen removed." : "Screen text shortened."
+            let summary = "\(old.prefix(staleHead))\n[\(note) Its element ids are stale.]"
+            messages[index] = .toolResult(callID: callID, content: [.text(summary)] + pictures, isError: isError)
         }
     }
 
@@ -1116,8 +1122,10 @@ private final class CachedContextWindowProvider: ModelProvider, @unchecked Senda
 enum WrittenCall {
     static let tool = "ui.do"
 
+    private static let prefixPattern = #/\s*(?:`{0,3}(?:json)?\s*)?\{?\s*"?(?:s|st|ste|step|steps"?\s*(?:[:=].*)?)?/#.dotMatchesNewlines()
+
     static func isBegun(in text: String) -> Bool {
-        text.wholeMatch(of: #/\s*(?:`{0,3}(?:json)?\s*)?\{?\s*"?(?:s|st|ste|step|steps"?\s*(?:[:=].*)?)?/#.dotMatchesNewlines()) != nil
+        text.wholeMatch(of: prefixPattern) != nil
     }
 
     static func read(_ text: String) -> ToolCall? {

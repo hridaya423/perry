@@ -66,6 +66,13 @@ enum WindowLook {
 
     /// What the window holds, once it has stopped changing. `first` is told what it held to begin with.
     static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false, first: (@Sendable (View) -> Void)? = nil) async -> View {
+        let view = await view(observations: observations, runID: runID, screenIsChanging: screenIsChanging, waitsForList: waitsForList, isThorough: isThorough, first: first)
+        // Whoever reads this knows which window is in front, so words sent next are meant for it.
+        if view.hasWindow, let observations { observations.writes(in: observations.target(runID: runID), runID: runID) }
+        return view
+    }
+
+    private static func view(observations: AgentObservationStore?, runID: UUID, screenIsChanging: Bool, waitsForList: Bool, isThorough: Bool, first: (@Sendable (View) -> Void)?) async -> View {
         let clock = ContinuousClock(), began = clock.now, listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .milliseconds(300))
         var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
         var last: [String]?, steadySince = clock.now, still = Stillness(), first = first, newPage: String?
@@ -137,7 +144,7 @@ enum WindowLook {
                         for piece in pieces {
                             let isOnScreen = ids.contains(piece.id)
                             let shown = seen[piece.id] ?? far[piece.id]
-                            text.add(.init(said: shown.map { [$0] } ?? [piece.role == "AXStaticText" ? piece.value : nil, piece.label].compactMap(\.self), mark: isOnScreen ? nil : marked(piece, words: said, usable: usable), isOnScreen: isOnScreen))
+                            text.add(.init(said: shown.map { [$0] } ?? [piece.role == "AXStaticText" ? piece.value : nil, piece.label].compactMap(\.self), mark: isOnScreen ? nil : marked(piece, words: said, usable: usable), isOnScreen: isOnScreen), frame: piece.frame)
                         }
                         let (further, isCut) = text.beyondScreen(maxBytes: isThorough ? 40_000 : maxElsewhere)
                         more = further.isEmpty ? "" : "\nThe rest of the page, further down or up (press and type reach these by name as well, without scrolling):\n\(further.joined(separator: "\n"))" + (isCut ? "\n\(isThorough ? "(and more)" : seeAll)" : "")
@@ -257,7 +264,14 @@ enum WindowLook {
         let seen = shown.map(PreparedText.key), names = Set(seen), long = Set(seen.filter { $0.count >= 12 })
         return page.contains { line in
             let key = PreparedText.key(line)
-            return !names.contains(key) && !long.contains { key.contains($0) || $0.contains(key) }
+            if names.contains(key) { return false }
+            // pageText replaces tabs with " | ". Try whole cells before scanning every visible label.
+            if key.contains("|") {
+                for cell in key.components(separatedBy: " | ") {
+                    if let index = long.firstIndex(of: cell), key.contains(long[index]) { return false }
+                }
+            }
+            return !long.contains { key.contains($0) || $0.contains(key) }
         }
     }
 
@@ -329,15 +343,27 @@ enum WindowLook {
 
     static func told(_ document: String, isThorough: Bool = false) -> String {
         if document.allSatisfy(\.isWhitespace) { return "The cursor is in an empty document. type \"<text>\" writes in it." }
-        let document = withoutSecrets(document)
-        let start = String(decoding: document.utf8.prefix(isThorough ? 60_000 : CursorText.maxShownBytes), as: UTF8.self)
+        let limit = isThorough ? 60_000 : CursorText.maxShownBytes
+        // Replacing a partial UTF-8 scalar can add two bytes before the length comparison.
+        let document = withoutSecrets(document, stoppingAfter: limit + 2)
+        let start = String(decoding: document.utf8.prefix(limit), as: UTF8.self)
         return "The cursor is in a document that says\(start.utf8.count < document.utf8.count ? " (the start of it\(isThorough ? "" : ", screen.observe reads more"))" : ""):\n\(start)"
     }
 
-    private static func withoutSecrets(_ document: String) -> String {
+    private static func withoutSecrets(_ document: String, stoppingAfter limit: Int = .max) -> String {
         // Line by line: one pattern for the whole line takes seconds on a long paragraph.
         let secret = #/(?i)passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=]/#
-        return document.split(separator: "\n", omittingEmptySubsequences: false).map { $0.firstMatch(of: secret) == nil ? $0 : "(a line about a password or a key, which Perry doesn't pass on)" }.joined(separator: "\n")
+        var remaining = document[...]
+        var result = ""
+        while true {
+            let end = remaining.firstIndex(of: "\n") ?? remaining.endIndex
+            let line = remaining[..<end]
+            result += line.firstMatch(of: secret) == nil ? line : "(a line about a password or a key, which Perry doesn't pass on)"
+            if end == remaining.endIndex { return result }
+            result.append("\n")
+            if result.utf8.count > limit { return result }
+            remaining = remaining[remaining.index(after: end)...]
+        }
     }
 
     private static let maxPaperBytes = 6000
@@ -408,6 +434,19 @@ enum WindowLook {
     private static func namesakes(among usable: [VerifiedControl], in everything: [VerifiedControl], cells: VerifiedAXSession.Cells) -> [String: String] {
         let pressable = usable.filter { ["AXButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton", "AXLink", "AXTextField"].contains($0.role) }
         let rows = everything.filter { $0.role == "AXRow" }, texts = everything.filter { $0.role == "AXStaticText" }
+        lazy var byLabel = Dictionary(grouping: everything.filter { $0.enabled && $0.role != "AXStaticText" }) {
+            PreparedText.key($0.label)
+        }.mapValues(SpotRunner.fromTheTop)
+
+        func numbered(_ control: VerifiedControl) -> String {
+            let name = cut(control.label, 100)
+            // A shortened or masked name can require value or fuzzy matching.
+            guard let same = byLabel[PreparedText.key(name)] else {
+                return SpotRunner.numbered(name, control, in: everything)
+            }
+            return SpotRunner.numbered(name, control, ordered: same)
+        }
+
         var told: [String: String] = [:]
         for (_, same) in Dictionary(grouping: pressable, by: { PreparedText.key($0.label) }) where (2...20).contains(same.count) {
             let beside = same.map { control -> String? in
@@ -417,11 +456,11 @@ enum WindowLook {
             }
             guard Set(beside.compactMap(\.self)).count > 1 else {
                 // Two days that begin with T, side by side after the same word.
-                if same.count <= 3 { for control in same { told[control.id] = SpotRunner.numbered(cut(control.label, 100), control, in: everything) } }
+                if same.count <= 3 { for control in same { told[control.id] = numbered(control) } }
                 continue
             }
             for (control, beside) in zip(same, beside) {
-                if let beside { told[control.id] = "\(SpotRunner.numbered(cut(control.label, 100), control, in: everything)) (\(cut(beside, 40)))" }
+                if let beside { told[control.id] = "\(numbered(control)) (\(cut(beside, 40)))" }
             }
         }
         return told

@@ -770,13 +770,14 @@ enum WindowEyes {
             var last: (pixels: Pixels, since: ContinuousClock.Instant, hasChanged: Bool)?
             repeat {
                 if let after = await camera.shot(), let pixels = Pixels(after) {
-                    if let still = last, pixels.changes(from: still.pixels).isEmpty {
+                    if let still = last, pixels.countOfChanges(from: still.pixels) == 0 {
                         // The same picture reads the same, so once the words are drawn and still there is nothing to wait for.
                         if still.hasChanged, ContinuousClock.now - still.since > .milliseconds(150) { return false }
                     } else {
                         let now = ContinuousClock.now
-                        if Self.isNew(lines, from: before, to: after) { return true }
-                        last = (pixels, now, Self.changed(from: before, to: after) != nil)
+                        let area = Self.changed(from: before, to: after)
+                        if let area, Self.isNew(lines, from: before, to: after, in: area) { return true }
+                        last = (pixels, now, area != nil)
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(30))
@@ -784,8 +785,7 @@ enum WindowEyes {
             return false
         }
 
-        static func isNew(_ lines: [String], from before: CGImage, to after: CGImage) -> Bool {
-            guard let area = changed(from: before, to: after) else { return false }
+        static func isNew(_ lines: [String], from before: CGImage, to after: CGImage, in area: CGRect) -> Bool {
             let now = read(after, area)
             guard lines.allSatisfy({ holds($0, in: now) }) else { return false }
             let was = read(before, area)
@@ -828,12 +828,24 @@ enum WindowEyes {
         /// The box around everything that differs, with room for the words that were only partly redrawn.
         private static func changed(from before: CGImage, to after: CGImage) -> CGRect? {
             guard before.width == after.width, before.height == after.height, let old = Pixels(before), let new = Pixels(after) else { return nil }
-            let changes = new.changes(from: old)
-            guard !changes.isEmpty else { return nil }
-            let columns = changes.map { $0 % Pixels.columns }, rows = changes.map { $0 / Pixels.columns }
+            guard new.bytes != old.bytes else { return nil }
+            var left = Pixels.columns, right = -1, top = new.rows, bottom = -1
+            for row in 0..<new.rows {
+                let start = row * Pixels.columns
+                let indices = start..<(start + Pixels.columns)
+                func differs(_ index: Int) -> Bool {
+                    abs(Int(new.bytes[index]) - Int(old.bytes[index])) > 8
+                }
+                guard let first = indices.first(where: differs) else { continue }
+                left = min(left, first - start)
+                right = max(right, (indices.last(where: differs) ?? first) - start)
+                top = min(top, row)
+                bottom = row
+            }
+            guard bottom >= 0 else { return nil }
             let scale = Double(after.width) / Double(Pixels.columns)
-            return CGRect(x: Double(columns.min()!) * scale, y: Double(rows.min()!) * scale,
-                          width: Double(columns.max()! - columns.min()! + 1) * scale, height: Double(rows.max()! - rows.min()! + 1) * scale)
+            return CGRect(x: Double(left) * scale, y: Double(top) * scale,
+                          width: Double(right - left + 1) * scale, height: Double(bottom - top + 1) * scale)
                 .insetBy(dx: -scale * 8, dy: -scale * 8).intersection(CGRect(x: 0, y: 0, width: after.width, height: after.height)).integral
         }
     }

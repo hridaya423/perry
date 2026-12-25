@@ -40,28 +40,8 @@ struct AppTools {
             guard let resolved else {
                 return .text(call.id, "app.launch: \(AppTools.isUnknown)", isError: true)
             }
+            observations.writes(in: nil, runID: context.runID)
             do {
-                if let target = observations.typingTarget(runID: context.runID),
-                   let bundle = Bundle(url: resolved)?.bundleIdentifier, bundle == target.bundleID {
-                    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundle {
-                        try observations.checkTypingTarget(EnvironmentProbe.frontmostTarget(), runID: context.runID)
-                    }
-                    guard let pid = target.processID, let original = NSRunningApplication(processIdentifier: pid),
-                          original.bundleIdentifier == bundle, original.isActive || original.activate() else {
-                        throw ScreenError.targetMismatch
-                    }
-                    let deadline = ContinuousClock.now + .seconds(1)
-                    while !original.isActive, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
-                    try observations.checkTypingTarget(EnvironmentProbe.frontmostTarget(), runID: context.runID)
-                    return Self.launched(original, resolved, call)
-                }
-                func opened(_ app: NSRunningApplication) -> ToolResult {
-                    let front = EnvironmentProbe.frontmostTarget()
-                    if front.processID == app.processIdentifier, front.bundleID == app.bundleIdentifier {
-                        observations.setTarget(front, runID: context.runID, selecting: true)
-                    }
-                    return Self.launched(app, resolved, call)
-                }
                 let app: NSRunningApplication
                 let running = Bundle(url: resolved)?.bundleIdentifier.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
                 // macOS waits for a busy app to answer, long after its window has come to the front.
@@ -73,9 +53,9 @@ struct AppTools {
                         // One that is stuck never comes, and macOS would wait half a minute to say so.
                         if ContinuousClock.now >= limit, !Keys.isAnswering(running.processIdentifier) {
                             Keys.gaveUp(on: running.processIdentifier)
-                            return opened(running)
+                            return Self.launched(running, resolved, call)
                         }
-                        if Self.isInFront(running.processIdentifier) { return opened(running) }
+                        if Self.isInFront(running.processIdentifier) { return Self.launched(running, resolved, call) }
                         try await Task.sleep(for: .milliseconds(15))
                     }
                 }
@@ -89,7 +69,7 @@ struct AppTools {
                     guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }
                     try await Task.sleep(for: .milliseconds(30))
                 }
-                return opened(app)
+                return Self.launched(app, resolved, call)
             } catch {
                 return .text(call.id, "app.launch failed: \(error.localizedDescription)", isError: true)
             }

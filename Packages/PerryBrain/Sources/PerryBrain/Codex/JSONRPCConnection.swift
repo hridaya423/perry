@@ -45,13 +45,15 @@ struct JSONLineBuffer {
 public actor JSONRPCConnection {
     private let readHandle: FileHandle
     private let writeHandle: FileHandle
+    private var closing = false
+    private var drains: [CheckedContinuation<Void, Never>] = []
+    private var lateResults: [String: @Sendable (JSONValue) -> Void] = [:]
     private var nextID = 0
     private var pending: [String: CheckedContinuation<JSONValue, Error>] = [:]
     private var eventContinuations: [UUID: AsyncStream<JSONRPCEvent>.Continuation] = [:]
     private var isReading = false
     private var isClosed = false
     public var closed: Bool { isClosed }
-    private let readBuffer = ReadBuffer()
     private var lineSink: AsyncStream<Data>.Continuation?
 
     private final class ReadBuffer: @unchecked Sendable {
@@ -71,6 +73,10 @@ public actor JSONRPCConnection {
         self.stampsVersion = stampsVersion
         // Writing to a process that has just exited would otherwise end this one too.
         _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
+    }
+
+    deinit {
+        channel?.close(flags: .stop)
     }
 
     public var events: AsyncStream<JSONRPCEvent> {
@@ -95,11 +101,11 @@ public actor JSONRPCConnection {
     }
 
     public func start() {
-        guard !isReading else { return }
+        guard !isReading, !isClosed else { return }
         isReading = true
         let (lines, lineSink) = AsyncStream<Data>.makeStream()
         self.lineSink = lineSink
-        let buffer = readBuffer
+        let buffer = ReadBuffer()
         readHandle.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
@@ -134,6 +140,10 @@ public actor JSONRPCConnection {
 
     private func resolvePending(id: JSONValue, result: JSONValue?, error: JSONValue?) {
         let key = Self.idKey(id)
+        if let receive = lateResults.removeValue(forKey: key) {
+            if error == nil, let result { receive(result) }
+            return
+        }
         guard let continuation = pending.removeValue(forKey: key) else { return }
         if let error {
             let code = Int(error["code"]?.doubleValue ?? -32000)
@@ -157,7 +167,12 @@ public actor JSONRPCConnection {
     }
 
     public func request(_ method: String, params: JSONValue = .object([:])) async throws -> JSONValue {
-        if isClosed { throw JSONRPCError(code: -32098, message: "connection closed") }
+        try await request(method, params: params, onLateResult: nil)
+    }
+
+    func request(_ method: String, params: JSONValue,
+                 onLateResult: (@Sendable (JSONValue) -> Void)?) async throws -> JSONValue {
+        if closing || isClosed { throw JSONRPCError(code: -32098, message: "connection closed") }
         nextID += 1
         let id = nextID
         return try await withTaskCancellationHandler {
@@ -168,61 +183,143 @@ public actor JSONRPCConnection {
                 }
                 pending["n:\(id)"] = continuation
                 do {
-                    try write(.object([
+                    try enqueue(.object([
                         "id": .number(Double(id)),
                         "method": .string(method),
                         "params": params,
-                    ]))
+                    ]), requestID: id) { connection, error in
+                        if let error {
+                            connection.pending.removeValue(forKey: "n:\(id)")?.resume(throwing: error)
+                        }
+                    }
                 } catch {
                     pending.removeValue(forKey: "n:\(id)")
                     continuation.resume(throwing: error)
                 }
             }
         } onCancel: {
-            Task { await self.cancelPending("n:\(id)") }
+            Task { await self.cancelPending(id, onLateResult) }
         }
     }
 
-    private func cancelPending(_ key: String) {
-        pending.removeValue(forKey: key)?.resume(throwing: CancellationError())
+    private func cancelPending(_ id: Int, _ onLateResult: (@Sendable (JSONValue) -> Void)?) {
+        let key = "n:\(id)"
+        guard let continuation = pending.removeValue(forKey: key) else { return }
+        if let index = frames.dropFirst().firstIndex(where: { $0.requestID == id }) {
+            frames.remove(at: index)
+        } else {
+            lateResults[key] = onLateResult
+        }
+        continuation.resume(throwing: CancellationError())
     }
 
     /// Sends an ID-bearing request before closing the channel. The peer may ignore notifications.
-    public func sendFinalRequest(_ method: String, params: JSONValue) throws {
-        guard !isClosed else { throw JSONRPCError(code: -32098, message: "connection closed") }
+    public func sendFinalRequest(_ method: String, params: JSONValue) async throws {
+        guard !closing, !isClosed else { throw JSONRPCError(code: -32098, message: "connection closed") }
         nextID += 1
-        try write(.object(["id": .number(Double(nextID)), "method": .string(method), "params": params]))
+        try await write(.object(["id": .number(Double(nextID)), "method": .string(method), "params": params]))
     }
 
-    public func notify(_ method: String, params: JSONValue = .object([:])) throws {
-        try write(.object(["method": .string(method), "params": params]))
+    public func notify(_ method: String, params: JSONValue = .object([:])) async throws {
+        try await write(.object(["method": .string(method), "params": params]))
     }
 
-    public func respond(to id: JSONValue, result: JSONValue) throws {
-        try write(.object(["id": id, "result": result]))
+    public func respond(to id: JSONValue, result: JSONValue) async throws {
+        try await write(.object(["id": id, "result": result]))
     }
 
-    public func respondError(to id: JSONValue, code: Int = -32000, message: String) throws {
-        try write(.object([
+    public func respondError(to id: JSONValue, code: Int = -32000, message: String) async throws {
+        try await write(.object([
             "id": id,
             "error": .object(["code": .number(Double(code)), "message": .string(message)]),
         ]))
     }
 
-    private func write(_ message: JSONValue) throws {
+    private struct Frame {
+        let message: JSONValue
+        let requestID: Int?
+        let complete: (isolated JSONRPCConnection, Error?) -> Void
+    }
+
+    private var channel: DispatchIO?
+    private var frames: [Frame] = []
+
+    private func write(_ message: JSONValue) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            do {
+                try enqueue(message) { _, error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
+    private func enqueue(_ message: JSONValue, requestID: Int? = nil,
+                         complete: @escaping (isolated JSONRPCConnection, Error?) -> Void) throws {
+        guard !closing, !isClosed else { throw JSONRPCError(code: -32098, message: "connection closed") }
         var message = message
         if stampsVersion, case .object(var fields) = message {
             fields["jsonrpc"] = .string("2.0")
             message = .object(fields)
         }
-        var data = try message.data()
-        data.append(0x0A)
-        try writeHandle.write(contentsOf: data)
+        if channel == nil {
+            let fd = fcntl(writeHandle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            channel = DispatchIO(type: .stream, fileDescriptor: fd, queue: .global()) { _ in
+                Darwin.close(fd)
+            }
+        }
+        frames.append(Frame(message: message, requestID: requestID, complete: complete))
+        if frames.count == 1 { startFrame() }
+    }
+
+    private func startFrame() {
+        // A stalled pipe should retain only one encoded line.
+        while let frame = frames.first {
+            do {
+                var data = try frame.message.data()
+                data.append(0x0A)
+                let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+                channel?.write(offset: 0, data: bytes, queue: .global()) { [weak self] done, _, error in
+                    guard done else { return }
+                    Task { await self?.finishFrame(error) }
+                }
+                return
+            } catch {
+                frames.removeFirst().complete(self, error)
+            }
+        }
+        if closing { abort() }
+    }
+
+    private func finishFrame(_ error: Int32) {
+        guard !frames.isEmpty else { return }
+        if error != 0 {
+            let failure = POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
+            for frame in frames { frame.complete(self, failure) }
+            frames.removeAll()
+            abort()
+            return
+        }
+        frames.removeFirst().complete(self, nil)
+        startFrame()
     }
 
     private func finishClosed() {
         guard !isClosed else { return }
         isClosed = true
+        channel?.close(flags: .stop)
+        channel = nil
+        lateResults.removeAll()
+        for waiter in drains { waiter.resume() }
+        drains.removeAll()
+        for frame in frames {
+            frame.complete(self, JSONRPCError(code: -32098, message: "connection closed"))
+        }
+        frames.removeAll()
         let stranded = pending
         pending.removeAll()
         for (_, continuation) in stranded {
@@ -235,7 +332,14 @@ public actor JSONRPCConnection {
         eventContinuations.removeAll()
     }
 
-    public func close() {
+    /// Drain accepted writes. A process owner can abort if its child stops reading.
+    public func close() async {
+        closing = true
+        if frames.isEmpty { abort() }
+        else { await withCheckedContinuation { drains.append($0) } }
+    }
+
+    func abort() {
         readHandle.readabilityHandler = nil
         lineSink?.finish()
         finishClosed()

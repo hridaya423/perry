@@ -11,6 +11,19 @@ struct ToolMenu: Sendable {
     /// Below this a menu costs more than it saves.
     private static let smallest = 12
 
+    struct Cache {
+        private var tools: [ToolSpec] = []
+        private var value: ToolMenu?
+
+        mutating func menu(for tools: [ToolSpec]) -> ToolMenu? {
+            if self.tools != tools {
+                self.tools = tools
+                value = ToolMenu(tools)
+            }
+            return value
+        }
+    }
+
     let offered: [ToolSpec]
     private let hidden: [String: ToolSpec]
 
@@ -50,11 +63,11 @@ struct ToolMenu: Sendable {
     private static func spec(for tools: [ToolSpec]) -> ToolSpec {
         var groups: [(form: String, names: [String], about: String)] = []
         for tool in tools {
-            let form = form(tool.inputSchema)
-            if let index = groups.firstIndex(where: { $0.form == form && !form.isEmpty && similar($0.about, about(tool)) }) {
+            let form = form(tool.inputSchema), summary = about(tool)
+            if let index = groups.firstIndex(where: { $0.form == form && !form.isEmpty && similar($0.about, summary) }) {
                 groups[index].names.append(tool.name)
             } else {
-                groups.append((form, [tool.name], about(tool)))
+                groups.append((form, [tool.name], summary))
             }
         }
         let lines = groups.map { "\($0.names.joined(separator: ", "))(\($0.form)) \($0.names.count == 1 ? $0.about : "")".trimmingCharacters(in: .whitespaces) }

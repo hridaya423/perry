@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 import NaturalLanguage
 import PerryCore
@@ -57,7 +58,10 @@ public actor MemoryStore {
     private let fileURL: URL?
     private let fileManager: FileManager
     private var configuration: MemoryConfiguration
-    private var records: [MemoryRecord]
+    private var records: [MemoryRecord] {
+        didSet { vectors.retain(records) }
+    }
+    private var vectors = RecordVectors()
     private var writesBlocked: Bool
     private var persistenceIssue: PersistenceError?
 
@@ -95,6 +99,7 @@ public actor MemoryStore {
         guard persist(configuration: newConfiguration, records: records, includeMarkdown: true) else {
             return false
         }
+        vectors = RecordVectors()
         configuration = newConfiguration
         return true
     }
@@ -179,7 +184,10 @@ public actor MemoryStore {
         var standing: [MemoryRecord] = []
         var eligible: [MemoryRecord] = []
         for record in records {
-            guard toggles[record.category] == true, record.isLive(at: now) else { continue }
+            guard toggles[record.category] == true, record.isLive(at: now) else {
+                vectors.values[record.id] = nil
+                continue
+            }
             if let app = record.appBundleID, app != appBundleID { continue }
             if record.category == .aboutYou, record.expiresAt == nil {
                 standing.append(record)
@@ -189,12 +197,12 @@ public actor MemoryStore {
         }
         let slots = max(0, limit)
         // Newer facts used to push out older ones, however much more the older ones had to do with the request.
-        var chosen = standing.count > slots ? Self.topScored(standing, query: query, limit: slots) : standing
+        var chosen = standing.count > slots ? Self.topScored(standing, query: query, limit: slots, vectors: &vectors) : standing
         let remaining = slots - standing.count
         if remaining > 0 {
-            chosen += Self.topScored(eligible, query: query, limit: min(8, remaining))
+            chosen += Self.topScored(eligible, query: query, limit: min(8, remaining), vectors: &vectors)
         }
-        guard !chosen.isEmpty else { return nil }
+        guard !Task.isCancelled, !chosen.isEmpty else { return nil }
         let ordered = query?.isEmpty == false ? chosen : chosen.sorted { $0.createdAt < $1.createdAt }
         return ordered.map { record in
             let app = record.appBundleID.map { " · \($0)" } ?? ""
@@ -203,7 +211,31 @@ public actor MemoryStore {
     }
 
     static func ranked(_ records: [MemoryRecord], query: String?) -> [MemoryRecord] {
-        topScored(records, query: query, limit: records.count)
+        var vectors = RecordVectors()
+        return topScored(records, query: query, limit: records.count, vectors: &vectors)
+    }
+
+    private struct RecordVectors {
+        var values: [UUID: (summary: String, vector: [Double])] = [:]
+
+        private static let capacity = MemoryRecord.Category.allCases.map(MemoryStore.limit).reduce(0, +)
+
+        mutating func retain(_ records: [MemoryRecord]) {
+            guard !values.isEmpty else { return }
+            let unchanged = Set(records.filter(matches).map(\.id))
+            values = values.filter { unchanged.contains($0.key) }
+        }
+
+        func matches(_ record: MemoryRecord) -> Bool {
+            values[record.id]?.summary.utf8.elementsEqual(record.summary.utf8) == true
+        }
+
+        mutating func vector(for record: MemoryRecord, embedding: NLEmbedding) -> [Double]? {
+            if matches(record) { return values[record.id]?.vector }
+            guard let vector = embedding.vector(for: record.summary) else { return nil }
+            if values.count < Self.capacity { values[record.id] = (record.summary, vector) }
+            return vector
+        }
     }
 
     private struct Scored {
@@ -212,8 +244,10 @@ public actor MemoryStore {
         let offset: Int
     }
 
-    private static func topScored(_ records: [MemoryRecord], query: String?, limit: Int) -> [MemoryRecord] {
-        guard limit > 0, !records.isEmpty else { return [] }
+    private static func topScored(
+        _ records: [MemoryRecord], query: String?, limit: Int, vectors: inout RecordVectors
+    ) -> [MemoryRecord] {
+        guard !Task.isCancelled, limit > 0, !records.isEmpty else { return [] }
         let recent = records.enumerated().sorted { left, right in
             left.element.createdAt == right.element.createdAt
                 ? left.offset < right.offset
@@ -222,20 +256,51 @@ public actor MemoryStore {
         guard let query, !query.isEmpty, let embedding = NLEmbedding.sentenceEmbedding(for: .english) else {
             return recent.prefix(limit).map(\.element)
         }
-        var best: [Scored] = []
-        best.reserveCapacity(min(limit, recent.count))
+        // Only revision 1 has been checked against NaturalLanguage's rounding near the cutoff.
+        let useVectors = embedding.revision == 1
+        let question = useVectors ? embedding.vector(for: query) : nil
+        if !useVectors { vectors = RecordVectors() }
+        let norm = question.map { sqrt(vDSP.dot($0, $0)) } ?? 0
+        var scores: [Scored] = []
+        scores.reserveCapacity(recent.count)
         for (offset, entry) in recent.enumerated() {
-            let candidate = Scored(
-                record: entry.element,
-                distance: embedding.distance(between: query, and: entry.element.summary),
-                offset: offset
-            )
-            if best.count == limit, let worst = best.last, !isBetter(candidate, than: worst) { continue }
-            let index = best.firstIndex { isBetter(candidate, than: $0) } ?? best.count
-            best.insert(candidate, at: index)
-            if best.count > limit { best.removeLast() }
+            guard !Task.isCancelled else { return [] }
+            let record = entry.element
+            if let question, norm > 0, let vector = vectors.vector(for: record, embedding: embedding),
+               vector.count == question.count {
+                let distance = 1 - vDSP.dot(question, vector) / (norm * sqrt(vDSP.dot(vector, vector)))
+                if distance.isFinite {
+                    scores.append(Scored(record: record, distance: distance, offset: offset))
+                    continue
+                }
+            }
+            let distance = embedding.distance(between: query, and: record.summary)
+            scores.append(Scored(record: record, distance: distance, offset: offset))
         }
-        return best.map(\.record)
+        guard !Task.isCancelled else { return [] }
+        scores.sort(by: isBetter)
+        guard norm > 0 else { return scores.prefix(limit).map(\.record) }
+
+        // NaturalLanguage rounds differently from vDSP. Resolve close neighbors on both sides of the cutoff.
+        var start = 0
+        while start < min(limit, scores.count) {
+            var end = start + 1
+            while end < scores.count, scores[end].distance - scores[end - 1].distance < 0.00001 {
+                end += 1
+            }
+            if end > start + 1 {
+                for index in start..<end {
+                    guard !Task.isCancelled else { return [] }
+                    let score = scores[index]
+                    let distance = embedding.distance(between: query, and: score.record.summary)
+                    scores[index] = Scored(record: score.record, distance: distance, offset: score.offset)
+                }
+                scores[start..<end].sort(by: isBetter)
+            }
+            start = end
+        }
+        guard !Task.isCancelled else { return [] }
+        return scores.prefix(limit).map(\.record)
     }
 
     private static func isBetter(_ left: Scored, than right: Scored) -> Bool {

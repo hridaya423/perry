@@ -52,10 +52,12 @@ enum QuickPick {
     ]
     private static let courtesy = #/^(?:(?:hey )?perry,? |please |(?:can|could|would|will) you (?:please )?|i want to |i'd like to |let's |go ahead and )+/#
 
+    private static let closingCourtesy = #/(?:,? (?:for me|please|quickly|real quick))+$/#
+
     static func spokenGoal(_ goal: String) -> String {
         let lowered = goal.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".!?")))
-        return lowered.replacing(courtesy, with: "").replacing(#/(?:,? (?:for me|please|quickly|real quick))+$/#, with: "")
+        return lowered.replacing(courtesy, with: "").replacing(closingCourtesy, with: "")
     }
 
     /// "Can you open Clock?" is a request, not a question.
@@ -93,8 +95,9 @@ enum QuickPick {
     }
 
     static func named(_ goal: String, labels: [String]) -> Int? {
+        let keys = labels.map(spokenLabel)
         for wanted in bareNames(goal).map(PreparedText.key) {
-            let found = labels.indices.filter { spokenLabel(labels[$0]) == wanted }
+            let found = keys.indices.filter { keys[$0] == wanted }
             if !found.isEmpty { return found.count == 1 ? found[0] : nil }
         }
         return nil
@@ -141,7 +144,9 @@ enum QuickPick {
 
     /// Nobody says the ellipsis in "Screen Saver…".
     private static func spokenLabel(_ label: String) -> String {
-        PreparedText.key(label.replacingOccurrences(of: "\u{2019}", with: "'").replacing(#/(?:\u{2026}|\.\.\.)\s*$/#, with: ""))
+        let text = label.unicodeScalars.contains("\u{2019}") ? label.replacingOccurrences(of: "\u{2019}", with: "'") : label
+        guard text.unicodeScalars.contains("…") || text.contains("...") else { return PreparedText.key(text) }
+        return PreparedText.key(text.replacing(#/(?:\u{2026}|\.\.\.)\s*$/#, with: ""))
     }
 
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
@@ -371,7 +376,21 @@ enum QuickPick {
         let isBlind = !isDialog && isBlind(everything, in: window)
         WindowEyes.remember(window.bundleID, isBlind: isBlind)
         if isBlind { return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: eyes) }
-        guard !controls.isEmpty, controls.count <= maxControls else { return nil }
+        guard !controls.isEmpty else { return nil }
+        if controls.count > maxControls {
+            guard !isDialog, !(await session.isPartial), !(await session.isWorking),
+                  namesAControl(goal), eligible(goal), !SpokenSteps.takesBack(goal),
+                  let match = goal.lowercased().wholeMatch(of: #/(?:click|tap|press|hit|choose|select) (.+)/#) else { return nil }
+            let name = String(match.1)
+            let key = spokenLabel(name)
+            // Disabled controls can share the name even though they cannot be pressed.
+            guard !key.isEmpty, !SpokenSteps.isConsequential(name),
+                  let index = controls.firstIndex(where: { $0.label.lowercased() == name }),
+                  everything.count(where: { VerifiedPlan.pressableRoles.contains($0.role) && spokenLabel($0.label) == key }) == 1,
+                  !Task.isCancelled else { return nil }
+            PerfMark.write("quick.named", runID: runID)
+            return choice(index, in: controls, window: window, session: session)
+        }
         // A dialog's OK can confirm anything, so the user must name the button and the text must be harmless.
         guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }) else {
             PerfMark.write("quick.dialog_refused", runID: runID)

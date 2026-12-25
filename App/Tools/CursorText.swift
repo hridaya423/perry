@@ -1,4 +1,5 @@
 import AppKit
+import os
 import PerryBrain
 import PerryCore
 
@@ -11,6 +12,30 @@ enum CursorText {
     static func document(_ pid: pid_t?) -> String? {
         guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return nil }
         return AXQuery.words(field)
+    }
+
+    struct EmptyArea: @unchecked Sendable {
+        private let field: AXUIElement
+        private let pid: pid_t
+        private let window: Int64
+
+        init?(_ target: ScreenTargetHint) {
+            guard let pid = target.processID, let window = target.windowID, let field = CursorText.field(pid),
+                  AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole,
+                  AXQuery.string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+                  let owner = AXQuery.element(field, kAXWindowAttribute), AXQuery.windowID(owner) == window,
+                  AXQuery.string(field, kAXValueAttribute) == "" else { return nil }
+            (self.field, self.pid, self.window) = (field, pid, window)
+        }
+
+        func readBack() -> String? {
+            let front = EnvironmentProbe.frontmostTarget()
+            guard front.processID == pid, front.windowID == window,
+                  let now = CursorText.field(pid), CFEqual(now, field),
+                  let owner = AXQuery.element(now, kAXWindowAttribute), AXQuery.windowID(owner) == window,
+                  AXQuery.string(now, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return nil }
+            return AXQuery.string(now, kAXValueAttribute)
+        }
     }
 
     /// Where the cursor was at one moment.
@@ -34,6 +59,37 @@ enum CursorText {
         func hasLeft(forBoxIn pid: pid_t?) -> Bool {
             guard CursorText.isInField(pid), let now = pid.flatMap(CursorText.field) else { return false }
             return element.map { !CFEqual($0, now) } ?? true
+        }
+    }
+
+    /// The box or document that words are going into, so that the rest of them can't end up in another.
+    struct Box: @unchecked Sendable {
+        let field: AXUIElement
+        private let window: Int64?
+        private let frame: CGRect?
+
+        init?(_ pid: pid_t) {
+            guard let field = CursorText.field(pid) else { return nil }
+            (self.field, window, frame) = (field, AXQuery.windowID(field), AXQuery.frame(of: field))
+        }
+
+        var text: String? { AXQuery.string(field, kAXValueAttribute) }
+
+        /// Where the cursor is now, when that is still this box. Editors in web pages put a new one in the place of the one that was typed into.
+        func now(_ pid: pid_t) -> Box? {
+            guard let box = Box(pid) else { return nil }
+            if CFEqual(box.field, field) { return box }
+            return box.window == window && (isGone || box.isOver(self)) ? box : nil
+        }
+
+        private var isGone: Bool {
+            var role: CFTypeRef?
+            return AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+        }
+
+        private func isOver(_ other: Box) -> Bool {
+            guard let frame, let old = other.frame, !old.isEmpty else { return false }
+            return frame.contains(CGPoint(x: old.midX, y: old.midY))
         }
     }
 
@@ -136,41 +192,112 @@ enum CursorText {
         return AXQuery.string(field, kAXSelectedTextAttribute)
     }
 
-    /// A document can change its title after the first line. Keep the original field for every continuation.
+    /// The cursor in a document that has already taken some words, for writing more there without reading the whole document every time.
+    /// It holds on to the document itself, because a new one gets its name from its first line.
     struct Cursor: @unchecked Sendable {
-        private let destination: NativeDocumentInput.Destination
-        private var field: AXUIElement { destination.field }
+        /// Saving a new document can hold an app up for seconds.
+        private static let patience: Duration = .seconds(15)
+        private static let lost: Duration = .milliseconds(700)
+        /// Small corrections by the editor move the cursor a little.
+        private static let slack = 8
 
-        init(_ destination: NativeDocumentInput.Destination) throws {
-            self.destination = destination
-            try destination.check()
-            guard !AXQuery.isSecure(role: AXQuery.string(destination.field, kAXRoleAttribute), subrole: AXQuery.string(destination.field, kAXSubroleAttribute)) else {
-                throw NativeDocumentInput.secureFieldNeedsTheUser
+        private let pid: pid_t
+        private let field: AXUIElement
+        private let place = OSAllocatedUnfairLock(initialState: 0)
+
+        init?(_ pid: pid_t, in box: Box) async {
+            var now = box.now(pid)
+            // While a page swaps its box for a new one, the cursor is in neither.
+            for _ in 0..<15 where now == nil {
+                try? await Task.sleep(for: .milliseconds(20))
+                now = box.now(pid)
             }
-            guard let selected = AXQuery.raw(destination.field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) else {
-                throw ScreenError.targetMismatch
+            guard let now else { return nil }
+            (self.pid, field) = (pid, now.field)
+            guard let at = location else { return nil }
+            place.withLock { $0 = at }
+        }
+
+        private var location: Int? {
+            guard let values = AXQuery.batch(field, [kAXSelectedTextRangeAttribute]), let selected = CursorText.range(values[0]) else { return nil }
+            // A word the editor suggests is selected after the cursor until the next one replaces it.
+            return selected.location
+        }
+
+        /// A key that begins with a line break can be taken for Return alone, and the words after it are lost.
+        static func keys(_ text: String) -> [String] {
+            text.split(separator: "\n", omittingEmptySubsequences: false).reduce(into: [String]()) { keys, line in
+                if !keys.isEmpty { keys.append("\n") }
+                keys.append(String(line))
+            }.filter { !$0.isEmpty }
+        }
+
+        private var length: Int? { AXQuery.batch(field, [kAXNumberOfCharactersAttribute])?.first as? Int }
+
+        private func now() async throws -> Int {
+            let deadline = ContinuousClock.now + Self.patience
+            while ContinuousClock.now < deadline {
+                try Task.checkCancellation()
+                if let location { return location }
+                try await Task.sleep(for: .milliseconds(20))
             }
-            try destination.continuation.withLock { expected in
-                if let expected, expected != selected { throw ScreenError.targetMismatch }
-                expected = selected
-            }
+            throw ScreenError.targetMismatch
         }
 
         func write(_ text: String) async throws {
-            try Task.checkCancellation()
-            guard let selection = destination.continuation.withLock({ $0 }),
-                  let before = AXQuery.words(field), let range = Range(selection, in: before) else {
-                throw ScreenError.targetMismatch
+            var rest = Substring(text)
+            while !rest.isEmpty {
+                var piece = ""
+                while let next = rest.first, piece.utf16.count + next.utf16.count <= NativeInputPlan.limit {
+                    piece.append(next)
+                    rest = rest.dropFirst()
+                }
+                let count = piece.utf16.count, keys = Self.keys(piece)
+                guard count > 0 else { throw ScreenError.targetMismatch }
+                let start = try await now()
+                guard abs(start - place.withLock { $0 }) <= Self.slack, await isFocused() else { throw ScreenError.targetMismatch }
+                guard let source = CGEventSource(stateID: .privateState) else { throw ScreenError.targetMismatch }
+                func send() throws {
+                    for units in keys.map({ Array($0.utf16) }) {
+                        for isDown in [true, false] {
+                            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) else { throw ScreenError.targetMismatch }
+                            event.flags = []
+                            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                            event.postToPid(pid)
+                        }
+                    }
+                }
+                let length = self.length, sent = ContinuousClock.now, deadline = sent + Self.patience
+                try send()
+                var delay = Duration.milliseconds(1), at = start, isSentAgain = false
+                while at < start + count - max(count / 10, Self.slack) || at == start {
+                    guard ContinuousClock.now < deadline else {
+                        PerfMark.write("cursor.stuck.\(start).\(count).\(at).\(length ?? -1).\(self.length ?? -1)")
+                        throw ScreenError.toolRejected("The app stopped taking them.")
+                    }
+                    if !isSentAgain, sent.duration(to: .now) > Self.lost {
+                        guard await isFocused() else { throw ScreenError.targetMismatch }
+                        // Keys can get lost while an app saves. It answers again, and nothing has changed in it since.
+                        if location == start, let length, self.length == length {
+                            PerfMark.write("cursor.sent_again.\(count)")
+                            isSentAgain = true
+                            try send()
+                        }
+                    }
+                    try await Task.sleep(for: delay)
+                    delay = min(delay * 2, .milliseconds(16))
+                    at = location ?? at
+                }
+                place.withLock { $0 = at }
             }
-            let expected = before.replacingCharacters(in: range, with: text)
-            try destination.check()
-            guard AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection,
-                  AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
-                  AXQuery.words(field)?.utf8.elementsEqual(expected.utf8) == true else {
-                throw ScreenError.targetMismatch
+        }
+
+        private func isFocused() async -> Bool {
+            for _ in 0..<50 {
+                if let now = CursorText.field(pid) { return CFEqual(now, field) }
+                try? await Task.sleep(for: .milliseconds(20))
             }
-            try destination.check()
-            destination.advance(from: selection, by: text)
+            return false
         }
 
         /// Whether the document holds these words, whatever the editor made of the quotes and dashes.
@@ -225,21 +352,20 @@ enum CursorText {
     }
 
     /// False when nothing was sent, because the cursor isn't somewhere Perry can check its own typing.
-    static func type(_ text: String, into destination: NativeDocumentInput.Destination, runID: UUID) async throws -> Bool {
-        let window = destination.target
+    static func type(_ text: String, into window: ScreenWindowTarget, runID: UUID) async throws -> Bool {
         let text = typable(text)
+        guard let box = Box(window.processID) else { return false }
         let undo = AppUndoCapture([.init(action: .type(text, into: nil))], pid: window.processID)
         do {
             let first = String(text.prefix(text.utf16.count <= NativeInputPlan.limit ? text.count : 200))
-            if try await NativeDocumentInput.insert(first, into: destination) {
+            if try await NativeDocumentInput.insert(first, into: window) {
                 if first.count < text.count {
-                    let cursor = try Cursor(destination)
+                    guard let cursor = await Cursor(window.processID, in: box) else { throw ScreenError.targetMismatch }
                     try await cursor.write(String(text.dropFirst(first.count)))
                 }
             } else {
                 // A document too long to compare as a whole still says where its cursor is.
-                guard document(window.processID).map({ $0.utf8.count > NativeDocumentInput.maxCompared }) == true else { return false }
-                let cursor = try Cursor(destination)
+                guard document(window.processID).map({ $0.utf8.count > NativeDocumentInput.maxCompared }) == true, let cursor = await Cursor(window.processID, in: box) else { return false }
                 try await cursor.write(text)
             }
         } catch {
@@ -271,12 +397,15 @@ enum CursorText {
         return text.substring(with: text.lineRange(for: NSRange(location: location, length: 0))).prefixMatch(of: #/\s*(?:[•◦▪‣⁃–✓☐☑-]|\d{1,3}[.)])[\t ]/#) != nil
     }
 
-    /// Keep the title separate from the body in editors that style the first line.
-    static func typeLines(_ text: String, into destination: NativeDocumentInput.Destination, runID: UUID) async throws -> Bool {
-        let window = destination.target
+    /// Words put in all at once make one item of a list. Only the Return key begins the next one.
+    static func typeLines(_ text: String, into window: ScreenWindowTarget, runID: UUID) async throws -> Bool {
         let first = String(text.prefix { $0 != "\n" })
-        if !first.isEmpty { guard try await type(first, into: destination, runID: runID) else { return false } }
-        let cursor = try Cursor(destination)
+        guard let box = Box(window.processID) else { return false }
+        if !first.isEmpty { guard try await type(first, into: window, runID: runID) else { return false } }
+        guard let cursor = await Cursor(window.processID, in: box) else {
+            guard first.isEmpty else { throw ScreenError.targetMismatch }
+            return false
+        }
         let undo = AppUndoCapture([.init(action: .type("", into: nil))], pid: window.processID)
         do { try await cursor.write(String(text.dropFirst(first.count))) } catch {
             undo.record(runID: runID, succeeded: false)
@@ -289,10 +418,7 @@ enum CursorText {
         return true
     }
 
-    /// All that is in the box the cursor is in.
-    static func contents(_ pid: pid_t) -> String? { field(pid).flatMap { AXQuery.string($0, kAXValueAttribute) } }
-
-    static func field(_ pid: pid_t) -> AXUIElement? {
+    private static func field(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
         return AXQuery.element(app, kAXFocusedUIElementAttribute)

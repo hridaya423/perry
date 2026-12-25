@@ -32,6 +32,37 @@ final class AgentLoopTests: XCTestCase {
         return (events.compactMap { if case .textDelta(let text) = $0 { text } else { nil } }.joined(), provider.requests.count, finishReason(events))
     }
 
+    func testWindowComparisonsSendEachPictureWithItsCall() async throws {
+        for titles in [["North", "South"], ["South", "North"], ["East", "West", "North", "South"]] {
+            let calls = titles.enumerated().map { index, title in
+                ToolCall(id: "view\(index)", name: "screen.observe", arguments: .object(["windowTitle": .string(title)]))
+            }
+            let provider = ScriptedProvider(responses: [
+                calls.map(ModelEvent.toolCall) + [.done(.toolUse)],
+                [.textDelta("Compared."), .done(.endTurn)],
+            ], capabilities: [.tools, .streaming, .vision])
+            let executor = RecordingExecutor(spec: ToolSpec(
+                name: "screen.observe", description: "look",
+                inputSchema: toolSchema(["windowTitle": .object(["type": .string("string")])])
+            ))
+            executor.body = { call in
+                let title = call.arguments["windowTitle"]?.stringValue ?? ""
+                return ToolResult(callID: call.id, content: [.text(title), .image(data: Data(title.utf8), mimeType: "image/png")])
+            }
+            let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+            for await _ in loop.run(system: "", messages: [.user([.text("Compare these windows")])], context: context) {}
+            let request = try XCTUnwrap(provider.requests.dropFirst().first)
+            let body = OpenAIChatWire().body(for: request, model: "fixture")
+            let parts = try XCTUnwrap(body["messages"]?.arrayValue?.last?["content"]?.arrayValue)
+            XCTAssertEqual(parts.count, 2 * titles.count)
+            for (index, title) in titles.enumerated() where 2 * index + 1 < parts.count {
+                XCTAssertTrue(parts[2 * index]["text"]?.stringValue?.contains(calls[index].id) == true)
+                XCTAssertEqual(parts[2 * index + 1]["image_url"]?["url"]?.stringValue,
+                               "data:image/png;base64," + Data(title.utf8).base64EncodedString())
+            }
+        }
+    }
+
     func testStepsWrittenAsTheAnswerRunAndAreNeverRead() async {
         for written in ["steps: [\"find file rc30 in /tmp\"]", "```json\n{\"steps\": [\"press Done\"]}\n```"] {
             let pieces = written.map { ModelEvent.textDelta(String($0)) }
