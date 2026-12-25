@@ -558,22 +558,48 @@ struct OnePlan: Equatable, Sendable {
         return wire.isEmpty ? nil : Batch(count: index, wire: wire, receipt: receipts.joined(separator: " "), found: found, namesContent: namesContent)
     }
 
+    private static let numericClaim = try! NSRegularExpression(
+        pattern: #"(?i)((?<!\d)[−-]|\bminus\b\h*|\bnegative\b\h*)?(?:(\p{Sc})\h*([−-]?))?(\d+(?:[.,\x{202F}\x{00A0}]\d+)*|[.,]\d+)(?:\h*(%|percent\b|\p{Sc}(?!\h*\d)))?"#
+    )
+
     /// Every number in the sentence is one the user said or one on screen now.
     static func isBorneOut(_ say: String, goal: String, by shown: [String]) -> Bool {
         func numbers(_ text: String) -> [String] {
-            text.matches(of: #/\d[\d,.\u{202F}\u{00A0}]*/#).map { String($0.output).filter { $0.isNumber || $0 == "." }.trimmingCharacters(in: .init(charactersIn: ".")) }
+            numericClaim.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+                func part(_ index: Int) -> String {
+                    guard let range = Range(match.range(at: index), in: text) else { return "" }
+                    return String(text[range])
+                }
+                var value = part(4)
+                if let comma = value.lastIndex(of: ",") {
+                    let decimalComma = value.lastIndex(of: ".").map { comma > $0 }
+                        ?? (comma == value.startIndex || value.hasPrefix("0,") || value[comma...].count != 4)
+                    if decimalComma {
+                        value = value.replacing(".", with: "").replacing(",", with: ".")
+                    } else {
+                        value = value.replacing(",", with: "")
+                    }
+                }
+                value.removeAll(where: \.isWhitespace)
+                if value.first == "." { value = "0" + value }
+                let sign = part(1).isEmpty && part(3).isEmpty ? "" : "-"
+                let suffix = part(5)
+                return sign + part(2) + value + (suffix.count > 1 ? "%" : suffix)
+            }
         }
         var remaining = Set(numbers(say))
         guard !remaining.isEmpty else { return true }
-        remaining.subtract(numbers(SpokenNumbers.key(goal)))
-        if remaining.isEmpty { return true }
-        for label in shown {
-            remaining.subtract(numbers(label))
+        func provesAll(_ text: String) -> Bool {
+            remaining.subtract(numbers(text))
             if remaining.isEmpty { return true }
-            remaining.subtract(numbers(SpokenNumbers.key(label)))
-            if remaining.isEmpty { return true }
+            if SpokenNumbers.hasNumberWord(text) {
+                // SpokenNumbers.key strips signs and currencies. Never let it prove literal digits twice.
+                let words = String(text.map { $0.isNumber ? "x" : $0 })
+                remaining.subtract(numbers(SpokenNumbers.key(words)))
+            }
+            return remaining.isEmpty
         }
-        return false
+        return provesAll(goal) || shown.contains(where: provesAll)
     }
 }
 
@@ -585,6 +611,12 @@ enum SpokenNumbers {
     ].enumerated().map { ($1, $0) })
     private static let tens = ["twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90]
     private static let scales = ["thousand": 1_000, "million": 1_000_000]
+
+    fileprivate static func hasNumberWord(_ text: String) -> Bool {
+        text.lowercased().split(whereSeparator: { !$0.isLetter }).contains {
+            units[String($0)] != nil || tens[String($0)] != nil
+        }
+    }
 
     private static func decimals(after index: Int, in words: [String]) -> [Int]? {
         let digits = words.dropFirst(index + 1).prefix { units[$0].map { $0 < 10 } == true }.compactMap { units[$0] }
