@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use perry_platform::process::ProcessTree;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::agent_turn::{AgentTurnBridge, AgentTurnPrompt, AgentTurnStop};
@@ -102,6 +103,37 @@ impl StderrTail {
     }
 }
 
+struct ActiveTool(watch::Sender<usize>);
+
+impl Drop for ActiveTool {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+async fn watch_silence<T>(
+    tools: &mut watch::Receiver<usize>,
+    operation: impl Future<Output = T>,
+) -> Result<T, BrainError> {
+    tokio::pin!(operation);
+    loop {
+        let idle = *tools.borrow_and_update() == 0;
+        tokio::select! {
+            biased;
+            _ = cancel::cancelled() => return Err(BrainError::Cancelled),
+            result = &mut operation => return Ok(result),
+            Ok(()) = tools.changed() => continue,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(30)), if idle => {
+                return Err(BrainError::Provider(ModelProviderError::new(
+                    ModelProviderErrorKind::Unavailable,
+                    ProviderId::new(ProviderId::CLAUDE_CODE),
+                    "Claude Code stopped responding. Check what finished before asking again.",
+                )));
+            }
+        }
+    }
+}
+
 impl ClaudeCodeProvider {
     pub fn new(executable: impl Into<PathBuf>, helper: Option<PathBuf>, scopes: Option<Arc<dyn McpScopeHost>>) -> Self {
         Self::with_models(executable, helper, scopes, Arc::new(catalog::claude_code))
@@ -118,7 +150,10 @@ impl ClaudeCodeProvider {
 
     fn run(&self, request: ModelRequest, execute_tool: Option<ToolExecutionHandler>) -> EventStream {
         let provider = self.clone();
-        event_stream(move |sink| provider.execute(request, execute_tool, sink))
+        let caller = cancel::current().unwrap_or_default();
+        event_stream(
+            move |sink| async move { cancel::linked(&caller, provider.execute(request, execute_tool, sink)).await },
+        )
     }
 
     async fn execute(
@@ -137,6 +172,7 @@ impl ClaudeCodeProvider {
         let mut arguments =
             Self::base_arguments(&request.system, Some(models.model(request.tier)), Some(Self::effort(request.tier)));
         let mut scope = ScopeGuard(None);
+        let (active, mut tools) = watch::channel(0usize);
         if let Some(execute_tool) = execute_tool
             && !request.tools.is_empty()
         {
@@ -147,6 +183,15 @@ impl ClaudeCodeProvider {
                     "Perry’s tool helper is missing from this build, so Claude Code can’t use Perry’s tools.",
                 )));
             };
+            let execute_tool: ToolExecutionHandler = Arc::new(move |call| {
+                active.send_modify(|count| *count += 1);
+                let guard = ActiveTool(active.clone());
+                let result = execute_tool(call);
+                Box::pin(async move {
+                    let _guard = guard;
+                    result.await
+                })
+            });
             let bridge = Arc::new(AgentTurnBridge::new(&request.tools, execute_tool, stop.clone(), false));
             let wire_names = bridge.wire_names.clone();
             let opened = scopes.open_scope(bridge)?;
@@ -173,59 +218,49 @@ impl ClaudeCodeProvider {
                 let _ = tree.terminate();
             });
         }
-        let terminate = || {
-            let _ = tree.terminate();
-        };
-
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        if stdin.write_all(&message).await.is_err() {
-            terminate();
-            let status = child.wait().await?;
-            if let Some(task) = stderr_task {
-                let _ = task.await;
+        let run = async {
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            let delivered = watch_silence(&mut tools, stdin.write_all(&message)).await?.is_ok();
+            drop(stdin);
+            if !delivered {
+                let _ = tree.terminate();
             }
-            return Err(BrainError::Provider(ModelProviderError::new(
-                ModelProviderErrorKind::Unavailable,
-                id,
-                Self::failure_message(&stderr.text(), termination_status(status)),
-            )));
-        }
-        drop(stdin);
-
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let mut lines = BufReader::new(stdout).lines();
-        let mut finished = false;
-        let read: Result<(), BrainError> = async {
-            loop {
-                let line = tokio::select! {
-                    line = lines.next_line() => line?,
-                    _ = cancel::cancelled() => return Err(BrainError::Cancelled),
-                };
-                let Some(line) = line else { return Ok(()) };
-                let Some(event) = Self::event(&line, &id) else { continue };
-                match event {
-                    StreamEvent::Done(reason) => {
-                        finished = true;
-                        sink.send(ModelEvent::Done(reason));
+            let stdout = child.stdout.take().expect("stdout is piped");
+            let mut lines = BufReader::new(stdout).lines();
+            let mut finished = false;
+            if delivered {
+                loop {
+                    let Some(line) = watch_silence(&mut tools, lines.next_line()).await?? else { break };
+                    let Some(event) = Self::event(&line, &id) else { continue };
+                    match event {
+                        StreamEvent::Done(reason) => {
+                            finished = true;
+                            sink.send(ModelEvent::Done(reason));
+                        }
+                        StreamEvent::Failure(error) => return Err(error),
+                        StreamEvent::Model(event) => sink.send(event),
                     }
-                    StreamEvent::Failure(error) => return Err(error),
-                    StreamEvent::Model(event) => sink.send(event),
                 }
             }
+            let status = watch_silence(&mut tools, async {
+                let status = child.wait().await?;
+                if let Some(task) = stderr_task {
+                    let _ = task.await;
+                }
+                Ok::<_, std::io::Error>(status)
+            })
+            .await??;
+            Ok::<_, BrainError>((finished, status))
         }
         .await;
-        if let Err(error) = read {
-            terminate();
-            return Err(stop.reason().unwrap_or(error));
-        }
-        let status = child.wait().await?;
-        if let Some(task) = stderr_task {
-            let _ = task.await;
+        if run.is_err() {
+            let _ = tree.kill();
         }
         if let Some(reason) = stop.reason() {
             return Err(reason);
         }
         cancel::check()?;
+        let (finished, status) = run?;
         if !finished {
             return Err(BrainError::Provider(ModelProviderError::new(
                 ModelProviderErrorKind::Unavailable,
