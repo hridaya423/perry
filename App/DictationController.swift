@@ -644,7 +644,7 @@ final class DictationController {
             case .unavailable:
                 "Speech recognition isn’t available. Type your message instead."
             case .deviceUnavailable:
-                "That microphone isn’t available. Choose another one in Settings."
+                "That microphone isn’t available. Choose another one in Settings > Voice."
             case .onDeviceUnavailable:
                 "Speech recognition on this Mac doesn’t support this language. Choose another language or type your message."
             }

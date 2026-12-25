@@ -52,11 +52,8 @@ enum PerryPreferences {
     @Preference("perry.onboarding.openAtLogin") static var openAtLogin = true
     @Preference("perry.voice.pauseHintUses") static var pauseHintUses = 0
     @Preference("perry.notchStatus.enabled") static var notchStatusEnabled = true
-    @Preference("perry.notch.hoverPeek") static var notchHoverPeek = true
     @Preference("perry.sounds.enabled") static var soundsEnabled = true
     @Preference("perry.lastSeenVersion") static var lastSeenVersion: String? = nil
-
-
 
     @Preference("perry.wakeWord.enabled") static var wakeWordEnabled = false
     @Preference("perry.gesture.type") static var typeGesture = Gesture.defaultType
@@ -145,18 +142,10 @@ enum PerryPreferences {
     @Preference("perry.realtimeVoice.endpoint") static var realtimeVoiceEndpoint: String? = nil
     @Preference("perry.realtimeVoice.model") static var realtimeVoiceModel: String? = nil
     @Preference("perry.realtimeVoice.voice") static var realtimeVoiceVoice = "marin"
-    @Preference("perry.realtimeVoice.speed") static var realtimeVoiceSpeed = 1.0
-    @Preference("perry.realtimeVoice.instructions") static var realtimeVoiceInstructions = "You are Perry, a concise and helpful desktop voice assistant. Speak naturally and keep replies short unless the user asks for detail."
     @Preference("perry.realtimeVoice.protocol") static var realtimeVoiceProtocol = "automatic"
 
 
     @Preference("perry.workspace.root") static var workspaceRoot: String? = nil
-
-
-
-
-    @Preference(PerryBundleConfig.userVoiceResponseCaptionOpacityDefaultsKey) static var voiceResponseCaptionOpacity = PerryBundleConfig.defaultVoiceResponseCaptionOpacity
-
 
     static let allKeysPrefix = "perry."
 }

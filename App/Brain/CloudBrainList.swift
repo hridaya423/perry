@@ -85,6 +85,7 @@ struct CloudBrainList: View {
 
     @ObservedObject var brain: BrainController
     let selection: Row?
+    var explains = true
     let select: (Row) -> Void
 
     var body: some View {
@@ -96,9 +97,11 @@ struct CloudBrainList: View {
                     RadioMark(selected: selection == row)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.title)
-                        Text(row.capability)
-                            .settingNote()
-                            .fixedSize(horizontal: false, vertical: true)
+                        if explains {
+                            Text(row.capability)
+                                .settingNote()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Spacer(minLength: 8)
                     Text(status(row))

@@ -24,13 +24,6 @@ final class LocalBrain: ObservableObject {
         case keepMainReady
 
         static var saved: Budget { Budget(rawValue: PerryPreferences.localMemoryBudget) ?? .nothing }
-
-        var title: String {
-            switch self {
-            case .nothing: "Unload when idle"
-            case .keepMainReady: "Keep it loaded"
-            }
-        }
     }
 
     struct IdlePolicy: Equatable {

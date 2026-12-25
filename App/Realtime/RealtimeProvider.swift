@@ -96,8 +96,6 @@ struct RealtimeProvider: Equatable, Sendable {
             endpoint: endpoint,
             model: model,
             voice: voices.isEmpty || voices.contains(storedVoice) ? storedVoice : voices[0],
-            responseSpeed: PerryPreferences.realtimeVoiceSpeed,
-            instructions: PerryPreferences.realtimeVoiceInstructions,
             protocolMode: id == .grok ? .grok : storedProtocol,
             transcriptionModel: transcriptionModel,
             provider: id

@@ -13,6 +13,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     private(set) var hotkey: HotkeyController?
     var conversationVoiceObservation: AnyCancellable?
     var markObservation: AnyCancellable?
+    private var voicesLoaded: (any NSObjectProtocol)?
     var markClickMonitor: Any?
 #if DEBUG
     var overlayDump: AnyCancellable?
@@ -133,6 +134,14 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         return false
     }
 
+    private func chooseFirstVoice() {
+        voicesLoaded.map(NotificationCenter.default.removeObserver)
+        voicesLoaded = nil
+        guard PerryPreferences.speechEngine.isEmpty, VoiceController.naturalVoices().isEmpty else { return }
+        PerryPreferences.speechEngine = SpeechEngineChoice.kokoro.rawValue
+        KokoroInstaller.shared.start()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         PerfMark.mark("launch.delegate_begin")
         AXQuery.limitWaiting()
@@ -171,7 +180,6 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         )
         ensureSupportDirectory()
         subsystems.voice.startInputListeners()
-        subsystems.modifierHoldMonitor.interceptHold = { [weak self] in self?.subsystems.shortcutCheck.intercept() ?? false }
         subsystems.modifierHoldMonitor.start()
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--perry-talk-drill") {
@@ -199,10 +207,14 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             Task { @MainActor in self?.subsystems.overlayState.dismissMarks(at: point) }
         }
         subsystems.notchPresence.start()
-        if PerryPreferences.speechEngine.isEmpty, VoiceController.naturalVoices().isEmpty {
-            PerryPreferences.speechEngine = SpeechEngineChoice.kokoro.rawValue
+        if PerryPreferences.speechEngine.isEmpty {
+            voicesLoaded = NotificationCenter.default.addObserver(forName: .perryVoicesLoaded, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.chooseFirstVoice() }
+            }
+            if VoiceController.voicesAreLoaded { chooseFirstVoice() } else { VoiceController.warmVoiceCatalog() }
+        } else if SpeechEngineChoice.current == .kokoro {
+            KokoroInstaller.shared.start()
         }
-        if SpeechEngineChoice.current == .kokoro { KokoroInstaller.shared.start() }
 #if DEBUG
         applyDebugLaunchSurface()
 #else
@@ -273,7 +285,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             }
         } catch {
             hotkey = nil
-            sessionStatus = "I couldn’t set \(gesture.keys). Choose another shortcut in Settings > Shortcuts."
+            sessionStatus = "I couldn’t set \(gesture.keys). Choose another shortcut in Settings > General."
         }
     }
 

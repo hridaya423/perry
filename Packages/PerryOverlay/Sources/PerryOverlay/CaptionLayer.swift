@@ -84,13 +84,6 @@ extension PerryCursorState {
 struct PerryCaptionBubble: View {
     let caption: String
     let position: CGPoint
-    @AppStorage(PerryBundleConfig.userVoiceResponseCaptionOpacityDefaultsKey)
-    private var voiceResponseCaptionOpacity = PerryBundleConfig.defaultVoiceResponseCaptionOpacity
-
-    private var normalizedOpacity: Double {
-        min(max(voiceResponseCaptionOpacity, 0.55), 1.0)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(caption)
@@ -103,9 +96,9 @@ struct PerryCaptionBubble: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(PerryOverlayTheme.Colors.captionSurface.opacity(normalizedOpacity))
+                .fill(PerryOverlayTheme.Colors.captionSurface.opacity(PerryBundleConfig.captionOpacity))
                 .strokeBorder(PerryOverlayTheme.Colors.captionEdge)
-                .shadow(color: PerryOverlayTheme.Colors.shadow.opacity(normalizedOpacity), radius: 8, x: 0, y: 2)
+                .shadow(color: PerryOverlayTheme.Colors.shadow.opacity(PerryBundleConfig.captionOpacity), radius: 8, x: 0, y: 2)
         )
         .frame(maxWidth: 340)
         .fixedSize(horizontal: false, vertical: true)

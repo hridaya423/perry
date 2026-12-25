@@ -190,9 +190,7 @@ final class HomeController {
 
     func openHome(selection: HomeModel.Selection? = nil) {
         guard acceptsInput else { return }
-        if homeModel.newConversationDraft.isEmpty || homeModel.newConversationTarget == nil {
-            homeModel.newConversationTarget = captureTarget?()
-        }
+        homeModel.newConversationTarget = captureTarget?()
         if let selection { homeModel.sidebarSelection = selection }
         performWork {
             await self.restoreWelcomeDraft()
@@ -655,9 +653,7 @@ final class HomeController {
 
     func prepareConversation(target: ScreenTargetHint?) {
         guard acceptsInput else { return }
-        if homeModel.newConversationDraft.isEmpty || homeModel.newConversationTarget == nil {
-            homeModel.newConversationTarget = target
-        }
+        homeModel.newConversationTarget = target
         performWork {
             await self.restoreWelcomeDraft()
             await self.refreshThreads()

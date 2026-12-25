@@ -33,19 +33,13 @@ struct LocalBrainView: View {
             LocalModelList(offers: offers, selected: rung.id) { local.choose($0) }
             SettingsDivider()
             setupRow(rung)
-            if profile.appleIntelligenceAvailable {
-                SettingsDivider()
-                SettingsRow(title: "Apple Intelligence", detail: "Answers in text. Reads windows as text. Can’t click or type.") {
-                    StatusMark(.ok)
-                        .accessibilityLabel("Available")
-                }
+            SettingsDivider()
+            Toggle(isOn: Binding(get: { budgetRaw == LocalBrain.Budget.keepMainReady.rawValue },
+                                 set: { budgetRaw = ($0 ? LocalBrain.Budget.keepMainReady : .nothing).rawValue })) {
+                Text("Keep it loaded")
+                Text("Answers start sooner. Uses about \(Self.gigabytes(rung.warmGB, digits: 0)) GB of memory.").settingNote()
             }
-        }
-        SettingsCard(title: "Keep the brain loaded", footer: "Perry also unloads the brain when macOS runs low on memory.") {
-            ForEach(Array(LocalBrain.Budget.allCases.enumerated()), id: \.element) { index, budget in
-                if index > 0 { SettingsDivider() }
-                choiceRow(budget.title, detail: detail(budget), selected: (LocalBrain.Budget(rawValue: budgetRaw) ?? .nothing) == budget) { budgetRaw = budget.rawValue }
-            }
+            .settingsRowPadding()
         }
         SettingsCard(title: "Use a brain you already have", footer: brain.localModels.isEmpty ? "Start Ollama or LM Studio and load one, then look again." : "Perry uses only what passed the check. Check again after you change it.") {
             ForEach(brain.localModels, id: \.id) { model in
@@ -119,34 +113,6 @@ struct LocalBrainView: View {
             StatusMark(.ok)
                 .accessibilityLabel("Ready")
         }
-    }
-
-    private func detail(_ budget: LocalBrain.Budget) -> String {
-        switch budget {
-        case .nothing: "Perry unloads it after 30 idle minutes. The next answer takes a few seconds longer."
-        case .keepMainReady: "Always ready. Uses about \(Self.gigabytes(rung.warmGB, digits: 0)) GB of memory."
-        }
-    }
-
-    private func choiceRow(_ title: String, detail: String?, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                RadioMark(selected: selected)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    if let detail {
-                        Text(detail)
-                            .settingNote()
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .settingsRowPadding()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.pressable)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func existingModelRow(_ model: LocalModel) -> some View {

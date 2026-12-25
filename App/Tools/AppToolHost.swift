@@ -59,7 +59,7 @@ enum AppToolHost {
             executors += PerryToolExecutors.make(
                 store: perryStore,
                 openSettings: { page in
-                    Task { @MainActor in openSettings(SettingsPage(perryPage: page)) }
+                    Task { @MainActor in openSettings(SettingsPage(stored: page ?? "")) }
                 }
             )
         }

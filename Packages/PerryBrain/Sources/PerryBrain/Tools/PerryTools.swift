@@ -154,8 +154,7 @@ public enum PerryToolExecutors {
                     "page": .object([
                         "type": .string("string"),
                         "enum": .array([
-                            .string("brain"), .string("voice"), .string("shortcuts"),
-                            .string("memory"), .string("perrys"), .string("about"),
+                            .string("general"), .string("voice"), .string("brain"), .string("privacy"),
                         ]),
                     ]),
                 ]),

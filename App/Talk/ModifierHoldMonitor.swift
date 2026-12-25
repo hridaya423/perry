@@ -33,9 +33,7 @@ final class ModifierHoldMonitor {
     }
 
     private var holding = false
-    private var swallowing = false
     var captureMode: KeyEventSource.Capture? { source.capture }
-    var interceptHold: () -> Bool = { false }
     private var holdStartedAt: TimeInterval = 0
     private var committed = false
     private var commitTask: Task<Void, Never>?
@@ -82,17 +80,9 @@ final class ModifierHoldMonitor {
         }
         guard isFlagsChanged else { return }
 
-        if swallowing {
-            if !modifiers.isSuperset(of: talkHold()) {
-                swallowing = false
-                holding = false
-            }
-        } else if modifiers == talkHold() {
+        if modifiers == talkHold() {
             lastCleanTypeRelease = nil
-            if !holding, interceptHold() {
-                holding = true
-                swallowing = true
-            } else if !holding {
+            if !holding {
                 holding = true
                 holdStartedAt = timestamp
                 committed = false
@@ -149,7 +139,7 @@ final class ModifierHoldMonitor {
     func handleKeyDown(keyCode: Int64 = -1) {
         lastCleanTypeRelease = nil
         if typeDown { typePressClean = false }
-        guard holding, !swallowing else { return }
+        guard holding else { return }
         holding = false
         committed = false
         commitTask?.cancel()
@@ -161,9 +151,8 @@ final class ModifierHoldMonitor {
     private func resetCaptureState() {
         commitTask?.cancel()
         commitTask = nil
-        let wasHolding = holding && !swallowing
+        let wasHolding = holding
         holding = false
-        swallowing = false
         committed = false
         typeDown = false
         typePressClean = true

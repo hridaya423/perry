@@ -131,7 +131,7 @@ struct SetupBeat: View {
             if let catalog { await brain.refreshSetupStates(using: catalog) }
             await brain.refresh()
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .perryVoicesLoaded)) { _ in
             SetupFactsProbe.forget()
             refresh += 1
             if case .system = advice.voice, voiceOverride == nil { voice.preview(SetupFactsProbe.sample(name: name), engine: .system) }

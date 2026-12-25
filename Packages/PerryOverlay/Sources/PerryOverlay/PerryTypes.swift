@@ -166,7 +166,6 @@ public enum PerryWindowChrome {
     }
 }
 
-public enum PerryBundleConfig {
-    public static let userVoiceResponseCaptionOpacityDefaultsKey = "perry.captionOpacity.default"
-    public static var defaultVoiceResponseCaptionOpacity: Double { 0.9 }
+enum PerryBundleConfig {
+    static let captionOpacity = 0.9
 }
