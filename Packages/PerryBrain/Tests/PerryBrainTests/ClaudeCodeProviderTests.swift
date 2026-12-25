@@ -91,6 +91,27 @@ final class ClaudeCodeProviderTests: XCTestCase {
         }
     }
 
+    func testAQuietStartDoesNotHoldUpAnotherAnswer() async throws {
+        let quiet = try script("""
+        cat > /dev/null
+        printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Wait"}}}'
+        exec sleep 1.2
+        """)
+        let quick = try script("""
+        cat > /dev/null
+        printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
+        """)
+        func answer(_ tool: URL) -> AsyncThrowingStream<ModelEvent, Error> {
+            ClaudeCodeProvider(executable: tool, helper: nil, scopes: nil).stream(ModelRequest(messages: [.user([.text("hi")])]))
+        }
+        var first = answer(quiet).makeAsyncIterator()
+        _ = try await first.next()
+        try await Task.sleep(for: .milliseconds(100))
+        let clock = ContinuousClock(), started = clock.now
+        for try await _ in answer(quick) {}
+        XCTAssertLessThan(clock.now - started, .milliseconds(600))
+    }
+
     private final class Scopes: MCPScopeHost, @unchecked Sendable {
         private let lock = NSLock()
         private var bridges: [any MCPBridge] = []
