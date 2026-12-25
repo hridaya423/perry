@@ -3,7 +3,6 @@ import PerryCore
 
 public enum ActionExecutionEvidence: Sendable, Equatable {
     case workspaceFile(WorkspaceFileExecutionReceipt)
-    case integrationResponse(Data)
     case windowBaseline(String)
 }
 

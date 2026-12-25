@@ -18,7 +18,7 @@ struct BrainChoiceSection: View {
     }
 
     var body: some View {
-        SettingsCard(title: "Brain") {
+        SettingsCard {
             CloudBrainList(brain: brain, selection: selection) { row in
                 if case .agent(let agent) = row {
                     brain.setAcpAgent(agent)
@@ -66,14 +66,12 @@ struct BrainChoiceSection: View {
             }
         case .claudeCode:
             SettingsCard(title: "Claude Code") {
-                Text(brain.claudeCodeAvailable
-                    ? "Perry runs Claude Code with your Claude sign-in. It follows the same approval rules as every other brain."
-                    : "Claude Code isn’t installed. Install it, sign in with `claude`, then come back.")
-                    .fixedSize(horizontal: false, vertical: true)
-                    .settingsRowPadding()
                 if brain.claudeCodeAvailable {
-                    SettingsDivider()
                     modelPicker(BrainController.claudeCodeModels, selection: Binding(get: { brain.claudeCodeModel }, set: { brain.claudeCodeModel = $0 }))
+                } else {
+                    Text("Claude Code isn’t installed. Install it, sign in with `claude`, then come back.")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .settingsRowPadding()
                 }
             }
         case .acp:

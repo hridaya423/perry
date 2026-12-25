@@ -125,7 +125,6 @@ final class MaintenanceCoordinator {
         host.subsystems.homeController.reopenAdmission()
         host.subsystems.notchPresence.resume()
         host.subsystems.mcp.resume()
-        host.subsystems.customConnectors.connectAll()
     }
 
     private func conflictMessage() -> String {
@@ -171,7 +170,6 @@ final class MaintenanceCoordinator {
             host?.subsystems.backgroundTasks.reopenControls()
             release(operation)
         }
-        host?.subsystems.oauthCoordinator.cancelAuthorization()
         guard let host else { return }
         do {
 #if DEBUG
@@ -185,7 +183,6 @@ final class MaintenanceCoordinator {
                 let report = await host.subsystems.completeErasure.erase()
                 host.subsystems.brain.reloadPreferences()
                 await host.subsystems.homeController.reloadAfterErasure()
-                host.subsystems.suggestionController.reloadCards()
                 return report
             }
             host.subsystems.voice.speak(report.summary)
@@ -211,8 +208,6 @@ final class MaintenanceCoordinator {
         host.subsystems.notchStatus.hide()
         host.subsystems.notchPresence.stop()
         host.subsystems.perryScheduler?.stop()
-        host.subsystems.suggestionController.stop()
-        host.subsystems.customConnectors.disconnectAll()
         host.subsystems.routineLibrary.stop()
         host.subsystems.guideCoordinator.stopClickObservation()
         try await pauseOwnedBackgroundTasksForWorkerStop()
@@ -227,7 +222,6 @@ final class MaintenanceCoordinator {
         await host.subsystems.guideCoordinator.joinAfterWorkerShutdown()
         await host.subsystems.agentCoordinator.joinAll()
         await host.subsystems.perryScheduler?.joinAll()
-        await host.subsystems.suggestionController.joinAll()
         await host.subsystems.homeController.joinAll()
         await host.subsystems.voice.joinInputWork()
         await host.subsystems.spatial.joinDescription()
@@ -246,13 +240,10 @@ final class MaintenanceCoordinator {
         host.subsystems.notchStatus.hide()
         host.subsystems.notchPresence.stop()
         host.subsystems.perryScheduler?.stop()
-        host.subsystems.suggestionController.stop()
-        host.subsystems.customConnectors.forgetAll()
         host.subsystems.routineLibrary.stop()
         await host.subsystems.guideCoordinator.stopForErasure()
         await host.subsystems.agentCoordinator.joinAll()
         await host.subsystems.perryScheduler?.joinAll()
-        await host.subsystems.suggestionController.joinAll()
         await host.subsystems.homeController.joinAll()
         host.subsystems.spatial.stopMonitoring()
         host.subsystems.foreground.cancelStartTask()

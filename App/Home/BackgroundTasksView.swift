@@ -23,25 +23,6 @@ struct BackgroundTasksView: View {
                     action: askPerry
                 )
             } else {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Tasks are saved on this Mac. Perry resumes them only between steps.")
-                            .font(PerryTheme.Scale.secondary)
-                            .foregroundStyle(PerryTheme.Colors.textSecondary)
-                        if hasLoaded, backgroundTasks.persistenceError == nil {
-                            Text("\(backgroundTasks.runningCount) active · \(backgroundTasks.records.count) saved")
-                                .font(PerryTheme.Scale.secondary)
-                                .monospacedDigit()
-                                .foregroundStyle(PerryTheme.Colors.textSecondary)
-                        }
-                    }
-                    Spacer()
-                    Button("Resume all") {
-                        backgroundTasks.resumeAll()
-                    }
-                    .disabled(!hasLoaded || backgroundTasks.persistenceError != nil || !backgroundTasks.records.contains(where: backgroundTasks.canResume))
-                }
-
                 if !hasLoaded {
                     ProgressView("Loading saved tasks")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -71,13 +52,17 @@ struct BackgroundTasksView: View {
                                 }
                             }
                         }
+                        .countsTowardPageHeight(54)
                     }
                     .scrollIndicators(.automatic)
                 }
 
-                Text("Paused tasks may need your approval or their original app before they can continue.")
-                    .font(PerryTheme.Scale.secondary)
-                    .foregroundStyle(PerryTheme.Colors.textSecondary)
+                if backgroundTasks.persistenceError == nil, backgroundTasks.records.filter(backgroundTasks.canResume).count > 1 {
+                    Button("Resume all") { backgroundTasks.resumeAll() }
+                        .buttonStyle(InkButtonStyle(.secondary))
+                        .controlSize(.small)
+                        .countsTowardPageHeight()
+                }
             }
         }
         .padding(20)
@@ -161,7 +146,7 @@ private struct BackgroundTaskRow: View {
         .notchDialog(
             "Undo my changes?",
             isPresented: $showUndoConfirmation,
-            message: "I’ll reverse these, in order:\n" + undoDescriptions.joined(separator: "\n") + "\n\nAnything you changed since stays as it’s. I stop at the first conflict."
+            message: "I’ll reverse these, in order:\n" + undoDescriptions.joined(separator: "\n") + "\n\nAnything you changed since stays as it is. I stop at the first conflict."
         ) {
             [NotchDialog.Action("Undo \(undoDescriptions.count) change\(undoDescriptions.count == 1 ? "" : "s")") {
                 backgroundTasks.undoWorkspaceChanges(record)

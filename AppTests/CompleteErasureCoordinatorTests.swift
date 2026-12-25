@@ -255,8 +255,8 @@ final class CompleteErasureCoordinatorTests: XCTestCase {
 
         let suiteName = "PerryCompleteErasureTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.set(true, forKey: PerryPreferences.remoteWritesKey(for: "slack"))
-        defaults.set("state", forKey: PerryPreferences.oauthStateKeyPrefix + "slack.state")
+        defaults.set(true, forKey: "perry.remote.writes.slack")
+        defaults.set("state", forKey: "perry.oauth.slack.state")
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let keychainService = "dev.perry.tests.complete-erasure.\(UUID().uuidString)"

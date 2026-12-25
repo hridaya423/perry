@@ -5,7 +5,7 @@ import XCTest
 final class CloudVoiceTests: XCTestCase {
     func testRemovingAKeyTheKeychainWillNotDeleteThrowsAndLeavesTheKeyInPlace() throws {
         let backend = FlakyCredentialBackend()
-        try backend.save("sk-proj-key", account: VoiceService.openAI.keyAccount)
+        backend.save("sk-proj-key", account: VoiceService.openAI.keyAccount)
         backend.refuse(deletes: true)
 
         XCTAssertThrowsError(try VoiceService.openAI.removeStoredKey(keychain: backend))

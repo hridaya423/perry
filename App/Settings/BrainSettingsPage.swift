@@ -5,7 +5,6 @@ import SwiftUI
 struct BrainSettingsPage: View {
     let controller: AppController
     @State private var setup = RuntimeSetupSnapshot(summary: "Looking for coding agents…", records: [])
-    @State private var screenStatus = "Checking…"
     @State private var refreshCount = 0
     @State private var copiedCommand: String?
     @State private var error: String?
@@ -13,44 +12,35 @@ struct BrainSettingsPage: View {
     var body: some View {
         SettingsScroll {
             BrainChoiceSection(brain: controller.subsystems.brain, local: controller.subsystems.localBrain, catalog: controller.subsystems.runtimes)
-            QuickClicksSection(brain: controller.subsystems.brain)
-            PlanMemorySection(memory: controller.subsystems.planMemory)
-            SettingsCard(title: "Coding agents", footer: setup.records.contains(where: { $0.status == setup.summary }) ? nil : setup.summary) {
-                ForEach(setup.records) { runtime in
-                    HStack(alignment: .firstTextBaseline, spacing: PerryTheme.Spacing.inline) {
-                        StatusMark(runtime.isReady ? .ok : .attention)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(runtime.name)
-                                .font(PerryTheme.Scale.body)
-                            Text(runtime.status)
-                                .settingNote()
-                            if runtime.authenticatesInApp, runtime.authentication != .authenticated {
-                                Text("Sign in with ChatGPT under Brain above.")
+            SettingsAdvanced {
+                QuickClicksSection(brain: controller.subsystems.brain)
+                PlanMemorySection(memory: controller.subsystems.planMemory)
+                SettingsCard(title: "Coding agents", footer: setup.records.contains(where: { $0.status == setup.summary }) ? nil : setup.summary) {
+                    ForEach(setup.records) { runtime in
+                        HStack(alignment: .firstTextBaseline, spacing: PerryTheme.Spacing.inline) {
+                            StatusMark(runtime.isReady ? .ok : .attention)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(runtime.name)
+                                    .font(PerryTheme.Scale.body)
+                                Text(runtime.status)
                                     .settingNote()
+                                if runtime.authenticatesInApp, runtime.authentication != .authenticated {
+                                    Text("Sign in with ChatGPT under Brain above.")
+                                        .settingNote()
+                                }
                             }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                        .settingsRowPadding()
+                        .accessibilityElement(children: .combine)
+                        SettingsDivider()
                     }
-                    .settingsRowPadding()
-                    .accessibilityElement(children: .combine)
-                    SettingsDivider()
+                    SettingsRow(title: "Status") {
+                        Button("Check again") { refreshCount += 1 }
+                    }
                 }
-                SettingsRow(title: "Status") {
-                    Button("Check again") { refreshCount += 1 }
-                }
-            }
-            SettingsCard(title: "Screen control", footer: "Lets Perry see your screen and act in other apps.") {
-                Text(screenStatus)
-                    .font(PerryTheme.Scale.body)
-                    .foregroundStyle(PerryTheme.Colors.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .settingsRowPadding()
-                    .accessibilityLabel("Screen control status")
-                    .accessibilityValue(screenStatus)
-            }
-            if hasCommands {
-                SettingsAdvanced {
+                if hasCommands {
                     SettingsCard {
                         ForEach(setup.records.filter { $0.signInCommand != nil || $0.signOutCommand != nil }) { runtime in
                             SettingsRow(title: runtime.name) {
@@ -73,12 +63,9 @@ struct BrainSettingsPage: View {
             }
         }
         .task(id: refreshCount) {
-            async let latestSetup = controller.subsystems.runtimes.currentSetup()
-            async let permissions = controller.subsystems.probe.permissionSnapshot()
-            let (newSetup, canUseScreen) = await (latestSetup, permissions.requiredPermissionsGranted)
+            let latest = await controller.subsystems.runtimes.currentSetup()
             guard !Task.isCancelled else { return }
-            setup = newSetup
-            screenStatus = canUseScreen ? "Ready" : "Allow Accessibility and Screen Recording for Perry in System Settings."
+            setup = latest
         }
         .settingsErrorDialog($error)
     }
