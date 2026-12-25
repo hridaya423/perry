@@ -131,6 +131,9 @@ def handle_request(message):
         })
         return
 
+    if method == "thread/start" and SCENARIO == "mute-thread" or method == "turn/start" and SCENARIO == "mute-turn":
+        return
+
     if method == "thread/start":
         state["seq"] = state.get("seq", 0) + 1
         tid = "thr_%d" % state["seq"]
@@ -218,6 +221,29 @@ def handle_request(message):
             os._exit(0)
         elif scenario == "e":
             pass
+        elif scenario in ("reconnecting", "recovers", "thinks", "usage", "idle"):
+            turn = {"threadId": tid, "turnId": "turn_1"}
+            def error(message, info, retry, detail="Connection failed: error sending request"):
+                notify("error", dict(turn, willRetry=retry, error={
+                    "message": message, "codexErrorInfo": info, "additionalDetails": detail,
+                }))
+            def finish():
+                time.sleep(0.4)
+                notify("item/agentMessage/delta", dict(turn, itemId="it_1", delta="Recovered."))
+                notify("turn/completed", {"threadId": tid, "turn": {"id": "turn_1", "status": "completed", "items": []}})
+            if scenario == "usage":
+                error("You\u2019ve hit your usage limit.", "usageLimitExceeded", False)
+            elif scenario == "idle":
+                error("Reconnecting... 1/5", {"responseStreamDisconnected": {}}, True,
+                      "stream disconnected before completion: idle timeout waiting for SSE")
+                notify("item/started", dict(turn, item={"type": "reasoning", "id": "rs_1"}))
+            elif scenario == "thinks":
+                notify("item/started", dict(turn, item={"type": "reasoning", "id": "rs_1"}))
+                finish()
+            else:
+                error("Reconnecting... waiting for network", {"responseStreamDisconnected": {}}, True)
+                if scenario == "recovers":
+                    finish()
         return
 
     if method == "turn/interrupt":

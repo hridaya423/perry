@@ -249,6 +249,46 @@ final class CodexAppServerProviderTests: XCTestCase {
         await process.terminate()
     }
 
+    func testAWaitEndsInAMessageAndAHealthyQuietTurnDoesNot() async throws {
+        let cases: [(scenario: String, message: String?)] = [
+            ("mute-thread", "didn’t answer"), ("mute-turn", "didn’t answer"), ("e", "stopped responding"),
+            ("reconnecting", "I can’t reach"), ("usage", "usage limit"), ("recovers", nil), ("thinks", nil), ("c", nil), ("idle", "stopped responding"),
+        ]
+        // All at once, to stay inside the time budget for one test.
+        let failures = try await withThrowingTaskGroup(of: (Int, ModelProviderError?).self) { group in
+            for (index, scenario) in cases.map(\.scenario).enumerated() {
+                let process = try makeProcess(scenario: scenario)
+                group.addTask {
+                    let provider = CodexAppServerProvider(process: process)
+                    provider.limits = CodexWaitLimits(reply: .milliseconds(600), reconnecting: .milliseconds(700),
+                                                      quietBeforeOutput: .milliseconds(300), quietAtWork: .seconds(2))
+                    if scenario == "recovers" { provider.limits.quietBeforeOutput = .seconds(2) }
+                    if scenario == "idle" { provider.limits.quietAtWork = .seconds(30) }
+                    var failure: ModelProviderError?
+                    do {
+                        // The tool takes longer than any limit on silence, as an unanswered approval would.
+                        _ = try await withTimeout(5) {
+                            try await drain(provider.stream(sampleRequest(tools: [sampleTool])) { call in
+                                try await Task.sleep(for: .milliseconds(500))
+                                return .text(call.id, "sunny")
+                            })
+                        }
+                    } catch let error as ModelProviderError {
+                        failure = error
+                    }
+                    await process.terminate()
+                    return (index, failure)
+                }
+            }
+            return try await group.reduce(into: [Int: ModelProviderError]()) { $0[$1.0] = $1.1 }
+        }
+        for (index, (scenario, message)) in cases.enumerated() {
+            guard let message else { XCTAssertNil(failures[index], scenario); continue }
+            XCTAssertTrue(failures[index]?.message.contains(message) == true, "\(scenario): \(failures[index]?.message ?? "no error")")
+        }
+        XCTAssertEqual(failures[4]?.kind, .rateLimited(resetAt: Date(timeIntervalSince1970: 1_893_456_000)))
+    }
+
     func testCancellationSendsTurnInterrupt() async throws {
         let log = tempDir().appendingPathComponent("fake.jsonl")
         let process = try makeProcess(scenario: "e", log: log)
