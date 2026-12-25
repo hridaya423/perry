@@ -523,7 +523,6 @@ final class AgentCoordinator: ObservableObject {
             spatialIndex = index
             observations.store(.init(index: index, window: nil), runID: runID)
         }
-        async let inputs = promptInputs(for: thread)
         let hasWindowText = spatialIndex?.entries.isEmpty == false
         let selected: any ModelProvider
         do {
@@ -618,6 +617,8 @@ final class AgentCoordinator: ObservableObject {
             turn.finish = .completed
             return
         }
+        // Returning joins every async let, even when a local answer never uses the prompt.
+        async let inputs = promptInputs(for: thread)
         let ahead = quick == nil && speechPreparation == nil && earlyReceipts.isEmpty && pendingSteers[threadID] == nil
             ? await earlyTurn(for: goal, spatial: spatial, threadID: threadID) : nil
         if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
