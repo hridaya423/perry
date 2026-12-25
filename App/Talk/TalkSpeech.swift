@@ -532,7 +532,9 @@ enum TalkLabInput {
 @MainActor
 final class ScriptedSpeechInput: TalkSpeechInput {
     private let transcript: String
-    private var words: [SpokenWord] = []
+    private var words: [SpokenWord] = [], heard = "", speaking: Task<Void, Never>?
+    var onHeard: ((String) -> Void)?
+    let allowsSpeechPlan = true
 
     init(transcript: String) { self.transcript = transcript }
 
@@ -542,13 +544,22 @@ final class ScriptedSpeechInput: TalkSpeechInput {
             defer { t += 0.4 }
             return SpokenWord(text: String(part), start: t, duration: 0.35)
         }
+        // At the pace people talk, and heard as late as the recognizer hears it.
+        speaking = Task { [weak self] in
+            for word in self?.words ?? [] {
+                guard (try? await Task.sleep(for: .milliseconds(350))) != nil, let self else { return }
+                heard += (heard.isEmpty ? "" : " ") + word.text
+                onHeard?(heard)
+            }
+        }
     }
 
     func finalize() async -> (transcript: String, words: [SpokenWord]) {
-        (transcript, words)
+        speaking?.cancel()
+        return (transcript, words)
     }
 
-    func cancel() {}
+    func cancel() { speaking?.cancel() }
 }
 
 @MainActor
