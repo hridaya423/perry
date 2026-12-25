@@ -216,7 +216,6 @@ public actor MemoryStore {
     }
 
     private struct RecordVectors {
-        var revision: Int?
         var values: [UUID: (summary: String, vector: [Double])] = [:]
 
         private static let capacity = MemoryRecord.Category.allCases.map(MemoryStore.limit).reduce(0, +)
@@ -257,8 +256,13 @@ public actor MemoryStore {
         guard let query, !query.isEmpty, let embedding = NLEmbedding.sentenceEmbedding(for: .english) else {
             return recent.prefix(limit).map(\.element)
         }
-        if vectors.revision != embedding.revision {
-            vectors = RecordVectors(revision: embedding.revision)
+        // Only revision 1 has been checked against NaturalLanguage's rounding near the cutoff.
+        guard embedding.revision == 1 else {
+            vectors = RecordVectors()
+            return recent.enumerated().map { offset, entry in
+                Scored(record: entry.element, distance: embedding.distance(between: query, and: entry.element.summary),
+                       offset: offset)
+            }.sorted(by: isBetter).prefix(limit).map(\.record)
         }
         let question = embedding.vector(for: query)
         let norm = question.map { sqrt(vDSP.dot($0, $0)) } ?? 0
