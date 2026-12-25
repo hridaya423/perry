@@ -9,13 +9,11 @@ enum SettingsPage: String, CaseIterable {
     case dictation
     case shortcuts
     case brain
-    case apps
     case privacy
 
     init(stored: String) {
         switch stored {
         case "runtimes": self = .brain
-        case "integrations": self = .apps
         case "memory": self = .you
         case "safety": self = .privacy
         default: self = SettingsPage(rawValue: stored) ?? .general
@@ -37,13 +35,8 @@ enum SettingsPage: String, CaseIterable {
         case .dictation: "Dictation"
         case .shortcuts: "Shortcuts"
         case .brain: "Brain"
-        case .apps: "Apps"
         case .privacy: "Privacy"
         }
-    }
-
-    var sidebarTitle: String {
-        self == .privacy ? "Privacy" : title
     }
 
     var systemImage: String {
@@ -54,17 +47,11 @@ enum SettingsPage: String, CaseIterable {
         case .dictation: "mic.fill"
         case .shortcuts: "command"
         case .brain: "sparkles"
-        case .apps: "square.grid.2x2.fill"
         case .privacy: "lock.fill"
         }
     }
 
-    static let groups: [(title: String?, pages: [SettingsPage])] = [
-        (nil, [.general, .you]),
-        ("Talk", [.voice, .dictation, .shortcuts]),
-        ("Connect", [.brain, .apps]),
-        ("Trust", [.privacy]),
-    ]
+    static let ordered: [SettingsPage] = [.general, .brain, .voice, .dictation, .shortcuts, .you, .privacy]
 }
 
 struct SettingsView: View {
@@ -80,7 +67,6 @@ struct SettingsView: View {
             case .dictation: DictationSettingsPage(controller: controller)
             case .shortcuts: ShortcutsSettingsPage(controller: controller)
             case .brain: BrainSettingsPage(controller: controller)
-            case .apps: AppsSettingsPage(controller: controller)
             case .privacy: PrivacySettingsPage(controller: controller)
             }
         }
@@ -120,23 +106,8 @@ struct SettingsSidebar: View {
             .padding(.top, 12)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(SettingsPage.groups.indices, id: \.self) { index in
-                        let group = SettingsPage.groups[index]
-                        VStack(alignment: .leading, spacing: 1) {
-                            if let title = group.title {
-                                Text(title.uppercased())
-                                    .font(PerryTheme.Scale.section)
-                                    .kerning(0.4)
-                                    .foregroundStyle(PerryTheme.Colors.textSecondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.bottom, 2)
-                            }
-                            ForEach(group.pages, id: \.self) { page in
-                                link(page)
-                            }
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(SettingsPage.ordered, id: \.self, content: link)
                 }
                 .padding(.horizontal, 8)
                 .padding(.top, 8)
@@ -154,7 +125,7 @@ struct SettingsSidebar: View {
         } label: {
             HStack(spacing: 10) {
                 SymbolTile(systemImage: page.systemImage, selected: selected)
-                Text(page.sidebarTitle)
+                Text(page.title)
                     .font(PerryTheme.Scale.body)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -295,7 +266,8 @@ struct SettingsAdvanced<Content: View>: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if expanded {
-                content
+                VStack(alignment: .leading, spacing: 24) { content }
+                    .padding(.top, 4)
             }
         }
     }
@@ -328,6 +300,8 @@ extension Notification.Name {
 }
 
 extension AppController {
+    func showSettings() { subsystems.homeController.openHome(selection: .settings) }
+
     func openSettings(_ page: SettingsPage) {
         PerryPreferences.settingsTab = page.rawValue
         showSettings()

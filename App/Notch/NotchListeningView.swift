@@ -108,7 +108,7 @@ struct NotchListeningView: View {
 
     private var headline: String {
         switch voice.clickState {
-        case .idle, .requestingPermission: "Getting the microphone…"
+        case .idle, .requestingPermission: [voice.answer, voice.transcript].first { !$0.isEmpty } ?? "Getting the microphone…"
         case .listening: voice.transcript.isEmpty ? "Listening…" : voice.transcript
         case .thinking: voice.transcript.isEmpty ? "Thinking…" : voice.transcript
         case .speaking: voice.answer.isEmpty ? "Speaking…" : voice.answer

@@ -28,18 +28,6 @@ struct YouSettingsPage: View {
                     .onChange(of: memoryEnabled) { _, value in
                         Task { await controller.setMemoryEnabled(value) }
                     }
-                ForEach(MemoryRecord.Category.allCases, id: \.self) { category in
-                    SettingsDivider()
-                    Toggle(Self.title(category), isOn: Binding(
-                        get: { categories[category] ?? true },
-                        set: { value in
-                            categories[category] = value
-                            Task { await controller.setMemoryCategoryEnabled(category, enabled: value) }
-                        }
-                    ))
-                    .settingsRowPadding()
-                    .disabled(!memoryEnabled)
-                }
             }
             SettingsCard(title: "Profile", footer: "Perry reads this before every answer.") {
                 ForEach(Array(Self.profileFields.enumerated()), id: \.element) { index, field in
@@ -89,39 +77,55 @@ struct YouSettingsPage: View {
                     .settingsRowPadding()
                 }
             }
-            SettingsCard(title: "Bring notes from ChatGPT or Claude", footer: importResult) {
-                HStack(spacing: 12) {
-                    Text("Ask: \u{201C}\(MemoryExtraction.importRequest)\u{201D}")
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button(copied ? "Copied" : "Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(MemoryExtraction.importRequest, forType: .string)
-                        copied = true
+            SettingsAdvanced {
+                SettingsCard(title: "Kinds of notes") {
+                    ForEach(MemoryRecord.Category.allCases, id: \.self) { category in
+                        if category != MemoryRecord.Category.allCases.first { SettingsDivider() }
+                        Toggle(Self.title(category), isOn: Binding(
+                            get: { categories[category] ?? true },
+                            set: { value in
+                                categories[category] = value
+                                Task { await controller.setMemoryCategoryEnabled(category, enabled: value) }
+                            }
+                        ))
+                        .settingsRowPadding()
+                        .disabled(!memoryEnabled)
                     }
                 }
-                .settingsRowPadding()
-                SettingsDivider()
-                TextEditor(text: $pasted)
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 64)
-                    .overlay(alignment: .topLeading) {
-                        if pasted.isEmpty {
-                            Text("Paste the answer").foregroundStyle(PerryTheme.Colors.textTertiary)
-                                .padding(.leading, 5).allowsHitTesting(false)
+                SettingsCard(title: "Bring notes from ChatGPT or Claude", footer: importResult) {
+                    HStack(spacing: 12) {
+                        Text("Ask: \u{201C}\(MemoryExtraction.importRequest)\u{201D}")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button(copied ? "Copied" : "Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(MemoryExtraction.importRequest, forType: .string)
+                            copied = true
                         }
                     }
                     .settingsRowPadding()
-                SettingsDivider()
-                SettingsRow(title: "Add to memory", detail: "Perry keeps the facts about you and drops the rest.") {
-                    Button(importing ? "Reading…" : "Add notes") { importNotes() }
-                        .disabled(importing || !canImport || pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    SettingsDivider()
+                    TextEditor(text: $pasted)
+                        .scrollContentBackground(.hidden)
+                        .frame(height: 64)
+                        .overlay(alignment: .topLeading) {
+                            if pasted.isEmpty {
+                                Text("Paste the answer").foregroundStyle(PerryTheme.Colors.textTertiary)
+                                    .padding(.leading, 5).allowsHitTesting(false)
+                            }
+                        }
+                        .settingsRowPadding()
+                    SettingsDivider()
+                    SettingsRow(title: "Add to memory", detail: "Perry keeps the facts about you and drops the rest.") {
+                        Button(importing ? "Reading…" : "Add notes") { importNotes() }
+                            .disabled(importing || !canImport || pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
-            }
-            SettingsCard {
-                SettingsRow(title: "Erase memory", detail: "Every note above and your profile. Settings, history and connections stay.") {
-                    Button("Erase all…", role: .destructive) { confirmsErase = true }
-                        .disabled(records.isEmpty && !memoryEnabled)
+                SettingsCard {
+                    SettingsRow(title: "Erase memory", detail: "Every note above and your profile. Settings and history stay.") {
+                        Button("Erase all…", role: .destructive) { confirmsErase = true }
+                            .disabled(records.isEmpty && !memoryEnabled)
+                    }
                 }
             }
         }

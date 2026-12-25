@@ -18,30 +18,6 @@ final class SettingsAccessibilityUITests: XCTestCase {
         app = nil
     }
 
-    func testSettingsCategoriesAndIntegrationControlsAreAccessible() {
-        app.launch()
-        let window = app.windows.firstMatch
-        XCTAssertTrue(window.waitForExistence(timeout: 5))
-
-        for category in [
-            "General",
-            "Voice & Input",
-            "Runtimes",
-            "Integrations",
-            "Memory & Privacy",
-            "Appearance",
-            "Safety & Advanced",
-        ] {
-            XCTAssertTrue(element(named: category, in: window).exists, "Missing settings category: \(category)")
-        }
-
-        openCategory("Integrations", in: window)
-        XCTAssertTrue(window.staticTexts["Slack"].waitForExistence(timeout: 2))
-        XCTAssertTrue(window.textFields["OAuth client ID"].exists)
-        XCTAssertTrue(window.buttons["Connect"].exists)
-        XCTAssertFalse(window.buttons["Connect"].isEnabled)
-    }
-
     func testSettingsRemainReachableWithAccessibilityAppearancePreferences() {
         app.launchArguments += [
             "-AppleInterfaceStyle", "Dark",

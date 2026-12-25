@@ -40,7 +40,7 @@ final class ScreenWorkerTypedExecutionTests: XCTestCase {
         let supervisor = DoSupervisor(confirmer: AutoApproveConfirmer(), typedVerifier: evidence)
         let outcomes = try await windows.makeService().withWorker(scope: .foreground, resources: []) { worker in
             let target = try await worker.capture().target
-            var router = TypedActionRouter(worker: worker, workspace: nil, remoteIntegrations: nil, askUser: nil, runCodingTask: nil)
+            var router = TypedActionRouter(worker: worker, workspace: nil, askUser: nil, runCodingTask: nil)
             router.bindComputerCommand = { _ in
                 RoutineStepBinding(command: .click(.windowPixels(x: 40, y: 60)), baselineSHA256: "before")
             }
@@ -141,7 +141,6 @@ final class ScreenWorkerTypedExecutionTests: XCTestCase {
             typedExecutor: TypedActionRouter(
                 worker: nil,
                 workspace: nil,
-                remoteIntegrations: nil,
                 askUser: nil,
                 runCodingTask: nil
             )
@@ -152,60 +151,6 @@ final class ScreenWorkerTypedExecutionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: workspace.appendingPathComponent("must-not-be-created.txt").path
         ))
-    }
-
-    func testUnknownIntegrationIDFailsBeforeProviderCall() async throws {
-        let service = ScreenWorkerService()
-        addTeardownBlock { try await service.shutdown() }
-        let provider = ProviderCallRecorder()
-        let client = RemoteIntegrationClient(transport: { _ in
-            await provider.record()
-            let url = URL(string: "https://provider.example")!
-            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            return (Data(), response)
-        })
-        let remote = RemoteIntegrationActionRuntime(client: client)
-        let action = try ExecutableAction(
-            id: ActionID("unknown-integration"),
-            summary: "write to an unknown integration",
-            approvalRequirement: .action,
-            operation: .integration(
-                accountID: "not-in-catalog",
-                command: .slackSendMessage(channelID: "C1", text: "hello")
-            ),
-            postcondition: .integrationResource(identifier: "C1", expectedText: "hello")
-        )
-        let plan = try ExecutionPlan(
-            taskID: TaskID("unknown-integration"),
-            goal: "write to an unknown integration",
-            actions: [action],
-            requestedScopes: [.integrationWrite]
-        )
-        let supervisor = DoSupervisor(
-            confirmer: AutoApproveConfirmer(),
-            typedVerifier: AlwaysVerifiedTypedVerifier()
-        )
-
-        let outcome = await supervisor.run(
-            plan: plan,
-            typedExecutor: TypedActionRouter(
-                worker: nil,
-                workspace: nil,
-                remoteIntegrations: remote,
-                askUser: nil,
-                runCodingTask: nil
-            )
-        )
-        guard case .failed(_, let reason) = outcome else {
-            return XCTFail("an unknown integration action completed: \(outcome)")
-        }
-        XCTAssertTrue(
-            reason.contains("missingIntegration") || reason.contains("not available"),
-            "unexpected failure reason: \(reason)"
-        )
-
-        let callCount = await provider.callCount()
-        XCTAssertEqual(callCount, 0)
     }
 }
 

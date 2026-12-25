@@ -56,7 +56,6 @@ enum PerryPreferences {
     @Preference("perry.sounds.enabled") static var soundsEnabled = true
     @Preference("perry.lastSeenVersion") static var lastSeenVersion: String? = nil
 
-    @Preference("perry.routine.offered") static var routineOffered = false
 
 
     @Preference("perry.wakeWord.enabled") static var wakeWordEnabled = false
@@ -127,6 +126,7 @@ enum PerryPreferences {
     @Preference("perry.speech.outputEnabled") static var speechOutputEnabled = true
     @Preference("perry.speech.rate") static var speechRate = 1.0
     @Preference("perry.speech.voiceIdentifier") static var speechVoiceIdentifier: String? = nil
+    @Preference("perry.speech.kokoroPreparedFor") static var kokoroPreparedFor: String? = nil
     @Preference("perry.speech.kokoroVoice") static var kokoroVoice: String? = nil
     static func cloudVoice(for service: VoiceService) -> Preference<String?> {
         Preference(wrappedValue: nil, service.voicePreferenceKey)
@@ -151,15 +151,8 @@ enum PerryPreferences {
 
 
     @Preference("perry.workspace.root") static var workspaceRoot: String? = nil
-    @Preference("perry.suggestions.enabled") static var suggestionsEnabled = false
-    @Preference("perry.suggestions.lastRunDay") static var suggestionsLastRunDay = 0.0
-    @Preference("perry.suggestions.ignoredDays") static var suggestionsIgnoredDays = 0
-    @Preference("perry.suggestions.pending") static var suggestionsPending: Data? = nil
 
 
-    static let remoteWritesKeyPrefix = "perry.remote.writes."
-    static func remoteWritesKey(for id: String) -> String { remoteWritesKeyPrefix + id }
-    static let oauthStateKeyPrefix = "perry.oauth."
 
 
     @Preference(PerryBundleConfig.userVoiceResponseCaptionOpacityDefaultsKey) static var voiceResponseCaptionOpacity = PerryBundleConfig.defaultVoiceResponseCaptionOpacity
