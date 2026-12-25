@@ -740,12 +740,16 @@ struct NamedStepsTool: DraftedToolExecutor {
 
         init(_ image: CGImage, size: CGSize, after last: Reading?) {
             (width, height, rowBytes, bitsPerPixel) = (image.width, image.height, image.bytesPerRow, image.bitsPerPixel)
-            (self.size, isCareful, pixels) = (size, WindowEyes.isCareful, image.dataProvider?.data as Data?)
+            (self.size, isCareful) = (size, WindowEyes.isCareful)
+            let pixels = image.dataProvider?.data as Data?
             if let last, (last.width, last.height, last.rowBytes, last.bitsPerPixel) == (width, height, rowBytes, bitsPerPixel),
                last.size == size, last.isCareful == isCareful, Self.isSame(last.pixels, pixels, width * bitsPerPixel / 8, height, rowBytes) {
                 text = last.text
+                self.pixels = last.pixels
             } else {
-                text = WindowEyes.readText(image, size: size)
+                let reading = WindowEyes.reading(image, size: size)
+                text = reading.text
+                self.pixels = reading.complete ? pixels : nil
             }
         }
 
