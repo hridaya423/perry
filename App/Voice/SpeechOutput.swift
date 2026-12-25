@@ -10,6 +10,7 @@ import PerryOverlay
 
 final class PronunciationCache: @unchecked Sendable {
     private struct Stamp: Equatable {
+        let fileNumber: NSNumber?
         let modified: Date?
         let size: Int?
     }
@@ -18,23 +19,42 @@ final class PronunciationCache: @unchecked Sendable {
     private var directory: URL?
     private var stamp: Stamp?
     private var cached: [Pronunciation] = []
+    private var rules: PronunciationRules?
 
     func entries(in directory: URL?) -> [Pronunciation] {
         guard let directory else { return [] }
+        return lock.withLock {
+            refresh(in: directory)
+            return cached
+        }
+    }
+
+    func respell(_ text: String, in directory: URL?) -> String {
+        guard let directory else { return text }
+        let snapshot = lock.withLock {
+            refresh(in: directory)
+            if let rules { return rules }
+            let compiled = PronunciationRules(cached)
+            rules = compiled
+            return compiled
+        }
+        return snapshot.respell(text)
+    }
+
+    private func refresh(in directory: URL) {
         let attributes = try? FileManager.default.attributesOfItem(
             atPath: directory.appendingPathComponent("pronunciations.json").path
         )
         let current = Stamp(
+            fileNumber: attributes?[.systemFileNumber] as? NSNumber,
             modified: attributes?[.modificationDate] as? Date,
             size: (attributes?[.size] as? NSNumber)?.intValue
         )
-        lock.lock()
-        defer { lock.unlock() }
-        if self.directory == directory, stamp == current { return cached }
+        if self.directory == directory, stamp == current { return }
+        rules = nil
         cached = PronunciationStore(directory: directory).entries()
         self.directory = directory
         stamp = current
-        return cached
     }
 }
 
@@ -455,7 +475,7 @@ extension VoiceController {
     }
 
     private func respelled(_ text: String) -> String {
-        PronunciationStore.respell(text, with: Self.pronunciations.entries(in: supportDirectory()))
+        Self.pronunciations.respell(text, in: supportDirectory())
     }
 
     private func play(_ text: String, route: SpeechRoute, rate: Double, routeKey: String? = nil) {
