@@ -34,6 +34,92 @@ final class AcpAgentProviderTests: XCTestCase {
         XCTAssertEqual(outcome(["title": .string("Edit file")], allowed: [], options: .array([])), "cancelled")
     }
 
+    func testAntigravityIsGrantedOnlyItsExactShapeForPerrysTools() {
+        func outcome(_ change: [String: JSONValue]) -> String? {
+            let ledger = AcpToolCallLedger(antigravityServer: "perry1")
+            ledger.allow(["ui_do"])
+            var call: [String: JSONValue] = ["toolCallId": .string("c1"), "name": .string("mcp_perry1_ui_do"), "kind": .string("other"), "title": .string("Run mcp_perry1_ui_do")]
+            call.merge(change) { _, new in new }
+            return AcpAgentProvider.permissionOutcome(.object(["toolCall": .object(call), "options": options]), ledger: ledger)["outcome"]?["optionId"]?.stringValue
+        }
+        XCTAssertEqual(outcome([:]), "allow-once")
+        for lookalike: [String: JSONValue] in [
+            ["title": .string("Run mcp_perry1_ui_do && x")],
+            ["kind": .string("execute")],
+            ["name": .string("mcp_other_ui_do"), "title": .string("Run mcp_other_ui_do")],
+            ["name": .string("mcp_perry1_files_trash"), "title": .string("Run mcp_perry1_files_trash")],
+            ["name": .string("run_command")],
+            ["name": .null],
+            ["title": .string("mcp__perry1__ui_do")],
+            ["_meta": .object([:])],
+            ["name": .string("mcp_perry12_ui_do"), "title": .string("Run mcp_perry12_ui_do")],
+        ] {
+            XCTAssertEqual(outcome(lookalike), "reject-once", "\(lookalike)")
+        }
+    }
+
+    func testAntigravityKeepsConversationsApartAndReportsItsErrors() async throws {
+        let agy = try script(#"""
+        #!/usr/bin/env python3
+        import json, sys
+        def send(o):
+            sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+        def say(session, message, text):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "messageId": message, "content": {"type": "text", "text": text}}}})
+        sessions = 0
+        for line in sys.stdin:
+            m = json.loads(line)
+            meth, i, p = m.get("method"), m.get("id"), m.get("params", {})
+            if meth == "session/new":
+                sessions += 1
+                send({"jsonrpc": "2.0", "id": i, "result": {"sessionId": "s%d" % sessions}})
+            elif meth == "session/prompt":
+                told = " ".join(b.get("text", "") for b in p["prompt"])
+                if told.endswith("fail"):
+                    say(p["sessionId"], "e", "\n\u26a0 There was a network issue.\n")
+                elif told.endswith("sign"):
+                    say(p["sessionId"], "w", "\u26a0 ")
+                    say(p["sessionId"], "w", "means take care.")
+                else:
+                    say(p["sessionId"], "a", p["sessionId"] + ":" + told)
+                send({"jsonrpc": "2.0", "id": i, "result": {"stopReason": "end_turn"}})
+            elif i is not None:
+                send({"jsonrpc": "2.0", "id": i, "result": {}})
+        """#)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("agy-home-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let provider = AntigravityProvider(executable: agy, home: home, helper: nil, scopes: nil)
+        addTeardownBlock { provider.stop() }
+        func ask(_ key: String, _ history: [String], _ question: String) async throws -> String {
+            var messages: [ModelMessage] = []
+            for (index, text) in history.enumerated() {
+                messages.append(index.isMultiple(of: 2) ? .user([.text(text)]) : .assistant(text: text, toolCalls: []))
+            }
+            messages.append(.user([.text(question)]))
+            var text = ""
+            for try await event in provider.stream(ModelRequest(messages: messages, conversationKey: key)) {
+                if case .textDelta(let delta) = event { text += delta }
+            }
+            return text
+        }
+        let first = try await ask("a", [], "apple")
+        let other = try await ask("b", [], "pear")
+        let followUp = try await ask("a", ["apple", first], "plum")
+        let changed = try await ask("a", ["apple", "something else"], "fig")
+        XCTAssertEqual(first, "s1:apple")
+        XCTAssertEqual(other, "s2:pear")
+        XCTAssertEqual(followUp, "s1:plum")
+        XCTAssertTrue(changed.hasPrefix("s3:Earlier in this conversation:"), changed)
+        let warning = try await ask("c", [], "sign")
+        XCTAssertEqual(warning, "\u{26a0} means take care.")
+        do {
+            let text = try await ask("d", [], "fail")
+            XCTFail("agy's error came through as the answer: \(text)")
+        } catch let error as ModelProviderError {
+            XCTAssertEqual(error.kind, .network)
+        }
+    }
+
     func testPermissionUsesEverythingTheAgentReportedAboutTheCall() {
         let shell: JSONValue = .object(["toolCallId": .string("t1"), "kind": .string("execute"), "title": .string("touch /tmp/x")])
         XCTAssertEqual(outcome(["title": .string("perry: probe_echo")], updates: [shell]), "reject-once")

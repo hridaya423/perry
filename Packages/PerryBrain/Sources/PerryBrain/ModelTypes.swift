@@ -34,6 +34,7 @@ extension ProviderID {
     public static let local: ProviderID = "local"
     public static let apple: ProviderID = "apple"
     public static let claudeCode: ProviderID = "claude-code"
+    public static let antigravity: ProviderID = "acp.agy"
 
     public var displayName: String {
         switch self {

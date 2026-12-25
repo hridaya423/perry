@@ -304,7 +304,7 @@ final class AgentCoordinator: ObservableObject {
 
     /// Opens the conversation a spoken task will need while the user is still speaking.
     func prepareSpokenTask() async {
-        guard let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), [.codex, .claudeCode].contains(selected.id) else { return }
+        guard let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), [.codex, .claudeCode, .antigravity].contains(selected.id) else { return }
         let thread = PerryThread()
         let system = assembleSystem(await promptInputs(for: thread), thread: thread, provider: selected, mode: .talk)
         await selected.prepare(for: AgentLoop.opening(system: system, host: host, surface: .talk, provider: selected, tier: .fast))
@@ -767,7 +767,7 @@ final class AgentCoordinator: ObservableObject {
         guard !runningThreads.contains(threadID), pendingSteers[threadID] == nil,
               (try? GuideTargetValidator.requireUnprotected(observation)) != nil,
               let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)),
-              selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools || selected.id == .claudeCode else { return }
+              selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools || selected.id == .claudeCode || selected.id == .antigravity else { return }
         let thread = await threads.thread(id: threadID) ?? PerryThread(id: threadID)
         guard thread.perryID == nil, thread.turns.reduce(0, { $0 + $1.question.utf8.count + $1.answer.utf8.count }) < Self.earlyHistoryLimit else { return }
         await earlyTurns.ask(.init(goal: SpokenNumbers.rehearsalKey(goal), threadID: threadID, processID: observation.processID, windowID: observation.windowID)) { [weak self] in

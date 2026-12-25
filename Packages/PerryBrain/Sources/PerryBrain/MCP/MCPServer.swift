@@ -2,8 +2,14 @@ import Foundation
 import PerryCore
 
 public protocol MCPBridge: Sendable {
+    /// Antigravity leaves a tool out of the model's first turn unless the tool itself asks to be loaded.
+    var alwaysLoadsTools: Bool { get }
     func tools() async throws -> [ToolSpec]
     func call(name: String, arguments: JSONValue) async throws -> ToolResult
+}
+
+public extension MCPBridge {
+    var alwaysLoadsTools: Bool { false }
 }
 
 public final class MCPServer: Sendable {
@@ -58,9 +64,10 @@ public final class MCPServer: Sendable {
         case "tools/list":
             do {
                 let specs = try await bridge.tools()
+                let eager: [String: JSONValue] = bridge.alwaysLoadsTools ? ["_meta": .object(["antigravity/alwaysLoad": .bool(true)])] : [:]
                 response = ok(.object([
                     "tools": .array(specs.map { spec in
-                        .object([
+                        .object(eager.merging([
                             "name": .string(spec.name),
                             "description": .string(spec.description),
                             "inputSchema": spec.inputSchema,
@@ -68,7 +75,7 @@ public final class MCPServer: Sendable {
                                 "readOnlyHint": .bool(spec.readOnly),
                                 "destructiveHint": .bool(spec.tier >= .orange),
                             ]),
-                        ])
+                        ]) { _, new in new })
                     }),
                 ]))
             } catch {

@@ -116,6 +116,7 @@ enum PerryPreferences {
     @Preference("perry.brain.localChecks") static var localChecks: Data? = nil
     @Preference("perry.brain.acpAgent") static var acpAgent: Data? = nil
     @Preference("perry.brain.claudeCodeModel") static var claudeCodeModel: String? = nil
+    @Preference("perry.brain.antigravityModel") static var antigravityModel: String? = nil
     @Preference("perry.brain.chatGPTModel") static var chatGPTModel: String? = nil
     @Preference("perry.byok.vision.endpoint") static var byokVisionEndpoint: String? = nil
     @Preference("perry.byok.vision.model") static var byokVisionModel: String? = nil

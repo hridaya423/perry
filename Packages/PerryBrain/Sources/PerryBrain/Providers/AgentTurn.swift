@@ -49,8 +49,10 @@ struct AgentTurnBridge: MCPBridge {
     let execute: ToolExecutionHandler
     let stop: AgentTurnStop
     let dropsImages: Bool
+    let alwaysLoadsTools: Bool
 
-    init(tools: [ToolSpec], execute: @escaping ToolExecutionHandler, stop: AgentTurnStop, dropsImages: Bool = false) {
+    init(tools: [ToolSpec], execute: @escaping ToolExecutionHandler, stop: AgentTurnStop, dropsImages: Bool = false, alwaysLoadsTools: Bool = false) {
+        self.alwaysLoadsTools = alwaysLoadsTools
         self.dropsImages = dropsImages
         var names: [String: String] = [:]
         var specs: [ToolSpec] = []

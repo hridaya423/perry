@@ -80,6 +80,10 @@ struct BrainChoiceSection: View {
                     AcpAgentSection(brain: brain)
                 }
                 .settingsRowPadding()
+                if brain.acpAgent?.id == AntigravityProvider.agentID {
+                    SettingsDivider()
+                    modelPicker(BrainController.antigravityModels, detail: "Gemini Helium is used if your account doesn’t offer Sonnet.", selection: Binding(get: { brain.antigravityModel }, set: { brain.antigravityModel = $0 }))
+                }
             }
         case .direct:
             SettingsCard(title: "API key") {
@@ -93,8 +97,11 @@ struct BrainChoiceSection: View {
         }
     }
 
-    private func modelPicker(_ options: [BrainController.ModelOption], selection: Binding<String?>) -> some View {
-        SettingsPicker(title: "Model", detail: "Automatic answers quick questions with a fast model and bigger tasks with a stronger one.", selection: selection) {
+    private func modelPicker(
+        _ options: [BrainController.ModelOption], detail: String = "Automatic answers quick questions with a fast model and bigger tasks with a stronger one.",
+        selection: Binding<String?>
+    ) -> some View {
+        SettingsPicker(title: "Model", detail: detail, selection: selection) {
             ForEach(options, id: \.self) { option in
                 Text(option.title).tag(option.id)
             }
