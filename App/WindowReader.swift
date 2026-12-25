@@ -76,7 +76,8 @@ enum WindowReader {
     private static func window(_ id: Int64, of pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        return ([AXQuery.frontWindow(app)].compactMap(\.self) + AXQuery.elements(app, kAXWindowsAttribute)).first { AXQuery.windowID($0) == id }
+        if let front = AXQuery.frontWindow(app), AXQuery.windowID(front) == id { return front }
+        return AXQuery.elements(app, kAXWindowsAttribute).first { AXQuery.windowID($0) == id }
     }
 
     // MARK: Reading
