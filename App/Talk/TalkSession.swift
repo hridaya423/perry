@@ -417,7 +417,7 @@ final class TalkSession: ObservableObject {
     /// Does the steps the user has already moved on from. The one they are saying now always waits for the key to come up.
     private func actEarly(_ heard: String, from source: EarlySteps.Source) {
         early.hear(heard, from: source)
-        guard let act = services.actEarly, earlyTask == nil, early.next != nil || early.appBeingNamed != nil, phase == .listening,
+        guard let act = services.actEarly, earlyTask == nil, early.hasCandidate, phase == .listening,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         earlyTask = Task { @MainActor [weak self] in
             while let step = self?.early.next ?? self?.early.appBeingNamed {

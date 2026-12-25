@@ -186,6 +186,7 @@ struct SpokenSteps: Equatable {
         let tokens = goal.split(whereSeparator: \.isWhitespace).map(String.init)
         let bare = tokens.map { words($0).joined() }
         var clauses: [String] = [], current: [String] = [], index = 0
+        var hasName = false
         func close() {
             var clause = stepText(current.joined(separator: " ").trimmingCharacters(in: .init(charactersIn: " ,;:")))
             // "Click Disk, then Energy" leaves out the second verb.
@@ -194,6 +195,7 @@ struct SpokenSteps: Equatable {
             }
             if !clause.isEmpty { clauses.append(clause) }
             current = []
+            hasName = false
         }
         while index < tokens.count {
             if !current.isEmpty {
@@ -202,9 +204,8 @@ struct SpokenSteps: Equatable {
                 let paused = current.last.map { ",.;:".contains($0.last ?? " ") } ?? false
                 let saidThen = bare[index..<next].contains("then")
                 let isVerb = next < tokens.count && (presses.contains(bare[next]) || otherVerbs.contains(bare[next]))
-                let names = Set(current.map { words($0).joined() }).subtracting(articles).subtracting(presses)
                 // The fast decoder writes no commas, so a phrase that can only begin a step ends the one before.
-                let isStrong = next + 1 < tokens.count && !names.isEmpty && (["go to", "switch to"].contains("\(bare[next]) \(bare[next + 1])")
+                let isStrong = next + 1 < tokens.count && hasName && (["go to", "switch to"].contains("\(bare[next]) \(bare[next + 1])")
                     || (["click", "tap"].contains(bare[next]) && !["right", "left", "double", "control", "middle"].contains(bare[index - 1])))
                 let followsApp = isVerb && next == index && !paused && opensApp(QuickPick.spokenGoal(current.joined(separator: " ")))
                 if next < tokens.count, (saidThen || (isVerb && (paused || next > index)) || isStrong || followsApp) {
@@ -212,6 +213,7 @@ struct SpokenSteps: Equatable {
                     index = next
                 }
             }
+            hasName = hasName || (!articles.contains(bare[index]) && !presses.contains(bare[index]))
             current.append(tokens[index])
             index += 1
         }
@@ -252,7 +254,9 @@ struct EarlySteps {
         latest = text
     }
 
-    var next: String? {
+    var next: String? { next(opensApp: opensApp) }
+
+    private func next(opensApp: (String) -> Bool) -> String? {
         guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
         for source in Source.allCases {
             let ready = SpokenSteps.ready(heard[source] ?? "", opensApp: opensApp)
@@ -263,9 +267,25 @@ struct EarlySteps {
         return nil
     }
 
+    var hasCandidate: Bool {
+        // Corrections can resolve app names while checking for a trailing question.
+        if heard.values.contains(where: SpokenSteps.takesBack) { return next != nil || appBeingNamed != nil }
+        var lookedUpApp = false
+        let step = next { goal in
+            lookedUpApp = true
+            return opensApp(goal)
+        }
+        // An app lookup can change between reads. Keep the second check in that case.
+        return step != nil || (lookedUpApp ? appBeingNamed : pendingApp) != nil
+    }
+
     /// Nobody has to finish the sentence to see the app open.
     var appBeingNamed: String? {
-        guard !isClosed, next == nil, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
+        next == nil ? pendingApp : nil
+    }
+
+    private var pendingApp: String? {
+        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
         for source in Source.allCases {
             if let app = SpokenSteps.appBeingNamed(heard[source] ?? "", opensApp: opensApp), app.before == done.count, !notFound.contains(app.step) { return app.step }
         }
