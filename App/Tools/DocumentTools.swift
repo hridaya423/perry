@@ -48,11 +48,9 @@ struct DocumentReadExecutor: ToolExecutor {
             let captured = try await handle.capture(target: hint, .controls)
             observations.setTarget(captured.target.hint, runID: context.runID)
             let elements = captured.accessibilitySnapshotModel?.elements ?? []
-            let field = elements.filter { Self.textRoles.contains($0.rawRole ?? "") }.compactMap { captured.values[$0.stableID] }.max { $0.count < $1.count }
-            // A web page or a message has no one field that holds it all.
-            let page = elements.filter { $0.rawRole == kAXStaticTextRole }.compactMap { captured.values[$0.stableID] }.joined(separator: "\n")
-            let best = page.count > field?.count ?? 0 ? page : field
-            guard var text = Self.openFileText(of: captured.target, isEdited: elements.contains { $0.rawRole == kAXStaticTextRole && captured.values[$0.stableID] == "Edited" }) ?? best else {
+            let edited = elements.contains { $0.rawRole == kAXStaticTextRole && captured.values[$0.stableID] == "Edited" }
+            let file = Self.openFileText(of: captured.target, isEdited: edited, maxChars: maxChars)
+            guard var text = file ?? Self.accessibilityText(elements: elements, values: captured.values) else {
                 return .text(
                     call.id,
                     "document.read: no text-bearing element in \(captured.target.title) (\(captured.target.bundleID))",
@@ -60,8 +58,8 @@ struct DocumentReadExecutor: ToolExecutor {
                 )
             }
             var truncated = false
-            if text.count > maxChars {
-                text = String(text.prefix(maxChars))
+            if let end = Self.truncationIndex(in: text, maxChars: maxChars) {
+                text = String(text[..<end])
                 truncated = true
             }
             var header = "document: \(captured.target.title) (\(captured.target.bundleID))"
@@ -76,7 +74,21 @@ struct DocumentReadExecutor: ToolExecutor {
         return Int(min(max(requested, 1), Double(maxChars)))
     }
 
-    private static func openFileText(of target: ScreenWindowTarget, isEdited: Bool) -> String? {
+    private static func accessibilityText(elements: [AXElement], values: [String: String]) -> String? {
+        let field = elements.filter { Self.textRoles.contains($0.rawRole ?? "") }.compactMap { values[$0.stableID] }.max { $0.count < $1.count }
+        // A web page or a message has no one field that holds it all.
+        let page = elements.filter { $0.rawRole == kAXStaticTextRole }.compactMap { values[$0.stableID] }.joined(separator: "\n")
+        if page.isEmpty { return field }
+        return page.count > (field?.count ?? 0) ? page : field
+    }
+
+    private static func truncationIndex(in text: String, maxChars: Int) -> String.Index? {
+        guard let end = text.index(text.startIndex, offsetBy: maxChars, limitedBy: text.endIndex),
+              end < text.endIndex else { return nil }
+        return end
+    }
+
+    private static func openFileText(of target: ScreenWindowTarget, isEdited: Bool, maxChars: Int) -> String? {
         let app = AXUIElementCreateApplication(target.processID)
         guard let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: {
             AXQuery.point($0, kAXPositionAttribute).map { abs($0.x - target.x) < 2 && abs($0.y - target.y) < 2 } ?? false
@@ -84,9 +96,23 @@ struct DocumentReadExecutor: ToolExecutor {
               let path = AXQuery.string(window, kAXDocumentAttribute), let url = URL(string: path), url.isFileURL,
               url.pathExtension.lowercased() == "pdf", let pdf = PDFDocument(url: url)
         else { return nil }
-        let pages = (0..<pdf.pageCount).compactMap { index in
-            pdf.page(at: index)?.string.map { "[Page \(index + 1)]\n\($0)" }
+        var text = ""
+        var nextCheck = maxChars
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index)?.string else { continue }
+            if text.isEmpty {
+                if isEdited { text += "As it was last saved. What was changed since then isn't in it, such as pages that were moved, so look at the window for that.\n" }
+            } else {
+                text += "\n\n"
+            }
+            text += "[Page \(index + 1)]\n"
+            text += page
+            // Each additional character needs at least one byte. Skip checks until overflow is possible.
+            if text.utf8.count > nextCheck {
+                if truncationIndex(in: text, maxChars: maxChars) != nil { break }
+                nextCheck = text.utf8.count + maxChars - text.count
+            }
         }
-        return pages.isEmpty ? nil : (isEdited ? "As it was last saved. What was changed since then isn't in it, such as pages that were moved, so look at the window for that.\n" : "") + pages.joined(separator: "\n\n")
+        return text.isEmpty ? nil : text
     }
 }
