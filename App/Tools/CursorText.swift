@@ -1,5 +1,4 @@
 import AppKit
-import os
 import PerryBrain
 import PerryCore
 
@@ -141,7 +140,6 @@ enum CursorText {
     struct Cursor: @unchecked Sendable {
         private let destination: NativeDocumentInput.Destination
         private var field: AXUIElement { destination.field }
-        private let place: OSAllocatedUnfairLock<NSRange>
 
         init(_ destination: NativeDocumentInput.Destination) throws {
             self.destination = destination
@@ -152,25 +150,27 @@ enum CursorText {
             guard let selected = AXQuery.raw(destination.field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) else {
                 throw ScreenError.targetMismatch
             }
-            place = OSAllocatedUnfairLock(initialState: selected)
+            try destination.continuation.withLock { expected in
+                if let expected, expected != selected { throw ScreenError.targetMismatch }
+                expected = selected
+            }
         }
 
         func write(_ text: String) async throws {
             try Task.checkCancellation()
-            let selection = place.withLock { $0 }
-            guard let before = AXQuery.words(field), let range = Range(selection, in: before),
-                  AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection else {
+            guard let selection = destination.continuation.withLock({ $0 }),
+                  let before = AXQuery.words(field), let range = Range(selection, in: before) else {
                 throw ScreenError.targetMismatch
             }
             let expected = before.replacingCharacters(in: range, with: text)
             try destination.check()
-            guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
-                  AXQuery.words(field)?.utf8.elementsEqual(expected.utf8) == true,
-                  let next = AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) else {
+            guard AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection,
+                  AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
+                  AXQuery.words(field)?.utf8.elementsEqual(expected.utf8) == true else {
                 throw ScreenError.targetMismatch
             }
             try destination.check()
-            place.withLock { $0 = next }
+            destination.advance(from: selection, by: text)
         }
 
         /// Whether the document holds these words, whatever the editor made of the quotes and dashes.

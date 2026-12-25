@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// Puts words where the cursor is and proves that they landed.
 enum NativeDocumentInput {
@@ -19,6 +20,12 @@ enum NativeDocumentInput {
     struct Destination: @unchecked Sendable {
         let target: ScreenWindowTarget
         let field: AXUIElement
+        let continuation = OSAllocatedUnfairLock<NSRange?>(initialState: nil)
+
+        func advance(from selection: NSRange, by text: String) {
+            let caret = NSRange(location: selection.location + text.utf16.count, length: 0)
+            continuation.withLock { $0 = caret }
+        }
 
         init?(_ target: ScreenWindowTarget) throws {
             let app = AXUIElementCreateApplication(target.processID)
@@ -90,6 +97,7 @@ enum NativeDocumentInput {
         let expected = before.replacingCharacters(in: range, with: insertion)
         if expected.utf8.elementsEqual(before.utf8) {
             try destination.check()
+            destination.advance(from: selection, by: insertion)
             return true
         }
         // Subscribe before writing, so a value change that lands before the first read still wakes the wait.
@@ -116,6 +124,7 @@ enum NativeDocumentInput {
         }
         try destination.check()
         guard landed else { throw ScreenError.targetMismatch }
+        destination.advance(from: selection, by: insertion)
         PerfMark.write("editor.insert.verified")
         return true
     }
