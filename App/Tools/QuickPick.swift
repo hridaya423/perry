@@ -371,7 +371,21 @@ enum QuickPick {
         let isBlind = !isDialog && isBlind(everything, in: window)
         WindowEyes.remember(window.bundleID, isBlind: isBlind)
         if isBlind { return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: eyes) }
-        guard !controls.isEmpty, controls.count <= maxControls else { return nil }
+        guard !controls.isEmpty else { return nil }
+        if controls.count > maxControls {
+            guard !isDialog, !(await session.isPartial), !(await session.isWorking),
+                  namesAControl(goal), eligible(goal), !SpokenSteps.takesBack(goal),
+                  let match = goal.lowercased().wholeMatch(of: #/(?:click|tap|press|hit|choose|select) (.+)/#) else { return nil }
+            let name = String(match.1)
+            let key = spokenLabel(name)
+            // Disabled controls can share the name even though they cannot be pressed.
+            guard !key.isEmpty, !SpokenSteps.isConsequential(name),
+                  let index = controls.firstIndex(where: { $0.label.lowercased() == name }),
+                  everything.count(where: { VerifiedPlan.pressableRoles.contains($0.role) && spokenLabel($0.label) == key }) == 1,
+                  !Task.isCancelled else { return nil }
+            PerfMark.write("quick.named", runID: runID)
+            return choice(index, in: controls, window: window, session: session)
+        }
         // A dialog's OK can confirm anything, so the user must name the button and the text must be harmless.
         guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }) else {
             PerfMark.write("quick.dialog_refused", runID: runID)
