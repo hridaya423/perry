@@ -93,8 +93,9 @@ enum QuickPick {
     }
 
     static func named(_ goal: String, labels: [String]) -> Int? {
+        let keys = labels.map(spokenLabel)
         for wanted in bareNames(goal).map(PreparedText.key) {
-            let found = labels.indices.filter { spokenLabel(labels[$0]) == wanted }
+            let found = keys.indices.filter { keys[$0] == wanted }
             if !found.isEmpty { return found.count == 1 ? found[0] : nil }
         }
         return nil
@@ -141,7 +142,9 @@ enum QuickPick {
 
     /// Nobody says the ellipsis in "Screen Saver…".
     private static func spokenLabel(_ label: String) -> String {
-        PreparedText.key(label.replacingOccurrences(of: "\u{2019}", with: "'").replacing(#/(?:\u{2026}|\.\.\.)\s*$/#, with: ""))
+        let text = label.unicodeScalars.contains("\u{2019}") ? label.replacingOccurrences(of: "\u{2019}", with: "'") : label
+        guard text.unicodeScalars.contains("…") || text.contains("...") else { return PreparedText.key(text) }
+        return PreparedText.key(text.replacing(#/(?:\u{2026}|\.\.\.)\s*$/#, with: ""))
     }
 
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
