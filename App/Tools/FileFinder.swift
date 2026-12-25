@@ -120,7 +120,10 @@ struct FileFinder {
 
     /// How well a name answers to the words: how many of them it has, and then how closely. People say "shopping" for shop.txt.
     private func score(_ found: Found) -> (count: Int, sum: Int) {
-        let name = PreparedText.key(found.url.lastPathComponent), parts = name.split { !$0.isLetter && !$0.isNumber }
+        let filename = found.url.lastPathComponent
+        // With no words, only a wordless name or stem earns the whole-name bonus.
+        if words.isEmpty, let first = filename.first, first.isLetter || first.isNumber, filename.utf8.allSatisfy({ $0 < 128 }) { return (0, 0) }
+        let name = PreparedText.key(filename), parts = name.split { !$0.isLetter && !$0.isNumber }
         let scores = words.map { word in
             parts.contains { $0 == word } ? 3 : parts.contains { min($0.count, word.count) >= 3 && ($0.hasPrefix(word) || word.hasPrefix($0)) } ? 2 : name.contains(word) ? 1 : 0
         }
