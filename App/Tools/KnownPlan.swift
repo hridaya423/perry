@@ -7,7 +7,7 @@ extension OnePlan {
     static func known(_ goal: String, in controls: [VerifiedControl]) -> OnePlan? {
         if isCalculator(controls) { return SpokenSum(goal)?.plan }
         let boxes = controls.filter(VerifiedPlan.runsWhenFilled)
-        guard boxes.count == 1, let text = VerifiedPlan.isAddressBar(boxes[0]) ? address(in: goal) ?? search(in: goal) : search(in: goal) else { return nil }
+        guard boxes.count == 1, let text = VerifiedPlan.isAddressBar(boxes[0]) ? address(in: goal) ?? search(in: goal, addressBar: true) : search(in: goal) else { return nil }
         return OnePlan(steps: [.press(boxes[0].label), .type(text)], say: nil)
     }
 
@@ -16,8 +16,10 @@ extension OnePlan {
     }
 
     /// The words after "search for", if they are plainly one thing to look for.
-    static func search(in goal: String) -> String? {
-        guard let match = said(goal).wholeMatch(of: #/(?i)(?:please )?(?:search(?: for)?|look up) (?:the word )?(.{2,60}?)(?: please| for me)?/#) else { return nil }
+    static func search(in goal: String, addressBar: Bool = false) -> String? {
+        // A browser may navigate even for a single word. Keep its original direct commands.
+        let request = addressBar ? said(goal) : said(goal).replacing(#/(?i)^(?:(?:hey )?perry,? )?(?:(?:can|could|would|will) you )?/#, with: "")
+        guard let match = request.wholeMatch(of: #/(?i)(?:please )?(?:search(?: for)?|look up) (?:the word )?(.{2,60}?)(?: please| for me)?/#) else { return nil }
         let text = String(match.1), words = text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
         return words.isEmpty || !unclear.isDisjoint(with: words) || text.contains(where: { ",;:\"“”".contains($0) }) ? nil : text
     }
