@@ -136,6 +136,18 @@ final class AgentObservationStore: @unchecked Sendable {
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
 
+    func prepareDocumentWrite(_ text: String, call: ToolCall, runID: UUID) {
+        lock.withLock { errands[runID]?.documentWrite = (call, text) }
+    }
+
+    func takeDocumentWrite(_ call: ToolCall, runID: UUID) -> StepFeed? {
+        lock.withLock {
+            guard let pending = errands[runID]?.documentWrite, pending.call == call else { return nil }
+            errands[runID]?.documentWrite = nil
+            return StepFeed(documentText: pending.text, call: call)
+        }
+    }
+
     func keep(own window: Int64, runID: UUID) { lock.withLock { errands[runID]?.keep(own: window) } }
 
     func did(_ receipt: String, runID: UUID) {
