@@ -557,7 +557,7 @@ final class GuideSessionCoordinator {
                     let prefetch = self.prefetchPlanningContext(appBundleID: guide.appBundleID)
                     defer { prefetch.task.cancel() }
                     await scope.targetStore.set(targetHint)
-                    await self.yieldFrontmost(to: targetHint)
+                    try await self.yieldFrontmost(to: targetHint)
                     guard self.guideIsCurrent(guide.id) else { return }
                     try Task.checkCancellation()
                     if full {
@@ -604,15 +604,20 @@ final class GuideSessionCoordinator {
         return scope.conversationOutcome ?? ("Guide stopped before it finished.", .interrupted)
     }
 
-    private func yieldFrontmost(to target: ScreenTargetHint) async {
+    private func yieldFrontmost(to target: ScreenTargetHint) async throws {
+        try Task.checkCancellation()
         let workspace = NSWorkspace.shared
         guard workspace.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
               let app = target.processID.flatMap(NSRunningApplication.init(processIdentifier:))
                 ?? target.bundleID.flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first })
         else { return }
         app.activate()
-        for _ in 0..<100 where workspace.frontmostApplication?.processIdentifier != app.processIdentifier {
-            try? await Task.sleep(for: .milliseconds(10))
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(1)
+        while workspace.frontmostApplication?.processIdentifier != app.processIdentifier {
+            let now = clock.now
+            guard now < deadline else { throw ScreenError.windowNotInFront }
+            try await clock.sleep(until: min(deadline, now + .milliseconds(10)))
         }
     }
 
