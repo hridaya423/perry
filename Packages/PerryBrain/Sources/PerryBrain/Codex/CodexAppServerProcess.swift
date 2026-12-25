@@ -165,7 +165,7 @@ public actor CodexAppServerProcess {
         let deadline = Task { [timeout = configuration.initializeTimeout] in
             do { try await Task.sleep(for: timeout) }
             catch { return }
-            await connection.close()
+            await connection.abort()
         }
         defer { deadline.cancel() }
         do {
@@ -201,7 +201,15 @@ public actor CodexAppServerProcess {
         let connection = self.connection
         self.process = nil
         self.connection = nil
-        if let connection { await connection.close() }
+        if let connection {
+            let deadline = Task {
+                do { try await Task.sleep(for: .seconds(1)) }
+                catch { return }
+                await connection.abort()
+            }
+            await connection.close()
+            deadline.cancel()
+        }
         if let process {
             await Task.detached {
                 if process.isRunning { process.terminate() }
