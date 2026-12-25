@@ -80,12 +80,18 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         if isMine { running.stop() }
     }
 
-    deinit {
-        for spare in spares {
+    public func dropSpares() {
+        let dropped = lock.withLock { () -> [Spare] in
+            defer { spares = [] }
+            return spares
+        }
+        for spare in dropped {
             spare.expiry.cancel()
             spare.running.stop()
         }
     }
+
+    deinit { dropSpares() }
 
     /// One start of the command line tool, waiting for its input.
     private final class Running: @unchecked Sendable {

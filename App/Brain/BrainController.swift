@@ -29,7 +29,10 @@ final class BrainController: ObservableObject {
             let changed = selectedModel != newValue
             selectedModel = newValue
             defaults.set(newValue.rawValue, forKey: PerryPreferences.$modelChoice.key)
-            if changed { warmSelectedCodex() }
+            if changed {
+                warmSelectedCodex()
+                if newValue != .claudeCode { claudeCode?.dropSpares() }
+            }
         }
     }
 
@@ -402,6 +405,7 @@ final class BrainController: ObservableObject {
         loginCleanupTask = nil
         for task in tasks { await task.value }
         codex = nil
+        claudeCode?.dropSpares()
         cachedRouting = nil
         account = .unknown
         localModels = []

@@ -68,6 +68,30 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         )
     }
 
+    func testAQuestionBeingTypedIsPreparedWithWhatItIsThenAskedWith() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let provider = PreparingProvider()
+        let threads = ThreadStore(directory: root.appendingPathComponent("threads"))
+        let perrys = PerryStore(directory: root.appendingPathComponent("perrys"))
+        let coordinator = AgentCoordinator(
+            provider: { _ in provider }, host: PerryToolHost(executors: [observeTool(CallCounter())]),
+            threads: threads, consent: ToolConsentStore(directory: nil), perrys: perrys,
+            memoryContext: { _ in (true, "Likes tea") }
+        )
+        let perry = try await perrys.create(job: "Watch my inbox")
+        let own = UUID()
+        try await threads.upsert(PerryThread(id: own, title: perry.name, perryID: perry.id.uuidString))
+        for (typedIn, sentTo) in [(nil, UUID()), (own, own)] {
+            await coordinator.prepareTypedQuestion(threadID: typedIn)
+            _ = await collect(coordinator.run(threadID: sentTo, goal: "What should I drink?"))
+            let prepared = try XCTUnwrap(provider.prepared.last), asked = try XCTUnwrap(provider.asked.last)
+            XCTAssertEqual(prepared.system, asked.system)
+            XCTAssertEqual(prepared.tools, asked.tools)
+            XCTAssertEqual(prepared.tier, asked.tier)
+        }
+    }
+
     func testAnUnprovenPressGoesToTheModelAndIsNeverSentAgain() async throws {
         let counter = CallCounter()
         let tool = selectTool(counter, isError: true)
@@ -248,6 +272,28 @@ private final class SlowSummaryProvider: ModelProvider, @unchecked Sendable {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+private final class PreparingProvider: ModelProvider, @unchecked Sendable {
+    let id: ProviderID = .claudeCode
+    let displayName = "Claude Code"
+    let capabilities: ModelCapabilities = [.vision, .tools, .streaming]
+    private let lock = NSLock()
+    private var requests: (prepared: [ModelRequest], asked: [ModelRequest]) = ([], [])
+    var prepared: [ModelRequest] { lock.withLock { requests.prepared } }
+    var asked: [ModelRequest] { lock.withLock { requests.asked } }
+
+    func warm() async {}
+    func prepare(for request: ModelRequest) async { lock.withLock { requests.prepared.append(request) } }
+
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+        lock.withLock { requests.asked.append(request) }
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.textDelta("Tea."))
+            continuation.yield(.done(.endTurn))
+            continuation.finish()
         }
     }
 }
