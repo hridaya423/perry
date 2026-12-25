@@ -462,7 +462,7 @@ enum QuickPick {
     enum NameSearch {
         case found(Choice)
         /// The window can be read, and nothing in it has exactly that name.
-        case missing
+        case missing(isLoading: Bool)
         /// The window is still opening, moving or drawing itself.
         case unreadable
     }
@@ -497,7 +497,7 @@ enum QuickPick {
         }
         let controls = pressable(everything)
         guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }),
-              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing }
+              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing(isLoading: await session.isLoadingPage()) }
         PerfMark.write("quick.named", runID: runID)
         return .found(choice)
     }

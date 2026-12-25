@@ -290,11 +290,18 @@ struct SpokenRun {
     private func placePlanned(in queue: StepQueue, runID: UUID) async -> SpokenStepsProvider.Next? {
         guard let plan = queue.plan, let step = plan.steps.first else { return .stuck }
         if case .open(let app) = step {
-            guard let launch = QuickPick.launch("open \(app)") else { return .stuck }
+            guard let launch = QuickPick.launch("open \(app == "browser" ? "my browser" : app)") else { return .stuck }
             if !plan.done.isEmpty { queue.plan?.seen += OnePlan.texts(await shown(runID: runID)) }
             queue.plan?.steps.removeFirst()
             queue.plan?.trail?.append(step)
             return .press(launch)
+        }
+        if case .spot(let spot) = step {
+            guard spot.action == .scroll else { return .stuck }
+            if queue.screenIsChanging { await pageArrives(runID: runID) }
+            queue.plan?.steps.removeFirst()
+            queue.plan?.trail = nil
+            return .press(NamedStepsTool.one(step, told: "Scrolled \(spot.direction ?? "down")."))
         }
         if let run = OnePlan.oneRun(plan.steps, for: plan.goal, editsDocuments: MenuCommand.editsDocuments(await frontWindow(runID: runID)?.bundleID)) {
             var say = plan.say
@@ -322,8 +329,10 @@ struct SpokenRun {
                 queue.plan?.trail = nil
                 return .press(choice)
             }
+            var isLoading = false
             if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
-                readableSince = readableSince ?? clock.now
+                isLoading = queue.screenIsChanging ? await session.isLoadingPage() : false
+                readableSince = isLoading ? nil : readableSince ?? clock.now
                 if let batch = OnePlan.batch(plan.steps, goal: plan.goal, in: controls) {
                     var values: [String: String] = [:]
                     if !batch.fields.isEmpty {
@@ -346,7 +355,7 @@ struct SpokenRun {
                     return .press(ready(.init(call: call, receipt: batch.receipt, preparation: .init(window: window, session: session, callID: call.id, values: values)), runID: runID))
                 }
             }
-            guard queue.screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else { return .stuck }
+            guard queue.screenIsChanging, clock.now - started < (isLoading ? Self.pageLimit : Self.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else { return .stuck }
             SharedLook.forget()
             try? await Task.sleep(for: .milliseconds(30))
         }
@@ -376,16 +385,21 @@ struct SpokenRun {
     func place(_ step: String, runID: UUID, withModel: Bool, screenIsChanging: Bool) async -> QuickPick.Choice? {
         let request = SpokenSteps.request(step), clock = ContinuousClock(), started = clock.now
         guard SpokenSteps.isPress(request) else { return nil }
-        if let choice = QuickPick.launch(request) ?? QuickPick.scroll(request) { return choice }
-        var readableSince: ContinuousClock.Instant?
+        if let launch = QuickPick.launch(request) { return launch }
+        if let scroll = QuickPick.scroll(request) {
+            if screenIsChanging { await pageArrives(runID: runID) }
+            return scroll
+        }
+        var readableSince: ContinuousClock.Instant?, isLoading = false
         while !Task.isCancelled {
             guard let front = await frontWindow(runID: runID) else { return nil }
             switch await QuickPick.find(request, hint: front, runID: runID) {
             case .found(let choice): return ready(choice, runID: runID)
-            case .missing: readableSince = readableSince ?? clock.now
+            case .missing(true): (isLoading, readableSince) = (true, nil)
+            case .missing(false): (isLoading, readableSince) = (false, readableSince ?? clock.now)
             case .unreadable: break
             }
-            guard screenIsChanging, clock.now - started < Self.settleLimit, readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? !WindowEyes.isBlind(front.bundleID) else { break }
+            guard screenIsChanging, clock.now - started < (isLoading ? Self.pageLimit : Self.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? !WindowEyes.isBlind(front.bundleID) else { break }
             try? await Task.sleep(for: .milliseconds(30))
         }
         guard !Task.isCancelled else { return nil }
@@ -396,6 +410,16 @@ struct SpokenRun {
             .map { ready($0, runID: runID) }
     }
 
+    /// A page that is still loading has nothing to scroll.
+    private func pageArrives(runID: UUID) async {
+        let deadline = ContinuousClock.now + Self.pageLimit
+        while !Task.isCancelled, ContinuousClock.now < deadline, let front = await frontWindow(runID: runID),
+              case .controls(_, let session, _, _) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit), await session.isLoadingPage() {
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    private static let pageLimit: Duration = .seconds(5)
     private static let nameLimit: Duration = .milliseconds(300)
     private static let settleLimit: Duration = .milliseconds(1500)
     private static let chooseLimit: Duration = .seconds(5)
