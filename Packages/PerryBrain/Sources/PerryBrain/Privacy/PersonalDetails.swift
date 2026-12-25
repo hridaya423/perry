@@ -32,7 +32,7 @@ public enum PersonalDetails {
         }
         for name in knownNames where name.count > 1 {
             let escaped = NSRegularExpression.escapedPattern(for: name)
-            for range in matches("(?i)(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])", in: text) {
+            for range in matches(try? NSRegularExpression(pattern: "(?i)(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])"), in: text) {
                 add(.person, range)
             }
         }
@@ -42,18 +42,18 @@ public enum PersonalDetails {
         return found.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
-    private static let patterns: [(PersonalDetailKind, String, (String) -> Bool)] = [
-        (.secret, #"(?<![A-Za-z0-9])(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|sk_[A-Za-z0-9_]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"#, { _ in true }),
+    private static let patterns: [(PersonalDetailKind, NSRegularExpression?, (String) -> Bool)] = [
+        (.secret, try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9])(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|sk_[A-Za-z0-9_]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"#), { _ in true }),
         // Try each local-part run once. \G also permits adjacent matches like a@b.co+x@y.co.
-        (.email, #"(?:\G|(?<![A-Za-z0-9._%+-]))[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, { _ in true }),
-        (.card, #"(?<![\d])\d(?:[ -]?\d){12,18}(?![\d])"#, { luhn($0) }),
-        (.iban, #"(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Z0-9])"#, { ibanChecksum($0) }),
-        (.phone, #"(?<![\w+])\+?(?:\(\d{1,4}\)|\d{1,4})(?:[ .-]?(?:\(\d{1,4}\)|\d{2,5})){2,4}(?![\w])"#, { phoneLike($0) }),
-        (.address, #"(?<![\d])\d{1,5}[A-Za-z]?\s+(?:[A-Z][a-z]+\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Lane|Ln|Drive|Dr|Boulevard|Blvd|Way|Court|Ct|Place|Pl|Terrace|Close|Crescent|Square)\b"#, { _ in true }),
+        (.email, try? NSRegularExpression(pattern: #"(?:\G|(?<![A-Za-z0-9._%+-]))[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#), { _ in true }),
+        (.card, try? NSRegularExpression(pattern: #"(?<![\d])\d(?:[ -]?\d){12,18}(?![\d])"#), { luhn($0) }),
+        (.iban, try? NSRegularExpression(pattern: #"(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Z0-9])"#), { ibanChecksum($0) }),
+        (.phone, try? NSRegularExpression(pattern: #"(?<![\w+])\+?(?:\(\d{1,4}\)|\d{1,4})(?:[ .-]?(?:\(\d{1,4}\)|\d{2,5})){2,4}(?![\w])"#), { phoneLike($0) }),
+        (.address, try? NSRegularExpression(pattern: #"(?<![\d])\d{1,5}[A-Za-z]?\s+(?:[A-Z][a-z]+\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Lane|Ln|Drive|Dr|Boulevard|Blvd|Way|Court|Ct|Place|Pl|Terrace|Close|Crescent|Square)\b"#), { _ in true }),
     ]
 
-    private static func matches(_ pattern: String, in text: String) -> [Range<String.Index>] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+    private static func matches(_ regex: NSRegularExpression?, in text: String) -> [Range<String.Index>] {
+        guard let regex else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text) }
     }
 
