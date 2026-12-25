@@ -105,7 +105,7 @@ final class AcpAgentProviderTests: XCTestCase {
         let first = try await ask("a", [], "apple")
         let other = try await ask("b", [], "pear")
         let followUp = try await ask("a", ["apple", first], "plum")
-        let changed = try await ask("a", ["apple", "something else"], "fig")
+        let changed = try await ask("a", ["plum", "an answer this session never gave"], "fig")
         XCTAssertEqual(first, "s1:apple")
         XCTAssertEqual(other, "s2:pear")
         XCTAssertEqual(followUp, "s1:plum")
