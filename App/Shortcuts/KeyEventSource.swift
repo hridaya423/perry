@@ -21,8 +21,12 @@ final class KeyEventSource {
         let timestamp: TimeInterval
     }
 
-    static let eventMask = [CGEventType.keyDown, .keyUp, .flagsChanged, .tapDisabledByTimeout, .tapDisabledByUserInput]
-        .reduce(CGEventMask(0)) { $0 | (1 &<< CGEventMask($1.rawValue)) }
+    static let eventMask =
+        (CGEventMask(1) &<< CGEventType.keyDown.rawValue)
+        | (CGEventMask(1) &<< CGEventType.keyUp.rawValue)
+        | (CGEventMask(1) &<< CGEventType.flagsChanged.rawValue)
+        | (CGEventMask(1) &<< CGEventType.tapDisabledByTimeout.rawValue)
+        | (CGEventMask(1) &<< CGEventType.tapDisabledByUserInput.rawValue)
 
     private let handler: (Event) -> Void
     private(set) var capture: Capture?
