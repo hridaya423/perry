@@ -559,7 +559,7 @@ struct OnePlan: Equatable, Sendable {
     }
 
     private static let numericClaim = try! NSRegularExpression(
-        pattern: #"(?i)((?<!\d)[−-]\h*|\bminus\b\h*|\bnegative\b\h*)?(?:(\p{Sc})\h*([−-]\h*)?)?(\d+(?:[.,\x{202F}\x{00A0}]\d+)*|[.,]\d+)(?:\h*(%|percent\b|\p{Sc}(?!\h*\d)))?"#
+        pattern: #"(?i)((?<!\d)[−-]\h*|\bminus\b\h*|\bnegative\b\h*)?(?:(\p{Sc})\h*([−-]\h*)?)?(\d+(?:[.,\x{202F}\x{00A0}]\d+)*|[.,]\d+)(?:e([+−-]?\d+))?(?:\h*(%|percent\b|\p{Sc}(?!\h*\d)))?"#
     )
 
     /// Every number in the sentence is one the user said or one on screen now.
@@ -570,7 +570,11 @@ struct OnePlan: Equatable, Sendable {
                     guard let range = Range(match.range(at: index), in: text) else { return "" }
                     return String(text[range])
                 }
-                var value = part(4).filter { !$0.isWhitespace }
+                var value = part(4)
+                if value.contains(where: \.isWhitespace),
+                   value.wholeMatch(of: #/[1-9]\d{0,2}([\u{202F}\u{00A0}]\d{3})+([.,]\d+)?/#) != nil {
+                    value.removeAll(where: \.isWhitespace)
+                }
                 if let comma = value.lastIndex(of: ",") {
                     if value.wholeMatch(of: #/[1-9]\d{0,2}(,\d{3})+(\.\d+)?/#) != nil {
                         value = value.replacing(",", with: "")
@@ -586,7 +590,11 @@ struct OnePlan: Equatable, Sendable {
                     negative = text[..<range.lowerBound].last(where: { !$0.isWhitespace })?.isNumber != true
                 }
                 let sign = negative || !part(3).isEmpty ? "-" : ""
-                let suffix = part(5)
+                if match.range(at: 5).location != NSNotFound {
+                    let exponent = part(5).replacing("−", with: "-")
+                    value += "e" + exponent.drop(while: { $0 == "+" })
+                }
+                let suffix = part(6)
                 let percent = suffix == "%" || suffix.count > 1
                 return sign + part(2) + (percent ? "" : suffix) + value + (percent ? "%" : "")
             }
