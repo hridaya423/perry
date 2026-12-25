@@ -122,8 +122,9 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    func begin(_ request: String, for model: ModelCapabilities, aim: Aim? = nil, in window: ScreenTargetHint? = nil, runID: UUID) {
-        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model), aim: aim, writesIn: window) }
+    /// `already` is what Perry did while the user was still talking.
+    func begin(_ request: String, for model: ModelCapabilities, aim: Aim? = nil, in window: ScreenTargetHint? = nil, already: [String] = [], runID: UUID) {
+        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model), aim: aim, done: already, writesIn: window) }
     }
 
     /// The next words are meant for this window. Nil when Perry has done something that may bring up another.
