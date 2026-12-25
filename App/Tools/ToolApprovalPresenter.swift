@@ -58,22 +58,18 @@ enum ToolApprovalPresenter {
         case "memory.write": return "Remember this?"
         case "perry.createPerry": return "Make a new helper?"
         case "perry.schedule": return "Schedule this?"
-        case "integrations.write": return "Make a change in a connected app?"
         case "press.send", "press.pay", "press.remove", "press.goOut": return "Press “\(target ?? "this")”?"
         case "window.look": return "Let Perry use the private page in \(target ?? "this app")?"
         case "terminal.type": return "Let Perry type in \(target ?? "your terminal")?"
         case "browser.js": return "Run a script on this page?"
         case "browser.connect": return "Let Perry use \(target ?? "your browser")?"
-        default:
-            let parts = call.name.split(separator: ".")
-            if parts.first == "mcp", parts.count >= 3 { return "Use \(parts[1])’s \(parts[2...].joined(separator: "."))?" }
-            return "Approve this step?"
+        default: return "Approve this step?"
         }
     }
 
     private static func targetValue(_ call: ToolCall) -> String? {
         let args = call.arguments.objectValue ?? [:]
-        for key in ["label", "name", "bundleID", "path", "key", "direction", "accountID"] {
+        for key in ["label", "name", "bundleID", "path", "key", "direction"] {
             if let value = args[key]?.stringValue, !value.isEmpty { return value }
         }
         return nil

@@ -30,6 +30,7 @@ final class VoiceController: NSObject, ObservableObject {
     var warmingSynthesizer: AVSpeechSynthesizer?
     var systemWarmth = SystemVoiceWarmth()
     let neuralSpeech = NeuralSpeechPlayer()
+    let voicePreview = VoicePreview()
     var speechStream = SpeechText.Stream()
     var currentSpeechText: String?
     var realtimeVoiceSession: RealtimeVoiceSession?
@@ -173,8 +174,15 @@ final class VoiceController: NSObject, ObservableObject {
         self.hooks = hooks
         super.init()
         synthesizer.delegate = self
-        neuralSpeech.onIdle = { [weak self] in self?.neuralSpeechFinished() }
-        neuralSpeech.onError = { [weak self] message in self?.hooks.setStatus(message) }
+        neuralSpeech.onIdle = { [weak self] in
+            self?.voicePreview.settled()
+            self?.neuralSpeechFinished()
+        }
+        neuralSpeech.onAudible = { [weak self] in self?.voicePreview.settled() }
+        neuralSpeech.onError = { [weak self] message in
+            self?.voicePreview.failed(message)
+            self?.hooks.setStatus(message)
+        }
         neuralSpeech.onFailure = { [weak self] text, error in self?.recover(text, from: error) }
     }
 

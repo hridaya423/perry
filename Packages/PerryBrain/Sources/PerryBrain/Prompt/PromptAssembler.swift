@@ -17,14 +17,12 @@ public struct CapabilitySnapshot: Sendable, Equatable {
     public var brain: Brain
     public var accessibility: Bool
     public var screenRecording: Bool
-    public var connectedApps: [String]
     public var mode: PromptMode
 
-    public init(brain: Brain, accessibility: Bool, screenRecording: Bool, connectedApps: [String], mode: PromptMode) {
+    public init(brain: Brain, accessibility: Bool, screenRecording: Bool, mode: PromptMode) {
         self.brain = brain
         self.accessibility = accessibility
         self.screenRecording = screenRecording
-        self.connectedApps = connectedApps.sorted()
         self.mode = mode
     }
 
@@ -36,7 +34,7 @@ public struct CapabilitySnapshot: Sendable, Equatable {
 
 public struct Capability: Sendable, Equatable {
     public enum Verb: String, Sendable, CaseIterable {
-        case chat, screen, act, files, apps
+        case chat, screen, act, files
     }
 
     public enum Status: Sendable, Equatable {
@@ -78,10 +76,6 @@ public enum CapabilityResolver {
             return snapshot.accessibility ? .available : .blocked(reason: "Accessibility is off.", fix: grantAccessibility)
         case .files:
             guard capabilities.contains(.tools) else { return .blocked(reason: "This brain can’t work with files for me.", fix: chooseCloudModel) }
-            return .available
-        case .apps:
-            guard capabilities.contains(.tools) else { return .blocked(reason: "This brain can’t use your apps for me.", fix: chooseCloudModel) }
-            guard !snapshot.connectedApps.isEmpty else { return .blocked(reason: "No apps are connected.", fix: "Connect one in Settings > Apps.") }
             return .available
         }
     }
@@ -247,9 +241,6 @@ public enum PromptAssembler {
         if status[.act] == .available {
             sentences.append("Ask me to do something and I’ll do it myself.")
         }
-        if status[.apps] == .available {
-            sentences.append("I can also use " + snapshot.connectedApps.joined(separator: ", ") + ".")
-        }
         if case .blocked(_, let fix) = status[.screen] {
             sentences.append("To let me see your screen and guide you: \(fix)")
         } else if capabilities.contains(.vision), !snapshot.seesPictures {
@@ -272,8 +263,7 @@ public enum PromptAssembler {
             return "look at the user's screen, point at things, and teach the steps in any app"
         case .act: return "do tasks on the screen when the user asks; risky steps wait for their approval"
             + (snapshot.seesPictures ? "" : ". You work by the names of buttons, menus and boxes, so not in apps that draw their windows without any")
-        case .files: return "find the user's files, and keep files of your own in Perry's folder"
-        case .apps: return "use the connected apps: " + snapshot.connectedApps.joined(separator: ", ")
+        case .files: return "find the user's files, read the calendar on this Mac, and keep files of your own in Perry's folder"
         }
     }
 
@@ -283,7 +273,6 @@ public enum PromptAssembler {
         case .screen: return "Looking at the screen"
         case .act: return "Doing tasks on the screen"
         case .files: return "Files"
-        case .apps: return "Connected apps"
         }
     }
 

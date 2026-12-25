@@ -29,12 +29,11 @@ struct PrivacySettingsPage: View {
                 }
                 .settingsRowPadding()
             }
-            SettingsCard(title: "Work folder", footer: "File tasks stay inside this folder.") {
-                SettingsRow(title: WorkspaceScope.root.lastPathComponent, detail: (WorkspaceScope.root.path as NSString).abbreviatingWithTildeInPath) {
-                    Button("Choose…", action: chooseWorkspace)
-                }
-            }
             SettingsCard(title: "History", footer: "Conversations you came back to stay until you delete them. History from before this setting existed stays too.") {
+                SettingsRow(title: "What Perry did") {
+                    Button("Show") { controller.subsystems.homeController.openHome(selection: .history) }
+                }
+                SettingsDivider()
                 SettingsPicker(title: "Keep one-time requests", detail: "After this, Perry deletes the request, its answer and its list of steps.", selection: $historyDays) {
                     Text("7 days").tag(7)
                     Text("30 days").tag(30)
@@ -43,38 +42,45 @@ struct PrivacySettingsPage: View {
                     Text("Forever").tag(0)
                 }
             }
-            SettingsCard(title: "Always blocked", footer: "Perry never looks at or acts in these apps. In any other app, it asks before it looks at a banking, sign-in, payment or checkout window.") {
-                ForEach(Array(Self.blockedApps.enumerated()), id: \.element.bundleID) { index, app in
-                    if index > 0 { SettingsDivider() }
-                    HStack(spacing: 10) {
-                        BrandMark(id: app.bundleID, name: app.name, bundleID: app.bundleID, size: 20)
-                        Text(app.name)
-                            .font(PerryTheme.Scale.body)
-                        Spacer()
+            SettingsAdvanced {
+                SettingsCard(title: "Work folder", footer: "File tasks stay inside this folder.") {
+                    SettingsRow(title: WorkspaceScope.root.lastPathComponent, detail: (WorkspaceScope.root.path as NSString).abbreviatingWithTildeInPath) {
+                        Button("Choose…", action: chooseWorkspace)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .help(app.bundleID)
-                    .accessibilityElement(children: .combine)
                 }
-            }
-            SettingsCard(title: "Export and report") {
-                SettingsRow(title: "Activity log") {
-                    Button("Export…") { controller.exportActivityLog() }
+                SettingsCard(title: "Always blocked", footer: "Perry never looks at or acts in these apps. In any other app, it asks before it looks at a banking, sign-in, payment or checkout window.") {
+                    ForEach(Array(Self.blockedApps.enumerated()), id: \.element.bundleID) { index, app in
+                        if index > 0 { SettingsDivider() }
+                        HStack(spacing: 10) {
+                            BrandMark(id: app.bundleID, name: app.name, bundleID: app.bundleID, size: 20)
+                            Text(app.name)
+                                .font(PerryTheme.Scale.body)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .help(app.bundleID)
+                        .accessibilityElement(children: .combine)
+                    }
                 }
-                SettingsDivider()
-                SettingsRow(title: "Diagnostics", detail: "Setup and permission details only, never your messages, files, transcripts or memories.") {
-                    Button("Export…") { controller.exportDiagnostics() }
+                SettingsCard(title: "Export and report") {
+                    SettingsRow(title: "Activity log") {
+                        Button("Export…") { controller.exportActivityLog() }
+                    }
+                    SettingsDivider()
+                    SettingsRow(title: "Diagnostics", detail: "Setup and permission details only, never your messages, files, transcripts or memories.") {
+                        Button("Export…") { controller.exportDiagnostics() }
+                    }
+                    SettingsDivider()
+                    SettingsRow(title: "Report a problem") {
+                        Button("Report…") { showReportProblem = true }
+                    }
                 }
-                SettingsDivider()
-                SettingsRow(title: "Report a problem") {
-                    Button("Report…") { showReportProblem = true }
-                }
-            }
-            SettingsCard {
-                SettingsRow(title: "Erase all Perry data", detail: "Deletes tasks, history, memory, approvals, preferences, saved sign-ins, downloaded brains and voices, temporary files and the ~/PerryDemo folder.") {
-                    Button("Erase all…", role: .destructive) {
-                        NotificationCenter.default.post(name: .perryWipeDataRequested, object: nil)
+                SettingsCard {
+                    SettingsRow(title: "Erase all Perry data", detail: "Deletes tasks, history, memory, approvals, preferences, saved sign-ins, downloaded brains and voices, temporary files and the ~/PerryDemo folder.") {
+                        Button("Erase all…", role: .destructive) {
+                            NotificationCenter.default.post(name: .perryWipeDataRequested, object: nil)
+                        }
                     }
                 }
             }

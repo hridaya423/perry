@@ -7,7 +7,6 @@ enum PerryErasureCategory: String, CaseIterable, Codable, Equatable, Hashable, S
     case approvals
     case preferences
     case providerKeychain
-    case oauthState
     case routines
     case temporaryMedia
     case caches

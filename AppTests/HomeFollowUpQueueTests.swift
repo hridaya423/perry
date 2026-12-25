@@ -39,14 +39,6 @@ final class HomeFollowUpQueueTests: XCTestCase {
         model.pendingQuestions[thread] = nil
     }
 
-    func testASuggestionOnlyFillsAnEmptyDraftAndNeverSends() {
-        model.suggest("Give me an example.", in: thread)
-        model.suggest("Replace the draft", in: thread)
-        XCTAssertEqual(model.drafts[thread], "Give me an example.")
-        XCTAssertTrue(sent.isEmpty)
-        XCTAssertTrue(staged.isEmpty)
-    }
-
     func testFollowUpWhileWorkingWaitsAndSendsWhenTheTurnCompletes() {
         model.send(threadID: thread, text: "first")
         model.draftChanged(threadID: thread, draft: "second")

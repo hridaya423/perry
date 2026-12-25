@@ -18,6 +18,8 @@ final class BackgroundTaskController: ObservableObject {
         var requestOnboarding: () -> Void = {}
         var statusCountsChanged: (_ total: Int, _ active: Int, _ awaitingApproval: Int) -> Void = { _, _, _ in }
         var reportCorrection: (String) -> Void = { _ in }
+        /// The line to show when the Mac won't show a notification, or nil when it did.
+        var finished: (_ line: String?) async -> Void = { _ in }
     }
 
     private let workers: ScreenWorkerService
@@ -665,6 +667,7 @@ final class BackgroundTaskController: ObservableObject {
             let metadata = await controller.contextStore.metadata(for: record.id)
             var outcome: DoOutcome?
             var ranActions: [String]?
+            var answer = ""
             do {
                 try Task.checkCancellation()
                 guard controller.launchIsCurrent(launchLease), controller.canStartWork else { throw CancellationError() }
@@ -697,6 +700,7 @@ final class BackgroundTaskController: ObservableObject {
                 }
                 let resolved = tally.outcome(for: result.finish)
                 ranActions = tally.actions
+                answer = result.answer.trimmingCharacters(in: .whitespacesAndNewlines)
                 outcome = try await controller.coordinator.finish(id: record.id, outcome: resolved)
             } catch is CancellationError {
             } catch {
@@ -714,14 +718,23 @@ final class BackgroundTaskController: ObservableObject {
             await controller.handleOutcome(record: record, metadata: metadata, outcome: outcome, ranActions: ranActions)
             if let outcome {
                 let completed = outcome.isCompleted
+                let line = Self.closingLine(goal: record.goal, answer: answer, outcome: outcome)
                 await controller.notifier.deliver(TaskNotification(
                     kind: completed ? .completed : .stopped,
-                    title: completed ? "Background task finished" : "Background task stopped",
-                    body: record.goal,
+                    title: record.goal,
+                    body: line,
                     taskID: record.id
                 ))
+                await controller.hooks.finished(await controller.notifier.requestAuthorization() ? nil : line)
             }
             await controller.finishRun(record.id, lease: launchLease)
+        }
+    }
+
+    private static func closingLine(goal: String, answer: String, outcome: DoOutcome) -> String {
+        switch outcome {
+        case .completed: !answer.isEmpty && answer.count <= 140 && !answer.contains("\n") ? answer : "Done. The result is in Chats."
+        case .blocked(let reason), .failed(_, let reason): "Couldn’t finish. \(reason)"
         }
     }
 

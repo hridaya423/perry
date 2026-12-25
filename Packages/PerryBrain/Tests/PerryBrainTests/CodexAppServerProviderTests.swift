@@ -261,20 +261,20 @@ final class CodexAppServerProviderTests: XCTestCase {
             } catch { FileHandle.standardError.write(Data("stream error: \(error)\n".utf8)) }
             return events
         }
-        try await Task.sleep(nanoseconds: 700_000_000)
+        func received(_ method: String) async throws -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                if let data = try? Data(contentsOf: log), String(decoding: data, as: UTF8.self).contains("\"\(method)\"") { return true }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        let started = try await received("turn/start")
+        XCTAssertTrue(started)
         consumer.cancel()
         _ = try await withTimeout(5) { await consumer.value }
-
-        let deadline = Date().addingTimeInterval(5)
-        var sawInterrupt = false
-        while Date() < deadline, !sawInterrupt {
-            if let data = try? Data(contentsOf: log),
-               let lines = String(decoding: data, as: UTF8.self).split(separator: "\n") as [Substring]? {
-                sawInterrupt = lines.contains { $0.contains(#""turn/interrupt""#) }
-            }
-            if !sawInterrupt { try await Task.sleep(nanoseconds: 100_000_000) }
-        }
-        XCTAssertTrue(sawInterrupt, "fake server never received turn/interrupt")
+        let interrupted = try await received("turn/interrupt")
+        XCTAssertTrue(interrupted, "fake server never received turn/interrupt")
         await process.terminate()
     }
 

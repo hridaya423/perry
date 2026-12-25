@@ -30,9 +30,9 @@ public enum PerryToolExecutors {
         let store: PerryStore
         let spec = ToolSpec(
             name: "perry.list",
-            description: "List the user's named Perrys (persistent agents).",
+            description: "List the user's helpers: named Perrys with their own job, memory and schedule.",
             inputSchema: .object(["type": .string("object"), "properties": .object([:])]),
-            surfaces: [.agent], readOnly: true
+            surfaces: [.talk, .agent], readOnly: true
         )
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             let perrys = await store.list()
@@ -53,7 +53,7 @@ public enum PerryToolExecutors {
         let store: PerryStore
         let spec = ToolSpec(
             name: "perry.createPerry",
-            description: "Create a named persistent Perry with a job. Use perry.schedule to add a routine.",
+            description: "Create a helper with a job, for something the user wants done again and again. Use perry.schedule to say when.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -63,7 +63,7 @@ public enum PerryToolExecutors {
                 ]),
                 "required": .array([.string("job")]),
             ]),
-            tier: .yellow, surfaces: [.agent]
+            tier: .yellow, surfaces: [.talk, .agent]
         )
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             guard let job = call.arguments["job"]?.stringValue, !job.isEmpty else {
@@ -86,7 +86,7 @@ public enum PerryToolExecutors {
         let store: PerryStore
         let spec = ToolSpec(
             name: "perry.schedule",
-            description: "Set or clear a Perry's routine schedule.",
+            description: "Set when a helper runs, or turn its schedule off.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -102,7 +102,7 @@ public enum PerryToolExecutors {
                 ]),
                 "required": .array([.string("perry"), .string("kind")]),
             ]),
-            tier: .yellow, surfaces: [.agent]
+            tier: .yellow, surfaces: [.talk, .agent]
         )
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             guard let idOrName = call.arguments["perry"]?.stringValue,
@@ -155,12 +155,12 @@ public enum PerryToolExecutors {
                         "type": .string("string"),
                         "enum": .array([
                             .string("brain"), .string("voice"), .string("shortcuts"),
-                            .string("apps"), .string("memory"), .string("perrys"), .string("about"),
+                            .string("memory"), .string("perrys"), .string("about"),
                         ]),
                     ]),
                 ]),
             ]),
-            surfaces: [.agent]
+            surfaces: [.talk, .agent]
         )
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             guard let openSettings else {

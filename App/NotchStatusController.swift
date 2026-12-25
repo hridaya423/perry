@@ -11,6 +11,8 @@ final class NotchStatusController {
     private var awaitingApproval = 0
     private var conversationVisible = false
     private var listeningForWake = false
+    private var line: (text: String, open: () -> Void)?
+    private var lineExpiry: DispatchWorkItem?
 
     var onOpenConversation: (() -> Void)?
 
@@ -25,6 +27,7 @@ final class NotchStatusController {
     private let separator2 = NSTextField(labelWithString: "·")
     private let reviewIcon = NSImageView()
     private let reviewLabel = NSTextField(labelWithString: "")
+    private let lineLabel = NSTextField(wrappingLabelWithString: "")
 
     func update(isRecording: Bool, backgroundCount: Int, awaitingApproval: Int = 0) {
         self.isRecording = isRecording
@@ -38,8 +41,23 @@ final class NotchStatusController {
         present()
     }
 
+    /// An answer nobody would see otherwise, up for as long as it takes to read.
+    func show(_ text: String, open: @escaping () -> Void) {
+        line = (text, open)
+        lineExpiry?.cancel()
+        let expiry = DispatchWorkItem { [weak self] in
+            self?.line = nil
+            self?.present()
+        }
+        lineExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + VoiceController.readingTime(text), execute: expiry)
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [.announcement: text])
+        present()
+    }
+
     func setConversationVisible(_ visible: Bool) {
         conversationVisible = visible
+        if visible { line = nil }
         present()
     }
 
@@ -64,6 +82,10 @@ final class NotchStatusController {
     }
 
     @objc private func openConversation() -> Bool {
+        if let line {
+            line.open()
+            return true
+        }
         guard let onOpenConversation else { return false }
         onOpenConversation()
         return true
@@ -78,7 +100,7 @@ final class NotchStatusController {
             hide()
             return
         }
-        guard Self.shouldPresent(
+        guard line != nil || Self.shouldPresent(
             isRecording: isRecording,
             backgroundCount: backgroundCount,
             awaitingApproval: awaitingApproval,
@@ -92,12 +114,15 @@ final class NotchStatusController {
             hide()
             return
         }
-        let recording = isRecording
-        let tasks = backgroundCount
-        let reviews = awaitingApproval
-        wakeIcon.isHidden = !listeningForWake
-        wakeLabel.isHidden = !listeningForWake
-        wakeSeparator.isHidden = !(listeningForWake && (recording || tasks > 0 || reviews > 0))
+        let recording = line == nil && isRecording
+        let tasks = line == nil ? backgroundCount : 0
+        let reviews = line == nil ? awaitingApproval : 0
+        let waking = line == nil && listeningForWake
+        lineLabel.isHidden = line == nil
+        lineLabel.stringValue = line?.text ?? ""
+        wakeIcon.isHidden = !waking
+        wakeLabel.isHidden = !waking
+        wakeSeparator.isHidden = !(waking && (recording || tasks > 0 || reviews > 0))
         dot.isHidden = !recording
         recordingLabel.isHidden = !recording
         separator.isHidden = !(recording && (tasks > 0 || reviews > 0))
@@ -109,7 +134,8 @@ final class NotchStatusController {
         reviewLabel.isHidden = reviews == 0
         reviewLabel.stringValue = reviews == 1 ? "1 needs review" : "\(reviews) need review"
         var parts: [String] = []
-        if listeningForWake { parts.append("Listening for Hey Perry") }
+        if let line { parts.append(line.text) }
+        if waking { parts.append("Listening for Hey Perry") }
         if recording { parts.append("Recording a demonstration") }
         if tasks > 0 { parts.append("\(tasks) background \(tasks == 1 ? "task" : "tasks")") }
         if reviews > 0 { parts.append("\(reviews) awaiting approval") }
@@ -150,6 +176,10 @@ final class NotchStatusController {
             label.font = font
             label.textColor = .labelColor
         }
+        controller.lineLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        controller.lineLabel.textColor = .labelColor
+        controller.lineLabel.isSelectable = false
+        controller.lineLabel.preferredMaxLayoutWidth = 380
         controller.separator.textColor = .secondaryLabelColor
         controller.wakeSeparator.textColor = .secondaryLabelColor
         controller.wakeIcon.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)?
@@ -166,7 +196,7 @@ final class NotchStatusController {
         let stack = NSStackView(views: [
             controller.wakeIcon, controller.wakeLabel, controller.wakeSeparator,
             controller.dot, controller.recordingLabel, controller.separator, controller.gear, controller.countLabel,
-            controller.separator2, controller.reviewIcon, controller.reviewLabel
+            controller.separator2, controller.reviewIcon, controller.reviewLabel, controller.lineLabel
         ])
         stack.orientation = .horizontal
         stack.spacing = 6

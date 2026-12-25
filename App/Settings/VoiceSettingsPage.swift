@@ -16,8 +16,14 @@ struct VoiceSettingsPage: View {
     @State private var cloudVoices: [VoiceService: Result<[CloudVoiceOption], Error>] = [:]
     @State private var pastedKey = ""
     @ObservedObject private var installer = KokoroInstaller.shared
+    @ObservedObject private var trial: VoicePreview
     @State private var refresh = 0
     @State private var error: String?
+
+    init(controller: AppController) {
+        self.controller = controller
+        trial = controller.subsystems.voice.voicePreview
+    }
 
     private var engine: SpeechEngineChoice { SpeechEngineChoice(rawValue: engineRaw) ?? .system }
     private var sample: String { SetupFactsProbe.sample(name: controller.memoryFiles?.profileField("Name") ?? SetupFactsProbe.firstName) }
@@ -37,6 +43,12 @@ struct VoiceSettingsPage: View {
                         Text(service.name).tag(SpeechEngineChoice.cloud(service).rawValue)
                     }
                 }
+                if let failure = trial.failure {
+                    SettingsDivider()
+                    StatusLabel(failure, .attention)
+                        .font(PerryTheme.Scale.body)
+                        .settingsRowPadding()
+                }
                 engineRows
                 SettingsDivider()
                 SettingsRow(title: "Speed") {
@@ -48,21 +60,24 @@ struct VoiceSettingsPage: View {
                         .frame(width: PerryTheme.Sizing.speechRateValueWidth, alignment: .trailing)
                 }
             }
-            PronunciationsCard(controller: controller)
-            SettingsCard(title: "Captions") {
-                SettingsRow(title: "Caption opacity") {
-                    InkSlider(value: $captionOpacity, range: 0.55...1.0, step: 0.05, label: "Caption opacity")
-                        .frame(width: 180)
-                    Text("\(captionOpacity * 100, specifier: "%.0f")%")
-                        .font(PerryTheme.Scale.value)
-                        .frame(width: PerryTheme.Sizing.captionOpacityValueWidth, alignment: .trailing)
+            SettingsAdvanced {
+                PronunciationsCard(controller: controller)
+                SettingsCard(title: "Captions") {
+                    SettingsRow(title: "Caption opacity") {
+                        InkSlider(value: $captionOpacity, range: 0.55...1.0, step: 0.05, label: "Caption opacity")
+                            .frame(width: 180)
+                        Text("\(captionOpacity * 100, specifier: "%.0f")%")
+                            .font(PerryTheme.Scale.value)
+                            .frame(width: PerryTheme.Sizing.captionOpacityValueWidth, alignment: .trailing)
+                    }
                 }
-            }
-            SettingsAdvanced(title: "Realtime voice") {
                 RealtimeVoiceSection(onError: { error = $0 })
             }
         }
         .settingsErrorDialog($error)
+        .task(id: engineRaw) {
+            if engine == .kokoro, KokoroVoice.isInstalled { KokoroHelper.shared.warm() }
+        }
         .onAppear {
             keyCapture.onSaved = { service, voices in
                 cloudVoices[service] = .success(voices)
@@ -70,7 +85,10 @@ struct VoiceSettingsPage: View {
                 controller.subsystems.voice.preview(sample, engine: .cloud(service))
             }
         }
-        .onDisappear { keyCapture.stop() }
+        .onDisappear {
+            keyCapture.stop()
+            trial.ended()
+        }
         .onChange(of: installer.downloading) { _, downloading in
             guard !downloading else { return }
             if let failure = installer.failure { error = failure } else { controller.subsystems.voice.preview(sample, engine: .kokoro) }
@@ -92,7 +110,7 @@ struct VoiceSettingsPage: View {
         switch engine {
         case .kokoro:
             if KokoroVoice.isInstalled {
-                VoiceChoices(voices: KokoroVoice.voices, preference: PerryPreferences.$kokoroVoice, fallback: KokoroVoice.defaultVoice) { id in
+                VoiceChoices(voices: KokoroVoice.voices, preference: PerryPreferences.$kokoroVoice, fallback: KokoroVoice.defaultVoice, waiting: trial.waiting?.voiceID) { id in
                     controller.subsystems.voice.preview(sample, engine: .kokoro, voiceID: id)
                 }
             } else {
@@ -122,7 +140,7 @@ struct VoiceSettingsPage: View {
                                        speechVoiceIdentifier = voice.identifier
                                        save()
                                    },
-                                   preview: { controller.subsystems.voice.previewSpeechVoice(voice) })
+                                   preview: { controller.subsystems.voice.previewSpeechVoice(voice, text: sample) })
                 }
                 .id(refresh)
                 SettingsDivider()
@@ -134,7 +152,7 @@ struct VoiceSettingsPage: View {
             if let key = service.storedKey() {
                 switch cloudVoices[service] {
                 case .success(let voices) where !voices.isEmpty:
-                    VoiceChoices(voices: voices, preference: PerryPreferences.cloudVoice(for: service), fallback: service.defaultVoice.id) { id in
+                    VoiceChoices(voices: voices, preference: PerryPreferences.cloudVoice(for: service), fallback: service.defaultVoice.id, waiting: trial.waiting?.voiceID) { id in
                         controller.subsystems.voice.preview(sample, engine: .cloud(service), voiceID: id)
                     }
                     .id(service)
@@ -227,13 +245,15 @@ struct VoiceSettingsPage: View {
 
 private struct VoiceChoices: View {
     let voices: [CloudVoiceOption]
+    let waiting: String?
     let preview: (String) -> Void
     @AppStorage private var selected: String
     @State private var query = ""
     @State private var expanded = false
 
-    init(voices: [CloudVoiceOption], preference: Preference<String?>, fallback: String, preview: @escaping (String) -> Void) {
+    init(voices: [CloudVoiceOption], preference: Preference<String?>, fallback: String, waiting: String?, preview: @escaping (String) -> Void) {
         self.voices = voices
+        self.waiting = waiting
         self.preview = preview
         _selected = AppStorage(wrappedValue: fallback, preference.key)
     }
@@ -282,7 +302,7 @@ private struct VoiceChoices: View {
         ForEach(matches) { option in
             SettingsDivider()
             VoiceOptionRow(name: option.name, detail: option.detail,
-                           isSelected: selected == option.id,
+                           isSelected: selected == option.id, isWaiting: waiting == option.id,
                            select: { selected = option.id },
                            preview: { preview(option.id) })
         }
@@ -293,19 +313,27 @@ private struct VoiceOptionRow: View {
     let name: String
     let detail: String?
     let isSelected: Bool
+    var isWaiting = false
     let select: () -> Void
     let preview: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             Button(action: preview) {
-                Image(systemName: "play.fill")
-                    .font(PerryTheme.Icon.utility).imageScale(.small)
-                    .frame(width: 24, height: 24)
-                    .background(PerryTheme.Colors.chip, in: Circle())
+                Group {
+                    if isWaiting {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(PerryTheme.Icon.utility).imageScale(.small)
+                    }
+                }
+                .frame(width: 24, height: 24)
+                .background(PerryTheme.Colors.chip, in: Circle())
             }
             .buttonStyle(.pressable)
-            .accessibilityLabel("Preview \(name)")
+            .disabled(isWaiting)
+            .accessibilityLabel(isWaiting ? "Getting \(name) ready" : "Preview \(name)")
             Button(action: select) {
                 HStack(spacing: 8) {
                     Text(name)

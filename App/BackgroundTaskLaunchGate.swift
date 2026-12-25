@@ -48,5 +48,4 @@ final class BackgroundTaskLaunchGate {
 enum BackgroundTaskResource: Hashable, Sendable {
     case application(String)
     case workspace(String)
-    case integration(String)
 }
