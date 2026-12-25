@@ -12,8 +12,11 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
     private let helper: URL?
     private let scopes: (any MCPScopeHost)?
     private let models: @Sendable () -> BrainModelDefaults
+    private let silenceLimit: Duration
 
-    public init(executable: URL, helper: URL?, scopes: (any MCPScopeHost)?, models: @escaping @Sendable () -> BrainModelDefaults = { BrainModelCatalog.claudeCode }) {
+    /// A healthy turn, thinking or writing a long tool call, sends a line every couple of seconds.
+    public init(executable: URL, helper: URL?, scopes: (any MCPScopeHost)?, models: @escaping @Sendable () -> BrainModelDefaults = { BrainModelCatalog.claudeCode }, silenceLimit: Duration = .seconds(30)) {
+        self.silenceLimit = silenceLimit
         self.executable = executable
         self.helper = helper
         self.scopes = scopes
@@ -128,6 +131,14 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             process.executableURL = executable
             process.arguments = arguments
             process.currentDirectoryURL = workspace
+            // Ten retries, the default, leave the user waiting three minutes with no word when there is no network.
+            // Five outlast a short drop in the middle of a task. Before any tool has run, two are waited for.
+            // The other two spare a start the connections it makes for updates and telemetry.
+            process.environment = [
+                "CLAUDE_CODE_MAX_RETRIES": "5",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "DISABLE_TELEMETRY": "1",
+            ].merging(ProcessInfo.processInfo.environment) { _, set in set }
             process.standardInput = input
             process.standardOutput = output
             process.standardError = errors
@@ -191,7 +202,14 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         let message = try Self.inputLine(for: request.messages)
         let spare = takeSpare(start)
         let running = try spare ?? Running(start, executable: executable, helper: helper, scopes: scopes, id: id)
-        running.runTools(with: executeTool)
+        let silence = Silence(limit: silenceLimit)
+        running.runTools(with: executeTool.map { run -> ToolExecutionHandler in
+            { @Sendable call in
+                silence.toolStarted()
+                defer { silence.toolEnded() }
+                return try await run(call)
+            }
+        })
         // The next guess at what is being said should not wait for a start either.
         if spare != nil, request.minimalReasoning || !request.tools.isEmpty { Task { keepSpares(start) } }
         let stop = running.turnStop, process = running.process, exits = running.exits, stderr = running.stderr
@@ -207,16 +225,41 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         }
         try? running.input.close()
 
-        var finished = false
+        var finished = false, retried: Int?
+        func failure(after status: Int, _ message: String) -> ModelProviderError? {
+            let kind: ModelProviderError.Kind? = switch status {
+            case 0: .network
+            case 429: .rateLimited(resetAt: nil)
+            case 500...: .http(status)
+            default: nil
+            }
+            return kind.map { ModelProviderError(kind: $0, provider: id, message: message) }
+        }
+        silence.heard()
+        let watch = Task {
+            while !Task.isCancelled {
+                let left = silence.left
+                if left <= .zero { return silence.expire { process.terminate() } }
+                try? await Task.sleep(for: left)
+            }
+        }
+        defer { watch.cancel() }
         do {
             func handle(_ line: String) throws {
+                silence.heard()
+                if let retry = Self.retry(line) {
+                    retried = retry.status
+                    // Nothing has been done yet, so the agent loop can ask again from the start.
+                    if retry.attempt > 2, !silence.ranTool,
+                       let error = failure(after: retry.status, "Claude Code is still failing after two retries.") { throw error }
+                } else if line.contains(#""type":"stream_event""#) { retried = nil }
                 guard let event = Self.event(from: line, provider: id) else { return }
                 switch event {
                 case .done(let reason):
                     finished = true
                     continuation.yield(.done(reason))
                 case .failure(let error):
-                    throw error
+                    throw retried.flatMap { failure(after: $0, error.localizedDescription) } ?? error
                 case .model(let modelEvent):
                     continuation.yield(modelEvent)
                 }
@@ -237,8 +280,39 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         for await _ in exits {}
         if let reason = stop.reason { throw reason }
         try Task.checkCancellation()
+        if silence.expired, !finished {
+            let message = "Claude Code sent nothing for \(silenceLimit.components.seconds) seconds."
+            throw retried.flatMap { failure(after: $0, message) } ?? ModelProviderError(kind: .network, provider: id, message: message)
+        }
         guard finished else {
             throw ModelProviderError(kind: .unavailable, provider: id, message: Self.failureMessage(stderr: stderr.text, status: process.terminationStatus))
+        }
+    }
+
+    /// A request the command line tool is about to send again. The status is 0 when nothing came back.
+    static func retry(_ line: String) -> (status: Int, attempt: Int)? {
+        guard line.contains(#""api_retry""#), let payload = try? JSONValue(parsing: Data(line.utf8)),
+              payload["type"]?.stringValue == "system", payload["subtype"]?.stringValue == "api_retry" else { return nil }
+        return (payload["error_status"]?.doubleValue.map { Int($0) } ?? 0, payload["attempt"]?.doubleValue.map { Int($0) } ?? 0)
+    }
+
+    /// How long since the command line tool last said anything, not counting while one of Perry's tools runs.
+    private final class Silence: @unchecked Sendable {
+        private let lock = NSLock(), limit: Duration
+        private var since = ContinuousClock.now, tools = 0, started = 0, gaveUp = false
+
+        init(limit: Duration) { self.limit = limit }
+
+        func heard() { lock.withLock { since = .now } }
+        func toolStarted() { lock.withLock { (tools, started) = (tools + 1, started + 1) } }
+        func toolEnded() { lock.withLock { (tools, since) = (tools - 1, .now) } }
+        var left: Duration { lock.withLock { tools > 0 ? limit : limit - (.now - since) } }
+        var ranTool: Bool { lock.withLock { started > 0 } }
+        var expired: Bool { lock.withLock { gaveUp } }
+
+        func expire(_ stop: () -> Void) {
+            lock.withLock { gaveUp = true }
+            stop()
         }
     }
 
