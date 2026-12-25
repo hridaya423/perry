@@ -227,11 +227,8 @@ enum MenuCommand {
         return nil
     }
 
-    /// "Where do I turn on the path bar?" and "what’s the shortcut for a new folder?" ask about a command instead of for it.
-    static func asked(_ goal: String, app: String, in entries: [Entry]) -> Entry? {
-        let said = QuickPick.spokenGoal(goal)
-        guard let asked = said.wholeMatch(of: #/(?:where (?:do|can|would|should) (?:i|you)|where's|where is|what(?:'s| is) the (?:keyboard )?shortcut (?:for|to))\s+(.+)/#) else { return nil }
-        var wanted = here(words(SpokenNumbers.key(String(asked.1))), app: words(app))
+    private static func asked(_ command: String, app: String, in entries: [Entry]) -> Entry? {
+        var wanted = here(words(SpokenNumbers.key(command)), app: words(app))
         if wanted.count > 1, ["find", "get", "use", "do", "click", "choose"].contains(wanted[0]) { wanted.removeFirst() }
         if wanted.count > 1, ["command", "option", "menu", "setting", "item", "button"].contains(wanted[wanted.count - 1]) { wanted.removeLast() }
         var names = names(wanted)
@@ -246,13 +243,17 @@ enum MenuCommand {
         return nil
     }
 
+    /// "Where do I turn on the path bar?" and "what’s the shortcut for a new folder?" ask about a command instead of for it.
     static func whereabouts(_ goal: String, app: String, pid: pid_t?) async -> String? {
-        guard QuickPick.languageSupported, let menus = await within(readLimit, { await reading(pid)?.entries.value }), let entry = asked(goal, app: app, in: menus.entries) else { return nil }
+        guard QuickPick.languageSupported else { return nil }
+        let said = QuickPick.spokenGoal(goal)
+        guard let question = said.wholeMatch(of: #/(?:where (?:do|can|would|should) (?:i|you)|where's|where is|what(?:'s| is) the (?:keyboard )?shortcut (?:for|to))\s+(.+)/#) else { return nil }
+        guard let menus = await within(readLimit, { await reading(pid)?.entries.value }), let entry = asked(String(question.1), app: app, in: menus.entries) else { return nil }
         let keys = menus.elements[entry.path].flatMap { element -> String? in
             guard let values = AXQuery.batch(element, [kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute]) else { return nil }
             return shortcut(values[0] as? String, modifiers: values[1] as? Int ?? 0)
         }
-        let title = words(entry.title), wants = words(QuickPick.spokenGoal(goal))
+        let title = words(entry.title), wants = words(said)
         // Offering to hide it means it is showing.
         let already = title.first == "hide" && (wants.contains("show") || wants.contains("on")) ? "It’s already showing. " : ""
         return already + told(entry, keys: keys)
