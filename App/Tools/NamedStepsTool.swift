@@ -89,6 +89,13 @@ struct NamedStepsTool: DraftedToolExecutor {
     private var spots: SpotRunner { SpotRunner(worker: worker, onActuation: onActuation) }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+        if call.id.hasPrefix(Self.documentPrefix) {
+            guard !context.unattended, context.draft == nil,
+                  let feed = worker.observations.takeDocumentWrite(call, runID: context.runID) else {
+                return .text(call.id, "The document write is unavailable.", isError: true)
+            }
+            return try await run(feed, context: context)
+        }
         if let draft = context.draft, !context.unattended { return try await run(StepFeed(call: call, draft: draft), context: context) }
         var steps: [OnePlan.Step] = []
         for text in call.arguments["steps"]?.arrayValue?.compactMap(\.stringValue) ?? [] {
@@ -263,6 +270,11 @@ struct NamedStepsTool: DraftedToolExecutor {
                         receipts += try await spots.run(group, isFresh: receipts.isEmpty, beforeKeys: Self.isKeys(feed.steps.dropFirst(group.count).first), context: context)
                         feed.removeFirst(group.count)
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), ![.scroll, .hover].contains(group.last?.action))
+                    case .type(let text) where feed.isDocumentWrite:
+                        guard let receipt = try await write(text, documentOnly: true, context: context) else { throw Stopped(reason: Self.missing(step)) }
+                        receipts.append(receipt)
+                        feed.removeFirst()
+                        continue
                     case .press, .type:
                         let named = feed.steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key, .spot, .wait, .hold, .sum, .find, .file: false } }
                         if receipts.isEmpty, feed.steps.count == 1, case .type(let text) = step,
@@ -1051,10 +1063,11 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     /// Nil when the cursor isn't in a document.
-    func write(_ text: String, mayReplace: Bool = false, isInField: Bool = false, context: ToolContext) async throws -> String? {
+    func write(_ text: String, documentOnly: Bool = false, mayReplace: Bool = false, isInField: Bool = false, context: ToolContext) async throws -> String? {
         if !isInField, worker.observations.errand(runID: context.runID).awaitsNew { try await newDocument(context) }
         guard let front = await front(context.runID), isInField || CursorText.document(front.processID) != nil, let window = VerifiedAXSession.frontTarget(front) else { return nil }
         try mayLose(CursorText.selection(front.processID), mayReplace: mayReplace, runID: context.runID)
+        guard !documentOnly || !NativeDocumentInput.terminals.contains(front.bundleID ?? "") else { return nil }
         try await context.checkContinuation()
         let was = CursorText.contents(window.processID), isUsers = worker.observations.errand(runID: context.runID).objection(toLosing: was) != nil
         defer { if !isUsers, let made = CursorText.contents(window.processID) { worker.observations.filled(made, runID: context.runID) } }

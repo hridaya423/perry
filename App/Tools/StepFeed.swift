@@ -118,6 +118,13 @@ struct StepFeed {
     private var states: AsyncStream<ToolDraft.State>.Iterator?
     private var taken = 0
 
+    private(set) var isDocumentWrite = false
+
+    init(documentText: String, call: ToolCall) {
+        self.init([.type(documentText)], call: call)
+        isDocumentWrite = true
+    }
+
     init(_ steps: [OnePlan.Step], call: ToolCall) {
         (self.steps, self.call, draft) = (steps, call, nil)
         texts = call.arguments["steps"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -141,7 +148,7 @@ struct StepFeed {
 
     private func asSaid(_ step: OnePlan.Step) -> OnePlan.Step {
         switch step {
-        case .type(let text): .type(Errand.asSaid(text, in: request))
+        case .type(let text) where !isDocumentWrite: .type(Errand.asSaid(text, in: request))
         case .spot(let spot) where spot.isDescribed && !looksUp: Self.named(spot)
         default: step
         }

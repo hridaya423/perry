@@ -1,4 +1,5 @@
 import Foundation
+import PerryBrain
 
 /// What the user asked for and what Perry has done about it so far, kept for as long as the run lasts.
 struct Errand: Sendable {
@@ -7,6 +8,7 @@ struct Errand: Sendable {
     var places = Places.pixels
     var aim: Aim?
     var done: [String] = []
+    var documentWrite: (call: ToolCall, text: String)?
     var typed: [String] = []
     /// What was asked about already. Only the model can tell a reworded part from a missed one, so each is asked about once.
     var asked: Set<String> = []

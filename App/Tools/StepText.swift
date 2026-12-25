@@ -4,6 +4,17 @@ import PerryBrain
 /// Steps as models write them, and as they are told back.
 extension NamedStepsTool {
     private static let maxTextBytes = 40_000
+    static let documentPrefix = "document-"
+
+    static func documentWrite(_ text: String, goal: String, observations: AgentObservationStore, runID: UUID) -> QuickPick.Choice? {
+        let line = told(.type(text))
+        guard line.utf8.count <= maxTextBytes, text.contains(where: { !$0.isWhitespace }),
+              CursorText.typable(text) == text, OnePlan.mayWrite(text, for: goal) else { return nil }
+        let call = ToolCall(id: documentPrefix + UUID().uuidString, name: name, arguments: .object(["steps": .array([.string(line)]), "quiet": .bool(true)]))
+        observations.prepareDocumentWrite(text, call: call, runID: runID)
+        return .init(call: call, receipt: CursorText.receipt(text), preparation: nil)
+    }
+
     private static let shortcut = #/(?i)^(?:cmd|command|ctrl|control|opt|option|alt|shift)\+\S{1,9}$/#
 
     static func parse(_ text: String) -> [OnePlan.Step]? {
