@@ -42,7 +42,7 @@ struct OnePlan: Equatable, Sendable {
 
         /// Taking a request apart and joining it up again puts "then" where the user said "and", or only paused.
         static func key(_ goal: String) -> String {
-            SpokenNumbers.key(goal).split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
+            SpokenNumbers.rehearsalKey(goal, ignoringConnectors: true)
         }
 
         func changed(to new: Question) -> String {
@@ -580,6 +580,27 @@ enum SpokenNumbers {
     private static func decimals(after index: Int, in words: [String]) -> [Int]? {
         let digits = words.dropFirst(index + 1).prefix { units[$0].map { $0 < 10 } == true }.compactMap { units[$0] }
         return digits.isEmpty ? nil : digits
+    }
+
+    /// Operators and their positions can change the request even when all the words match.
+    static func rehearsalKey(_ text: String, ignoringConnectors: Bool = false) -> String {
+        let plain: String
+        if text.contains("-") {
+            plain = text.lowercased().replacing(#/\b(\p{L}+)-(\p{L}+)\b/#) { match in
+                guard tens[String(match.1)] != nil, let unit = units[String(match.2)], (1...9).contains(unit) else {
+                    return String(match.0)
+                }
+                return "\(match.1) \(match.2)"
+            }
+        } else {
+            plain = text
+        }
+        if plain.contains(where: { !$0.isLetter && !$0.isNumber && !$0.isWhitespace && !".,!?%’'".contains($0) }) {
+            return text
+        }
+        let words = key(text)
+        guard ignoringConnectors else { return words }
+        return words.split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
     }
 
     static func key(_ text: String) -> String {
