@@ -102,6 +102,8 @@ final class NeuralSpeechPlayer {
     static let maxScheduledAheadFrames = 24_000 * 5
     /// Short enough that a piece played again after the sound moves to another device isn't noticed as a repeat.
     private static let pieceBytes = 9_600
+    /// How long after the last sentence a cloud voice that never answered is left alone.
+    private static let unansweredRest: Duration = .seconds(30)
 
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
@@ -121,6 +123,7 @@ final class NeuralSpeechPlayer {
     private var tuner = PCMBufferTuner()
     private var previousText: String?
     private var shutdown: DispatchWorkItem?
+    private var unanswered: (error: Error, until: ContinuousClock.Instant)?
 
     private var active: (voice: any NeuralVoice, routeKey: String?)?
 
@@ -171,11 +174,16 @@ final class NeuralSpeechPlayer {
             guard let self, self.generation == generation, !Task.isCancelled else { return }
             await self.waitForRoom(generation: generation)
             guard self.generation == generation, !Task.isCancelled else { return }
-            let stream = voice.audio(for: text, previous: previous)
+            var skipped: AsyncThrowingStream<Data, Error>?
+            if voice is CloudVoice, let unanswered = self.unanswered, unanswered.until > .now {
+                self.unanswered?.until = .now + Self.unansweredRest
+                skipped = AsyncThrowingStream { $0.finish(throwing: unanswered.error) }
+            }
+            let stream = skipped ?? voice.audio(for: text, previous: previous)
             self.warmAudioEngineIfNeeded()
+            var sawFirstChunk = false
             do {
                 var chunker = PCMChunker()
-                var sawFirstChunk = false
                 for try await chunk in stream {
                     guard self.generation == generation else { return }
                     if !sawFirstChunk {
@@ -189,6 +197,12 @@ final class NeuralSpeechPlayer {
                 if let tail = chunker.finish() { self.schedule(tail, generation: generation) }
             } catch {
                 guard self.generation == generation else { return }
+                if skipped == nil, !sawFirstChunk, voice is CloudVoice, (error as? URLError)?.code == .timedOut {
+                    self.unanswered = (error, .now + Self.unansweredRest)
+                }
+                // The next sentence is fetched while this voice is still talking; the fallback must not talk over it.
+                await self.waitForRoom(generation: generation, frames: 0)
+                guard self.generation == generation else { return }
                 self.onFailure(text, error)
             }
             guard self.generation == generation else { return }
@@ -197,8 +211,8 @@ final class NeuralSpeechPlayer {
         }
     }
 
-    private func waitForRoom(generation: Int) async {
-        while self.generation == generation, scheduledFrames > Self.maxScheduledAheadFrames, !Task.isCancelled {
+    private func waitForRoom(generation: Int, frames: Int = maxScheduledAheadFrames) async {
+        while self.generation == generation, scheduledFrames > frames, !Task.isCancelled {
             await withCheckedContinuation { roomWaiter = $0 }
         }
     }
@@ -218,6 +232,7 @@ final class NeuralSpeechPlayer {
         playback += 1
         previousText = nil
         active = nil
+        unanswered = nil
         player.stop()
         releaseRoomWaiter()
         scheduleShutdown()
@@ -564,6 +579,10 @@ struct CloudVoice: NeuralVoice {
 
     var spellsNumbers: Bool { provider == .elevenLabs }
 
+    /// Limits only the wait for the first audio; a stream that has started may be as slow as it likes.
+    /// OpenAI's slowest healthy starts come close to four seconds; the others answer within one.
+    var firstAudioLimit: TimeInterval { provider == .openAI ? 5 : 3 }
+
     func prewarm() {
         provider.warmConnection(session: session)
     }
@@ -572,11 +591,16 @@ struct CloudVoice: NeuralVoice {
         let request = provider.speechRequest(text: text, voiceID: voiceID, key: key, previous: previous, speed: speed)
         let provider = provider
         let session = session
+        let limit = firstAudioLimit
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let task = session.dataTask(with: request)
-            task.delegate = SpeechStreamDelegate(provider: provider, continuation: continuation)
+            let delegate = SpeechStreamDelegate(provider: provider, continuation: continuation)
+            task.delegate = delegate
             continuation.onTermination = { _ in task.cancel() }
             task.resume()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit) { [weak delegate] in
+                delegate?.giveUpIfSilent()
+            }
         }
     }
 }
@@ -584,6 +608,16 @@ struct CloudVoice: NeuralVoice {
 private final class SpeechStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let provider: CloudVoiceProvider
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
+    private let heard = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+
+    func giveUpIfSilent() {
+        let silent = heard.withLock { heard in
+            guard heard == nil else { return false }
+            heard = false
+            return true
+        }
+        if silent { continuation.finish(throwing: URLError(.timedOut)) }
+    }
 
     init(provider: CloudVoiceProvider, continuation: AsyncThrowingStream<Data, Error>.Continuation) {
         self.provider = provider
@@ -603,7 +637,11 @@ private final class SpeechStreamDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        continuation.yield(data)
+        let wanted = heard.withLock { heard in
+            if heard == nil { heard = true }
+            return heard == true
+        }
+        if wanted { continuation.yield(data) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
