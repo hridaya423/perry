@@ -127,7 +127,12 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             process.currentDirectoryURL = workspace
             // Ten retries, the default, leave the user waiting three minutes with no word when there is no network.
             // Five outlast a short drop in the middle of a task. Before any tool has run, two are waited for.
-            process.environment = ["CLAUDE_CODE_MAX_RETRIES": "5"].merging(ProcessInfo.processInfo.environment) { _, set in set }
+            // The other two spare a start the connections it makes for updates and telemetry.
+            process.environment = [
+                "CLAUDE_CODE_MAX_RETRIES": "5",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "DISABLE_TELEMETRY": "1",
+            ].merging(ProcessInfo.processInfo.environment) { _, set in set }
             process.standardInput = input
             process.standardOutput = output
             process.standardError = errors
