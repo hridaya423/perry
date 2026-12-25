@@ -400,7 +400,13 @@ struct OnePlan: Equatable, Sendable {
 
     /// Typing something the user never said needs the full agent.
     static func wasDictated(_ text: String, in goal: String) -> Bool {
-        guard " \(words(SpokenNumbers.key(goal))) ".contains(" \(words(SpokenNumbers.key(text))) ") else { return false }
+        let spoken = SpokenNumbers.key(goal), typed = SpokenNumbers.key(text)
+        guard " \(words(spoken)) ".contains(" \(words(typed)) ") else { return false }
+
+        let prose = #/(?:\p{L}+[.,!?;:]?(?:\s+|$))+/#
+        if goal.wholeMatch(of: prose) != nil && text.wholeMatch(of: prose) != nil {
+            return !typed.isEmpty && " \(spoken) ".contains(" \(typed) ")
+        }
 
         // Normalize speech within runs of words. Keep signs, operators and embedded punctuation in place.
         func value(_ input: String) -> String {
@@ -417,7 +423,13 @@ struct OnePlan: Equatable, Sendable {
                 .replacing(#/\s+/#, with: " ")
         }
         let wanted = value(text)
-        return !wanted.isEmpty && " \(value(goal)) ".contains(" \(wanted) ")
+        guard !wanted.isEmpty else { return false }
+        if " \(value(goal)) ".contains(" \(wanted) ") { return true }
+
+        // Quotes can delimit dictated text. A lone quote can be a unit of measure.
+        return goal.matches(of: #/(?:^|\s)(“[^”]+”|"[^"]+"|‘.+?’|'.+?')(?=[.,!?;:]?(?:\s|$))/#).contains {
+            value(String($0.1.dropFirst().dropLast())) == wanted
+        }
     }
 
     private static func mayType(_ text: String, into field: VerifiedControl, goal: String) -> Bool {
