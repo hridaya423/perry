@@ -35,9 +35,7 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
     static func at(_ point: CGPoint, pid: pid_t) -> AXUndoControl? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
-              let hit else { return nil }
+        guard let hit = AXQuery.hit(app, at: point) else { return nil }
         var element = hit
         for _ in 0..<3 {
             if knownRoles.contains(AXQuery.string(element, kAXRoleAttribute) ?? "") { break }

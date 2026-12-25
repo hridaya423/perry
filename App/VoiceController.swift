@@ -460,37 +460,9 @@ final class VoiceController: NSObject, ObservableObject {
         hooks.setStatus(error?.localizedDescription ?? "I couldn’t hear you. Type your message instead.")
     }
 
-    static func bluetoothPrerollDelay(isBluetooth: Bool) -> TimeInterval {
-        isBluetooth ? 0.6 : 0
-    }
-
     private func handleAudioRouteChange(_ deviceName: String) {
         realtimeVoiceSession?.refreshAudioRoute()
-        guard isSpeaking else { return }
-        let preroll = Self.bluetoothPrerollDelay(
-            isBluetooth: AudioRouteMonitor.defaultOutputIsBluetooth()
-        )
-        if preroll > 0 {
-            PerfMark.markDynamic("audio.preroll.bt")
-            DispatchQueue.main.asyncAfter(deadline: .now() + preroll) { [weak self] in
-                self?.announceRouteSwitch(deviceName)
-            }
-        } else {
-            announceRouteSwitch(deviceName)
-        }
-    }
-
-    private func announceRouteSwitch(_ deviceName: String) {
-        guard isSpeaking else { return }
-        let reply = currentSpeechText
-        let routeMessage = "I switched the reply to \(deviceName)."
-        hooks.setStatus("Audio moved to \(deviceName).")
-        speak(routeMessage)
-        guard let reply else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, self.isSpeaking, self.currentSpeechText == routeMessage else { return }
-            self.speak(reply)
-        }
+        if isSpeaking { hooks.setStatus("Audio moved to \(deviceName).") }
     }
 
     private func handleMutedOutput() {

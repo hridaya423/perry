@@ -156,6 +156,17 @@ private struct HangingVoice: NeuralVoice {
     }
 }
 
+private struct ToneVoice: NeuralVoice {
+    let seconds: Double
+    var spellsNumbers: Bool { false }
+    func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream {
+            $0.yield(Data(count: Int(seconds * 24_000) * 2))
+            $0.finish()
+        }
+    }
+}
+
 @MainActor
 final class NeuralSpeechPlayerTests: XCTestCase {
     func testStopAbandonsTheClauseBeingSynthesizedAndNeverStartsTheNext() async throws {
@@ -172,6 +183,21 @@ final class NeuralSpeechPlayerTests: XCTestCase {
         XCTAssertNil(player.activeVoice(forRouteKey: "a"))
         await fulfillment(of: [abandoned], timeout: 5)
         try await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// A headset that changes mode, or sound that moves to another device, stops the engine in the middle of a sentence.
+    func testSpeechCarriesOnAfterTheSoundMovesToAnotherDevice() async throws {
+        let player = NeuralSpeechPlayer()
+        let finished = expectation(description: "said to the end")
+        player.onIdle = { finished.fulfill() }
+        let started = ContinuousClock.now
+        player.enqueue("One.", voice: ToneVoice(seconds: 0.6))
+        try await Task.sleep(for: .milliseconds(200))
+        player.engine.stop()
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: player.engine)
+        await fulfillment(of: [finished], timeout: 5)
+        XCTAssertGreaterThan(ContinuousClock.now - started, .milliseconds(550), "the rest of the sentence was dropped")
+        XCTAssertFalse(player.isSpeaking)
     }
 
     func testAFailedSentenceIsHandedBackToBeSpokenAnotherWay() async throws {

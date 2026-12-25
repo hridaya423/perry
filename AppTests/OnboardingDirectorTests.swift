@@ -45,35 +45,30 @@ final class OnboardingDirectorTests: XCTestCase {
         director.stop()
     }
 
-    func testSkippingTheInterviewBeatStopsAnImportInProgress() async throws {
-        let director = OnboardingDirector()
-        director.start(resume: false)
-        while director.beat != .interview { director.skip() }
-        let importEnded = expectation(description: "Import task was released")
-        var importWasCancelled = false
-        let model = director.interviewModel {
-            InterviewModel(name: "Ada", effects: .init(
-                complete: { _ in "" },
-                listensAfterSpeaking: false,
-                importMemory: { _ in
-                    try? await Task.sleep(for: .seconds(30))
-                    importWasCancelled = Task.isCancelled
-                    importEnded.fulfill()
-                    return nil
-                }
-            ))
-        }
-        model.confirmPronunciation()
-        model.answer(nil)
-        model.chooseImport(.chatGPT)
-        model.allowImport(true)
-        model.facts.work = "Designer"
-        XCTAssertEqual(model.step, .importing(.chatGPT))
+    func testSettingsOpensWithoutWaitingForPerryToFinishSpeaking() async {
+        var effects = OnboardingDirector.Effects()
+        effects.permissionProbe = { self.denied }
+        effects.say = { _ in while !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) } }
+        let settled = expectation(description: "Settings opened")
+        effects.grant = { _ in settled.fulfill() }
+        let director = OnboardingDirector(effects: effects)
+        director.start()
         director.skip()
-        XCTAssertEqual(model.step, .summary)
-        await fulfillment(of: [importEnded], timeout: 2)
-        XCTAssertTrue(importWasCancelled)
-        XCTAssertEqual(model.step, .summary)
+        director.skip()
+        let asking = Task { await director.grant(.screenRecording) }
+        await fulfillment(of: [settled], timeout: 1)
+        asking.cancel()
         director.stop()
+    }
+
+    func testSetupLeftAtTheOldLastStepsComesBackAtTheNewOne() throws {
+        for old in ["interview", "firstGoal"] {
+            let defaults = try suite()
+            defaults.set(old, forKey: "perry.onboarding.beat")
+            let director = OnboardingDirector(defaults: defaults)
+            director.start()
+            XCTAssertEqual(director.beat, .firstRequest, old)
+            director.stop()
+        }
     }
 }

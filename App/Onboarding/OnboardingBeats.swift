@@ -28,33 +28,8 @@ struct HomeOnboardingView: View {
             }
         case .access:
             AccessBeat(director: director)
-        case .interview:
-            if let controller = model.deps.controller {
-                InterviewBeat(
-                    director: director,
-                    model: director.interviewModel { InterviewModel(
-                        name: controller.memoryFiles?.profileField("Name") ?? OnboardingDirector.suggestedName(saved: nil, fullName: NSFullUserName()),
-                        effects: .init(
-                            complete: controller.subsystems.brain.hasSavedChoice || controller.subsystems.brain.onDeviceRouteAvailable
-                                ? { try await controller.subsystems.brain.completeText($0) } : nil,
-                            save: { facts in Task { await controller.saveInterview(facts) } },
-                            saveNotes: { facts in Task { await controller.saveImportedFacts(facts) } },
-                            sayName: { controller.subsystems.voice.speak($0) },
-                            say: { await controller.subsystems.voice.speakAndWait($0) },
-                            importMemory: { await controller.importMemory(from: $0) }
-                        )
-                    ) },
-                    cloudLine: InterviewModel.cloudLine(choice: controller.subsystems.brain.modelChoice, hasSavedChoice: controller.subsystems.brain.hasSavedChoice),
-                    appChips: InterviewModel.appChips()
-                )
-            }
-        case .firstGoal:
-            FirstGoalBeat(
-                director: director,
-                model: model,
-                goal: FirstGoal.savedGoal(in: model.deps.controller?.memoryFiles) ?? "",
-                installedApps: FirstGoal.installedApps()
-            )
+        case .firstRequest:
+            FirstRequestBeat(director: director, model: model)
         case nil:
             EmptyView()
         }

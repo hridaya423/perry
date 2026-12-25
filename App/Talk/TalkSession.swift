@@ -748,19 +748,36 @@ final class TalkSession: ObservableObject {
     }
 
     private func observationForTurn(hint: ScreenTargetHint) async throws -> GuideObservation {
-        guard let captureTask else { return try await services.capture() }
-        let startedAt = captureStartedAt
-        let observation = try await captureTask.value
-        self.captureTask = nil
-        let age = startedAt.map { services.now() - $0 } ?? 0
-        guard TalkCaptureFreshness.isUsable(
-            processID: observation.processID, windowID: observation.windowID, hint: hint, age: age
-        ) else {
-            PerfMark.mark("talk.capture_stale")
-            try Task.checkCancellation()
-            return try await services.capture()
+        try await lookOrGoWithout(hint) {
+            guard let captureTask = self.captureTask else { return try await self.services.capture() }
+            let startedAt = self.captureStartedAt
+            let observation = try await captureTask.value
+            self.captureTask = nil
+            let age = startedAt.map { self.services.now() - $0 } ?? 0
+            guard TalkCaptureFreshness.isUsable(
+                processID: observation.processID, windowID: observation.windowID, hint: hint, age: age
+            ) else {
+                PerfMark.mark("talk.capture_stale")
+                try Task.checkCancellation()
+                return try await self.services.capture()
+            }
+            return observation
         }
-        return observation
+    }
+
+    /// "Open my browser" needs no window, so a request goes on without one when there is none to look at.
+    func lookOrGoWithout(_ hint: ScreenTargetHint, _ look: () async throws -> GuideObservation) async throws -> GuideObservation {
+        do {
+            return try await look()
+        } catch let error as ScreenError {
+            try Task.checkCancellation()
+            PerfMark.markDynamic("talk.no_look.\(error)")
+            let isOwn = hint.processID == ProcessInfo.processInfo.processIdentifier
+            return GuideObservation(
+                snapshot: AXSnapshot(appBundleID: isOwn ? "" : hint.bundleID ?? "", windowTitle: "", elements: []),
+                processID: isOwn ? nil : hint.processID
+            )
+        }
     }
 
     private func stream(events: AsyncStream<AgentLoopEvent>, observation: GuideObservation) async throws {

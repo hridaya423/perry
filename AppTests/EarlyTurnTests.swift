@@ -59,6 +59,7 @@ final class EarlyTurnTests: XCTestCase {
         let read = await Task.detached {
             let app = AXUIElementCreateApplication(getpid())
             return AXQuery.string(app, kAXRoleAttribute) != nil || AXQuery.batch(app, [kAXRoleAttribute]) != nil
+                || AXQuery.answer(app, at: .zero).error == .success || Keys.isAnswering(getpid())
         }.value
         XCTAssertFalse(read, "SwiftUI can lock up for good, and the request with it")
     }
