@@ -8,7 +8,7 @@ import { exposure } from '../src/flight/exposure';
 import { skyPDF } from '../src/pdf';
 
 const samples = ['Start a stopwatch', 'Export a PDF', 'Write a note'];
-const duration = 3765;
+const duration = 3200;
 function Clock() {
   return (
     <svg className="clock" aria-hidden="true" viewBox="0 0 100 100">
@@ -108,31 +108,31 @@ function Sentence({ value, finished }) {
           <Clock />
         </span>
       </div>
-      <div className="line" data-active={value > 0.3}>
-        go to the <em style={{ '--draw': Math.min(1, Math.max(0, (value - 0.42) * 5)) }}>stopwatch</em>
-        <span className="object" data-active={value > 0.58}>
+      <div className="line" data-active={value > 0.375}>
+        go to the <em style={{ '--draw': Math.min(1, Math.max(0, (value - 0.49) * 5)) }}>stopwatch</em>
+        <span className="object" data-active={value > 0.62}>
           <Tools />
-          <span className="hand" data-active={value > 0.6 && value < 0.96}>
+          <span className="hand" data-active={value > 0.65 && value < 0.96}>
             <Pointer />
           </span>
         </span>
       </div>
-      <div className="line" data-active={value > 0.735}>
+      <div className="line" data-active={value > 0.68}>
         and start it. {finished ? <Stopwatch /> : <span className="zeros">00:00.00</span>}
       </div>
     </div>
   );
 }
 const peaks = [
-  0, 2, 27, 38, 38, 41, 41, 40, 39, 38, 34, 28, 16, 10, 6, 3, 7, 16, 37, 40, 39, 39, 41, 40, 41, 36, 25, 13,
-  8, 13, 11, 12, 11, 9, 16, 36, 36, 40, 37, 39, 36, 40, 37, 36, 36, 36, 33, 30, 32, 30, 25, 28, 23, 19, 12, 7,
-  3, 1, 1, 4, 4, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 7, 12, 24, 40, 40, 37, 39, 39, 38, 38, 38,
-  34, 22, 13, 8, 10, 19, 21, 19, 33, 41, 35, 27, 21, 17, 14, 27, 37, 39, 38, 31, 25, 19, 15, 18, 18, 16, 9, 3,
-  1, 7, 15, 28, 39, 39, 39, 38, 36, 39, 37, 36, 37, 32, 26, 12, 7, 4, 4, 4, 7, 16, 29, 37, 36, 40, 39, 40, 38,
-  41, 37, 40, 38, 36, 36, 35, 35, 34, 28, 32, 30, 24, 27, 22, 19, 10, 6, 1, 1, 5, 10, 16, 17, 14, 12, 10, 5,
-  3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 24, 35, 36, 39, 38, 41, 41, 43, 39, 28, 19, 15, 16, 16, 17,
-  15, 9, 3, 1, 6, 16, 26, 40, 39, 38, 38, 35, 37, 37, 37, 36, 35, 30, 23, 24, 33, 37, 37, 36, 33, 28, 31, 27,
-  21, 13, 8, 4, 1, 1, 4, 4, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 4, 25, 39, 40, 40, 40, 40, 38, 36, 20, 10, 5, 2, 2, 6, 16, 19, 33, 33, 29, 33, 32, 29, 31,
+  30, 23, 16, 10, 26, 20, 14, 11, 9, 10, 23, 36, 39, 40, 39, 36, 35, 33, 29, 30, 27, 29, 30, 24, 18, 13,
+  11, 11, 7, 3, 2, 1, 3, 13, 8, 8, 8, 8, 6, 4, 3, 2, 1, 1, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+  2, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 0, 1, 9, 25, 13, 30, 40, 40, 40, 38, 39, 40, 36, 25, 23,
+  38, 40, 25, 17, 12, 14, 17, 30, 35, 35, 26, 23, 22, 19, 17, 17, 16, 20, 18, 5, 4, 19, 13, 40, 40, 37,
+  40, 37, 40, 34, 35, 26, 22, 14, 5, 2, 2, 3, 10, 8, 26, 26, 34, 39, 38, 36, 38, 37, 40, 36, 38, 33, 27,
+  28, 21, 16, 8, 9, 10, 14, 18, 17, 21, 15, 15, 7, 3, 8, 19, 19, 23, 23, 26, 31, 30, 28, 28, 25, 18, 17,
+  17, 17, 17, 18, 19, 18, 8, 4, 5, 20, 32, 39, 37, 40, 38, 35, 32, 31, 29, 27, 26, 21, 13, 12, 19, 19, 18,
+  18, 16, 13, 15, 6, 7, 4, 13, 12, 11, 11, 9, 9, 6, 4, 3, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 ];
 const waveform = peaks.map((h, i) => 'M' + (i * 4 + 2) + ' ' + (42 - h) + 'v' + (2 * h + 2)).join('');
 function Wave({ value, seek }) {
@@ -395,7 +395,7 @@ export default function Examples() {
     <section id="examples" ref={section} aria-label="Interactive examples" tabIndex="-1">
       <audio
         ref={audio}
-        src="/clock.mp3"
+        src="/clock.mp3?v=will"
         preload="metadata"
         onPlay={() => play(true)}
         onEnded={() => {
