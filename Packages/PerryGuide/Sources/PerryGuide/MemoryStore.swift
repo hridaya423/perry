@@ -202,7 +202,7 @@ public actor MemoryStore {
         if remaining > 0 {
             chosen += Self.topScored(eligible, query: query, limit: min(8, remaining), vectors: &vectors)
         }
-        guard !chosen.isEmpty else { return nil }
+        guard !Task.isCancelled, !chosen.isEmpty else { return nil }
         let ordered = query?.isEmpty == false ? chosen : chosen.sorted { $0.createdAt < $1.createdAt }
         return ordered.map { record in
             let app = record.appBundleID.map { " · \($0)" } ?? ""
@@ -247,7 +247,7 @@ public actor MemoryStore {
     private static func topScored(
         _ records: [MemoryRecord], query: String?, limit: Int, vectors: inout RecordVectors
     ) -> [MemoryRecord] {
-        guard limit > 0, !records.isEmpty else { return [] }
+        guard !Task.isCancelled, limit > 0, !records.isEmpty else { return [] }
         let recent = records.enumerated().sorted { left, right in
             left.element.createdAt == right.element.createdAt
                 ? left.offset < right.offset
@@ -257,24 +257,29 @@ public actor MemoryStore {
             return recent.prefix(limit).map(\.element)
         }
         // Only revision 1 has been checked against NaturalLanguage's rounding near the cutoff.
-        guard embedding.revision == 1 else {
-            vectors = RecordVectors()
-            return recent.enumerated().map { offset, entry in
-                Scored(record: entry.element, distance: embedding.distance(between: query, and: entry.element.summary),
-                       offset: offset)
-            }.sorted(by: isBetter).prefix(limit).map(\.record)
-        }
-        let question = embedding.vector(for: query)
+        let useVectors = embedding.revision == 1
+        let question = useVectors ? embedding.vector(for: query) : nil
+        if !useVectors { vectors = RecordVectors() }
         let norm = question.map { sqrt(vDSP.dot($0, $0)) } ?? 0
-        var scores = recent.enumerated().map { offset, entry in
+        var scores: [Scored] = []
+        scores.reserveCapacity(recent.count)
+        for (offset, entry) in recent.enumerated() {
+            guard !Task.isCancelled else { return [] }
             let record = entry.element
             if let question, norm > 0, let vector = vectors.vector(for: record, embedding: embedding),
                vector.count == question.count {
                 let distance = 1 - vDSP.dot(question, vector) / (norm * sqrt(vDSP.dot(vector, vector)))
-                if distance.isFinite { return Scored(record: record, distance: distance, offset: offset) }
+                if distance.isFinite {
+                    scores.append(Scored(record: record, distance: distance, offset: offset))
+                    continue
+                }
             }
-            return Scored(record: record, distance: embedding.distance(between: query, and: record.summary), offset: offset)
-        }.sorted(by: isBetter)
+            let distance = embedding.distance(between: query, and: record.summary)
+            scores.append(Scored(record: record, distance: distance, offset: offset))
+        }
+        guard !Task.isCancelled else { return [] }
+        scores.sort(by: isBetter)
+        guard norm > 0 else { return scores.prefix(limit).map(\.record) }
 
         // NaturalLanguage rounds differently from vDSP. Resolve close neighbors on both sides of the cutoff.
         var start = 0
@@ -284,13 +289,17 @@ public actor MemoryStore {
                 end += 1
             }
             if end > start + 1 {
-                scores.replaceSubrange(start..<end, with: scores[start..<end].map { score in
-                    Scored(record: score.record, distance: embedding.distance(between: query, and: score.record.summary),
-                           offset: score.offset)
-                }.sorted(by: isBetter))
+                for index in start..<end {
+                    guard !Task.isCancelled else { return [] }
+                    let score = scores[index]
+                    let distance = embedding.distance(between: query, and: score.record.summary)
+                    scores[index] = Scored(record: score.record, distance: distance, offset: score.offset)
+                }
+                scores[start..<end].sort(by: isBetter)
             }
             start = end
         }
+        guard !Task.isCancelled else { return [] }
         return scores.prefix(limit).map(\.record)
     }
 
