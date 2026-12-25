@@ -63,6 +63,19 @@ struct TranscriptStability: Equatable {
     }
 
     private static func revisesEarlierWord(from old: String, to new: String) -> Bool {
+        if let last = old.last, !last.isWhitespace {
+            guard let separator = old.lastIndex(where: \.isWhitespace) else { return false }
+            let start = old.index(after: separator)
+            let count = old.utf8.distance(from: old.startIndex, to: start)
+            // Keep possible grapheme extensions of the separator on the full comparison path.
+            let unchanged = new.utf8.withContiguousStorageIfAvailable { bytes in
+                guard bytes.count > count, bytes[count] < 128 else { return false }
+                return old.utf8.withContiguousStorageIfAvailable {
+                    $0.prefix(count).elementsEqual(bytes.prefix(count))
+                } ?? false
+            }
+            if unchanged == true { return false }
+        }
         let before = old.split(whereSeparator: \.isWhitespace)
         let after = new.split(whereSeparator: \.isWhitespace)
         guard before.count >= 2, !after.isEmpty else { return false }
