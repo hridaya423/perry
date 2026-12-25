@@ -400,7 +400,24 @@ struct OnePlan: Equatable, Sendable {
 
     /// Typing something the user never said needs the full agent.
     static func wasDictated(_ text: String, in goal: String) -> Bool {
-        " \(words(SpokenNumbers.key(goal))) ".contains(" \(words(SpokenNumbers.key(text))) ")
+        guard " \(words(SpokenNumbers.key(goal))) ".contains(" \(words(SpokenNumbers.key(text))) ") else { return false }
+
+        // Normalize speech within runs of words. Keep signs, operators and embedded punctuation in place.
+        func value(_ input: String) -> String {
+            input.lowercased()
+                .replacing(#/(\d)[,\u{202F}](?=\d{3}(?:[,\u{202F}]\d{3})*\b)/#) { String($0.1) }
+                .replacing(#/[.,!?;:]+(?=\s|$)/#, with: "")
+                .replacing(#/\b\p{L}+-\p{L}+\b/#) { match in
+                    let number = SpokenNumbers.key(String(match.0))
+                    return Int(number) == nil ? String(match.0) : number
+                }
+                .replacing(#/[\p{L}\p{N}'’]+(?:\s+[\p{L}\p{N}'’]+)*/#) { SpokenNumbers.key(String($0.0)) }
+                .replacing(#/([+\-−×÷*/=\p{Sc}])\s+(?=\d)/#) { String($0.1) }
+                .replacing(#/(\d)\s+(?=[%+\-−×÷*/=])/#) { String($0.1) }
+                .replacing(#/\s+/#, with: " ")
+        }
+        let wanted = value(text)
+        return !wanted.isEmpty && " \(value(goal)) ".contains(" \(wanted) ")
     }
 
     private static func mayType(_ text: String, into field: VerifiedControl, goal: String) -> Bool {
@@ -424,7 +441,9 @@ struct OnePlan: Equatable, Sendable {
 
     /// "Works out 450 divided by 6" is =450/6 in a cell.
     private static func isDictatedSum(_ text: String, in goal: String) -> Bool {
-        text.wholeMatch(of: #/=[\d\s.+\-*\/()%]+/#) != nil && isBorneOut(text, goal: goal, by: [])
+        guard text.wholeMatch(of: #/=[\d\s.+\-*\/()%]+/#) != nil, isBorneOut(text, goal: goal, by: []) else { return false }
+        // An explicit expression must match even when the plan supplies the spreadsheet's leading equals sign.
+        return !goal.contains(#/[=+−×÷*%\/]|\-\s*\d/#) || wasDictated(String(text.dropFirst()), in: goal)
     }
 
     /// Speech is matched in lower case and without its commas, and what gets typed should look the way the user said it.
