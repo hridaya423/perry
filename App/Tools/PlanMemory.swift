@@ -276,6 +276,9 @@ final class PlanMemory: Sendable {
         let end = tokens[tokens.count - blank.after - 1].endIndex
         let value = String(goal[start..<end])
         let part = words[blank.before..<(words.count - blank.after)]
+        // A search can land in a browser address bar. Restoring URI syntax can turn it into navigation.
+        if value.lowercased() != part.joined(separator: " "),
+           value.contains(#/^[a-zA-Z][a-zA-Z0-9+.\-]*:|^[/\\]|@|[.。．｡]\p{L}/#) { return nil }
         // A numeric key must not gain letters and qualify for a nonnumeric field in OnePlan.mayType.
         guard !value.contains(where: \.isLetter) || part.contains(where: { $0.contains(where: \.isLetter) }) else { return nil }
         // A courtesy ending can disappear from the key. Keep it inside the sentence while checking the span.
