@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -59,8 +59,7 @@ jobs:
             -project Perry.xcodeproj \
             -scheme Perry \
             -configuration Debug \
-            -destination 'platform=macOS' \
-            -arch arm64 \
+            -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath build/debug \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -71,7 +70,7 @@ jobs:
         run: ./scripts/verify-release.sh
 
   ui-accessibility:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
