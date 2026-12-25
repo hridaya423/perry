@@ -454,8 +454,9 @@ struct Errand: Sendable {
 
     /// What Perry says instead of typing over the user's own words. Nil when it may go ahead.
     func objection(toLosing text: String?) -> String? {
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !Self.asksToChangeText(request),
-              !([typed.joined()] + made).contains(where: { Self.bare($0).contains(Self.bare(text)) }) else { return nil }
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !Self.asksToChangeText(request) else { return nil }
+        let existing = Self.bare(text)
+        guard !([typed.joined()] + made).contains(where: { Self.bare($0).contains(existing) }) else { return nil }
         return "that would erase words the user already has there (“\(text.prefix(60))\(text.count > 60 ? "…" : "")”), and they didn't ask for that. Make a new document or note, or put the cursor after them with key cmd+down. If the user does want them changed, repeat the step with replaces set to true."
     }
 
