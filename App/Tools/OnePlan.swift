@@ -42,7 +42,7 @@ struct OnePlan: Equatable, Sendable {
 
         /// Taking a request apart and joining it up again puts "then" where the user said "and", or only paused.
         static func key(_ goal: String) -> String {
-            SpokenNumbers.key(goal).split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
+            SpokenNumbers.speculativeKey(goal, joiningSteps: true)
         }
 
         func changed(to new: Question) -> String {
@@ -580,6 +580,25 @@ enum SpokenNumbers {
     private static func decimals(after index: Int, in words: [String]) -> [Int]? {
         let digits = words.dropFirst(index + 1).prefix { units[$0].map { $0 < 10 } == true }.compactMap { units[$0] }
         return digits.isEmpty ? nil : digits
+    }
+
+    /// Only fold speech variants when tokenization preserves the entire request.
+    static func speculativeKey(_ text: String, joiningSteps: Bool = false) -> String {
+        let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = phrase.replacing(#/[.?]$/#, with: "")
+        for token in body.split(separator: " ") {
+            if token.wholeMatch(of: #/[A-Za-z]+(?:['’][A-Za-z]+)*|(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?%?/#) != nil { continue }
+            let parts = token.lowercased().split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count == 2, tens[String(parts[0])] != nil,
+                  let digit = units[String(parts[1])], (1...9).contains(digit) else { return "exact:" + text }
+        }
+        let folded = key(phrase)
+        // Case can change the unit of a quantity.
+        if folded.contains(where: \.isNumber), body.dropFirst().contains(where: \.isUppercase) {
+            return "exact:" + text
+        }
+        guard joiningSteps else { return folded }
+        return folded.split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
     }
 
     static func key(_ text: String) -> String {

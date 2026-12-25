@@ -371,7 +371,7 @@ final class TalkSession: ObservableObject {
         guard let plan = services.planAhead, let captureTask, let pinned = captureHint, earlyTask == nil, early.next == nil else { return }
         let done = early.done.map(\.step)
         let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
-        let key = SpokenNumbers.key(goal)
+        let key = SpokenNumbers.speculativeKey(goal)
         // The slower recognizer repeats words the faster one already sent.
         let canPlan = OnePlan.eligible(goal), canAsk = !isFinal && done.isEmpty && services.askAhead != nil && AgentCoordinator.canAskAhead(goal)
         guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), canPlan || canAsk,
