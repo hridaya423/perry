@@ -59,8 +59,7 @@ jobs:
             -project Perry.xcodeproj \
             -scheme Perry \
             -configuration Debug \
-            -destination 'platform=macOS' \
-            -arch arm64 \
+            -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath build/debug \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
