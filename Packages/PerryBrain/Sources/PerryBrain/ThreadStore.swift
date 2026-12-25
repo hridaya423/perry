@@ -143,7 +143,17 @@ public actor ThreadStore {
     private var directoryReadFailed = false
     private var lastWrite: (id: UUID, bytes: Data)?
 
+    private var recall: (id: UUID, index: RecallIndex)?
+
+    func recallIndex(for id: UUID) -> RecallIndex {
+        if let recall, recall.id == id { return recall.index }
+        let index = RecallIndex()
+        recall = (id, index)
+        return index
+    }
+
     public func reload() -> [PerryThread] {
+        recall = nil
         cache = nil
         lastWrite = nil
         issues = []
@@ -205,6 +215,9 @@ public actor ThreadStore {
             throw ThreadStoreError.unreadableRecord(file)
         }
         try persist(thread)
+        if recall?.id == thread.id, thread.turns.count < (cache?[thread.id]?.turns.count ?? 0) {
+            recall = nil
+        }
         cache?[thread.id] = thread
         return thread
     }
@@ -335,6 +348,7 @@ public actor ThreadStore {
 
     public func delete(id: UUID) throws {
         loadAll()
+        if recall?.id == id { recall = nil }
         if lastWrite?.id == id { lastWrite = nil }
         for version in ["legacy", "v1"] {
             let backup = directory.appendingPathComponent("migration-backups/\(id.uuidString)-\(version).json")
