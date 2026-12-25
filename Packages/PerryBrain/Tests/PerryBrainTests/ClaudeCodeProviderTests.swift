@@ -91,6 +91,49 @@ final class ClaudeCodeProviderTests: XCTestCase {
         }
     }
 
+    func testALostConnectionEndsTheTurnInsteadOfWaitingForTheCLI() async throws {
+        let cases: [(String, ModelProviderError.Kind)] = [
+            ("exec sleep 5", .network),
+            ("""
+            printf '%s\\n' '{"type":"system","subtype":"api_retry","attempt":2,"error_status":529}'
+            printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 busy"}'
+            """, .http(529)),
+        ]
+        for (body, kind) in cases {
+            let tool = try script("cat > /dev/null\n" + body)
+            let provider = ClaudeCodeProvider(executable: tool, helper: nil, scopes: nil, silenceLimit: .milliseconds(300))
+            do {
+                for try await _ in provider.stream(ModelRequest(messages: [.user([.text("hi")])])) {}
+                XCTFail("expected a failure")
+            } catch let error as ModelProviderError {
+                XCTAssertEqual(error.kind, kind)
+            }
+        }
+    }
+
+    func testATaskUnderWayOutlastsSilentToolsAndRetries() async throws {
+        let tool = try script("""
+        cat > /dev/null
+        printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"On it"}}}'
+        sleep 0.8
+        printf '%s\\n' '{"type":"system","subtype":"api_retry","attempt":3,"error_status":529}'
+        printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
+        """)
+        let scopes = Scopes()
+        let provider = ClaudeCodeProvider(executable: tool, helper: tool, scopes: scopes, silenceLimit: .milliseconds(400))
+        let press = ToolSpec(name: "ui.press", description: "", inputSchema: .object([:]), tier: .green, surfaces: [.talk])
+        let events = provider.stream(ModelRequest(messages: [.user([.text("hi")])], tools: [press])) {
+            try await Task.sleep(for: .milliseconds(600))
+            return .text($0.id, "done")
+        }
+        var done = false
+        for try await event in events {
+            if case .textDelta = event { _ = try await scopes.first?.call(name: "ui_press", arguments: .object([:])) }
+            if case .done = event { done = true }
+        }
+        XCTAssertTrue(done)
+    }
+
     private final class Scopes: MCPScopeHost, @unchecked Sendable {
         private let lock = NSLock()
         private var bridges: [any MCPBridge] = []
