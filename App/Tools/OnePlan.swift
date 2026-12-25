@@ -576,6 +576,7 @@ enum SpokenNumbers {
     ].enumerated().map { ($1, $0) })
     private static let tens = ["twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90]
     private static let scales = ["thousand": 1_000, "million": 1_000_000]
+    private static let groupedDigits = #/(\d)[,\u{202F}](?=\d{3})/#
 
     private static func decimals(after index: Int, in words: [String]) -> [Int]? {
         let digits = words.dropFirst(index + 1).prefix { units[$0].map { $0 < 10 } == true }.compactMap { units[$0] }
@@ -620,7 +621,7 @@ enum SpokenNumbers {
     }
 
     static func key(_ text: String) -> String {
-        let words = QuickPick.spokenGoal(text).replacing(#/(\d)[,\u{202F}](?=\d{3})/#) { String($0.1) }.replacing("-", with: " ")
+        let words = QuickPick.spokenGoal(text).replacing(groupedDigits) { String($0.1) }.replacing("-", with: " ")
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "." && $0 != "%" }
             .map { $0.trimmingCharacters(in: .init(charactersIn: ".")) }.filter { !$0.isEmpty }
         var out: [String] = [], total = 0, current = 0, last: Int?, index = 0
