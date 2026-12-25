@@ -62,7 +62,7 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
         _ request: ModelRequest, executeTool: @escaping ToolExecutionHandler, overlaps: @escaping ToolOverlapPredicate,
         to events: AsyncThrowingStream<ModelEvent, Error>.Continuation
     ) async throws {
-        var exchanges: [(call: ToolCall, result: ToolResult)] = []
+        var exchanges: [(call: ToolCall, result: ToolResult)] = [], last: ToolCall?
         let (isFirstCall, pending) = lock.withLock {
             defer { started = true }
             return (!started, self.pending)
@@ -80,8 +80,9 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
             // Had Perry been able to check what it did, the task would have ended there.
-            if pending.call.name == NamedStepsTool.name { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }
+            if Self.needsJudging(pending.call) { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }
             advance(past: pending)
+            last = pending.call
         }
         var ahead = isFirstCall && asksAhead ? base.stream(request, executeTool: executeTool, overlaps: overlaps) : nil
         while true {
@@ -98,6 +99,7 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
             switch next {
             case .press(let found): choice = found
             case .stuck: return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
+            case .finished where last.map(Self.isCommand) == true: return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             case .finished(let say):
                 events.yield(.textDelta(say ?? lock.withLock { receipts }.joined(separator: " ")))
                 events.yield(.done(.endTurn))
@@ -119,9 +121,18 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
             if result.isError {
                 return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events)
             }
-            if choice.call.name == NamedStepsTool.name { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }
+            if Self.needsJudging(choice.call) { return try await handOver(request, exchanges, executeTool: executeTool, overlaps: overlaps, to: events) }
             advance(past: choice)
+            last = choice.call
         }
+    }
+
+    /// `quiet` marks one step of a plan that knows what comes next.
+    private static func needsJudging(_ call: ToolCall) -> Bool { call.name == NamedStepsTool.name && call.arguments["quiet"]?.boolValue != true }
+
+    /// Nobody has seen what a command did. A page that opened or scrolled has shown it.
+    private static func isCommand(_ call: ToolCall) -> Bool {
+        call.name == NamedStepsTool.name && call.arguments["steps"]?.arrayValue?.first?.stringValue?.hasPrefix("menu ") == true
     }
 
     private func advance(past choice: QuickPick.Choice) {

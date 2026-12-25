@@ -122,7 +122,7 @@ final class SpokenStepsTests: XCTestCase {
         func add(_ item: String) { lock.withLock { items.append(item) } }
     }
 
-    private func finish(steps: Int, missing: Int? = nil, failing: String? = nil, executesTools: Bool, steerAfter: Int? = nil) async
+    private func finish(steps: Int, missing: Int? = nil, failing: String? = nil, executesTools: Bool, steerAfter: Int? = nil, does line: String? = nil) async
         -> (text: String, finish: AgentFinish?, pressed: [String], asked: Int) {
         let pressed = Log(), asked = Log()
         let model = Model(executesTools: executesTools) { asked.add("\($0.messages.count)") }
@@ -132,9 +132,9 @@ final class SpokenStepsTests: XCTestCase {
             guard step < steps else { return .finished(nil) }
             guard step != missing else { return .stuck }
             placed.add("")
-            return .press(.init(call: ToolCall(id: "\(step)", name: "press", arguments: .object([:])), receipt: "Clicked \(step).", preparation: nil))
+            return .press(.init(call: ToolCall(id: "\(step)", name: line == nil ? "press" : NamedStepsTool.name, arguments: .object(line.map { ["steps": .array([.string($0)]), "quiet": .bool(true)] } ?? [:])), receipt: "Clicked \(step).", preparation: nil))
         }
-        let host = PerryToolHost(executors: [Press { id in pressed.add(id); return id != failing }])
+        let host = PerryToolHost(executors: [Press(name: line == nil ? "press" : NamedStepsTool.name) { id in pressed.add(id); return id != failing }])
         let loop = AgentLoop(provider: provider, host: host)
         var text = "", finish: AgentFinish?
         for await event in loop.run(system: "", messages: [.user([.text("go")])], context: ToolContext(surface: .agent, runID: UUID())) {
@@ -151,6 +151,16 @@ final class SpokenStepsTests: XCTestCase {
             XCTAssertEqual(run.pressed, ["0", "1"])
             XCTAssertEqual(run.asked, 1)
             XCTAssertEqual(run.finish, .completed)
+        }
+    }
+
+    func testOnlyACommandNobodySawTheResultOfNeedsAModel() async {
+        for executesTools in [false, true] {
+            for (line, asked) in [("open example.com", 0), ("scroll down 5", 0), ("menu File > New Note", 1)] {
+                let run = await finish(steps: 2, executesTools: executesTools, does: line)
+                XCTAssertEqual(run.pressed, ["0", "1"], line)
+                XCTAssertEqual(run.asked, asked, line)
+            }
         }
     }
 
