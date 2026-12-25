@@ -319,7 +319,7 @@ enum MenuCommand {
                 guard clock.now - started < limit, await pause(40) else { return .refused }
                 continue
             }
-            let outcome = choose(path, in: bar, pid: pid)
+            let outcome = (try? choose(path, in: bar, pid: pid)) ?? .refused
             guard case .dimmed = outcome, clock.now - started < min(limit, .milliseconds(500)), await pause(40) else { return outcome }
         }
     }
@@ -328,7 +328,7 @@ enum MenuCommand {
 
     private static func pause(_ milliseconds: Int) async -> Bool { (try? await Task.sleep(for: .milliseconds(milliseconds))) != nil }
 
-    private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t) -> Outcome {
+    private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t) throws -> Outcome {
         func press(_ item: Item) -> Outcome { MenuCommand.press(item, pid: pid) }
         // The list read while the user was talking already holds it. Its name is checked again in case the menu has changed.
         if let known = last.withLock({ $0 }), known.matches(pid),
@@ -338,16 +338,16 @@ enum MenuCommand {
         let path = parts(path)
         let menus = items(of: bar)
         guard let first = path.first else { return .missing(menus.map(\.title)) }
-        if path.count == 1, match(first, in: menus) == nil {
-            return match(first, in: menus.filter { $0.title != "Apple" }.flatMap { items(under: $0) }).map(press) ?? .missing(menus.map(\.title))
+        if path.count == 1, try match(first, in: menus) == nil {
+            return try match(first, in: menus.filter { $0.title != "Apple" }.flatMap { items(under: $0) }).map(press) ?? .missing(menus.map(\.title))
         }
         var level = menus, above: [String] = []
         func paths(_ items: [Item]) -> [String] { items.prefix(maxListed).map { (above + [$0.title]).joined(separator: separator) } }
         for (depth, name) in path.enumerated() {
             guard !Task.isCancelled else { return .refused }
-            guard let item = match(name, in: level) else {
+            guard let item = try match(name, in: level) else {
                 // Format > Underline, for what is in Format > Font.
-                let inner = depth == path.count - 1 ? match(name, in: level.flatMap { $0.children.isEmpty ? [] : items(under: $0) }) : nil
+                let inner = depth == path.count - 1 ? try match(name, in: level.flatMap { $0.children.isEmpty ? [] : items(under: $0) }) : nil
                 return depth > 0 ? inner.map(press) ?? .missing(paths(level)) : .missing(paths(level))
             }
             above.append(item.title)
@@ -402,11 +402,16 @@ enum MenuCommand {
                     isChecked: (values[2] as? String)?.isEmpty == false, children: values[3] as? [AXUIElement] ?? [])
     }
 
-    private static func match(_ name: String, in items: [Item]) -> Item? {
+    private enum MatchError: Error { case ambiguous }
+
+    private static func match(_ name: String, in items: [Item]) throws -> Item? {
         var found = items.filter { key($0.title) == key(name) }
         if found.isEmpty, case let gist = PreparedText.gist(name), !gist.isEmpty { found = items.filter { PreparedText.gist($0.title) == gist } }
         // Numbers lists "New…" twice, once for each version of the command that a held key swaps in.
-        return found.count == 1 ? found[0] : Set(found.map(\.title)).count == 1 ? found.first(where: \.isEnabled) ?? found.first : nil
+        guard found.count > 1 else { return found.first }
+        let enabled = found.filter(\.isEnabled)
+        guard enabled.count <= 1, Set(found.map(\.title)).count == 1 else { throw MatchError.ambiguous }
+        return enabled.first ?? found.first
     }
 
     static func key(_ title: String) -> String {
