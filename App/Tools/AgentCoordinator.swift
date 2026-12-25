@@ -318,7 +318,7 @@ final class AgentCoordinator: ObservableObject {
         typing = home.$drafts.scan((home.drafts, home.drafts)) { ($0.1, $1) }
             .compactMap { old, new in new.first { old[$0.key] != $0.value }.map { (UUID?.some($0.key), $0.value) } }
             .merge(with: home.$newConversationDraft.dropFirst().compactMap { [weak home] text in
-                home?.composerMode == .ask ? (UUID?.none, text) : nil
+                home?.composerMode == .now ? (UUID?.none, text) : nil
             })
             .sink { [weak self] thread, text in
                 guard !text.isEmpty else { return last = nil }
