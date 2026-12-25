@@ -194,7 +194,7 @@ public actor MemoryStore {
         if remaining > 0 {
             chosen += Self.topScored(eligible, query: query, limit: min(8, remaining))
         }
-        guard !chosen.isEmpty else { return nil }
+        guard !Task.isCancelled, !chosen.isEmpty else { return nil }
         let ordered = query?.isEmpty == false ? chosen : chosen.sorted { $0.createdAt < $1.createdAt }
         return ordered.map { record in
             let app = record.appBundleID.map { " · \($0)" } ?? ""
@@ -213,7 +213,7 @@ public actor MemoryStore {
     }
 
     private static func topScored(_ records: [MemoryRecord], query: String?, limit: Int) -> [MemoryRecord] {
-        guard limit > 0, !records.isEmpty else { return [] }
+        guard !Task.isCancelled, limit > 0, !records.isEmpty else { return [] }
         let recent = records.enumerated().sorted { left, right in
             left.element.createdAt == right.element.createdAt
                 ? left.offset < right.offset
@@ -225,6 +225,7 @@ public actor MemoryStore {
         var best: [Scored] = []
         best.reserveCapacity(min(limit, recent.count))
         for (offset, entry) in recent.enumerated() {
+            guard !Task.isCancelled else { return [] }
             let candidate = Scored(
                 record: entry.element,
                 distance: embedding.distance(between: query, and: entry.element.summary),

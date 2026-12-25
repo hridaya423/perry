@@ -509,12 +509,10 @@ final class AgentCoordinator: ObservableObject {
         var speechCommand: VerifiedPlanCompiler.Compiled?
         var preparingSpeech: Task<VerifiedAXSession.LocalPreparation?, Never>?
         defer { preparingSpeech?.cancel() }
-        let canPlanSpeech = target != nil && spatial.map {
-            $0.allowsSpeechPlan && speechPlanIsEligible($0, thread: thread, threadID: threadID)
-        } == true
         if let spatial {
             let observation = spatial.observation
-            if let target, canPlanSpeech, let command = Self.speechPlan(spatial, goal: goal) {
+            if let target, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID),
+               let command = Self.speechPlan(spatial, goal: goal) {
                 speechCommand = command
                 preparingSpeech = Self.readOnlyPreparation(spatial, command: command, target: target, runID: runID)
             } else {
@@ -525,9 +523,7 @@ final class AgentCoordinator: ObservableObject {
             spatialIndex = index
             observations.store(.init(index: index, window: nil), runID: runID)
         }
-        // A local return would still join an unused prompt lookup.
-        let mayAnswerLocally = canPlanSpeech && speechCommand == nil
-        async let earlyInputs = mayAnswerLocally ? nil : promptInputs(for: thread)
+        async let inputs = promptInputs(for: thread)
         let hasWindowText = spatialIndex?.entries.isEmpty == false
         let selected: any ModelProvider
         do {
@@ -647,13 +643,9 @@ final class AgentCoordinator: ObservableObject {
         // An app that has just been opened can take ten seconds to describe itself. The first steps are known without that, and wait for it themselves.
         let patience: Duration = earlyReceipts.isEmpty ? .seconds(15) : isBusy ? .milliseconds(300) : .milliseconds(1500)
         let menus = looking == nil ? nil : target?.processID.map { pid in Task { await MenuCommand.entries(pid) } }
-        let opening: EarlyTurn.Opening
-        if let ahead {
-            opening = ahead.opening
-        } else {
-            let inputs = if let earlyInputs = await earlyInputs { earlyInputs } else { await promptInputs(for: thread) }
-            opening = try await self.opening(
-                goal, thread: thread, inputs: inputs, selected: selected, mode: mode, target: target, spatial: spatial,
+        let opening = if let ahead { ahead.opening } else {
+            try await opening(
+                goal, thread: thread, inputs: await inputs, selected: selected, mode: mode, target: target, spatial: spatial,
                 index: speechPreparation == nil && quick == nil ? spatialIndex : nil, image: spatialImage, view: await within(patience) { await looking?.value }, menus: await within(patience) { await menus?.value } ?? [], runID: runID
             )
         }
