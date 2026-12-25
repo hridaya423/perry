@@ -90,6 +90,24 @@ final class AgentObservationStore: @unchecked Sendable {
         var finished: (callID: String, text: String)?
     }
 
+    private struct TypingTarget {
+        let hint: ScreenTargetHint
+        let field: AXUIElement?
+        var awaitsNavigation = false
+
+        init(_ hint: ScreenTargetHint) {
+            self.hint = hint
+            guard let pid = hint.processID, let window = hint.windowID,
+                  let focused = CursorText.field(pid), AXQuery.windowID(focused) == window,
+                  [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(focused, kAXRoleAttribute)) else {
+                field = nil
+                return
+            }
+            field = focused
+        }
+    }
+
+    private var typingTargets: [UUID: TypingTarget] = [:]
     private var contexts: [UUID: Context] = [:]
     private var generations: [UUID: Int] = [:]
     private var errands: [UUID: Errand] = [:]
@@ -110,9 +128,35 @@ final class AgentObservationStore: @unchecked Sendable {
         memory.used(site: host)
     }
 
-    func setTarget(_ target: ScreenTargetHint, runID: UUID) {
+    func typingTarget(runID: UUID) -> ScreenTargetHint? {
+        lock.withLock { typingTargets[runID]?.hint }
+    }
+
+    func allowNewTypingTarget(runID: UUID) {
+        // A system prompt can interrupt navigation. Keep the last destination until a window actually appears.
+        lock.withLock { typingTargets[runID]?.awaitsNavigation = true }
+    }
+
+    func checkTypingTarget(_ front: ScreenTargetHint, runID: UUID) throws {
+        guard let captured = lock.withLock({ typingTargets[runID] }) else { return }
+        let target = captured.hint
+        guard target.bundleID == front.bundleID, target.processID == front.processID,
+              target.windowID == front.windowID else { throw ScreenError.targetMismatch }
+        if let field = captured.field {
+            guard let pid = front.processID, let now = CursorText.field(pid), CFEqual(field, now) else {
+                throw ScreenError.targetMismatch
+            }
+        }
+    }
+
+    func setTarget(_ target: ScreenTargetHint, runID: UUID, observing: Bool = false) {
+        let shouldCapture = !observing || lock.withLock { typingTargets[runID]?.awaitsNavigation != false }
+        let capture = shouldCapture && target.windowID != nil ? TypingTarget(target) : nil
         lock.lock()
         defer { lock.unlock() }
+        if !observing || (capture != nil && typingTargets[runID]?.awaitsNavigation != false) {
+            typingTargets[runID] = capture
+        }
         // The last picture of this window still says where things are, though what it shows may have changed.
         if let context = contexts[runID], let snapshot = context.snapshot, snapshot.isStale || snapshot.screenshotData != nil,
            let window = snapshot.window?.windowID ?? context.target?.windowID, window == target.windowID {
@@ -318,6 +362,7 @@ final class AgentObservationStore: @unchecked Sendable {
     func remove(runID: UUID) {
         lock.lock()
         contexts[runID] = nil
+        typingTargets[runID] = nil
         generations[runID] = nil
         errands[runID] = nil
         lock.unlock()

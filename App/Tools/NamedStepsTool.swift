@@ -174,7 +174,16 @@ struct NamedStepsTool: DraftedToolExecutor {
                 if feed.steps.count == 1, feed.isOpen || FinishClaim.sentence(feed.call.arguments) != nil, Self.isCommand(step), let window = await front(runID).flatMap({ VerifiedAXSession.frontTarget($0) }) {
                     watch = await WindowEyes.Watch.begin(window)
                 }
-                defer { if receipts.count > count { worker.observations.did(receipts[count], runID: runID) } }
+                defer {
+                    if receipts.count > count {
+                        worker.observations.did(receipts[count], runID: runID)
+                        switch step {
+                        case .key where Self.key(step)?.staysPut == true || Self.isStyle(step): break
+                        case .press, .spot, .key, .menu, .file: worker.observations.allowNewTypingTarget(runID: runID)
+                        default: break
+                        }
+                    }
+                }
                 let pressedIn = lastWindow, now = EnvironmentProbe.frontmostTarget()
                 lastWindow = now.windowID
                 if let window = now.windowID, isOwnDocument(runID) { worker.observations.keep(own: window, runID: runID) }
@@ -840,7 +849,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         if let file = AppTools.path(app) { return try await open(file: file, context: context) }
         let launch = QuickPick.launch("open \(app)")
         let call = launch?.call ?? ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["name": .string(app)]))
-        guard let executor = AppTools().executors.first else { throw Stopped(reason: "apps can't be opened here.") }
+        guard let executor = AppTools(observations: worker.observations).executors.first else { throw Stopped(reason: "apps can't be opened here.") }
         let result = try await executor.run(call, context: context)
         SharedLook.forget()
         if result.isError, Self.text(result).contains(AppTools.isUnknown), let receipt = try await open(siteCalled: app, context: context) { return receipt }
@@ -1043,22 +1052,28 @@ struct NamedStepsTool: DraftedToolExecutor {
     /// Nil when the cursor isn't in a document.
     func write(_ text: String, mayReplace: Bool = false, isInField: Bool = false, context: ToolContext) async throws -> String? {
         if !isInField, worker.observations.errand(runID: context.runID).awaitsNew { try await newDocument(context) }
-        guard let front = await front(context.runID), isInField || CursorText.document(front.processID) != nil, let window = VerifiedAXSession.frontTarget(front) else { return nil }
+        guard let front = await front(context.runID) else { return nil }
+        try worker.observations.checkTypingTarget(front, runID: context.runID)
+        guard isInField || CursorText.document(front.processID) != nil else { return nil }
+        guard let window = VerifiedAXSession.frontTarget(front) else { throw ScreenError.targetMismatch }
+        guard let destination = try NativeDocumentInput.Destination(window) else { throw ScreenError.targetMismatch }
+        try worker.observations.checkTypingTarget(front, runID: context.runID)
         try mayLose(CursorText.selection(front.processID), mayReplace: mayReplace, runID: context.runID)
         try await context.checkContinuation()
-        let was = CursorText.contents(window.processID), isUsers = worker.observations.errand(runID: context.runID).objection(toLosing: was) != nil
-        defer { if !isUsers, let made = CursorText.contents(window.processID) { worker.observations.filled(made, runID: context.runID) } }
+        try destination.check()
+        let was = AXQuery.words(destination.field), isUsers = worker.observations.errand(runID: context.runID).objection(toLosing: was) != nil
         do {
             let isListed = !isInField && text.contains("\n") && (CursorText.isInList(front.processID) || CursorText.startsWithTitle(text, front.processID))
-            guard try await isListed ? CursorText.typeLines(text, into: window, runID: context.runID) : CursorText.type(text, into: window, runID: context.runID) else { return nil }
-        } catch let error as ScreenError {
-            // Editors in web pages put a new box in the place of the one that was typed into.
-            let now = CursorText.contents(window.processID)
-            guard let now, now != was, now.filter({ !$0.isWhitespace }) == text.filter({ !$0.isWhitespace }) else {
-                throw Stopped(reason: "the words may not all have gone in. \(error.localizedDescription)\(now.map { " The box says “\($0.suffix(200))” now." } ?? "")")
+            let insert = isListed ? CursorText.typeLines : CursorText.type
+            guard try await insert(text, destination, context.runID) else {
+                try destination.check()
+                return nil
             }
-            PerfMark.write("do.wrote_in_new_box", runID: context.runID)
+            try destination.check()
+        } catch let error as ScreenError {
+            throw Stopped(reason: error.localizedDescription, hasActed: true)
         }
+        if !isUsers, let made = AXQuery.words(destination.field) { worker.observations.filled(made, runID: context.runID) }
         PerfMark.write("do.wrote", runID: context.runID)
         worker.observations.wrote(text, runID: context.runID)
         return CursorText.receipt(text)
@@ -1164,7 +1179,10 @@ struct NamedStepsTool: DraftedToolExecutor {
             try await Task.sleep(for: .milliseconds(30))
             try feed.refresh()
         }
-        guard let pid = await front(runID)?.processID else { return nil }
+        guard let initial = await front(runID), let window = VerifiedAXSession.frontTarget(initial),
+              let destination = try NativeDocumentInput.Destination(window) else { throw ScreenError.targetMismatch }
+        try worker.observations.checkTypingTarget(initial, runID: runID)
+        let pid = window.processID
         try mayLose(CursorText.selection(pid), mayReplace: mayReplace, runID: runID)
         let undo = AppUndoCapture([.init(action: .type("", into: nil))], pid: pid)
         var typed = "", isWhole = false, cursor: CursorText.Cursor?
@@ -1187,14 +1205,13 @@ struct NamedStepsTool: DraftedToolExecutor {
                 }
                 // The first words prove that this is a place that takes them. Editors swap quotes and dashes for better ones, which would look like a failure.
                 let plain = StepFeed.wholeWords(String(text.prefix { !"'\"-.\n".contains($0) })), first = plain.isEmpty ? text : plain
-                guard let front = await front(runID), front.processID == pid, let window = VerifiedAXSession.frontTarget(front),
-                      try await NativeDocumentInput.insert(first, into: window) else { return nil }
+                guard try await NativeDocumentInput.insert(first, into: destination) else { return nil }
                 PerfMark.write("do.wrote_first", runID: runID)
                 typed = first
                 isWhole = isWhole && first.count == text.count
-                guard let found = CursorText.Cursor(pid) else { throw ScreenError.targetMismatch }
-                cursor = found
+                cursor = try CursorText.Cursor(destination)
             }
+            try destination.check()
         } catch {
             undo.record(runID: runID, succeeded: false)
             SharedLook.forget()
@@ -1221,6 +1238,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     private func typeUnchecked(_ text: String, isAtCursor: Bool, insists: Bool = false, context: ToolContext) async throws -> String? {
         guard let front = await front(context.runID), let pid = front.processID, let bundleID = front.bundleID else { return nil }
         try await context.checkContinuation()
+        try worker.observations.checkTypingTarget(front, runID: context.runID)
         leaveTable(context.runID)
         let isAimed = isAtCursor || (Keys.cursorRole(pid).map(Keys.vague.contains) == true && worker.observations.errand(runID: context.runID).hasPlacedCursor)
         var note = ""
@@ -1317,6 +1335,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         while true {
             try Task.checkCancellation()
             guard let front = await front(runID, within: WindowLook.settleLimit) else { throw Stopped(reason: Self.noWindow, isWithoutWindow: true) }
+            if case .type = steps[0] { try worker.observations.checkTypingTarget(front, runID: runID) }
             // Words without a box named go where the last ones went, and not into the first box of a sidebar.
             if !isAtCursor, case .type = steps[0], front.windowID != nil, front.windowID == worker.observations.errand(runID: runID).canvas, let pid = front.processID, Keys.isInCanvas(pid) { isAtCursor = true }
             if case .type(let text) = steps[0], NativeDocumentInput.terminals.contains(front.bundleID ?? "") {

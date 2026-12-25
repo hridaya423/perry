@@ -106,7 +106,12 @@ struct WindowHands: Sendable {
     private func type(_ text: String, into place: Place?) async throws {
         guard !text.isEmpty else { throw ScreenError.unsupportedAction }
         if let place { try focus(place) }
-        if isInFront, try await NativeDocumentInput.insert(text, into: target) { return }
+        if isInFront {
+            guard let destination = try NativeDocumentInput.Destination(target),
+                  place?.element.map({ CFEqual($0, destination.field) }) != false else { throw ScreenError.targetMismatch }
+            guard try await NativeDocumentInput.insert(text, into: destination) else { throw ScreenError.unsupportedAction }
+            return
+        }
         let app = AXUIElementCreateApplication(target.processID)
         guard let field = place?.element ?? AXQuery.element(app, kAXFocusedUIElementAttribute), AXQuery.windowID(field) == target.windowID else { throw ScreenError.targetNotFound }
         try allowsWriting(in: field)
@@ -114,10 +119,6 @@ struct WindowHands: Sendable {
         if isSettable(field, kAXSelectedTextAttribute), AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
            await holds(field, { $0 != before && $0.contains(text) }) { return }
         guard AXQuery.string(field, kAXValueAttribute) ?? "" == before else { throw ScreenError.toolRejected("The words may not all have gone in. Look before trying again.") }
-        if isInFront {
-            guard try await Keys.type(text, to: target.processID, bundleID: target.bundleID, isAimed: true, isInField: true) else { throw ScreenError.unsupportedAction }
-            return
-        }
         try await write(before + text, in: field)
     }
 
