@@ -74,24 +74,12 @@ targets:
         SUFeedURL: "$(PERRY_UPDATE_FEED_URL)"
         SUPublicEDKey: "$(PERRY_SPARKLE_PUBLIC_KEY)"
         PerryIssuesURL: "$(PERRY_ISSUES_URL)"
-        PerryOAuthLinearClientID: "$(PERRY_OAUTH_LINEAR_CLIENT_ID)"
-        PerryOAuthGitHubClientID: "$(PERRY_OAUTH_GITHUB_CLIENT_ID)"
-        PerryOAuthSlackClientID: "$(PERRY_OAUTH_SLACK_CLIENT_ID)"
-        PerryOAuthGoogleClientID: "$(PERRY_OAUTH_GOOGLE_CLIENT_ID)"
-        PerryOAuthGoogleClientSecret: "$(PERRY_OAUTH_GOOGLE_CLIENT_SECRET)"
-        PerryOAuthNotionClientID: "$(PERRY_OAUTH_NOTION_CLIENT_ID)"
-        PerryOAuthNotionClientSecret: "$(PERRY_OAUTH_NOTION_CLIENT_SECRET)"
-        PerryOAuthMicrosoftClientID: "$(PERRY_OAUTH_MICROSOFT_CLIENT_ID)"
         SUEnableAutomaticChecks: true
         LSUIElement: true
         NSMicrophoneUsageDescription: "Perry listens while you talk to it. If you turn on the wake word, it also listens for “Hey Perry” on this Mac."
         NSSpeechRecognitionUsageDescription: "Perry uses on-device speech recognition to understand your spoken requests."
         NSCalendarsFullAccessUsageDescription: "Perry reads your upcoming events only when you ask about your schedule. It never changes your calendar."
         NSAppleEventsUsageDescription: "Perry can drive the app you're pointing at — only for a task you asked it to do, and you can undo or stop it."
-        CFBundleURLTypes:
-          - CFBundleURLName: "dev.perry.oauth"
-            CFBundleURLSchemes:
-              - dev.perry.perry
   perry-mcp:
     type: tool
     platform: macOS

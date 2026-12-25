@@ -6,7 +6,6 @@ import PerryRuntimes
 struct TypedActionRouter: ExecutableActionExecutor {
     let worker: ScreenWorkerHandle?
     let workspace: URL?
-    let remoteIntegrations: RemoteIntegrationActionRuntime?
     let askUser: (@Sendable (String, [String]) async throws -> Void)?
     let runCodingTask: (@Sendable (String, URL, String) async throws -> Void)?
     var journaledTransforms: (@Sendable (ExecutableAction) async throws -> WorkspaceFileExecutionReceipt)? = nil
@@ -33,11 +32,6 @@ struct TypedActionRouter: ExecutableActionExecutor {
             let binding = try await bindComputerCommand?(action)
             try await worker.perform(ComputerAction(binding?.command ?? command), in: window)
             return ActionExecutionResult(action: action, evidence: binding?.baselineSHA256.map(ActionExecutionEvidence.windowBaseline))
-        case .integration:
-            guard let remoteIntegrations else {
-                throw ExecutionError(message: "no remote integration capability is configured")
-            }
-            return try await remoteIntegrations.execute(approvedAction: approvedAction)
         case .shell(let workspace, _, _, let command):
             switch command {
             case .codingTask(let runtimeID, let prompt):

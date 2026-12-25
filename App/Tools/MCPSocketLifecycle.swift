@@ -40,7 +40,6 @@ final class MCPSocketLifecycle {
     func startAfterLaunch(directory: URL) {
         startup = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .seconds(1))
                 guard let self, self.mayStart() else { return }
                 defer { self.startup = nil }
                 let socket = self.makeSocket(directory)

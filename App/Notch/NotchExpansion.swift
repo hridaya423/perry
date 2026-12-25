@@ -8,6 +8,8 @@ final class NotchExpansion: ObservableObject {
     @Published var contentShown = false
     @Published var peeking = false
     @Published var onboardingHeight: CGFloat?
+    @Published var homeHeight: CGFloat?
+    @Published var pageHeight: CGFloat?
     @Published var peekHeight: CGFloat?
     @Published var peekThread: UUID?
 }

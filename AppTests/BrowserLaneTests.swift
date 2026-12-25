@@ -22,7 +22,7 @@ final class BrowserLaneTests: XCTestCase {
     func testCommandsGoToTheTabInFrontAndRepliesMatchTheirRequests() async throws {
         let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com/docs"), ("T2", "Mail", "https://example.com/mail")])
         defer { chrome.stop() }
-        let lane = BrowserLane(devTools: ChromeDevTools(discover: { chrome.url }))
+        let lane = BrowserLane(devTools: ChromeDevTools(discover: { chrome.url }), front: { nil })
         let run = UUID()
         let value = try await BrowserTools.evaluate("document.title", lane: lane, run: run)
         XCTAssertEqual(value.stringValue, "evaluated document.title in S-T1")
@@ -36,7 +36,7 @@ final class BrowserLaneTests: XCTestCase {
     func testSensitivePagesAreRefusedLikeSensitiveWindows() async throws {
         let chrome = try FakeChrome(pages: [("T1", "Acme Checkout", "https://shop.example/checkout")])
         defer { chrome.stop() }
-        let lane = BrowserLane(devTools: ChromeDevTools(discover: { chrome.url }))
+        let lane = BrowserLane(devTools: ChromeDevTools(discover: { chrome.url }), front: { nil })
         do {
             _ = try await BrowserTools.evaluate("document.title", lane: lane, run: UUID())
             XCTFail("a checkout page is protected")
@@ -49,7 +49,7 @@ final class BrowserLaneTests: XCTestCase {
     func testAPageThatBecomesSensitiveIsRefusedOnTheNextCall() async throws {
         let chrome = try FakeChrome(pages: [("T1", "Cart", "https://shop.example/cart")])
         defer { chrome.stop() }
-        let lane = BrowserLane(devTools: ChromeDevTools(discover: { chrome.url }))
+        let lane = BrowserLane(devTools: ChromeDevTools(discover: { chrome.url }), front: { nil })
         let run = UUID()
         _ = try await BrowserTools.evaluate("1", lane: lane, run: run)
         chrome.retitle("T1", "Payment details")
@@ -65,7 +65,7 @@ final class BrowserLaneTests: XCTestCase {
 
     private func attached(_ chrome: FakeChrome) async throws -> (lane: BrowserLane, devTools: ChromeDevTools, run: UUID) {
         let devTools = ChromeDevTools(discover: { chrome.url })
-        let lane = BrowserLane(devTools: devTools)
+        let lane = BrowserLane(devTools: devTools, front: { nil })
         let run = UUID()
         _ = try await BrowserTools.evaluate("1", lane: lane, run: run)
         return (lane, devTools, run)
@@ -134,7 +134,7 @@ final class BrowserLaneTests: XCTestCase {
         let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com/docs"), ("T2", "Mail", "https://example.com/mail")])
         defer { chrome.stop() }
         let devTools = ChromeDevTools(discover: { chrome.url })
-        let lane = BrowserLane(devTools: devTools)
+        let lane = BrowserLane(devTools: devTools, front: { nil })
         let run = UUID()
         try await lane.attach(run: run, to: "T2")
         chrome.closePage("T2")

@@ -213,9 +213,8 @@ public actor DoSupervisor {
                 await finishUnsuccessfully(action: action, bundleID: targetWindow?.appBundleID)
                 return .blocked(reason: "target window is on the blocked list")
             }
-            if action.operation.kind == .integration || action.operation.kind == .askUser {
-                let reason = action.operation.kind == .integration ? "writes to a connected service" : "needs your answer"
-                guard await confirm(action: action, tier: policy.trustTier, reason: reason, targetWindow: targetWindow) else {
+            if action.operation.kind == .askUser {
+                guard await confirm(action: action, tier: policy.trustTier, reason: "needs your answer", targetWindow: targetWindow) else {
                     await finishUnsuccessfully(action: action, bundleID: targetWindow?.appBundleID)
                     return cancelRequested || Task.isCancelled
                         ? .blocked(reason: "user cancelled the task")

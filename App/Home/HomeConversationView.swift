@@ -8,11 +8,10 @@ struct HomeConversationView: View {
     let thread: PerryThread
     @ObservedObject var model: HomeModel
     var focusComposer = false
-    var composerAccessory: AnyView?
+    var compact = false
     @FocusState private var composerFocused: Bool
 
     private var isWorking: Bool { model.isBusy(thread.id) }
-    private var compact: Bool { composerAccessory == nil }
     private var needsReview: Bool { thread.pendingTurn != nil && !isWorking }
     private var placeholder: String {
         if needsReview { return "Review the task before sending" }
@@ -78,6 +77,7 @@ struct HomeConversationView: View {
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(compact ? 12 : 20)
+                .countsTowardPageHeight()
                 .background(ConversationScrollObservation(
                     position: model.conversationPositions[thread.id] ?? .init(),
                     onScroll: { model.recordScroll($0, in: thread.id) }
@@ -151,15 +151,12 @@ struct HomeConversationView: View {
                 ) {
                     model.send(threadID: thread.id, text: model.draft(for: thread))
                 }
-                if let composerAccessory {
-                    composerAccessory
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
             }
             .frame(maxWidth: 680)
             .padding(.horizontal, compact ? 12 : 20)
             .padding(.top, 8)
             .padding(.bottom, compact ? 6 : 12)
+            .countsTowardPageHeight()
         }
     }
 
@@ -168,34 +165,24 @@ struct HomeConversationView: View {
             if !turn.answer.isEmpty {
                 CopyButton(text: turn.answer, label: "Copy answer")
             }
-            if latest, model.canSuggest(in: thread) {
-                if turn.failureReason != nil || turn.outcome == .failed || model.threadErrors[thread.id] != nil {
-                    suggestion("Edit question", prompt: turn.question)
-                } else if !turn.answer.isEmpty, turn.outcome == nil || turn.outcome == .completed {
-                    let next = ConversationAnswer.followUp(for: turn.answer)
-                    suggestion(next.label, prompt: next.prompt)
-                    suggestion("Next steps", prompt: "What should I do next?")
+            if latest, model.canEditLast(in: thread),
+               turn.failureReason != nil || turn.outcome == .failed || model.threadErrors[thread.id] != nil {
+                Button {
+                    model.draftChanged(threadID: thread.id, draft: turn.question)
+                    composerFocused = true
+                } label: {
+                    Text("Edit question")
+                        .font(PerryTheme.Scale.secondary)
+                        .foregroundStyle(PerryTheme.Colors.accent)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: PerryTheme.Icon.hit)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(RailRowStyle())
+                .help("Put it back in the message box")
             }
         }
         .padding(.leading, -6)
-    }
-
-    private func suggestion(_ label: String, prompt: String) -> some View {
-        Button {
-            model.suggest(prompt, in: thread.id)
-            composerFocused = true
-        } label: {
-            Text(label)
-                .font(PerryTheme.Scale.secondary)
-                .foregroundStyle(PerryTheme.Colors.accent)
-                .padding(.horizontal, 6)
-                .frame(minHeight: PerryTheme.Icon.hit)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(RailRowStyle())
-        .help(prompt)
-        .accessibilityHint("Edit this message before sending")
     }
 }
 
@@ -419,19 +406,6 @@ private struct ConversationScrollObservation: NSViewRepresentable {
 }
 
 struct ConversationAnswer: View {
-    static func followUp(for text: String) -> (label: String, prompt: String) {
-        if text.contains("```") {
-            return ("Explain code", "Explain this code step by step.")
-        }
-        if text.range(of: #"(?m)^\s*(?:[-*+]|\d+[.)])\s+"#, options: .regularExpression) != nil {
-            return ("Make checklist", "Turn that into a checklist.")
-        }
-        if text.utf8.count >= 400 {
-            return ("Shorten", "Summarize that in three sentences.")
-        }
-        return ("Show example", "Give me a concrete example.")
-    }
-
     enum Part: Equatable {
         case text(AttributedString)
         case code(String)
