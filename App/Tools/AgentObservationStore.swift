@@ -131,7 +131,7 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.withLock { typingTargets[runID]?.hint }
     }
 
-    func recordNavigation(runID: UUID) {
+    func recordNavigation(runID: UUID, withinWindow: Bool) {
         let front = EnvironmentProbe.frontmostTarget()
         guard let bundle = front.bundleID, front.windowID != nil,
               !TrustGuard.systemPromptBundleIDs.contains(bundle.lowercased()) else { return }
@@ -139,7 +139,9 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.withLock {
             if let previous = typingTargets[runID] {
                 guard previous.hint.processID == front.processID, previous.hint.bundleID == bundle else { return }
-                if previous.hint.windowID == front.windowID, previous.field != nil, next.field == nil { return }
+                if previous.hint.windowID != front.windowID {
+                    guard !withinWindow else { return }
+                } else if previous.field != nil, next.field == nil { return }
             }
             typingTargets[runID] = next
         }

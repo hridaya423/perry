@@ -178,7 +178,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                     if receipts.count > count {
                         worker.observations.did(receipts[count], runID: runID)
                         if Self.changesTypingFocus(step) {
-                            worker.observations.recordNavigation(runID: runID)
+                            worker.observations.recordNavigation(runID: runID, withinWindow: Self.key(step)?.name == "tab")
                         }
                     }
                 }
