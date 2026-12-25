@@ -191,12 +191,13 @@ struct StepFeed {
     private static func text(_ partial: String) -> String? {
         guard let match = partial.prefixMatch(of: #/(?i)\s*write\s+(?=\S)/#) else { return nil }
         let text = partial[match.range.upperBound...]
-        return text.count < 24 || text.contains("{=") || text.contains("\\") || "\"“".contains(text.first ?? "\"") ? nil : String(text)
+        return text.prefix(24).count < 24 || text.contains("{=") || text.contains("\\") || "\"“".contains(text.first ?? "\"") ? nil : String(text)
     }
 
     /// As much of a text as ends with a whole word.
     static func wholeWords(_ text: String) -> String {
-        guard let end = text.lastIndex(where: \.isWhitespace) else { return "" }
-        return String(text[..<end].reversed().drop(while: \.isWhitespace).reversed())
+        guard let boundary = text.lastIndex(where: \.isWhitespace),
+              let last = text[..<boundary].lastIndex(where: { !$0.isWhitespace }) else { return "" }
+        return String(text[...last])
     }
 }
