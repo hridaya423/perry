@@ -563,8 +563,17 @@ struct OnePlan: Equatable, Sendable {
         func numbers(_ text: String) -> [String] {
             text.matches(of: #/\d[\d,.\u{202F}\u{00A0}]*/#).map { String($0.output).filter { $0.isNumber || $0 == "." }.trimmingCharacters(in: .init(charactersIn: ".")) }
         }
-        let known = Set((shown + shown.map(SpokenNumbers.key) + [SpokenNumbers.key(goal)]).flatMap(numbers))
-        return numbers(say).allSatisfy(known.contains)
+        var remaining = Set(numbers(say))
+        guard !remaining.isEmpty else { return true }
+        remaining.subtract(numbers(SpokenNumbers.key(goal)))
+        if remaining.isEmpty { return true }
+        for label in shown {
+            remaining.subtract(numbers(label))
+            if remaining.isEmpty { return true }
+            remaining.subtract(numbers(SpokenNumbers.key(label)))
+            if remaining.isEmpty { return true }
+        }
+        return false
     }
 }
 
