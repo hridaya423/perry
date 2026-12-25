@@ -115,6 +115,7 @@ public struct ModelRequest: Sendable, Equatable {
     public var conversationKey: String?
     /// Asks the service not to think first, where the model family supports it.
     public var minimalReasoning: Bool
+    var needsAuthErrorBody = true
 
     public init(
         system: String = "",

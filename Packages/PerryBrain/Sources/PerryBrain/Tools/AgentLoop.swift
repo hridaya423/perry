@@ -222,10 +222,12 @@ public actor AgentLoop {
         system: String, messages: [ModelMessage], host: PerryToolHost, surface: ToolSurface, provider: any ModelProvider, tier: ModelTier, conversationKey: String
     ) async throws -> ModelRequest {
         let available = usable(host.specs(for: surface), by: provider), tools = ToolMenu(available)?.offered ?? available
-        return try await ModelRequest(
+        var request = try await ModelRequest(
             system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: maxOutputTokens, conversationKey: conversationKey,
             minimalReasoning: !tools.isEmpty && !provider.executesTools
         ).reservingOutput(in: provider.contextWindow(for: tier))
+        request.needsAuthErrorBody = false
+        return request
     }
 
     /// Most steps are plain to see, and thinking about them first only keeps the user waiting. Once something went wrong it is worth it.
@@ -383,10 +385,12 @@ public actor AgentLoop {
             defer { preview.finish() }
 
             let request = { [timesRanOut, tier] (messages: [ModelMessage]) async throws -> ModelRequest in
-                try ModelRequest(
+                var request = try ModelRequest(
                     system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
                     minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (timesRanOut > 0 || !Self.hasTrouble(messages))
                 ).reservingOutput(in: await self.provider.contextWindow(for: tier))
+                request.needsAuthErrorBody = false
+                return request
             }
 
             func release() {
