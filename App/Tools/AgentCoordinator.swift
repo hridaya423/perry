@@ -306,7 +306,7 @@ final class AgentCoordinator: ObservableObject {
     func prepareSpokenTask() async {
         guard let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), [.codex, .claudeCode].contains(selected.id) else { return }
         let thread = PerryThread()
-        let system = assembleSystem(await promptInputs(for: thread), thread: thread, provider: selected, mode: .talk)
+        let system = assembleSystem(PromptInputs(environment: await promptEnvironment()), thread: thread, provider: selected, mode: .talk)
         await selected.prepare(for: AgentLoop.opening(system: system, host: host, surface: .talk, provider: selected, tier: .fast))
     }
 
