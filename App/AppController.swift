@@ -19,7 +19,6 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
 #endif
     lazy var subsystems = AppSubsystems(app: self)
     lazy var maintenance = MaintenanceCoordinator(host: self)
-    lazy var statusMenu = StatusMenuController(host: self)
     lazy var sessionPanel = SessionPanelPresenter { [unowned self] in
 #if DEBUG
         let host = FirstClickHostingView(rootView: PerryDebugTextScale(arguments: ProcessInfo.processInfo.arguments).apply(
@@ -178,6 +177,9 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("--perry-talk-drill") {
             installTalkDrillTrigger()
         }
+        if ProcessInfo.processInfo.arguments.contains("--perry-page-drill") {
+            installPageDrillTrigger()
+        }
         if GuideDrillRecorder.enabled {
             installGuideDrillTrigger()
         }
@@ -187,6 +189,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         installOverlayDump()
 #endif
         DispatchQueue.main.async { [weak self] in self?.warmSessionSurfaces() }
+        KokoroVoice.prepareAfterUpdate()
         markObservation = subsystems.overlayState.$visualGuidanceOverlays
             .scan(([PerryGuidanceOverlay](), [PerryGuidanceOverlay]())) { ($0.1, $1) }
             .filter { $0.1.count > $0.0.count }
@@ -205,6 +208,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
 #else
         onboarding.runIfNeeded()
 #endif
+        if let dir = subsystems.storageDirectory, !maintenance.isUnderMaintenance { subsystems.mcp.startAfterLaunch(directory: dir) }
         updateNoticeController.start()
         subsystems.upkeep.start()
         SoundPlayer.warmUp()
@@ -222,10 +226,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         Task(priority: .utility) { @MainActor [weak self] in
             guard let self, !maintenance.isUnderMaintenance else { return }
             subsystems.perryScheduler?.start()
-            subsystems.suggestionController.start()
-            if let dir = subsystems.storageDirectory, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-                subsystems.mcp.startAfterLaunch(directory: dir)
-                subsystems.customConnectors.connectAll()
+            if subsystems.storageDirectory != nil, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 await subsystems.localBrain.fetchMissingEngine()
             }
         }
@@ -248,10 +249,6 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
 
     @objc private func screenParametersChanged() {
         handleScreenLayoutChanged()
-    }
-
-    func buildMenu() -> NSMenu {
-        statusMenu.makeMenu()
     }
 
     private func ensureSupportDirectory() {

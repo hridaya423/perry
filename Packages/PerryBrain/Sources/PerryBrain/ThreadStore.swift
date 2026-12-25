@@ -56,7 +56,6 @@ public struct PerryThread: Codable, Equatable, Sendable, Identifiable {
     public var createdAt: Date
     public var updatedAt: Date
     public var perryID: String?
-    public var sourceServiceID: String?
     public var draft: String
     public var turns: [Turn]
     public var pendingTurn: PendingTurn?
@@ -68,7 +67,6 @@ public struct PerryThread: Codable, Equatable, Sendable, Identifiable {
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         perryID: String? = nil,
-        sourceServiceID: String? = nil,
         draft: String = "",
         turns: [Turn] = []
     ) {
@@ -77,7 +75,6 @@ public struct PerryThread: Codable, Equatable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.perryID = perryID
-        self.sourceServiceID = sourceServiceID
         self.draft = draft
         self.turns = turns
     }
@@ -355,7 +352,7 @@ public actor ThreadStore {
     public func removeOneOffs(createdAfter start: Date, unusedSince cutoff: Date) -> Int {
         list().count { thread in
             guard thread.turns.count < 2, thread.pendingTurn == nil, thread.waitingInputs?.isEmpty != false, thread.draft.isEmpty,
-                  thread.perryID == nil, thread.sourceServiceID == nil, thread.createdAt >= start, thread.updatedAt < cutoff else { return false }
+                  thread.perryID == nil, thread.createdAt >= start, thread.updatedAt < cutoff else { return false }
             return (try? delete(id: thread.id)) != nil
         }
     }

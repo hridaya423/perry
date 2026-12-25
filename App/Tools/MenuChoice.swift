@@ -77,9 +77,8 @@ struct MenuChoice {
         let app = AXUIElementCreateApplication(pid), deadline = ContinuousClock.now + limit
         AXUIElementSetMessagingTimeout(app, 0.1)
         while ContinuousClock.now < deadline, !Task.isCancelled {
-            var hit: AXUIElement?
-            let answer = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
-            if answer != .cannotComplete, hit.flatMap({ AXQuery.string($0, kAXRoleAttribute) }) != kAXMenuItemRole { return true }
+            let answer = AXQuery.answer(app, at: point)
+            if answer.error != .cannotComplete, answer.hit.flatMap({ AXQuery.string($0, kAXRoleAttribute) }) != kAXMenuItemRole { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
         PerfMark.mark("steps.menu_stayed")
@@ -90,7 +89,6 @@ struct MenuChoice {
         guard let pid else { return AXQuery.anything(at: point, orIn: nil) }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
-        var hit: AXUIElement?
-        return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success ? hit : nil
+        return AXQuery.hit(app, at: point)
     }
 }

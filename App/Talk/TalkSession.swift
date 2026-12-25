@@ -118,6 +118,8 @@ final class TalkSession: ObservableObject {
     private var clickTurnTask: Task<Void, Never>?
     private var clickOpenedForReply = false
     private var clickThreadID: UUID?
+    /// The last click-to-talk answer, when it should have been spoken and the sound was off.
+    private(set) var unheardAnswer: (threadID: UUID, text: String)?
     private var clickSubmitted = false
     private let endpointer = ClickEndpointer()
     private var speculation: Task<Void, Never>?
@@ -384,7 +386,7 @@ final class TalkSession: ObservableObject {
                 try? await Task.sleep(for: self?.input?.isPausing == true ? .milliseconds(5) : Self.burst, tolerance: .zero)
                 await self?.waitForPause()
             }
-            guard !Task.isCancelled, let observation = try? await captureTask.value, !Task.isCancelled,
+            guard !Task.isCancelled, let observation = try? await self?.lookOrGoWithout(pinned, { try await captureTask.value }), !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
@@ -409,16 +411,19 @@ final class TalkSession: ObservableObject {
 
     /// The words before a step can still change for a moment after they are heard.
     private static let steadyTime: Duration = .milliseconds(140)
+    /// "Open Photo" may still become "open Photo Booth".
+    private static let appSteadyTime: Duration = .milliseconds(300)
 
     /// Does the steps the user has already moved on from. The one they are saying now always waits for the key to come up.
     private func actEarly(_ heard: String, from source: EarlySteps.Source) {
         early.hear(heard, from: source)
-        guard let act = services.actEarly, earlyTask == nil, early.next != nil, phase == .listening,
+        guard let act = services.actEarly, earlyTask == nil, early.next != nil || early.appBeingNamed != nil, phase == .listening,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         earlyTask = Task { @MainActor [weak self] in
-            while let step = self?.early.next {
-                guard (try? await Task.sleep(for: Self.steadyTime, tolerance: .zero)) != nil, self?.phase == .listening else { break }
-                guard self?.early.next == step else { continue }
+            while let step = self?.early.next ?? self?.early.appBeingNamed {
+                let isCertain = self?.early.next != nil
+                guard (try? await Task.sleep(for: isCertain ? Self.steadyTime : Self.appSteadyTime, tolerance: .zero)) != nil, self?.phase == .listening else { break }
+                guard self?.early.next == step || self?.early.appBeingNamed == step else { continue }
                 let outcome = await act(step, self?.early.done.isEmpty == false)
                 guard !Task.isCancelled, let self else { return }
                 early.finish(step, outcome)
@@ -583,13 +588,7 @@ final class TalkSession: ObservableObject {
             }
             guard case .talking(let original) = sessionController.state else { throw CancellationError() }
             var hint = services.targetHint()
-            let contextKey: TalkContextKey?
-            if let processID = hint.processID, let windowID = hint.windowID {
-                contextKey = TalkContextKey(processID: processID, windowID: windowID)
-            } else {
-                contextKey = nil
-            }
-            let accepted = services.acceptInput(transcript, original.threadID, contextKey)
+            let accepted = services.acceptInput(transcript, original.threadID, TalkContextKey(hint.processID, hint.windowID))
             let runID = accepted.request.id
             PerfMark.write("voice.accepted", runID: runID)
             if let lastVoice, lastVoice > 0, lastVoice <= Double(transcriptReady) / 1e9 {
@@ -693,7 +692,7 @@ final class TalkSession: ObservableObject {
             let run = services.run(accepted, spatial)
             presentationTask = run.completion
             sessionController.updateTalk { $0.threadID = run.threadID }
-            try await stream(events: run.events, observation: observation)
+            try await stream(events: run.events, request: transcript, observation: observation)
             if answerText.count > Self.bubbleCapacity, !VoiceController.speechIsAudible() {
                 output?.guideReportFailure("Your sound is off, so the full answer is in our conversation.", recovery: .thread(run.threadID))
             }
@@ -748,24 +747,42 @@ final class TalkSession: ObservableObject {
     }
 
     private func observationForTurn(hint: ScreenTargetHint) async throws -> GuideObservation {
-        guard let captureTask else { return try await services.capture() }
-        let startedAt = captureStartedAt
-        let observation = try await captureTask.value
-        self.captureTask = nil
-        let age = startedAt.map { services.now() - $0 } ?? 0
-        guard TalkCaptureFreshness.isUsable(
-            processID: observation.processID, windowID: observation.windowID, hint: hint, age: age
-        ) else {
-            PerfMark.mark("talk.capture_stale")
-            try Task.checkCancellation()
-            return try await services.capture()
+        try await lookOrGoWithout(hint) {
+            guard let captureTask = self.captureTask else { return try await self.services.capture() }
+            let startedAt = self.captureStartedAt
+            let observation = try await captureTask.value
+            self.captureTask = nil
+            let age = startedAt.map { self.services.now() - $0 } ?? 0
+            guard TalkCaptureFreshness.isUsable(
+                processID: observation.processID, windowID: observation.windowID, hint: hint, age: age
+            ) else {
+                PerfMark.mark("talk.capture_stale")
+                try Task.checkCancellation()
+                return try await self.services.capture()
+            }
+            return observation
         }
-        return observation
     }
 
-    private func stream(events: AsyncStream<AgentLoopEvent>, observation: GuideObservation) async throws {
+    /// "Open my browser" needs no window, so a request goes on without one when there is none to look at.
+    func lookOrGoWithout(_ hint: ScreenTargetHint, _ look: () async throws -> GuideObservation) async throws -> GuideObservation {
+        do {
+            return try await look()
+        } catch let error as ScreenError {
+            try Task.checkCancellation()
+            PerfMark.markDynamic("talk.no_look.\(error)")
+            let isOwn = hint.processID == ProcessInfo.processInfo.processIdentifier
+            return GuideObservation(
+                snapshot: AXSnapshot(appBundleID: isOwn ? "" : hint.bundleID ?? "", windowTitle: "", elements: []),
+                processID: isOwn ? nil : hint.processID
+            )
+        }
+    }
+
+    private func stream(events: AsyncStream<AgentLoopEvent>, request: String, observation: GuideObservation) async throws {
         var chunker = SentenceChunker()
         var completed = false
+        let speaks = !SpokenSteps.onlyActs(request)
         answerText = ""
         let preview = AnswerPreview { [weak self] text in
             self?.sessionController.updateTalk { $0.answerText = text }
@@ -784,9 +801,7 @@ final class TalkSession: ObservableObject {
                     firstTextMarked = true
                     PerfMark.mark("answer.first_text")
                 }
-                for sentence in chunker.feed(delta) {
-                    speak(sentence)
-                }
+                if speaks { chunker.feed(delta).forEach(speak) }
             case .draw(let command):
                 marks.draw(command, observation: observation)
             case .finished(.completed):
@@ -808,8 +823,12 @@ final class TalkSession: ObservableObject {
         guard completed else {
             throw ResponseError(message: "The spoken answer ended unexpectedly. Your question and partial answer are still shown.")
         }
-        if let remainder = chunker.finish() {
-            speak(remainder)
+        if speaks {
+            if let remainder = chunker.finish() { speak(remainder) }
+        } else if Self.needsHearing(answerText) {
+            speak(answerText)
+        } else {
+            output?.guidePlay(.done)
         }
         sessionController.updateTalk { $0.isWorking = false; $0.turnCount += 1 }
         await services.output.waitUntilFinished(limit: Self.speechWaitLimit)
@@ -832,6 +851,11 @@ final class TalkSession: ObservableObject {
 
     private var clickSpeech: any TalkSpeechOutput { services.clickOutput ?? services.output }
 
+    /// After "open my bookmarks" only a question or bad news is worth saying aloud.
+    static func needsHearing(_ answer: String) -> Bool {
+        asksForReply(answer) || answer.contains(#/(?i)\b(?:not|cannot|unable|failed|need|only)\b|n[’']t\b/#)
+    }
+
     static func asksForReply(_ answer: String) -> Bool {
         answer.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
     }
@@ -846,6 +870,7 @@ final class TalkSession: ObservableObject {
         answer = ""
         error = nil
         clickThreadID = nil
+        unheardAnswer = nil
         clickState = .requestingPermission
         let endpointer = self.endpointer
         let input = services.makeClickInput(
@@ -1057,11 +1082,12 @@ final class TalkSession: ObservableObject {
         let run = services.run(services.acceptInput(trimmed, nil, nil), nil)
         clickThreadID = run.threadID
         clickTurnTask = Task { [weak self] in
-            await self?.consumeClick(events: run.events, generation: generation)
+            await self?.consumeClick(events: run.events, request: trimmed, generation: generation)
         }
     }
 
-    private func consumeClick(events: AsyncStream<AgentLoopEvent>, generation: Int) async {
+    private func consumeClick(events: AsyncStream<AgentLoopEvent>, request: String, generation: Int) async {
+        let speaks = !SpokenSteps.onlyActs(request)
         var markup = InlineMarkupParser(validElementIDs: [])
         var chunker = SentenceChunker()
         var completed = false
@@ -1074,7 +1100,7 @@ final class TalkSession: ObservableObject {
                 let result = markup.feed(delta)
                 if !result.text.isEmpty {
                     answer += result.text
-                    for sentence in chunker.feed(result.text) {
+                    for sentence in chunker.feed(result.text) where speaks {
                         clickState = .speaking
                         clickSpeech.speak(sentence)
                     }
@@ -1097,19 +1123,20 @@ final class TalkSession: ObservableObject {
             let tail = markup.finish()
             if !tail.text.isEmpty {
                 answer += tail.text
-                for sentence in chunker.feed(tail.text) {
+                for sentence in chunker.feed(tail.text) where speaks {
                     clickState = .speaking
                     clickSpeech.speak(sentence)
                 }
             }
-            if let remainder = chunker.finish() {
+            if let rest = speaks ? chunker.finish() : Self.needsHearing(answer) ? answer : nil {
                 clickState = .speaking
-                clickSpeech.speak(remainder)
+                clickSpeech.speak(rest)
             }
             if clickState == .speaking {
                 await waitForClickSpeechEnd()
             }
             guard clickGeneration == generation else { return }
+            if clickState == .speaking, !VoiceController.speechIsAudible() { unheardAnswer = clickThreadID.map { ($0, answer) } }
             clickThreadID = nil
             clickState = .idle
             onTurnCompleted?()

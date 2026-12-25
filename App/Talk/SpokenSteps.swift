@@ -32,13 +32,16 @@ struct SpokenSteps: Equatable {
     ]
 
     init(_ said: String) {
-        steps = Self.clauses(Self.stepText(said)) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
+        steps = Self.clauses(Self.stepText(Self.withoutFillers(said))) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
     }
 
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
 
+    /// "Go to X, uh, click bookmarks" has no "uh" in it.
+    private static func withoutFillers(_ said: String) -> String { said.replacing(#/(?i)\b(?:u+h+m*|u+m+|e+rm+|hm+)\b[,.]*\s*/#, with: "") }
+
     static func isPress(_ step: String) -> Bool {
-        words(step).first.map(presses.contains) == true
+        QuickPick.scroll(step) != nil || words(step).first.map(presses.contains) == true
             && (QuickPick.eligible(step) || QuickPick.namesAControl(step) || (step.hasPrefix("show ") && QuickPick.viewWords(step) != nil))
     }
 
@@ -57,11 +60,35 @@ struct SpokenSteps: Equatable {
     /// The opening steps that are certain: the user has already moved on to the next one. "Click save and close" could be one
     /// button, so a new verb alone isn't enough, unless the step before it opens an app by its full name.
     static func ready(_ heard: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
-        guard !heard.contains(where: \.isNewline), !takesBack(heard) else { return [] }
-        var clauses = clauses(stepText(heard), opensApp: opensApp)
+        guard !heard.contains(where: \.isNewline), !isTakenBack(heard) else { return [] }
+        var clauses = clauses(stepText(withoutFillers(heard)), opensApp: opensApp)
         if let last = clauses.last, words(last).count < 2, clauses.count < 2 || !opensApp(clauses[clauses.count - 2]) { clauses.removeLast() }
         return Array(clauses.dropLast().prefix { isPress($0) && !isUnfinished($0) })
     }
+
+    /// The app being named right now, with every step before it certain. Opening it is harmless even if more words follow.
+    static func appBeingNamed(_ heard: String, opensApp: (String) -> Bool) -> (step: String, before: Int)? {
+        guard !heard.contains(where: \.isNewline), !isTakenBack(heard) else { return nil }
+        let clauses = clauses(stepText(withoutFillers(heard)), opensApp: opensApp)
+        guard let last = clauses.last, last.hasPrefix("open "), opensApp(last), QuickPick.launch(last)?.call.name == AppTools.launchName,
+              ready(heard, opensApp: opensApp).count == clauses.count - 1 else { return nil }
+        return (last, clauses.count - 1)
+    }
+
+    /// The "how" in "open Settings and tell me how much storage is left" asks something, and takes nothing back.
+    static func isTakenBack(_ heard: String) -> Bool { takesBack(heard) && !SpokenSteps(heard).endsInAQuestion }
+
+    /// Something to do and nothing to answer, so the screen shows the result and saying it aloud adds nothing.
+    static func onlyActs(_ said: String) -> Bool {
+        let steps = SpokenSteps(said).steps.map(words)
+        guard !QuickPick.asksSomething(said), steps.contains(where: { $0.first.map { presses.contains($0) || otherVerbs.contains($0) } == true }) else { return false }
+        return steps.allSatisfy { $0.first.map(answers.contains) != true && questionWords.isDisjoint(with: $0) }
+    }
+
+    private static let answers: Set<String> = [
+        "tell", "work", "calculate", "find", "check", "look", "read", "figure", "ask", "summarize", "summarise", "explain", "describe", "see", "say", "is", "are", "does", "did", "do", "can",
+    ]
+    private static let questionWords: Set<String> = ["what", "what's", "which", "who", "who's", "whose", "how", "when", "where", "why"]
 
     static func joined(_ steps: [String]) -> String { steps.joined(separator: ", then ") }
 
@@ -226,12 +253,21 @@ struct EarlySteps {
     }
 
     var next: String? {
-        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.takesBack($0) }) else { return nil }
+        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
         for source in Source.allCases {
             let ready = SpokenSteps.ready(heard[source] ?? "", opensApp: opensApp)
             if ready.count > done.count, zip(done, ready).allSatisfy({ SpokenSteps.same($0.step, $1) }), !notFound.contains(ready[done.count]) {
                 return ready[done.count]
             }
+        }
+        return nil
+    }
+
+    /// Nobody has to finish the sentence to see the app open.
+    var appBeingNamed: String? {
+        guard !isClosed, next == nil, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
+        for source in Source.allCases {
+            if let app = SpokenSteps.appBeingNamed(heard[source] ?? "", opensApp: opensApp), app.before == done.count, !notFound.contains(app.step) { return app.step }
         }
         return nil
     }

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import PerryBrain
 import PerryCore
+import ScreenCaptureKit
 
 @MainActor
 final class OnboardingCoordinator {
@@ -54,6 +55,7 @@ final class OnboardingCoordinator {
                 self?.showNotch()
             }
         }
+        effects.firstLook = Self.takeFirstPicture
         effects.say = { [weak self] text in
             await self?.home().homeModel.deps.controller?.subsystems.voice.speakAndWait(text)
         }
@@ -74,6 +76,15 @@ final class OnboardingCoordinator {
                 self.showNotch()
             }
         director.start(resume: resume)
+    }
+
+    /// macOS asks once more when an app takes its first picture of the screen. Here the question makes sense; later it would interrupt a request.
+    private static func takeFirstPicture() async {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first else { return }
+        let settings = SCStreamConfiguration()
+        (settings.width, settings.height) = (16, 16)
+        _ = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: settings)
     }
 
     private func finish(keepNotchOpen: Bool) {

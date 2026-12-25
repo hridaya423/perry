@@ -25,7 +25,7 @@ struct VerifiedPlanTool: ToolExecutor {
             Each step is an array of strings. Use exact unique labels.
             ["set","Field","old","new"] checks the old text, writes and verifies. Use "" for empty.
             ["click","Button","New label"] requires the new label to appear. ["wait","Label"] waits for it.
-            If the steps do everything the user asked, put one short sentence for the user in say: Perry ends the task
+            If the steps do everything the user asked, put a word or two for the user in say: Perry ends the task
             once every step is verified. Leave it out if anything is left to do or read back.
             No secrets, submissions, destructive actions or switching windows. On failure observe again before continuing.
             """,

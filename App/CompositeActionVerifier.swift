@@ -30,8 +30,6 @@ struct CompositeActionVerifier: TypedActionVerifier {
             return verifyShellPostcondition(action)
         case .computer(let window, _):
             return await verifyComputerPostcondition(action, window: window, result: result)
-        case .integration:
-            return verifyIntegrationPostcondition(action, result: result)
         case .askUser:
             return .verified(evidence: "the user answered the question")
         }
@@ -98,22 +96,5 @@ struct CompositeActionVerifier: TypedActionVerifier {
         default:
             return .unverified(reason: "the computer action has no observable postcondition")
         }
-    }
-
-    private func verifyIntegrationPostcondition(
-        _ action: ExecutableAction,
-        result: ActionExecutionResult
-    ) -> VerificationStatus {
-        guard case .integrationResource(_, let expectedText) = action.postcondition else {
-            return .unverified(reason: "the integration action has no resource postcondition")
-        }
-        guard case .integrationResponse(let data) = result.evidence,
-              let body = String(data: data, encoding: .utf8) else {
-            return .unverified(reason: "the service returned no response body to verify")
-        }
-        guard body.contains(expectedText) else {
-            return .unverified(reason: "the service response did not echo the written content")
-        }
-        return .verified(evidence: "the service response echoed the written content")
     }
 }

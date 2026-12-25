@@ -47,7 +47,8 @@ public actor ProviderRouter {
                     if chosen == nil { skipped.append(provider.id.rawValue) }
                     continue
                 }
-                if let state = failures[provider.id], state.count >= 2,
+                // Someone who picked one brain has nothing else to be sent to, so it is always tried.
+                if requirement.providerID == nil, let state = failures[provider.id], state.count >= 2,
                    let until = state.unhealthyUntil, until > now {
                     if chosen == nil { skipped.append("\(provider.id.rawValue)(down)") }
                     continue

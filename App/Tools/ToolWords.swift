@@ -26,12 +26,12 @@ enum ToolWords {
         case "memory.write": return "Remembering that"
         case "perry.createPerry": return "Making a new helper"
         case "perry.schedule": return "Scheduling that"
-        case "integrations.write": return "Making a change in a connected app"
-        case let name where name.hasPrefix("integrations."): return "Reading a connected app"
+        case "perry.tasks": return "Checking background tasks"
+        case "perry.routines": return "Checking your routines"
+        case "calendar.upcoming": return "Reading your calendar"
         case "browser.page", "browser.text", "browser.screenshot", "browser.tabs", "browser.wait": return "Reading the page"
         case "browser.js": return "Running a script on the page"
         case let name where name.hasPrefix("browser."): return "Working in the browser"
-        case let name where name.hasPrefix("mcp."): return "Using \(name.split(separator: ".").dropFirst().first ?? "a connected tool")"
         default: return "Taking the next step"
         }
     }

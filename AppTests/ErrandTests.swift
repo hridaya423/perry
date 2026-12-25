@@ -61,6 +61,16 @@ final class ErrandTests: XCTestCase {
         XCTAssertEqual(store.finishedText(callID: "2", runID: run), "The stopwatch is running.")
     }
 
+    func testWhatWasDoneWhileTheUserWasTalkingIsNotAskedForAgain() {
+        for (early, inRun) in [(["Opened Safari.", "Opened Hacker News."], []), (["Opened Safari."], ["Opened news.ycombinator.com in Safari."])] {
+            let store = AgentObservationStore(), run = UUID()
+            store.begin("Open Safari and then go to hacker news, click past and scroll down", for: .vision, already: early, runID: run)
+            for receipt in inRun + ["Scrolled down."] { store.did(receipt, runID: run) }
+            XCTAssertNil(store.doubt("Clicked past. Scrolled down.", runID: run))
+            XCTAssertNotNil(store.doubt("Scrolled down.", runID: run))
+        }
+    }
+
     func testPressingByNameKeepsThePictureTheModelWasGiven() {
         let store = AgentObservationStore(), run = UUID()
         func window(_ id: Int64, width: Double = 800) -> ScreenWindowTarget {

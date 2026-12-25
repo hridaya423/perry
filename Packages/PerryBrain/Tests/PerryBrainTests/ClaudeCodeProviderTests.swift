@@ -24,7 +24,7 @@ final class ClaudeCodeProviderTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: log) }
         let tool = try script("""
         echo start >> '\(log.path)'
-        sleep 0.4
+        sleep 0.3
         cat > /dev/null
         printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}},"parent_tool_use_id":null}'
         printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
@@ -42,17 +42,28 @@ final class ClaudeCodeProviderTests: XCTestCase {
         let coming = ModelRequest(system: "plan", messages: [.user([.text("")])])
         await provider.prepare(for: coming)
         await provider.prepare(for: coming)
-        try await Task.sleep(for: .milliseconds(600))
+        try await Task.sleep(for: .milliseconds(450))
         XCTAssertEqual(starts(), 2)
         let ready = try await ask(provider, "plan")
         XCTAssertEqual(ready.0, "Hello")
-        XCTAssertLessThan(ready.1, .milliseconds(350))
+        XCTAssertLessThan(ready.1, .milliseconds(250))
         XCTAssertEqual(starts(), 2)
 
         await provider.prepare(for: coming)
         let other = try await ask(provider, "something else")
         XCTAssertEqual(other.0, "Hello")
         XCTAssertEqual(starts(), 4, "A start with other instructions is never reused")
+
+        let scopes = Scopes(), agent = ClaudeCodeProvider(executable: tool, helper: tool, scopes: scopes)
+        let press = ToolSpec(name: "ui.press", description: "", inputSchema: .object([:]), tier: .green, surfaces: [.talk])
+        let task = ModelRequest(system: "do", messages: [.user([.text("")])], tools: [press])
+        await agent.prepare(for: task)
+        let events = agent.stream(task) { .text($0.id, "This request’s own") }
+        var answered: ToolResult?
+        for try await event in events {
+            if case .textDelta = event { answered = try await scopes.first?.call(name: "ui_press", arguments: .object([:])) }
+        }
+        XCTAssertEqual(answered?.content, [.text("This request’s own")], "The start that was waiting has to run the tools of the request it is given")
     }
 
     func testStreamsTextFromTheCLIAndFailsWhenItExitsWithoutAResult() async throws {
@@ -77,6 +88,16 @@ final class ClaudeCodeProviderTests: XCTestCase {
         } catch let error as ModelProviderError {
             XCTAssertEqual(error.kind, .unavailable)
             XCTAssertTrue(error.message.contains("boom"))
+        }
+    }
+
+    private final class Scopes: MCPScopeHost, @unchecked Sendable {
+        private let lock = NSLock()
+        private var bridges: [any MCPBridge] = []
+        var first: (any MCPBridge)? { lock.withLock { bridges.first } }
+        func openScope(_ bridge: any MCPBridge) throws -> MCPScope {
+            lock.withLock { bridges.append(bridge) }
+            return MCPScope(socketPath: "/tmp/s.sock", token: "t", close: {})
         }
     }
 

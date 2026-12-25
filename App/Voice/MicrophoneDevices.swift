@@ -1,6 +1,7 @@
 import AudioToolbox
 import AVFoundation
 import CoreAudio
+import IOKit
 
 struct DictationInputDevice: Equatable, Identifiable, Sendable {
     let id: UInt32
@@ -47,6 +48,21 @@ enum MicrophoneDeviceSelector {
         var size = UInt32(MemoryLayout<UInt32>.size)
         guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transport) == noErr else { return true }
         return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    /// A Bluetooth headset plays call-quality sound, and stops what is playing to change over, for as long as its microphone is open.
+    /// So unless the user picked that microphone, the Mac's own one listens.
+    static func insteadOfHeadset() -> AudioDeviceID? {
+        guard let current = defaultInputDeviceID(), isBluetooth(current), !isLidClosed() else { return nil }
+        return inputDevices().first { isBuiltIn(name: name(for: $0)) }
+    }
+
+    /// The Mac's own microphone is switched off while the lid is closed.
+    private static func isLidClosed() -> Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool == true
     }
 
     static func inputDevices() -> [AudioDeviceID] {

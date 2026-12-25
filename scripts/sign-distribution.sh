@@ -36,6 +36,7 @@ APP_BUNDLE_PATH="$(CDPATH= cd -- "${APP_PATH}" && pwd -P)" || die "Perry.app pat
 
 MAIN_EXECUTABLE="${APP_PATH}/Contents/MacOS/Perry"
 MCP_EXECUTABLE="${APP_PATH}/Contents/MacOS/perry-mcp"
+VOICE_EXECUTABLE="${APP_PATH}/Contents/MacOS/perry-voice"
 SPARKLE_FRAMEWORK="${APP_PATH}/Contents/Frameworks/Sparkle.framework"
 SPARKLE_EXECUTABLE="${SPARKLE_FRAMEWORK}/Versions/Current/Sparkle"
 AUTOUPDATE="${SPARKLE_FRAMEWORK}/Versions/Current/Autoupdate"
@@ -50,6 +51,7 @@ for target in \
   "${APP_PATH}" \
   "${MAIN_EXECUTABLE}" \
   "${MCP_EXECUTABLE}" \
+  "${VOICE_EXECUTABLE}" \
   "${SPARKLE_FRAMEWORK}" \
   "${SPARKLE_EXECUTABLE}" \
   "${AUTOUPDATE}" \
@@ -70,6 +72,7 @@ sign_code() {
 }
 
 sign_code "${MCP_EXECUTABLE}"
+sign_code "${VOICE_EXECUTABLE}"
 sign_code "${INSTALLER_XPC}"
 sign_code "${DOWNLOADER_XPC}" --preserve-metadata=entitlements
 sign_code "${AUTOUPDATE}"

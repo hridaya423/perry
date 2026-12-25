@@ -21,14 +21,12 @@ final class ForegroundTaskController: ObservableObject {
         var stopGuideObservation: () -> Void = {}
         var makeConfirmer: () -> any Confirmer = { InteractiveConfirmer(controller: nil) }
         var routineVerified: (UUID) -> Void = { _ in }
-        var guiTaskCompleted: () -> Void = {}
     }
 
     let sessionController: SessionController
     let workers: ScreenWorkerService
     let probe: EnvironmentProbe
     let voice: VoiceController
-    let remoteIntegrationExecutor: RemoteIntegrationActionRuntime
     let activityLog: ActivityLog
     let overlayState: PerryCursorState
     let workspaceCoordinator: TaskCoordinator?
@@ -65,7 +63,6 @@ final class ForegroundTaskController: ObservableObject {
         workers: ScreenWorkerService,
         probe: EnvironmentProbe,
         voice: VoiceController,
-        remoteIntegrationExecutor: RemoteIntegrationActionRuntime,
         activityLog: ActivityLog,
         executionFinalizer: ExecutionFinalizer,
         overlayState: PerryCursorState,
@@ -82,7 +79,6 @@ final class ForegroundTaskController: ObservableObject {
         self.workers = workers
         self.probe = probe
         self.voice = voice
-        self.remoteIntegrationExecutor = remoteIntegrationExecutor
         self.activityLog = activityLog
         self.executionFinalizer = executionFinalizer
         self.overlayState = overlayState
@@ -327,7 +323,6 @@ final class ForegroundTaskController: ObservableObject {
         var actionCalls: [String: (summary: String, tier: TrustTier, index: Int)] = [:]
         var actionsDone = 0
         var lastActionFailure: String?
-        var usedGUI = false
         let preview = AnswerPreview { [weak self] text in
             guard let self, self.executionIsCurrent(taskUUID) else { return }
             self.hooks.setTranscriptPreview(text)
@@ -342,7 +337,6 @@ final class ForegroundTaskController: ObservableObject {
                 answer += delta
                 preview.submit(answer)
             case .toolCallStarted(let call):
-                usedGUI = usedGUI || Self.isGUITool(call.name)
                 let summary = ToolWords.doing(call)
                 overlayState.agentTaskBubbleText = summary
                 hooks.setStatus(summary)
@@ -404,7 +398,6 @@ final class ForegroundTaskController: ObservableObject {
                 ? (result.receipt ?? Self.doHeadline(actionsDone: actionsDone, lastActionFailure: lastActionFailure, answer: answer))
                 : nil
         )
-        if usedGUI, outcome.isCompleted { hooks.guiTaskCompleted() }
         return outcome
     }
 

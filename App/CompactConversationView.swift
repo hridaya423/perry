@@ -32,7 +32,7 @@ struct CompactConversationView: View {
     private var cameraInset: CGFloat { metrics.cameraInset }
 
     private var size: CGSize {
-        NotchLayout.size(NotchLayout.mode(presentation, expansion: expansion, showsPeek: peeking), cameraInset: cameraInset, screen: metrics.screen)
+        NotchLayout.size(NotchLayout.mode(presentation, expansion: expansion, selection: model.sidebarSelection, showsPeek: peeking), cameraInset: cameraInset, screen: metrics.screen)
     }
 
     private var grown: Bool { expansion.open || reduceMotion }
@@ -42,8 +42,11 @@ struct CompactConversationView: View {
     var body: some View {
         VStack(spacing: 0) {
             Color.clear.frame(height: cameraInset)
-            if !peeking, presentation.current != nil, presentation.showsInteraction {
-                interactionBar
+            if !peeking, let entry = presentation.current, presentation.showsInteraction {
+                ZStack {
+                    if entry.priority != .voice { interactionBar }
+                }
+                .frame(height: NotchLayout.bar(entry.priority))
             }
             NotchInteractionHost(presentation: presentation) {
                 if !expansion.isResting { workspace }
@@ -58,7 +61,8 @@ struct CompactConversationView: View {
                     }.buttonStyle(.borderless)
                 }
                 .font(PerryTheme.Scale.secondary)
-                .padding(.top, 8)
+                .padding(.horizontal, NotchLayout.contentInset)
+                .frame(height: NotchLayout.returnBar)
             }
         }
         .padding(.horizontal, NotchShape.open.topRadius)
@@ -92,6 +96,8 @@ struct CompactConversationView: View {
         }
         .onChange(of: expansion.peeking) { _, _ in controller.refreshNotchLayout() }
         .onChange(of: expansion.peekHeight) { _, _ in controller.refreshNotchLayout() }
+        .onChange(of: expansion.homeHeight) { _, _ in controller.refreshNotchLayout() }
+        .onChange(of: expansion.pageHeight) { _, _ in controller.refreshNotchLayout() }
         .onChange(of: expansion.onboardingHeight) { _, _ in controller.refreshNotchLayout() }
         .onChange(of: presentation.current?.id) { _, _ in controller.refreshNotchLayout() }
         .task(id: presentation.current?.contentHeight) { controller.refreshNotchLayout() }
@@ -101,7 +107,7 @@ struct CompactConversationView: View {
     private var workspace: some View {
         if peeking {
             NotchPeekView(model: model, presentation: presentation, expansion: expansion, onOpen: open, onExpand: expand,
-                          onSettings: { openSettings(.general) }, onApps: { openSettings(.apps) })
+                          onSettings: { openSettings(.general) })
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     var transaction = Transaction()
@@ -121,7 +127,7 @@ struct CompactConversationView: View {
                 .onDisappear { expansion.onboardingHeight = nil }
                 .frame(maxHeight: .infinity, alignment: .top)
         } else {
-            NotchWorkspaceView(model: model)
+            NotchWorkspaceView(model: model, expansion: expansion)
         }
     }
 
@@ -140,7 +146,6 @@ struct CompactConversationView: View {
             Spacer()
             WindowControlButton(systemImage: "chevron.up", label: "Collapse", action: controller.collapseNotch)
         }
-        .frame(height: NotchLayout.interactionBar)
         .padding(.horizontal, NotchLayout.contentInset - 6)
     }
 
@@ -156,9 +161,7 @@ struct CompactConversationView: View {
                 controller.sessionPanel.focusWithoutActivating()
                 return
             }
-            model.sidebarSelection = .history
-        case .perry: model.sidebarSelection = .perryEditor(UUID(uuidString: row.id))
-        case .suggestion: model.sidebarSelection = .suggestions
+            model.sidebarSelection = .tasks
         }
         controller.showPanel()
     }

@@ -333,7 +333,6 @@ actor ScreenWorkerService {
         Set(resources.map { resource in
             switch resource {
             case .application(let id): return .application(id.lowercased())
-            case .integration(let id): return .integration(id.lowercased())
             case .workspace(let path):
                 return .workspace(URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path)
             }

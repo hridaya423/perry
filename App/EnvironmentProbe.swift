@@ -9,8 +9,6 @@ import os
 final class EnvironmentProbe {
     private let workers: ScreenWorkerService
     private let memoryStore: MemoryStore
-    private let oauthCoordinator: OAuthCoordinator
-    private let remoteIntegrationPermissions: RemoteIntegrationPermissionStore
     private let spatialSelection: () -> SpatialSelection?
     private let storageDirectory: () -> URL?
     private var invocationTarget: ScreenTargetHint?
@@ -23,8 +21,6 @@ final class EnvironmentProbe {
     init(
         workers: ScreenWorkerService,
         memoryStore: MemoryStore,
-        oauthCoordinator: OAuthCoordinator,
-        remoteIntegrationPermissions: RemoteIntegrationPermissionStore,
         spatialSelection: @escaping () -> SpatialSelection?,
         storageDirectory: @escaping () -> URL?,
         permissionSnapshotLoader: PermissionSnapshotLoader? = nil,
@@ -32,8 +28,6 @@ final class EnvironmentProbe {
     ) {
         self.workers = workers
         self.memoryStore = memoryStore
-        self.oauthCoordinator = oauthCoordinator
-        self.remoteIntegrationPermissions = remoteIntegrationPermissions
         self.spatialSelection = spatialSelection
         self.storageDirectory = storageDirectory
         self.permissionSnapshotLoader = permissionSnapshotLoader
@@ -105,7 +99,9 @@ final class EnvironmentProbe {
                 windowTitle: window.title
             )
         }
-        return invocationTarget ?? Self.topTarget()
+        let target = invocationTarget ?? Self.topTarget()
+        guard target.processID == ProcessInfo.processInfo.processIdentifier else { return target }
+        return Self.availableTargets().first ?? target
     }
 
     func presentationTarget() -> ScreenTargetHint? {

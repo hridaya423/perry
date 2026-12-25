@@ -15,10 +15,10 @@ enum QuickPick {
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
-            if call.name == AppTools.launchName || QuickPick.address(in: step) != nil { return true }
+            if call.name == AppTools.launchName || QuickPick.address(in: step) != nil || QuickPick.site(in: step) != nil || QuickPick.scroll(step) != nil { return true }
             guard case .array(let steps)? = call.arguments["steps"], steps.count == 1, case .array(let press) = steps[0], press.count == 3,
                   case .string(let label) = press[1], case .string(let role) = press[2], !SpokenSteps.isConsequential(label) else { return false }
-            return ["AXRadioButton", "AXRow"].contains(role) || (["AXButton", "AXLink"].contains(role) && SpokenSteps.movesBetweenScreens(step))
+            return ["AXRadioButton", "AXRow", "AXLink"].contains(role) || (role == "AXButton" && SpokenSteps.movesBetweenScreens(step))
         }
     }
 
@@ -50,7 +50,7 @@ enum QuickPick {
         "explain", "tell", "describe", "summarize", "summarise", "read", "show", "teach", "guide",
         "type", "write", "enter", "fill", "set", "draft", "search", "find", "look", "scroll", "drag", "rename", "make", "create",
     ]
-    private static let courtesy = #/^(?:(?:hey )?perry,? |please |(?:can|could|would|will) you (?:please )?|i want to |i'd like to |let's |go ahead and )+/#
+    private static let courtesy = #/^(?:(?:hey )?perry,? |(?:u+h+m*|u+m+|e+r+m*|hm+|ok|okay|so|well|alright|all right|now),? |please |(?:can|could|would|will) you (?:please )?|i want to |i'd like to |let's |go ahead and )+/#
 
     private static let closingCourtesy = #/(?:,? (?:for me|please|quickly|real quick))+$/#
 
@@ -161,7 +161,7 @@ enum QuickPick {
     }
 
     private static func appName(in goal: String) -> String? {
-        spokenGoal(goal).wholeMatch(of: #/(?:open|launch|start|switch to|bring up)(?: up)?(?: the)? (.+?)(?: app)?/#).map { PreparedText.key(String($0.1)) }
+        spokenGoal(goal).wholeMatch(of: #/(?:open|launch|start|switch to|bring up)(?: up)?(?: the| my)? (.+?)(?: app)?/#).map { PreparedText.key(String($0.1)) }
     }
 
     /// Speech recognition can hear "open Clock" as "open Clark". The one installed app that sounds the same is what was meant.
@@ -333,15 +333,41 @@ enum QuickPick {
 
     /// "Go to x dot com" says where to go in full, so the page is on its way while the user is still talking.
     static func address(in goal: String) -> URL? {
-        spokenGoal(goal).wholeMatch(of: #/(?:open(?: up)?|go(?: over)? to|visit|head(?: over)? to|take me to|bring up|navigate to|browse to)(?: the)?(?: (?:web)?(?:site|page))? (.+?)(?: (?:web)?(?:site|page))?/#)
-            .flatMap { AppTools.webAddress(String($0.1).replacing(#/ dot /#, with: ".")) }
+        place(in: goal).flatMap { AppTools.webAddress($0.replacing(#/ dot /#, with: ".")) }
+    }
+
+    /// Sites people call by name. Ones that are mostly used as an app, or that differ by country, are left to the model.
+    private static let sites = [
+        "x": ("X", "x.com"), "twitter": ("X", "x.com"), "youtube": ("YouTube", "youtube.com"), "you tube": ("YouTube", "youtube.com"),
+        "google": ("Google", "google.com"), "gmail": ("Gmail", "mail.google.com"), "google docs": ("Google Docs", "docs.google.com"),
+        "google drive": ("Google Drive", "drive.google.com"), "github": ("GitHub", "github.com"), "git hub": ("GitHub", "github.com"),
+        "reddit": ("Reddit", "reddit.com"), "hacker news": ("Hacker News", "news.ycombinator.com"), "facebook": ("Facebook", "facebook.com"),
+        "instagram": ("Instagram", "instagram.com"), "linkedin": ("LinkedIn", "linkedin.com"), "netflix": ("Netflix", "netflix.com"),
+        "wikipedia": ("Wikipedia", "wikipedia.org"), "stack overflow": ("Stack Overflow", "stackoverflow.com"), "tiktok": ("TikTok", "tiktok.com"),
+        "twitch": ("Twitch", "twitch.tv"), "pinterest": ("Pinterest", "pinterest.com"),
+    ]
+
+    static func site(in goal: String) -> (name: String, address: String)? { place(in: goal).flatMap { sites[$0] } }
+
+    private static func place(in goal: String) -> String? {
+        spokenGoal(goal).wholeMatch(of: #/(?:open(?: up)?|go(?: over)? to|visit|head(?: over)? to|take me to|bring up|navigate to|browse to)(?: the| my)?(?: (?:web)?(?:site|page))? (.+?)(?: (?:web)?(?:site|page))?/#)
+            .map { String($0.1) }
+    }
+
+    /// "Scroll down" and "scroll my bookmarks" need no control to be found.
+    static func scroll(_ goal: String) -> Choice? {
+        guard let match = spokenGoal(goal).wholeMatch(of: #/scroll(?: (down|up))?(?: a (?:little )?bit| a little| some more| more)?(?: (?:through |on )?(?:the|my) (?:page|list|feed|timeline|bookmarks|results|comments))?/#),
+              let spot = Spot("scroll \(match.1 ?? "down") 5") else { return nil }
+        return NamedStepsTool.one(.spot(spot), told: "Scrolled \(match.1 ?? "down").")
     }
 
     static func launch(_ goal: String, bySound: Bool = false) -> Choice? {
         if let address = address(in: goal) {
             return NamedStepsTool.one(.open(address.absoluteString), told: "Opened \(address.host() ?? address.absoluteString).")
         }
-        guard let app = bySound ? appThatSoundsLike(goal, installed: installedApps()) : appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier else { return nil }
+        guard let app = bySound ? appThatSoundsLike(goal, installed: installedApps()) : appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier else {
+            return bySound ? nil : site(in: goal).map { NamedStepsTool.one(.open($0.address), told: "Opened \($0.name).") }
+        }
         return Choice(
             call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["name": .string(bundleID)])),
             receipt: "Opened \(shownName(app)).", preparation: nil
@@ -436,7 +462,7 @@ enum QuickPick {
     enum NameSearch {
         case found(Choice)
         /// The window can be read, and nothing in it has exactly that name.
-        case missing
+        case missing(isLoading: Bool)
         /// The window is still opening, moving or drawing itself.
         case unreadable
     }
@@ -471,7 +497,7 @@ enum QuickPick {
         }
         let controls = pressable(everything)
         guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }),
-              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing }
+              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing(isLoading: await session.isLoadingPage()) }
         PerfMark.write("quick.named", runID: runID)
         return .found(choice)
     }

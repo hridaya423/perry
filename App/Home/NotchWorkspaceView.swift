@@ -2,84 +2,62 @@ import AppKit
 import SwiftUI
 import PerryBrain
 import PerryCore
+import PerryGuide
 import PerryOverlay
 
 struct NotchWorkspaceView: View {
     @ObservedObject var model: HomeModel
+    @ObservedObject var expansion: NotchExpansion
     @State private var choosesTarget = false
+    @State private var cameFromChats = false
     @State private var preferredName: String?
-    @State private var highlightedThread: UUID?
     @FocusState private var composerFocused: Bool
-    @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchMood) private var mood
-    @Namespace private var railNamespace
     @AppStorage(PerryPreferences.$settingsTab.key) private var settingsPage = SettingsPage.general.rawValue
 
     var body: some View {
-        HStack(spacing: 0) {
-            Group {
-                if model.sidebarSelection == .settings {
-                    SettingsSidebar { model.sidebarSelection = nil }
-                } else {
-                    rail
-                }
-            }
-            .frame(width: 184)
-            Rectangle()
-                .fill(PerryTheme.Colors.subtleSeparator)
-                .frame(width: 1)
-            VStack(spacing: 0) {
-                if let error = model.storageError {
-                    storageErrorStrip(error)
-                }
-                Group {
-                    if model.sidebarSelection == nil {
-                        resting
-                            .transition(pageTransition)
-                    } else {
-                        focusedPage
-                            .transition(pageTransition)
+        Group {
+            if model.sidebarSelection == nil {
+                home
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = expansion.homeHeight == nil
+                        withTransaction(transaction) { expansion.homeHeight = height }
                     }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(pageTransition)
+            } else if model.sidebarSelection == .settings {
+                HStack(spacing: 0) {
+                    SettingsSidebar(onBack: back)
+                        .frame(width: 184)
+                    Rectangle()
+                        .fill(PerryTheme.Colors.subtleSeparator)
+                        .frame(width: 1)
+                    focusedPage
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(reduceMotion ? nil : PerryTheme.Motion.panelStateChange, value: model.sidebarSelection)
+                .transition(pageTransition)
+            } else {
+                focusedPage
+                    .transition(pageTransition)
             }
         }
-        .foregroundStyle(PerryTheme.Colors.text)
-        .disabled(choosesTarget)
-        .accessibilityHidden(choosesTarget)
-        .overlay {
-            if choosesTarget {
-                VStack(alignment: .leading, spacing: 12) {
-                    Button("Back", systemImage: "chevron.left") { choosesTarget = false }
-                        .buttonStyle(.borderless)
-                        .keyboardShortcut(.cancelAction)
-                        .focusable()
-                        .onKeyPress(keys: [.return, .space]) { _ in
-                            choosesTarget = false
-                            return .handled
-                        }
-                    CompactTargetChooser(selection: currentTarget) { target in
-                        setTarget(target)
-                        choosesTarget = false
-                    }
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(PerryTheme.Colors.canvas)
-            }
-        }
-        .tint(PerryTheme.Colors.accent)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(reduceMotion ? nil : PerryTheme.Motion.panelStateChange, value: model.sidebarSelection)
+        .foregroundStyle(PerryTheme.Colors.text)
+        .tint(PerryTheme.Colors.accent)
+        .background { shortcuts }
         .onChange(of: choosesTarget) { _, choosing in
-            searchFocused = false
             if !choosing { composerFocused = true }
         }
-        .onChange(of: searchFocused) { _, focused in
-            if !focused { highlightedThread = nil }
+        .onChange(of: model.sidebarSelection) { previous, selection in
+            choosesTarget = false
+            switch selection {
+            case .thread, .perryEditor: if previous == .chats { cameFromChats = true }
+            default: cameFromChats = false
+            }
         }
-        .onChange(of: model.search) { _, _ in highlightedThread = nil }
         .onAppear { preferredName = model.deps.controller?.memoryFiles?.profileField("Name") }
         .onChange(of: model.storageError) { _, error in
             if let error { AccessibilityNotification.Announcement(error).post() }
@@ -89,310 +67,32 @@ struct NotchWorkspaceView: View {
         }
     }
 
-    private var rail: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            railHeader
-            railSearch
-            if !searching { railLinks }
-            railThreads
-            Rectangle()
-                .fill(PerryTheme.Colors.subtleSeparator)
-                .frame(height: 1)
-            railFooter
-        }
-    }
-
-    private var searching: Bool {
-        !model.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    private var hasChats: Bool { !model.threads.isEmpty || !model.perrys.isEmpty }
 
     private func newConversation() {
-        model.search = ""
-        searchFocused = false
         model.sidebarSelection = nil
         composerFocused = true
     }
 
-    private var railHeader: some View {
-        Button(action: newConversation) {
-            Image("PerryWordmark")
-                .resizable()
-                .scaledToFit()
-                .frame(height: PerryTheme.Sizing.wordmarkHeight)
-                .contentShape(Rectangle())
+    private func back() {
+        switch model.sidebarSelection {
+        case .thread, .perryEditor: model.sidebarSelection = cameFromChats ? .chats : nil
+        case .history: model.sidebarSelection = .settings
+        default: model.sidebarSelection = nil
         }
-        .buttonStyle(.pressable)
-        .accessibilityLabel("Home")
-        .help("Home (⌘[)")
-        .padding(.horizontal, 14)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
+        if model.sidebarSelection == nil { composerFocused = true }
     }
 
-    private var railSearch: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(PerryTheme.Icon.rail)
-                    .foregroundStyle(PerryTheme.Colors.icon)
-                    .accessibilityHidden(true)
-                TextField("Search…", text: $model.search)
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-                    .accessibilityLabel("Search conversations")
-                    .onSubmit {
-                        let matches = model.filteredThreads
-                        if let thread = matches.first(where: { $0.id == highlightedThread }) ?? matches.first {
-                            openThread(thread.id)
-                        }
-                    }
-                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                        let matches = model.filteredThreads
-                        guard !matches.isEmpty else { return .ignored }
-                        let down = key.key == .downArrow
-                        let index = matches.firstIndex { $0.id == highlightedThread } ?? (down ? -1 : matches.count)
-                        highlightedThread = matches[min(max(index + (down ? 1 : -1), 0), matches.count - 1)].id
-                        return .handled
-                    }
-                    .onExitCommand {
-                        if model.search.isEmpty { searchFocused = false }
-                        else { model.search = "" }
-                    }
-                if !model.search.isEmpty {
-                    Button("Clear search", systemImage: "xmark.circle.fill") {
-                        model.search = ""
-                        searchFocused = true
-                    }
-                    .labelStyle(.iconOnly)
-                    .keyboardShortcut(searchFocused ? .cancelAction : nil)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(PerryTheme.Colors.textSecondary)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(PerryTheme.Colors.surface, in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-            Button(action: newConversation) {
-                Image(systemName: "square.and.pencil")
-                    .font(PerryTheme.Icon.utility)
-                    .frame(width: PerryTheme.Icon.hit, height: PerryTheme.Icon.hit)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
-            .foregroundStyle(PerryTheme.Colors.icon)
-            .keyboardShortcut("n", modifiers: .command)
-            .accessibilityLabel("New conversation")
-            .help("New conversation (⌘N)")
+    private var shortcuts: some View {
+        Group {
+            Button("New chat", action: newConversation).keyboardShortcut("n", modifiers: .command)
+            Button("Back", action: back).keyboardShortcut("[", modifiers: .command)
+            Button("Chats") { if hasChats { model.sidebarSelection = .chats } }.keyboardShortcut("f", modifiers: .command)
+            Button("Settings") { model.sidebarSelection = .settings }.keyboardShortcut(",", modifiers: .command)
         }
-        .padding(.horizontal, 12)
-    }
-
-    private var railLinks: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            railLink("Tasks", systemImage: "bolt.fill", selection: .tasks, shortcut: "1", count: model.deps.backgroundTasks?.runningCount ?? 0)
-            railLink("Routines", systemImage: "repeat", selection: .routines, shortcut: "2")
-            railLink("Files", systemImage: "folder.fill", selection: .files, shortcut: "3")
-            railLink("Suggestions", systemImage: "lightbulb.fill", selection: .suggestions, shortcut: "4", count: model.suggestions.count)
-            railLink("History", systemImage: "clock.fill", selection: .history, shortcut: "5")
-        }
-        .padding(.horizontal, 8)
-        .padding(.top, 12)
-    }
-
-    private var railThreads: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if searching || !model.threads.isEmpty {
-                        recentThreads
-                    }
-                    if !searching { helpersSection }
-                }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 10)
-            }
-            .mask {
-                VStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 20)
-                }
-            }
-            .onChange(of: model.sidebarSelection) { _, selection in
-                if case .thread(let id) = selection { proxy.scrollTo(id) }
-            }
-            .onChange(of: highlightedThread) { _, id in
-                if let id { proxy.scrollTo(id) }
-            }
-        }
-        .background {
-            Button("Search conversations") {
-                composerFocused = false
-                searchFocused = true
-            }
-                .keyboardShortcut("f", modifiers: .command)
-                .opacity(0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private var recentThreads: some View {
-        LazyVStack(alignment: .leading, spacing: 2) {
-            Text(searching ? "Conversations" : "Recent")
-                .font(PerryTheme.Scale.meta)
-                .foregroundStyle(PerryTheme.Colors.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 2)
-            ForEach(model.filteredThreads) { thread in
-                threadRow(thread)
-            }
-            if searching, model.filteredThreads.isEmpty {
-                Text("No conversations found")
-                    .font(PerryTheme.Scale.secondary)
-                    .foregroundStyle(PerryTheme.Colors.textSecondary)
-                    .padding(.horizontal, 8)
-            }
-        }
-    }
-
-    private func openThread(_ id: UUID) {
-        searchFocused = false
-        model.sidebarSelection = .thread(id)
-    }
-
-    private func threadRow(_ thread: PerryThread) -> some View {
-        let busy = model.isBusy(thread.id)
-        let selected = model.sidebarSelection == .thread(thread.id)
-        return Button {
-            openThread(thread.id)
-        } label: {
-            HStack(spacing: 7) {
-                if busy {
-                    Circle().fill(PerryTheme.Colors.accent)
-                        .frame(width: PerryTheme.Sizing.statusDot, height: PerryTheme.Sizing.statusDot)
-                        .accessibilityHidden(true)
-                }
-                Text(thread.title.isEmpty ? "Untitled" : thread.title)
-                    .font(PerryTheme.Scale.body)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background { selectionPill(selected) }
-            .overlay {
-                if highlightedThread == thread.id {
-                    RoundedRectangle(cornerRadius: PerryTheme.Radius.control).strokeBorder(PerryTheme.Colors.accent)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-        }
-        .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityValue(busy ? "Working" : "")
-        .help("\(thread.title.isEmpty ? "Untitled" : thread.title)\n\(thread.updatedAt.formatted(.relative(presentation: .named)))")
-    }
-
-    private var helpersSection: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text("Helpers")
-                    .font(PerryTheme.Scale.meta)
-                    .foregroundStyle(PerryTheme.Colors.textSecondary)
-                Spacer()
-                Button {
-                    searchFocused = false
-                    model.sidebarSelection = .perryEditor(nil)
-                } label: {
-                    Image(systemName: "plus").font(PerryTheme.Icon.utility).imageScale(.small)
-                }
-                .buttonStyle(.pressable)
-                .foregroundStyle(PerryTheme.Colors.icon)
-                .accessibilityLabel("New helper")
-                .help("New helper: its own job, schedule, and memory")
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 2)
-            if model.perrys.isEmpty {
-                Button {
-                    searchFocused = false
-                    model.sidebarSelection = .perryEditor(nil)
-                } label: {
-                    Text("New helper")
-                        .font(PerryTheme.Scale.secondary)
-                        .lineLimit(1)
-                        .foregroundStyle(PerryTheme.Colors.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
-                .help("Make a helper for a job you repeat")
-            }
-            ForEach(model.perrys) { perry in
-                helperRow(perry)
-            }
-        }
-    }
-
-    private func helperRow(_ perry: Perry) -> some View {
-        Button {
-            model.onPerrySelected?(perry)
-        } label: {
-            HStack(spacing: 10) {
-                PerryCharacterView(pose: PerryCharacterPose(), size: 22)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(perry.name)
-                        .font(PerryTheme.Scale.chip)
-                        .lineLimit(1)
-                    Text(perry.job)
-                        .font(PerryTheme.Scale.secondary)
-                        .foregroundStyle(PerryTheme.Colors.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .contentShape(RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-        }
-        .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
-        .help("\(perry.name)\n\(perry.job)")
-        .contextMenu {
-            Button("Edit \(perry.name)…") { model.sidebarSelection = .perryEditor(perry.id) }
-        }
-    }
-
-    private var railFooter: some View {
-        HStack {
-            Button {
-                openSettings(.apps)
-            } label: {
-                Label {
-                    Text("Apps")
-                } icon: {
-                    SymbolTile(systemImage: "square.grid.2x2.fill")
-                }
-                .font(PerryTheme.Scale.body)
-            }
-            .buttonStyle(.pressable)
-            .accessibilityHint("Open connected apps settings")
-            Spacer()
-            Button {
-                model.sidebarSelection = .settings
-            } label: {
-                Label("Settings", systemImage: "gearshape")
-                    .labelStyle(.iconOnly)
-                    .font(PerryTheme.Icon.rail)
-                    .foregroundStyle(PerryTheme.Colors.icon)
-            }
-            .buttonStyle(.pressable)
-            .help("Settings")
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, NotchLayout.bottomInset)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var greetingPose: PerryCharacterPose {
@@ -401,36 +101,14 @@ struct NotchWorkspaceView: View {
         return pose
     }
 
-    private var resting: some View {
-        VStack(spacing: 0) {
-            windowControls
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-
-            Spacer(minLength: 12)
-
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .center, spacing: 12) {
-                    if mood == .resting {
-                        PerryCharacterView(pose: greetingPose, size: 46)
-                    } else {
-                        PerryCharacter(mood: mood, size: 46)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(greeting)
-                            .displayType()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        GestureHint()
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    ViewThatFits(in: .horizontal) {
-                        modeButtons(showIcons: true)
-                        modeButtons(showIcons: false)
-                    }
-                    .disabled(model.isCreatingConversation)
+    private var home: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let error = model.storageError { storageErrorStrip(error) }
+            if choosesTarget {
+                targetChooser
+            } else {
+                homeHeader
+                VStack(alignment: .leading, spacing: 8) {
                     WorkspaceComposer(
                         text: Binding(
                             get: { model.newConversationDraft },
@@ -439,64 +117,76 @@ struct NotchWorkspaceView: View {
                         placeholder: model.composerMode.prompt,
                         sendLabel: model.composerMode.action,
                         canSend: !model.isCreatingConversation,
-                        focusOnAppear: !choosesTarget,
+                        focusOnAppear: true,
                         focused: $composerFocused,
-                        onVoice: model.composerMode == .ask ? model.deps.controller.map { controller in
+                        onVoice: model.deps.controller.map { controller in
                             { controller.subsystems.talkSession.startClick() }
-                        } : nil
+                        }
                     ) {
                         model.onStartConversation?(model.newConversationDraft)
                     }
-                    if model.composerMode == .ask {
-                        targetButton
-                    } else {
-                        Text(model.composerMode.hint)
-                            .font(PerryTheme.Scale.secondary)
-                            .foregroundStyle(PerryTheme.Colors.textSecondary)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: PerryTheme.Icon.hit)
+                    HStack(spacing: 8) {
+                        modeButtons
+                            .disabled(model.isCreatingConversation)
+                        Spacer(minLength: 8)
+                        if model.composerMode == .now, let target = model.newConversationTarget, target.windowID != nil {
+                            targetButton(target)
+                        } else if let starter = model.starter {
+                            starterButton(starter)
+                        }
                     }
                     if let notice = model.composerNotice {
                         StatusLabel(notice, .attention)
                             .font(PerryTheme.Scale.body)
-                    } else if let starter = model.starter {
-                        Button {
-                            guard model.starter == starter else { return }
-                            model.updateNewDraft(starter)
-                            composerFocused = true
-                        } label: {
-                            Label("Try “\(starter)”", systemImage: "arrow.up.right")
-                                .font(PerryTheme.Scale.secondary)
-                                .padding(.horizontal, 8)
-                                .frame(minHeight: PerryTheme.Icon.hit)
-                        }
-                        .buttonStyle(RailRowStyle())
-                        .foregroundStyle(PerryTheme.Colors.textSecondary)
-                        .help("Put this example in the message box so you can edit it")
-                    } else if model.threads.isEmpty {
-                        Text("Shift-Return for a new line")
-                            .font(PerryTheme.Scale.secondary)
-                            .foregroundStyle(PerryTheme.Colors.textSecondary)
                             .padding(.horizontal, 8)
-                            .frame(minHeight: PerryTheme.Icon.hit)
                     }
                 }
-            }
-            .frame(maxWidth: 500, alignment: .leading)
-            .padding(.horizontal, 32)
-
-            Spacer(minLength: 20)
-
-            VStack(spacing: 8) {
+                if !model.unfinishedTasks.isEmpty { tasks }
                 UnsavedInputRecoveryButton(model: model)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
         }
+        .padding(.horizontal, 24)
+        .padding(.top, NotchLayout.topInset)
+        .padding(.bottom, NotchLayout.bottomInset + 2)
+        .animation(reduceMotion ? nil : PerryTheme.Motion.panelStateChange, value: model.unfinishedTasks.map(\.id))
     }
 
-    private func modeButtons(showIcons: Bool) -> some View {
-        HStack(spacing: 3) {
+    private var homeHeader: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Group {
+                if mood == .resting {
+                    PerryCharacterView(pose: greetingPose, size: 40)
+                } else {
+                    PerryCharacter(mood: mood, size: 40)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(greeting)
+                    .headingType()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                GestureHint()
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 2) {
+                if hasChats {
+                    WindowControlButton(systemImage: "bubble.left.and.bubble.right", label: "Chats", help: "Chats (⌘F)") { model.sidebarSelection = .chats }
+                }
+                WindowControlButton(systemImage: "gearshape", label: "Settings", help: "Settings (⌘,)") { model.sidebarSelection = .settings }
+                closeButton
+            }
+            .padding(.trailing, -8)
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var closeButton: some View {
+        WindowControlButton(systemImage: "xmark", label: "Close") { model.deps.controller?.collapseNotch() }
+    }
+
+    private var modeButtons: some View {
+        HStack(spacing: 2) {
             ForEach(HomeModel.ComposerMode.allCases, id: \.self) { mode in
                 let selected = model.composerMode == mode
                 Button {
@@ -504,25 +194,56 @@ struct NotchWorkspaceView: View {
                     model.composerNotice = nil
                     composerFocused = true
                 } label: {
-                    HStack(spacing: 6) {
-                        if showIcons {
-                            Image(systemName: mode.systemImage).imageScale(.small).accessibilityHidden(true)
-                        }
-                        Text(mode.title)
-                    }
-                    .font(PerryTheme.Scale.chip)
-                    .foregroundStyle(selected ? PerryTheme.Colors.accent : PerryTheme.Colors.textSecondary)
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .background(PerryTheme.Colors.accent.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control))
-                    .contentShape(Rectangle())
+                    Text(mode.title)
+                        .font(PerryTheme.Scale.chip)
+                        .foregroundStyle(selected ? PerryTheme.Colors.text : PerryTheme.Colors.textSecondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(PerryTheme.Colors.veil(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(RailRowStyle())
+                .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(mode.hint)
             }
         }
         .fixedSize()
+    }
+
+    private func starterButton(_ starter: String) -> some View {
+        Button {
+            model.updateNewDraft(starter)
+            composerFocused = true
+        } label: {
+            Text("Try “\(starter)”")
+                .font(PerryTheme.Scale.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(minHeight: PerryTheme.Icon.hit)
+        }
+        .buttonStyle(RailRowStyle())
+        .foregroundStyle(PerryTheme.Colors.textSecondary)
+        .help("Put this example in the message box so you can edit it")
+    }
+
+    private var tasks: some View {
+        let unfinished = model.unfinishedTasks
+        return VStack(spacing: 2) {
+            ForEach(unfinished.prefix(3)) { record in
+                HomeTaskRow(record: record, message: model.deps.backgroundTasks?.message(for: record.id)) {
+                    model.sidebarSelection = .tasks
+                } stop: {
+                    model.deps.backgroundTasks?.cancel(record.id)
+                }
+            }
+            if unfinished.count > 3 {
+                Button("\(unfinished.count - 3) more") { model.sidebarSelection = .tasks }
+                    .buttonStyle(RailRowStyle())
+                    .font(PerryTheme.Scale.secondary)
+                    .foregroundStyle(PerryTheme.Colors.textSecondary)
+            }
+        }
+        .padding(.horizontal, -6)
     }
 
     private func storageErrorStrip(_ error: String) -> some View {
@@ -537,105 +258,63 @@ struct NotchWorkspaceView: View {
         }
         .padding(10)
         .background(PerryTheme.Colors.surface, in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-    }
-
-    private var windowControls: some View {
-        HStack(spacing: 2) {
-            Spacer()
-            if let controller = model.deps.controller {
-                NotchCommandsMenu(controller: controller)
-                    .frame(width: 28, height: 28)
-                    .help("More")
-            }
-            WindowControlButton(systemImage: "xmark", label: "Close") {
-                model.deps.controller?.collapseNotch()
-            }
-        }
-    }
-
-    private func railLink(_ title: String, systemImage: String, selection: HomeModel.Selection, shortcut: KeyEquivalent, count: Int = 0) -> some View {
-        Button {
-            searchFocused = false
-            model.sidebarSelection = selection
-        } label: {
-            HStack(spacing: 10) {
-                SymbolTile(systemImage: systemImage, selected: model.sidebarSelection == selection)
-                Text(title)
-                    .font(PerryTheme.Scale.body)
-                Spacer(minLength: 0)
-                if count > 0 {
-                    Text("\(count)")
-                        .font(PerryTheme.Scale.section)
-                        .monospacedDigit()
-                        .foregroundStyle(PerryTheme.Colors.textSecondary)
-                        .contentTransition(.numericText(value: Double(count)))
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background { selectionPill(model.sidebarSelection == selection) }
-            .contentShape(RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-        }
-        .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
-        .keyboardShortcut(shortcut, modifiers: .command)
-        .help("\(title) (⌘\(String(shortcut.character)))")
-        .accessibilityAddTraits(model.sidebarSelection == selection ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private func selectionPill(_ selected: Bool) -> some View {
-        if selected {
-            RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous)
-                .fill(PerryTheme.Colors.veil(0.1))
-                .matchedGeometryEffect(id: "railSelection", in: railNamespace)
-        }
     }
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
         let daypart: String
         switch hour {
-        case 5..<12: daypart = "morning"
-        case 12..<17: daypart = "afternoon"
-        default: daypart = "evening"
+        case 5..<12: daypart = "Morning"
+        case 12..<17: daypart = "Afternoon"
+        default: daypart = "Evening"
         }
         let name = OnboardingDirector.suggestedName(saved: preferredName, fullName: NSFullUserName())
-        return name.isEmpty ? "\(daypart.capitalized)." : "\(daypart.capitalized), \(name)."
+        return name.isEmpty ? "\(daypart)." : "\(daypart), \(name)."
     }
 
     private var focusedPage: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                if model.sidebarSelection != .settings {
+                    WindowControlButton(systemImage: "chevron.left", label: "Back", help: "Back (⌘[)", action: back)
+                }
                 Text(pageTitle)
                     .titleType()
                     .lineLimit(1)
                     .help(pageTitle)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                windowControls
-                    .fixedSize()
+                if case .thread = model.sidebarSelection {
+                    WindowControlButton(systemImage: "square.and.pencil", label: "New chat", help: "New chat (⌘N)", action: newConversation)
+                }
+                closeButton
             }
-            .padding(.leading, 20)
+            .padding(.leading, model.sidebarSelection == .settings ? 20 : 12)
             .padding(.trailing, 14)
-            .frame(height: 52)
-            .background {
-                Button("Home", action: newConversation)
-                    .keyboardShortcut("[", modifiers: .command)
-                    .opacity(0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            .frame(height: 46)
 
             Rectangle()
                 .fill(PerryTheme.Colors.subtleSeparator)
                 .frame(height: 1)
 
-            page
-                .id(model.sidebarSelection)
-                .transition(pageTransition)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                if let error = model.storageError {
+                    storageErrorStrip(error)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .countsTowardPageHeight()
+                }
+                page
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .id(model.sidebarSelection)
+            .transition(pageTransition)
+            .onPreferenceChange(PageHeight.self) { [page = model.sidebarSelection] height in
+                MainActor.assumeIsolated {
+                    guard page == model.sidebarSelection else { return }
+                    expansion.pageHeight = height > 0 ? height + 47 : nil
+                }
+            }
         }
     }
 
@@ -643,66 +322,65 @@ struct NotchWorkspaceView: View {
         reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6))
     }
 
-    private var currentTarget: ScreenTargetHint? {
-        if case .thread(let id) = model.sidebarSelection { return model.conversationTargets[id] }
-        return model.newConversationTarget
-    }
-
-    private func setTarget(_ target: ScreenTargetHint?) {
-        if case .thread(let id) = model.sidebarSelection {
-            model.conversationTargets[id] = target
-        } else {
-            model.newConversationTarget = target
+    private var targetChooser: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button("Back", systemImage: "chevron.left") { choosesTarget = false }
+                .buttonStyle(.borderless)
+                .keyboardShortcut(.cancelAction)
+                .focusable()
+                .onKeyPress(keys: [.return, .space]) { _ in
+                    choosesTarget = false
+                    return .handled
+                }
+            CompactTargetChooser(selection: model.newConversationTarget) { target in
+                model.newConversationTarget = target
+                choosesTarget = false
+            }
         }
     }
 
-    private var targetButton: some View {
-        let target = currentTarget
-        let busy = if case .thread(let id) = model.sidebarSelection { model.isBusy(id) } else { model.isCreatingConversation }
-        return HStack(spacing: 0) {
+    private func targetButton(_ target: ScreenTargetHint) -> some View {
+        HStack(spacing: 0) {
             Button {
                 choosesTarget = true
             } label: {
                 HStack(spacing: 6) {
-                    if let target, let bundleID = CompactTargetChooser.bundleID(target) {
+                    if let bundleID = CompactTargetChooser.bundleID(target) {
                         BrandMark(id: bundleID, bundleID: bundleID, size: 16)
                     } else {
                         Image(systemName: "macwindow").accessibilityHidden(true)
                     }
-                    Text(target.map(CompactTargetChooser.targetName) ?? "Choose window")
+                    Text(CompactTargetChooser.targetName(target))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .padding(.horizontal, 8)
+                .padding(.leading, 8)
                 .frame(height: PerryTheme.Icon.hit)
                 .contentShape(Rectangle())
             }
-            .help(target?.windowTitle ?? "Choose which window Perry can see")
-            if target != nil {
-                WindowControlButton(systemImage: "xmark", label: "Remove window") { setTarget(nil) }
-            }
+            .help("Perry can see this window. Choose another.")
+            WindowControlButton(systemImage: "xmark", label: "Remove window") { model.newConversationTarget = nil }
+                .imageScale(.small)
         }
         .buttonStyle(RailRowStyle())
         .font(PerryTheme.Scale.secondary)
-        .foregroundStyle(target == nil ? PerryTheme.Colors.textSecondary : PerryTheme.Colors.accent)
-        .background(PerryTheme.Colors.accent.opacity(target == nil ? 0 : 0.1), in: RoundedRectangle(cornerRadius: PerryTheme.Radius.control))
-        .disabled(busy)
-        .opacity(busy ? 0.6 : 1)
+        .foregroundStyle(PerryTheme.Colors.textSecondary)
+        .frame(maxWidth: 260, alignment: .trailing)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(model.isCreatingConversation)
+        .opacity(model.isCreatingConversation ? 0.6 : 1)
     }
 
     private var pageTitle: String {
         switch model.sidebarSelection {
         case .thread(let id):
-            model.threads.first { $0.id == id }.flatMap { $0.title.isEmpty ? nil : $0.title } ?? "New conversation"
+            model.threads.first { $0.id == id }.flatMap { $0.title.isEmpty ? nil : $0.title } ?? "New chat"
+        case .chats: "Chats"
         case .history: "History"
-        case .tasks: "Tasks"
-        case .routines: "Routines"
-        case .files: "Files"
-        case .suggestions: "Suggestions"
+        case .tasks: "Background tasks"
         case .settings: SettingsPage(stored: settingsPage).title
         case .whatsNew: "What’s new"
-        case .perryEditor(let id):
-            id.flatMap { id in model.perrys.first { $0.id == id }?.name } ?? "New helper"
+        case .perryEditor(let id): model.perrys.first { $0.id == id }?.name ?? "Helper"
         case nil: "Perry"
         }
     }
@@ -712,13 +390,13 @@ struct NotchWorkspaceView: View {
         switch model.sidebarSelection {
         case .thread(let id):
             if let thread = model.threads.first(where: { $0.id == id }) {
-                HomeConversationView(thread: thread, model: model, focusComposer: !choosesTarget, composerAccessory: AnyView(targetButton))
+                HomeConversationView(thread: thread, model: model, focusComposer: true)
                     .id(thread.id)
             } else {
-                pagePlaceholder("Pick a conversation")
+                pagePlaceholder("This chat is gone.")
             }
-        case .suggestions:
-            SuggestionsView(model: model)
+        case .chats:
+            ChatsView(model: model)
         case .history:
             if let store = model.deps.transcriptStore, let log = model.deps.activityLog {
                 HistoryView(store: store, activityLog: log, undoableEntryIDs: model.deps.undoableEntryIDs, askPerry: { model.sidebarSelection = nil })
@@ -729,12 +407,8 @@ struct NotchWorkspaceView: View {
             if let tasks = model.deps.backgroundTasks {
                 BackgroundTasksView(backgroundTasks: tasks, askPerry: { model.sidebarSelection = nil })
             } else {
-                pagePlaceholder("Couldn’t load Tasks. Reopen Perry.")
+                pagePlaceholder("Couldn’t load your tasks. Reopen Perry.")
             }
-        case .routines:
-            RoutinesView(model: model)
-        case .files:
-            FilesPage(roots: model.deps.fileRoots, perrys: model.perrys)
         case .settings:
             if let controller = model.deps.controller {
                 SettingsView(controller: controller)
@@ -744,11 +418,11 @@ struct NotchWorkspaceView: View {
         case .whatsNew:
             WhatsNewView(onDone: { model.sidebarSelection = nil })
         case .perryEditor(let id):
-            if let store = model.deps.controller?.subsystems.perryStore {
-                PerryEditorView(perry: id.flatMap { id in model.perrys.first { $0.id == id } }, model: model, store: store)
+            if let store = model.deps.controller?.subsystems.perryStore, let perry = model.perrys.first(where: { $0.id == id }) {
+                PerryEditorView(perry: perry, model: model, store: store)
                     .id(id)
             } else {
-                pagePlaceholder("Couldn’t load helpers. Reopen Perry.")
+                pagePlaceholder("This helper is gone.")
             }
         case nil:
             EmptyView()
@@ -760,10 +434,50 @@ struct NotchWorkspaceView: View {
             .foregroundStyle(PerryTheme.Colors.textSecondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private func openSettings(_ page: SettingsPage) {
-        PerryPreferences.settingsTab = page.rawValue
-        model.sidebarSelection = .settings
+private struct HomeTaskRow: View {
+    let record: TaskRecord
+    let message: String?
+    let open: () -> Void
+    let stop: () -> Void
+
+    private var status: String {
+        if record.checkpoint.isAwaitingApproval { return "Needs your OK" }
+        return switch record.state {
+        case .queued, .ready: "Starting"
+        case .running: "Working in the background"
+        case .paused: "Paused"
+        case .blocked: message ?? "Needs you"
+        case .completed: "Done"
+        case .failed: message ?? "Stopped"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: open) {
+                HStack(spacing: 10) {
+                    if record.state == .running { LeadSpinner() } else { LeadDisc(systemImage: "tray.fill", tint: PerryTheme.Colors.icon) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(record.goal)
+                            .font(PerryTheme.Scale.chip)
+                            .lineLimit(1)
+                        Text(status)
+                            .font(PerryTheme.Scale.secondary)
+                            .foregroundStyle(PerryTheme.Colors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(RailRowStyle(cornerRadius: PerryTheme.Radius.control))
+            .help(record.goal)
+            WindowControlButton(systemImage: "stop.fill", label: "Stop \(record.goal)", help: "Stop", action: stop)
+        }
     }
 }
 

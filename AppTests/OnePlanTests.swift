@@ -19,6 +19,7 @@ final class OnePlanTests: XCTestCase {
     func testReadsStepsAndRefusesAnythingElse() {
         XCTAssertEqual(OnePlan(reply: "open Calculator\npress 7\ntype hello there\nsay Done it."),
                        OnePlan(steps: [.open("Calculator"), .press("7"), .type("hello there")], say: "Done it."))
+        XCTAssertEqual(OnePlan(reply: "open x.com\nscroll down"), OnePlan(steps: [.open("x.com"), .spot(Spot("scroll down 5")!)], say: nil))
         XCTAssertEqual(OnePlan(reply: " Press World Clock \n\ndone\n"), OnePlan(steps: [.press("World Clock")], say: nil))
         for reply in ["no", "", "say Hello", "press 7\nsay Seven\npress 8", "I would press 7", "press 7\nrun rm -rf", "press Memory\nsay The biggest user isn't shown.", String(repeating: "press 7\n", count: 25)] {
             XCTAssertNil(OnePlan(reply: reply), reply)

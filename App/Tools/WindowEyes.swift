@@ -654,15 +654,13 @@ enum WindowEyes {
         private static func isInBackground(_ pid: pid_t) -> Bool {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.05)
-            var front: CFTypeRef?
-            return AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute as CFString, &front) == .success && (front as? Bool) == false
+            return AXQuery.raw(app, kAXFrontmostAttribute) as? Bool == false
         }
 
         /// An app's own menus and panels can float above its window without being the front window. The press is addressed to the
         /// window, so what belongs to another app, like Perry's notch or a notification, never gets it.
         @concurrent static func isUncovered(_ point: CGPoint, in window: ScreenWindowTarget) async -> Bool {
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(window.processID), Float(point.x), Float(point.y), &hit) == .success, let hit else { return isOnTop(at: point, window: window) }
+            guard let hit = AXQuery.hit(AXUIElementCreateApplication(window.processID), at: point) else { return isOnTop(at: point, window: window) }
             return !["AXMenu", "AXMenuItem"].contains(AXQuery.string(hit, kAXRoleAttribute) ?? "")
         }
 
@@ -670,8 +668,7 @@ enum WindowEyes {
         @concurrent static func name(at point: CGPoint, in window: ScreenWindowTarget) async -> String? {
             let app = AXUIElementCreateApplication(window.processID)
             AXUIElementSetMessagingTimeout(app, 0.1)
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
+            guard let hit = AXQuery.hit(app, at: point) else { return nil }
             func name(_ element: AXUIElement) -> String? { [kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap { AXQuery.string(element, $0) }.first { !$0.isEmpty } }
             guard AXQuery.string(hit, kAXRoleAttribute) == kAXStaticTextRole else { return name(hit) }
             guard let parent = AXQuery.element(hit, kAXParentAttribute), [kAXButtonRole, "AXLink", kAXMenuItemRole].contains(AXQuery.string(parent, kAXRoleAttribute) ?? "") else { return nil }

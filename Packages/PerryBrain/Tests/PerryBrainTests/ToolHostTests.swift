@@ -34,21 +34,6 @@ final class ToolHostTests: XCTestCase {
         XCTAssertEqual(executors[0].callCount, 0)
     }
 
-    func testSuggestionsCannotUseScreenOrWriteToolsEvenIfRegistered() async {
-        let (host, executors) = host([
-            ("integrations.read", .green, [.agent, .suggestions]),
-            ("integrations.write", .orange, [.agent, .suggestions]),
-            ("screen.observe", .green, [.agent, .suggestions]),
-            ("ui.click", .yellow, [.agent, .suggestions])
-        ])
-        XCTAssertEqual(host.specs(for: .suggestions).map(\.name), ["integrations.read"])
-        for name in ["integrations.write", "screen.observe", "ui.click"] {
-            let result = await host.handle(call(name), context: ToolContext(surface: .suggestions))
-            XCTAssertTrue(result.isError)
-        }
-        XCTAssertTrue(executors.allSatisfy { $0.callCount == 0 })
-    }
-
     func testGuideSurfaceRejectsActTool() async {
         let (host, executors) = host([("ui.click", .yellow, [.agent, .guide])])
         let result = await host.handle(call("ui.click"), context: ToolContext(surface: .guide))

@@ -11,8 +11,7 @@ struct PanelItem: @unchecked Sendable {
     static func at(_ point: CGPoint, in window: ScreenWindowTarget, runID: UUID) async -> PanelItem? {
         let app = AXUIElementCreateApplication(window.processID)
         AXUIElementSetMessagingTimeout(app, 0.1)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit,
+        guard let hit = AXQuery.hit(app, at: point),
               AXQuery.string(hit, kAXRoleAttribute) == kAXSplitGroupRole || isPanel(hit) || AXQuery.frontWindow(app).flatMap({ AXQuery.string($0, kAXRoleAttribute) }) == kAXSheetRole,
               case .controls(let controls, let session, _, _) = await SharedLook.open(EnvironmentProbe.frontmostTarget(), runID: runID),
               let item = controls.first(where: { $0.role != kAXImageRole && VerifiedPlan.pressableRoles.contains($0.role) && $0.frame.contains(point) })

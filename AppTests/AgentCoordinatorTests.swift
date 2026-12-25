@@ -16,36 +16,6 @@ final class AgentCoordinatorTests: XCTestCase {
         return result
     }
 
-    func testStoppedSuggestionResearchIsJoinedBeforeErasure() async throws {
-        let suite = "perry-suggestion-maintenance-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(true, forKey: PerryPreferences.$suggestionsEnabled.key)
-        let entered = expectation(description: "Integration discovery entered")
-        let backend = SuspendedSuggestionBackend(entered: entered)
-        let coordinator = AgentCoordinator(provider: { _ in
-            XCTFail("Stopped suggestion research reached a provider")
-            return ConversationTestProvider()
-        }, host: PerryToolHost(executors: []), threads: ThreadStore(directory: try directory()), consent: ToolConsentStore(directory: nil))
-        let suggestions = SuggestionController(coordinator: coordinator, backend: backend, isBusy: { false }, defaults: defaults)
-        let morning = try XCTUnwrap(Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()))
-        suggestions.start(at: morning)
-        await fulfillment(of: [entered], timeout: 2)
-        suggestions.stop()
-        var joined = false
-        let join = Task { @MainActor in await suggestions.joinAll(); joined = true }
-        await Task.yield()
-        XCTAssertFalse(joined)
-        await backend.release()
-        await join.value
-        XCTAssertTrue(joined)
-        XCTAssertTrue(suggestions.cards.isEmpty)
-        XCTAssertNil(defaults.data(forKey: PerryPreferences.$suggestionsPending.key))
-        defaults.removePersistentDomain(forName: suite)
-        suggestions.reloadCards()
-        XCTAssertTrue(suggestions.cards.isEmpty)
-    }
-
     func testStoppedPerryScheduleFinishesItsRecordBeforeErasure() async throws {
         let root = try directory()
         let store = PerryStore(directory: root)
@@ -297,32 +267,6 @@ private final class ConversationTestProvider: ModelProvider, @unchecked Sendable
             if let reason { continuation.yield(.done(reason)) }
             continuation.finish()
         }
-    }
-}
-
-private actor SuspendedSuggestionBackend: IntegrationBackend {
-    let entered: XCTestExpectation
-    private var continuation: CheckedContinuation<Void, Never>?
-
-    init(entered: XCTestExpectation) { self.entered = entered }
-
-    func services() async throws -> [IntegrationService] {
-        await withCheckedContinuation { continuation in
-            self.continuation = continuation
-            entered.fulfill()
-        }
-        return [.init(id: "fixture", name: "Fixture", connected: true, writeEnabled: false,
-                      operations: [.init(name: "read", description: "Read fixture", isWrite: false)])]
-    }
-
-    func release() {
-        continuation?.resume()
-        continuation = nil
-    }
-
-    func perform(service: String, operation: String, arguments: JSONValue) async throws -> JSONValue {
-        XCTFail("Maintenance fixture must not execute integration operations")
-        return .null
     }
 }
 

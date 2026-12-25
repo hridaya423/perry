@@ -82,12 +82,12 @@ struct LocalTalkObserver: GuideObserving {
     }
 
     private static func resolveWindow(hint: ScreenTargetHint, anchor: CGPoint) -> ResolvedWindow? {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         if let windowID = hint.windowID,
            let info = WindowList.copy([.optionIncludingWindow], CGWindowID(windowID))?.first,
-           (info[kCGWindowIsOnscreen as String] as? Bool) == true {
+           (info[kCGWindowIsOnscreen as String] as? Bool) == true, (info[kCGWindowOwnerPID as String] as? Int32) != ownPID {
             return resolved(info)
         }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
         let onScreen = WindowList.copy([.optionOnScreenOnly]) ?? []
         func layer0Window(matching predicate: ([String: Any]) -> Bool) -> [String: Any]? {
             onScreen.first {
@@ -128,9 +128,7 @@ struct LocalTalkObserver: GuideObserving {
     private static func elementIndex(pid: pid_t, bounds: CGRect, anchor: CGPoint) -> [AXElement] {
         let app = AXUIElementCreateApplication(pid)
 
-        var hitRef: AXUIElement?
-        _ = AXUIElementCopyElementAtPosition(app, Float(anchor.x), Float(anchor.y), &hitRef)
-        let hit = hitRef ?? matchingAXWindow(app: app, bounds: bounds) ?? app
+        let hit = AXQuery.hit(app, at: anchor) ?? matchingAXWindow(app: app, bounds: bounds) ?? app
 
         var described: [AXElement] = []
         var seen: [AXUIElement] = []
