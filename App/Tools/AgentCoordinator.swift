@@ -838,6 +838,8 @@ final class AgentCoordinator: ObservableObject {
         }
         var view = view
         let hasNoNames = WindowEyes.isBlind(target?.bundleID) || view?.isReadable == false && view?.isFrozen == false
+        // A failed capture leaves no window id either, so the look has to agree that there is none.
+        let hasNoWindow = earlyReceipts.isEmpty && target?.windowID == nil && view?.hasWindow == false
         if view?.isReadable != true || view?.window?.processID != spatial?.observation.processID || view?.window?.windowID != spatial?.observation.windowID { view = nil }
         if let spatial, let index {
             // The names in the view are enough to act on. Ids are only for pointing.
@@ -876,6 +878,8 @@ final class AgentCoordinator: ObservableObject {
                     ? "\nIt is still getting ready, so Perry can't say yet what it holds. Don't look first: give ui.do the steps you already know, and they wait for it."
                     : spatialImage != nil && hasNoNames
                     ? "\nIts controls have no names, and its picture comes with this message. Act on that at once with ui.do: click for places in the picture (it takes \(Places(selected.capabilities).told)), key and menu for the rest. Looking again shows the same."
+                    : hasNoWindow
+                    ? "\nNo window is open, so there is nothing to look at yet: don't look first. Act with ui.do, starting with an open step, or just answer."
                     : "\nUse ui.do with no steps to read the selected window, or screen.observe without target overrides to see it. If it is unavailable, ask the user to select it again."
                 block += menuText
             }
