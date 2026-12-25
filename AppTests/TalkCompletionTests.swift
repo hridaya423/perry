@@ -121,6 +121,33 @@ final class TalkCompletionTests: XCTestCase {
         XCTAssertTrue(afterCancellation?.turns.isEmpty == true)
     }
 
+    func testRequestStillRunsWithNoWindowToLookAt() async throws {
+        let output = Output()
+        var dispatched: AgentCoordinator.SpatialContext?
+        let talk = TalkSession(
+            sessionController: SessionController(), overlayState: PerryCursorState(), output: output,
+            services: .init(
+                makeInput: { Input("Open my browser") }, output: output,
+                capture: { throw ScreenError.noTargetWindow },
+                acceptInput: { text, id, _ in .init(threadID: id ?? UUID(), request: .init(text: text), saved: Task {}) },
+                targetHint: { ScreenTargetHint(bundleID: "fixture.app", processID: 42) },
+                run: { input, spatial in
+                    dispatched = spatial
+                    return (input.threadID, AsyncStream { $0.yield(.finished(.completed)); $0.finish() }, nil)
+                }
+            ),
+            tracer: PointerTraceRecorder(point: { .zero })
+        )
+        defer { talk.cancel() }
+        talk.keyDown()
+        talk.holdCommitted()
+        talk.keyUp()
+        for _ in 0..<100 where dispatched == nil && talk.phase != .idle { try await Task.sleep(for: .milliseconds(10)) }
+        let context = try XCTUnwrap(dispatched)
+        XCTAssertEqual(context.target.processID, 42)
+        XCTAssertNil(context.target.windowID)
+    }
+
     func testReleaseKeepsListening250msBeforeFinalizing() async throws {
         final class TimedInput: TalkSpeechInput {
             var finalizedAt: ContinuousClock.Instant?

@@ -108,7 +108,7 @@ extension TalkSession {
             try Task.checkCancellation()
             await presentationTask?.value
             try Task.checkCancellation()
-            let baseline = try await services.capture()
+            let baseline = try await lookOrGoWithout(services.targetHint()) { try await self.services.capture() }
             PerfMark.mark("capture.done")
             try Task.checkCancellation()
             guard case .asking(let ask) = sessionController.state, ask.id == askID else { throw CancellationError() }
