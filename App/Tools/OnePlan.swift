@@ -301,9 +301,19 @@ struct OnePlan: Equatable, Sendable {
 
     /// The control a planned name means, if exactly one does and the user could have meant it.
     static func control(_ name: String, for goal: String, in controls: [VerifiedControl]) -> VerifiedControl? {
-        if let key = calculatorKey(name, in: controls) { return key }
+        control(name, for: goal, in: controls, calculator: calculatorButtons(controls), labels: nil)
+    }
+
+    private static func control(_ name: String, for goal: String, in controls: [VerifiedControl],
+                                calculator: [String: [VerifiedControl]]?, labels: [String: [VerifiedControl]]?) -> VerifiedControl? {
+        if let calculator, let key = calculatorKey(name, in: calculator) { return key }
+        func matching(_ label: String) -> [VerifiedControl] {
+            let key = PreparedText.key(label)
+            if let labels { return labels[key] ?? [] }
+            return controls.filter { PreparedText.key($0.label) == key }
+        }
         let found: VerifiedControl
-        let named = controls.filter { PreparedText.key($0.label) == PreparedText.key(name) }, all = named.filter { buttonRoles.contains($0.role) }
+        let named = matching(name), all = named.filter { buttonRoles.contains($0.role) }
         // A menu often goes by what is chosen in it, as the one for the font's style does beside the button called bold.
         let own = all.filter { $0.role != "AXPopUpButton" }, buttons = own.isEmpty ? all : own
         // A file can be called New Document too. Pressing is what buttons are for.
@@ -324,7 +334,7 @@ struct OnePlan: Equatable, Sendable {
             guard alike.count == 1 else { return nil }
             found = alike[0]
         }
-        guard isClear || controls.count(where: { PreparedText.key($0.label) == PreparedText.key(found.label) }) == 1, !(VerifiedPlan.isBox(found.role) ? PreparedText.isPassword(found.label) : PreparedText.isSensitive(found.label)),
+        guard isClear || matching(found.label).count == 1, !(VerifiedPlan.isBox(found.role) ? PreparedText.isPassword(found.label) : PreparedText.isSensitive(found.label)),
               !words(found.label).split(separator: " ").contains("back") || words(goal).split(separator: " ").contains("back") else { return nil }
         return !SpokenSteps.isConsequential(found.label) || wasSaid(found.label, in: goal) ? found : nil
     }
@@ -340,10 +350,13 @@ struct OnePlan: Equatable, Sendable {
         return ((0...9).map(String.init) + ["equals"]).allSatisfy { name in names.count { $0 == name } == 1 }
     }
 
-    /// On a calculator every key is harmless, whatever its name would mean elsewhere.
-    private static func calculatorKey(_ name: String, in controls: [VerifiedControl]) -> VerifiedControl? {
+    private static func calculatorButtons(_ controls: [VerifiedControl]) -> [String: [VerifiedControl]]? {
         guard isCalculator(controls) else { return nil }
-        let buttons = Dictionary(grouping: controls.filter { $0.role == "AXButton" }) { symbol($0.label) }
+        return Dictionary(grouping: controls.filter { $0.role == "AXButton" }) { symbol($0.label) }
+    }
+
+    /// On a calculator every key is harmless, whatever its name would mean elsewhere.
+    private static func calculatorKey(_ name: String, in buttons: [String: [VerifiedControl]]) -> VerifiedControl? {
         let wanted = symbol(name)
         guard calculatorKeys.contains(wanted), let found = buttons[wanted] else { return nil }
         // C is also a digit when counting in sixteens.
@@ -534,7 +547,9 @@ struct OnePlan: Equatable, Sendable {
             return field(nil, in: controls, isAsked: isAsked).flatMap { isForCells ? nil : fill($0, text, count: 1, isGuess: true) }
         }
 
-        var wire: [JSONValue] = [], receipts: [String] = [], found: [Step] = [], namesContent = isCalculator(controls), index = 0
+        let calculator = calculatorButtons(controls)
+        lazy var labels = calculator == nil && steps.count > 1 ? Dictionary(grouping: controls) { PreparedText.key($0.label) } : nil
+        var wire: [JSONValue] = [], receipts: [String] = [], found: [Step] = [], namesContent = calculator != nil, index = 0
         while index < steps.count, wire.count < VerifiedPlan.maxSteps, case .press(let name) = steps[index] {
             // "Press Search, press Search, type": the box and its button share a name.
             if index + 2 < steps.count, steps[index] == steps[index + 1], case .type = steps[index + 2] { index += 1 }
@@ -542,7 +557,7 @@ struct OnePlan: Equatable, Sendable {
                 guard wire.isEmpty else { break }
                 return fill(field, text, count: index + 2)
             }
-            guard let control = control(name, for: goal, in: controls), !VerifiedPlan.isBox(control.role) else { break }
+            guard let control = control(name, for: goal, in: controls, calculator: calculator, labels: labels), !VerifiedPlan.isBox(control.role) else { break }
             // "Clear" takes back one number, and then turns into "All Clear".
             let clears = control.label == "Clear"
             guard !clears || wire.count + 2 <= VerifiedPlan.maxSteps else { break }
