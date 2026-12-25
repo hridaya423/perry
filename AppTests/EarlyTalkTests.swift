@@ -20,8 +20,8 @@ final class EarlyTalkTests: XCTestCase {
     }
 
     private final class Voice: TalkSpeechOutput {
-        var isSpeaking = false
-        func speak(_ sentence: String) {}
+        var isSpeaking = false, spoken: [String] = []
+        func speak(_ sentence: String) { spoken.append(sentence) }
         func shutUp() {}
     }
 
@@ -36,17 +36,17 @@ final class EarlyTalkTests: XCTestCase {
         func cancel() {}
     }
 
-    private let input = Input(), output = Output(), session = SessionController()
+    private let input = Input(), voice = Voice(), output = Output(), session = SessionController()
     private var asked: [String] = [], ran: [(said: String, early: [String])] = [], pins = 0
     private var planned: [String] = [], askedAhead: [String] = [], canPlan = true
     private var cut: [String] = [], planningTakes: Duration = .zero, runTakes: Duration = .zero
-    private var gate: (() async -> Void)?, answers: [String: EarlySteps.Outcome] = [:], steerable = false
+    private var gate: (() async -> Void)?, answers: [String: EarlySteps.Outcome] = [:], steerable = false, reply = "Done."
     /// The session only holds these weakly.
     private var kept: TalkSession?
 
     private func talk() -> TalkSession {
         var services = TalkSession.Services(
-            makeInput: { self.input }, output: Voice(),
+            makeInput: { self.input }, output: voice,
             capture: {
                 GuideObservation(
                     snapshot: AXSnapshot(appBundleID: "com.example.Editor", windowTitle: "Document", elements: []), processID: 42,
@@ -60,7 +60,7 @@ final class EarlyTalkTests: XCTestCase {
                 return (input.threadID, AsyncStream { stream in
                     Task {
                         if takes > .zero { try? await Task.sleep(for: takes) }
-                        stream.yield(.textDelta("Done.")); stream.yield(.finished(.completed)); stream.finish()
+                        stream.yield(.textDelta(self.reply)); stream.yield(.finished(.completed)); stream.finish()
                     }
                 }, nil)
             }
@@ -97,6 +97,36 @@ final class EarlyTalkTests: XCTestCase {
     }
 
     private func pause(_ milliseconds: Int = 250) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+
+    func testRequestsStartWhileTheUserIsStillTalking() async {
+        let heard = [
+            ("Can you open my browser, and then go to X, uh, click bookmarks", ["open my browser", "go to x"]),
+            ("Um, could you open System Settings", ["open system settings"]),
+            ("Open my calculator and tell me how much", ["open my calculator"]),
+            ("Go to YouTube, scroll down and click Shorts", ["go to youtube", "scroll down"]),
+        ]
+        for (words, steps) in heard {
+            asked = []
+            let talk = talk()
+            input.onHeard?(words)
+            for _ in 0..<100 where asked != steps { await pause(10) }
+            XCTAssertEqual(asked, steps, words)
+            talk.cancel()
+        }
+    }
+
+    func testPerrySpeaksOnlyWhenThereIsSomethingToHear() async {
+        let turns = [
+            ("Type hello and press return", "Done.", []), ("Rename the folder to Trips", "I couldn’t find that folder.", ["I couldn’t find that folder."]),
+            ("How much storage do I have left?", "About 5.8 GB.", ["About 5.8 GB."]), ("Open Settings and tell me how much storage is left", "About 5.8 GB.", ["About 5.8 GB."]),
+        ]
+        for (request, answer, spoken) in turns {
+            voice.spoken = []
+            reply = answer
+            await finish(talk(), saying: request)
+            XCTAssertEqual(voice.spoken, spoken, request)
+        }
+    }
 
     func testARiskyLastStepGoesThroughTheOrdinaryTurn() async {
         for risky in ["Click Delete", "Click Send", "Open Mail, click Send"] {

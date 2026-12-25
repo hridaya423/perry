@@ -376,7 +376,7 @@ struct SpokenRun {
     func place(_ step: String, runID: UUID, withModel: Bool, screenIsChanging: Bool) async -> QuickPick.Choice? {
         let request = SpokenSteps.request(step), clock = ContinuousClock(), started = clock.now
         guard SpokenSteps.isPress(request) else { return nil }
-        if let launch = QuickPick.launch(request) { return launch }
+        if let choice = QuickPick.launch(request) ?? QuickPick.scroll(request) { return choice }
         var readableSince: ContinuousClock.Instant?
         while !Task.isCancelled {
             guard let front = await frontWindow(runID: runID) else { return nil }
