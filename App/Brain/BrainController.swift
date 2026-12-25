@@ -635,7 +635,7 @@ final class BrainController: ObservableObject {
                         throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The guide answer was too long. Try a more specific question.")
                     }
                 case .done(.endTurn): completed = true
-                case .done, .toolCall, .toolCallPart:
+                case .done, .toolCall, .toolCallPart, .toolCallDropped:
                     throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The brain didn’t finish the guide. Try again.")
                 case .usage: break
                 }

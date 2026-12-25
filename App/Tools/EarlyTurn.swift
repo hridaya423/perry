@@ -72,6 +72,7 @@ struct EarlyTurnProvider: ModelProvider {
     var displayName: String { base.displayName }
     var capabilities: ModelCapabilities { base.capabilities }
     var executesTools: Bool { base.executesTools }
+    var streamsToolCalls: Bool { base.streamsToolCalls }
     func warm() async { await base.warm() }
     func prepare(for request: ModelRequest) async { await base.prepare(for: request) }
     func contextWindow(for tier: ModelTier) async throws -> Int? { try await base.contextWindow(for: tier) }

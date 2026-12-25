@@ -3,6 +3,7 @@ import os
 
 public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
     public var executesTools: Bool { true }
+    public var streamsToolCalls: Bool { true }
 
     public let id: ProviderID = .claudeCode
     public let displayName = "Claude Code"
@@ -94,6 +95,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         private let errors: FileHandle, workspace: URL
         let turnStop = AgentTurnStop()
         private var scope: MCPScope?
+        private(set) var wireNames: [String: String] = [:]
         private let handler = OSAllocatedUnfairLock<ToolExecutionHandler?>(initialState: nil)
 
         /// Who runs the tools is only known once there is a request.
@@ -116,6 +118,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
                 }, stop: turnStop)
                 let opened = try scopes.openScope(bridge)
                 scope = opened
+                wireNames = bridge.wireNames
                 arguments += ClaudeCodeProvider.toolArguments(helper: helper, scope: opened, wireNames: bridge.wireNames)
             }
             try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -184,11 +187,11 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         }
         try? running.input.close()
 
-        var finished = false
+        var finished = false, calls = WrittenCalls(names: running.wireNames)
         do {
             try await withTaskCancellationHandler {
                 for try await line in running.output.bytes.lines {
-                    guard let event = Self.event(from: line, provider: id) else { continue }
+                    guard let event = Self.event(from: line, provider: id, calls: &calls) else { continue }
                     switch event {
                     case .done(let reason):
                         finished = true
@@ -275,16 +278,55 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         case failure(Error)
     }
 
-    static func event(from line: String, provider: ProviderID) -> StreamEvent? {
+    /// The first call of each reply, as far as Claude Code has written it.
+    struct WrittenCalls {
+        let names: [String: String]
+        private var first: (id: String, name: String?, index: Int)?
+
+        init(names: [String: String]) { self.names = names }
+
+        /// Nothing more comes of this call: the tool was either run already, or never will be.
+        fileprivate mutating func drop(_ id: String? = nil) -> ModelEvent? {
+            guard let first, id == nil || id == first.id else { return nil }
+            self.first = nil
+            return .toolCallDropped(id: first.id)
+        }
+
+        fileprivate mutating func read(_ event: JSONValue) -> ModelEvent? {
+            let index = event["index"]?.doubleValue.map(Int.init)
+            switch event["type"]?.stringValue {
+            case "message_start":
+                return drop()
+            case "content_block_start":
+                let block = event["content_block"]
+                guard first == nil, block?["type"]?.stringValue == "tool_use", let id = block?["id"]?.stringValue,
+                      let wire = block?["name"]?.stringValue, let index else { return nil }
+                first = (id, names[wire.replacing("mcp__perry__", with: "")], index)
+            case "content_block_delta":
+                guard let first, first.index == index, let name = first.name, event["delta"]?["type"]?.stringValue == "input_json_delta",
+                      let json = event["delta"]?["partial_json"]?.stringValue, !json.isEmpty else { return nil }
+                return .toolCallPart(id: first.id, name: name, json: json)
+            default: break
+            }
+            return nil
+        }
+    }
+
+    static func event(from line: String, provider: ProviderID, calls: inout WrittenCalls) -> StreamEvent? {
         guard let payload = try? JSONValue(parsing: Data(line.utf8)) else { return nil }
         switch payload["type"]?.stringValue {
         case "stream_event":
-            guard payload["parent_tool_use_id"]?.stringValue == nil,
-                  let event = payload["event"],
-                  event["type"]?.stringValue == "content_block_delta",
-                  event["delta"]?["type"]?.stringValue == "text_delta",
-                  let text = event["delta"]?["text"]?.stringValue else { return nil }
-            return .model(.textDelta(text))
+            guard payload["parent_tool_use_id"]?.stringValue == nil, let event = payload["event"] else { return nil }
+            if event["type"]?.stringValue == "content_block_delta", event["delta"]?["type"]?.stringValue == "text_delta",
+               let text = event["delta"]?["text"]?.stringValue {
+                return .model(.textDelta(text))
+            }
+            return calls.read(event).map(StreamEvent.model)
+        case "user":
+            for block in payload["message"]?["content"]?.arrayValue ?? [] where block["type"]?.stringValue == "tool_result" {
+                if let dropped = calls.drop(block["tool_use_id"]?.stringValue) { return .model(dropped) }
+            }
+            return nil
         case "result":
             if payload["is_error"]?.boolValue == true || payload["subtype"]?.stringValue != "success" {
                 let detail = payload["result"]?.stringValue ?? payload["subtype"]?.stringValue ?? "unknown error"

@@ -144,6 +144,8 @@ public enum ModelEvent: Sendable, Equatable {
     /// The next piece of a call's arguments, as JSON. The whole call follows in `toolCall`.
     case toolCallPart(id: String, name: String, json: String)
     case toolCall(ToolCall)
+    /// A provider that runs tools itself has given up on a call it was writing.
+    case toolCallDropped(id: String)
     case usage(inputTokens: Int, outputTokens: Int)
     case done(ModelStopReason)
 }
@@ -170,6 +172,9 @@ public protocol ModelProvider: Sendable {
     var displayName: String { get }
     var capabilities: ModelCapabilities { get }
     var executesTools: Bool { get }
+    /// A provider that runs tools itself, yet reports the first call of each reply as `toolCallPart` while writing it,
+    /// and runs it under the same id.
+    var streamsToolCalls: Bool { get }
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error>
     func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error>
     /// `overlaps` answers whether a call is an authorized read that may run beside other reads. A provider that
@@ -190,6 +195,7 @@ public typealias ToolOverlapPredicate = @Sendable (ToolCall) -> Bool
 
 extension ModelProvider {
     public var executesTools: Bool { false }
+    public var streamsToolCalls: Bool { false }
     public func prepare(for request: ModelRequest) async { await warm() }
     public func contextWindow(for tier: ModelTier) async throws -> Int? { nil }
     public func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {

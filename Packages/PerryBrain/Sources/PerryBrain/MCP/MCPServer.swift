@@ -8,6 +8,8 @@ public protocol MCPBridge: Sendable {
 
 public final class MCPServer: Sendable {
     public static let protocolVersion = "2024-11-05"
+    /// The model's own id for the call being answered, when the client sends it.
+    @TaskLocal static var toolUseID: String?
 
     private let bridge: any MCPBridge
     private let serverName: String
@@ -88,9 +90,9 @@ public final class MCPServer: Sendable {
                 break
             }
             do {
-                let toolResult = try await bridge.call(
-                    name: name, arguments: params?["arguments"] ?? .object([:])
-                )
+                let toolResult = try await Self.$toolUseID.withValue(params?["_meta"]?["claudecode/toolUseId"]?.stringValue) {
+                    try await bridge.call(name: name, arguments: params?["arguments"] ?? .object([:]))
+                }
                 let content: [JSONValue] = toolResult.content.map { part in
                     switch part {
                     case .text(let text):
