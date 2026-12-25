@@ -115,31 +115,38 @@ final class PlanMemory: Sendable {
     func find(_ goal: String, app: String, screen: Int) -> Found? {
         let words = Self.words(goal)
         guard !words.isEmpty else { return nil }
-        let hit: (key: Key, recipe: Recipe, typed: String?)? = state.withLockUnchecked { state in
+        let hit: (key: Key, recipe: Recipe)? = state.withLockUnchecked { state in
             guard !state.recipes.isEmpty else { return nil }
             let exact = Self.key(app, words, state.salt)
-            if let recipe = state.recipes[exact], recipe.blank == nil { return Self.isDoubtful(exact, recipe, screen, state) ? nil : (exact, recipe, nil) }
-            // The most words that must match first, so a general request can't answer for a particular one.
-            for blank in state.blanks.keys.sorted(by: { $0.before + $0.after > $1.before + $1.after }) where words.count > blank.before + blank.after {
+            if let recipe = state.recipes[exact], recipe.blank == nil { return Self.isDoubtful(exact, recipe, screen, state) ? nil : (exact, recipe) }
+            var match: (Key, Recipe)?
+            for blank in state.blanks.keys where words.count > blank.before + blank.after {
                 let typed = words[blank.before..<(words.count - blank.after)]
                 guard Self.isOneThing(typed) else { continue }
                 let key = Self.key(app, Self.blanked(words, blank), state.salt)
                 guard let recipe = state.recipes[key], recipe.blank == blank else { continue }
-                return Self.isDoubtful(key, recipe, screen, state) ? nil : (key, recipe, typed.joined(separator: " "))
+                guard match == nil, !Self.isDoubtful(key, recipe, screen, state) else { return nil }
+                match = (key, recipe)
             }
-            return nil
+            return match
         }
         guard let hit else { return nil }
-        let typed = hit.typed.map { Self.asSaid($0, in: goal) }
+        let typed: String
+        if let blank = hit.recipe.blank {
+            guard let value = Self.asSaid(blank, words: words, in: goal) else { return nil }
+            typed = value
+        } else {
+            typed = ""
+        }
         let steps = hit.recipe.steps.map { step -> OnePlan.Step in
             switch step.kind {
             case .open: .open(step.name)
             case .press: .press(step.name)
-            case .type: .type(typed ?? "")
+            case .type: .type(typed)
             case .menu: .menu(step.name)
             }
         }
-        return Found(key: hit.key, plan: OnePlan(steps: steps, say: hit.recipe.say?.replacing(Self.mark, with: typed ?? "")))
+        return Found(key: hit.key, plan: OnePlan(steps: steps, say: hit.recipe.say?.replacing(Self.mark, with: typed)))
     }
 
     private static func isDoubtful(_ key: Key, _ recipe: Recipe, _ screen: Int, _ state: State) -> Bool {
@@ -256,12 +263,28 @@ final class PlanMemory: Sendable {
         Data(HMAC<SHA256>.authenticationCode(for: Data((app + "\n" + words.joined(separator: " ")).utf8), using: salt).prefix(16))
     }
 
-    /// The same words with the capitals and the commas that the user's request had.
-    private static func asSaid(_ words: String, in goal: String) -> String {
-        let whole = goal.split(whereSeparator: \.isWhitespace), tokens = whole.map { $0.trimmingCharacters(in: .punctuationCharacters) }
-        let wanted = words.split(separator: " ").map(String.init), lowered = tokens.map { $0.lowercased() }
-        guard let start = lowered.indices.last(where: { lowered[$0...].starts(with: wanted) }) else { return words }
-        return OnePlan.asSaid(words, in: whole[start..<(start + wanted.count)].joined(separator: " "))
+    /// Blank offsets count normalized words. Only use them as source offsets when both fixed sides line up.
+    private static func asSaid(_ blank: Blank, words: [String], in goal: String) -> String? {
+        guard goal.utf8.count <= OnePlan.maxGoalBytes, goal.rangeOfCharacter(from: .controlCharacters) == nil,
+              !goal.contains(where: \.isNewline) else { return nil }
+        let tokens = goal.split(whereSeparator: \.isWhitespace)
+        guard tokens.count > blank.before + blank.after,
+              tokens.prefix(blank.before).map({ $0.lowercased() }).elementsEqual(words.prefix(blank.before)),
+              tokens.suffix(blank.after).map({ $0.lowercased() }).elementsEqual(words.suffix(blank.after)) else { return nil }
+
+        let start = tokens[blank.before].startIndex
+        let end = tokens[tokens.count - blank.after - 1].endIndex
+        let value = String(goal[start..<end])
+        let part = words[blank.before..<(words.count - blank.after)]
+        // A numeric key must not gain letters and qualify for a nonnumeric field in OnePlan.mayType.
+        guard !value.contains(where: \.isLetter) || part.contains(where: { $0.contains(where: \.isLetter) }) else { return nil }
+        // A courtesy ending can disappear from the key. Keep it inside the sentence while checking the span.
+        guard Self.words("x " + value + " x") == ["x"] + Array(part) + ["x"],
+              Self.words(value).elementsEqual(part),
+              !SpokenSteps.takesBack(value),
+              !value.contains(#/^[=,;:!?'’]|[.,;:!?'’]$|["“”‘;|]|[,.!?:]\s/#),
+              !value.contains(#/(?i)\b(?:next|open|click|press|delete|send|quit|close|launch|run|save|submit|switch|tap)\b/#) else { return nil }
+        return value
     }
 
     // MARK: Saving
