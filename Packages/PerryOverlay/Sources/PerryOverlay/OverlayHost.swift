@@ -217,7 +217,7 @@ public class OverlayWindowManager {
             hosts[key] = nil
             presented.remove(key)
         }
-        guard let state = supervisorState else { return }
+        guard let state = supervisorState, state.overlayVisible else { return }
         showOverlay(onScreens: NSScreen.screens, state: state)
     }
 }
