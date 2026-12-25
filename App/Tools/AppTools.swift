@@ -8,9 +8,11 @@ struct AppTools {
     static let quit = "quit by itself as soon as it was opened"
     static let isUnknown = "no app matches"
     static let isLate = "has no window in front yet"
-    var executors: [any ToolExecutor] { [LaunchTool()] }
+    let observations: AgentObservationStore
+    var executors: [any ToolExecutor] { [LaunchTool(observations: observations)] }
 
     private struct LaunchTool: ToolExecutor {
+        let observations: AgentObservationStore
         let spec = ToolSpec(
             name: AppTools.launchName,
             description: "Launch or activate an app.",
@@ -38,6 +40,7 @@ struct AppTools {
             guard let resolved else {
                 return .text(call.id, "app.launch: \(AppTools.isUnknown)", isError: true)
             }
+            observations.writes(in: nil, runID: context.runID)
             do {
                 let app: NSRunningApplication
                 let running = Bundle(url: resolved)?.bundleIdentifier.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }

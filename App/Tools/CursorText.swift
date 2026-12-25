@@ -62,6 +62,37 @@ enum CursorText {
         }
     }
 
+    /// The box or document that words are going into, so that the rest of them can't end up in another.
+    struct Box: @unchecked Sendable {
+        let field: AXUIElement
+        private let window: Int64?
+        private let frame: CGRect?
+
+        init?(_ pid: pid_t) {
+            guard let field = CursorText.field(pid) else { return nil }
+            (self.field, window, frame) = (field, AXQuery.windowID(field), AXQuery.frame(of: field))
+        }
+
+        var text: String? { AXQuery.string(field, kAXValueAttribute) }
+
+        /// Where the cursor is now, when that is still this box. Editors in web pages put a new one in the place of the one that was typed into.
+        func now(_ pid: pid_t) -> Box? {
+            guard let box = Box(pid) else { return nil }
+            if CFEqual(box.field, field) { return box }
+            return box.window == window && (isGone || box.isOver(self)) ? box : nil
+        }
+
+        private var isGone: Bool {
+            var role: CFTypeRef?
+            return AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+        }
+
+        private func isOver(_ other: Box) -> Bool {
+            guard let frame, let old = other.frame, !old.isEmpty else { return false }
+            return frame.contains(CGPoint(x: old.midX, y: old.midY))
+        }
+    }
+
     static func isInField(_ pid: pid_t?) -> Bool {
         guard let pid, let field = field(pid) else { return false }
         return [kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(field, kAXRoleAttribute))
@@ -174,9 +205,15 @@ enum CursorText {
         private let field: AXUIElement
         private let place = OSAllocatedUnfairLock(initialState: 0)
 
-        init?(_ pid: pid_t) {
-            guard let field = CursorText.field(pid) else { return nil }
-            (self.pid, self.field) = (pid, field)
+        init?(_ pid: pid_t, in box: Box) async {
+            var now = box.now(pid)
+            // While a page swaps its box for a new one, the cursor is in neither.
+            for _ in 0..<15 where now == nil {
+                try? await Task.sleep(for: .milliseconds(20))
+                now = box.now(pid)
+            }
+            guard let now else { return nil }
+            (self.pid, field) = (pid, now.field)
             guard let at = location else { return nil }
             place.withLock { $0 = at }
         }
@@ -238,11 +275,14 @@ enum CursorText {
                         PerfMark.write("cursor.stuck.\(start).\(count).\(at).\(length ?? -1).\(self.length ?? -1)")
                         throw ScreenError.toolRejected("The app stopped taking them.")
                     }
-                    // Keys can get lost while an app saves. It answers again, and nothing has changed in it since.
-                    if !isSentAgain, sent.duration(to: .now) > Self.lost, location == start, let length, self.length == length {
-                        PerfMark.write("cursor.sent_again.\(count)")
-                        isSentAgain = true
-                        try send()
+                    if !isSentAgain, sent.duration(to: .now) > Self.lost {
+                        guard await isFocused() else { throw ScreenError.targetMismatch }
+                        // Keys can get lost while an app saves. It answers again, and nothing has changed in it since.
+                        if location == start, let length, self.length == length {
+                            PerfMark.write("cursor.sent_again.\(count)")
+                            isSentAgain = true
+                            try send()
+                        }
                     }
                     try await Task.sleep(for: delay)
                     delay = min(delay * 2, .milliseconds(16))
@@ -314,17 +354,18 @@ enum CursorText {
     /// False when nothing was sent, because the cursor isn't somewhere Perry can check its own typing.
     static func type(_ text: String, into window: ScreenWindowTarget, runID: UUID) async throws -> Bool {
         let text = typable(text)
+        guard let box = Box(window.processID) else { return false }
         let undo = AppUndoCapture([.init(action: .type(text, into: nil))], pid: window.processID)
         do {
             let first = String(text.prefix(text.utf16.count <= NativeInputPlan.limit ? text.count : 200))
             if try await NativeDocumentInput.insert(first, into: window) {
                 if first.count < text.count {
-                    guard let cursor = Cursor(window.processID) else { throw ScreenError.targetMismatch }
+                    guard let cursor = await Cursor(window.processID, in: box) else { throw ScreenError.targetMismatch }
                     try await cursor.write(String(text.dropFirst(first.count)))
                 }
             } else {
                 // A document too long to compare as a whole still says where its cursor is.
-                guard document(window.processID).map({ $0.utf8.count > NativeDocumentInput.maxCompared }) == true, let cursor = Cursor(window.processID) else { return false }
+                guard document(window.processID).map({ $0.utf8.count > NativeDocumentInput.maxCompared }) == true, let cursor = await Cursor(window.processID, in: box) else { return false }
                 try await cursor.write(text)
             }
         } catch {
@@ -359,8 +400,9 @@ enum CursorText {
     /// Words put in all at once make one item of a list. Only the Return key begins the next one.
     static func typeLines(_ text: String, into window: ScreenWindowTarget, runID: UUID) async throws -> Bool {
         let first = String(text.prefix { $0 != "\n" })
+        guard let box = Box(window.processID) else { return false }
         if !first.isEmpty { guard try await type(first, into: window, runID: runID) else { return false } }
-        guard let cursor = Cursor(window.processID) else {
+        guard let cursor = await Cursor(window.processID, in: box) else {
             guard first.isEmpty else { throw ScreenError.targetMismatch }
             return false
         }
@@ -375,9 +417,6 @@ enum CursorText {
         PerfMark.write("do.typed_lines", runID: runID)
         return true
     }
-
-    /// All that is in the box the cursor is in.
-    static func contents(_ pid: pid_t) -> String? { field(pid).flatMap { AXQuery.string($0, kAXValueAttribute) } }
 
     private static func field(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)

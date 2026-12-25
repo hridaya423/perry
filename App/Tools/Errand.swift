@@ -65,7 +65,18 @@ struct Errand: Sendable {
     /// The window whose drawn page took the last words, with no box around them.
     var canvas: Int64?
 
-    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, isReported, deadSpot, menuAt, closeLooks, pastedRows) = (now, false, nil, nil, [:], nil) }
+    mutating func acted(at now: ContinuousClock.Instant = .now) { (actedAt, isReported, deadSpot, menuAt, closeLooks, pastedRows, writesIn) = (now, false, nil, nil, [:], nil, nil) }
+
+    /// The window the next words are meant for: the one the user spoke in, the model was last shown, or Perry last typed in.
+    /// Nil after anything else Perry does, because that may well bring up another one.
+    var writesIn: ScreenTargetHint?
+
+    /// Another window came to the front while Perry was doing nothing.
+    func hasStrayed(to front: ScreenTargetHint, isOpen: (Int64) -> Bool) -> Bool {
+        guard let writesIn, let meant = writesIn.windowID, let now = front.windowID, meant != now else { return false }
+        // An app may put a new window in the place of the old one. The system numbers them in the order they come.
+        return writesIn.processID != front.processID || now < meant || isOpen(meant)
+    }
 
     /// Rows of the table that has just gone into a sheet. All of it is still selected, so the next words would take its place.
     var pastedRows: Int?
@@ -111,11 +122,12 @@ struct Errand: Sendable {
     mutating func did(_ receipt: String, at now: ContinuousClock.Instant = .now) {
         done.append(receipt)
         if receipt.wholeMatch(of: Self.making) != nil { (hasMadeDocument, awaitsNew) = (true, true) } else if receipt.hasPrefix("Opened ") || receipt.contains("ouble-clicked") { (hasMadeDocument, awaitsNew) = (false, false) }
-        let deadSpot = deadSpot, menuAt = menuAt, pastedRows = pastedRows
+        let deadSpot = deadSpot, menuAt = menuAt, pastedRows = pastedRows, writesIn = writesIn
         acted(at: isReported ? now : actedAt ?? now)
         isReported = true
         if receipt.contains("Its menu opened") { self.menuAt = menuAt }
         if receipt.contains(SheetTable.selected) { self.pastedRows = pastedRows }
+        if receipt.hasPrefix("Typed ") { self.writesIn = writesIn }
         // The receipt for a click comes after what the click did is known.
         if receipt.contains("licked ") { self.deadSpot = deadSpot }
     }

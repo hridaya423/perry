@@ -66,6 +66,13 @@ enum WindowLook {
 
     /// What the window holds, once it has stopped changing. `first` is told what it held to begin with.
     static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false, first: (@Sendable (View) -> Void)? = nil) async -> View {
+        let view = await view(observations: observations, runID: runID, screenIsChanging: screenIsChanging, waitsForList: waitsForList, isThorough: isThorough, first: first)
+        // Whoever reads this knows which window is in front, so words sent next are meant for it.
+        if view.hasWindow, let observations { observations.writes(in: observations.target(runID: runID), runID: runID) }
+        return view
+    }
+
+    private static func view(observations: AgentObservationStore?, runID: UUID, screenIsChanging: Bool, waitsForList: Bool, isThorough: Bool, first: (@Sendable (View) -> Void)?) async -> View {
         let clock = ContinuousClock(), began = clock.now, listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .milliseconds(300))
         var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
         var last: [String]?, steadySince = clock.now, still = Stillness(), first = first, newPage: String?

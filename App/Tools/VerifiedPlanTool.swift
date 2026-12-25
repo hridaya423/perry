@@ -67,6 +67,7 @@ struct VerifiedPlanTool: ToolExecutor {
                 defer { PerfMark.write("plan.end", runID: runID) }
                 try await seen.press(mayContinue: { try await context.checkContinuation() }, didPress: {
                     AppActionJournal.shared.record(AppUndoCapture.planStep(.click, seen.control, pid: target.processID), run: runID)
+                    store.writes(in: nil, runID: runID)
                     didDispatch?()
                     PerfMark.write("plan.dispatched", runID: runID)
                 })
@@ -98,6 +99,7 @@ struct VerifiedPlanTool: ToolExecutor {
                     throw error
                 }
                 AppActionJournal.shared.record(undo, run: runID)
+                store.writes(in: nil, runID: runID)
                 didDispatch?()
                 sent.withLock { $0 += 1 }
                 PerfMark.write("plan.dispatched", runID: runID)

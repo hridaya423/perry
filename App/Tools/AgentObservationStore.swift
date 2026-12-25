@@ -122,8 +122,17 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    func begin(_ request: String, for model: ModelCapabilities, aim: Aim? = nil, runID: UUID) {
-        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model), aim: aim) }
+    func begin(_ request: String, for model: ModelCapabilities, aim: Aim? = nil, in window: ScreenTargetHint? = nil, runID: UUID) {
+        lock.withLock { errands[runID] = Errand(request: request, seesPictures: model.contains(.vision), places: .init(model), aim: aim, writesIn: window) }
+    }
+
+    /// The next words are meant for this window. Nil when Perry has done something that may bring up another.
+    func writes(in window: ScreenTargetHint?, runID: UUID) { lock.withLock { errands[runID]?.writesIn = window } }
+
+    func hasStrayed(to front: ScreenTargetHint, runID: UUID) -> Bool {
+        errand(runID: runID).hasStrayed(to: front) { id in
+            WindowList.copy([])?.contains { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value == id && ($0[kCGWindowLayer as String] as? Int) == 0 } == true
+        }
     }
 
     /// Another model goes on with the task, from the next picture on in its own numbers.
