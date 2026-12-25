@@ -595,8 +595,11 @@ enum SpokenNumbers {
         } else {
             plain = text
         }
-        if plain.contains(where: { !$0.isLetter && !$0.isNumber && !$0.isWhitespace && !".,!?%’'".contains($0) }) {
-            return text
+        // A leading dot or embedded punctuation can identify a different value or file.
+        let checked = plain.replacing(#/\d+(?:,\d{3})*(?:\.\d+)?\b/#, with: "0")
+        if checked.contains(#/[.,!?]\S/#) || plain.contains(where: { !$0.isLetter && !$0.isNumber && !$0.isWhitespace && !".,!?%’'".contains($0) }) {
+            // SpokenNumbers.key never emits a slash.
+            return "/" + text
         }
         let words = key(text)
         guard ignoringConnectors else { return words }
