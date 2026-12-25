@@ -8,7 +8,7 @@ struct AppTools {
     static let quit = "quit by itself as soon as it was opened"
     static let isUnknown = "no app matches"
     static let isLate = "has no window in front yet"
-    var observations: AgentObservationStore = .shared
+    let observations: AgentObservationStore
     var executors: [any ToolExecutor] { [LaunchTool(observations: observations)] }
 
     private struct LaunchTool: ToolExecutor {
@@ -58,7 +58,7 @@ struct AppTools {
                 func opened(_ app: NSRunningApplication) -> ToolResult {
                     let front = EnvironmentProbe.frontmostTarget()
                     if front.processID == app.processIdentifier, front.bundleID == app.bundleIdentifier {
-                        observations.setTarget(front, runID: context.runID)
+                        observations.setTarget(front, runID: context.runID, selecting: true)
                     }
                     return Self.launched(app, resolved, call)
                 }

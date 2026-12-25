@@ -27,7 +27,7 @@ enum WindowLook {
             front = EnvironmentProbe.frontmostTarget()
         }
         guard front.windowID != nil || (orApp && front.processID != nil), await Leave.mayUse(front.bundleID ?? "", title: front.windowTitle ?? "") else { return nil }
-        observations?.setTarget(front, runID: runID, observing: true)
+        observations?.setTarget(front, runID: runID)
         WindowFeed.follow(front)
         return front
     }

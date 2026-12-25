@@ -27,7 +27,7 @@ enum AppToolHost {
                 workers: workers, lease: lease, observations: observations
             ))] : [])
             + DocumentTools(workers: workers, lease: lease, observations: observations).executors
-            + AppTools().executors
+            + AppTools(observations: observations).executors
             + BrowserTools(lane: .shared, worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations)).executors
             + packageExecutors(
                 supportDirectory: supportDirectory,

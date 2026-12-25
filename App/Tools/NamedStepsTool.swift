@@ -179,7 +179,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                         worker.observations.did(receipts[count], runID: runID)
                         switch step {
                         case .key where Self.key(step)?.staysPut == true || Self.isStyle(step): break
-                        case .press, .spot, .key, .menu, .file: worker.observations.allowNewTypingTarget(runID: runID)
+                        case .press, .spot, .key, .menu, .file: worker.observations.recordNavigation(runID: runID)
                         default: break
                         }
                     }

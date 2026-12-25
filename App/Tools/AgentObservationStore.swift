@@ -93,7 +93,6 @@ final class AgentObservationStore: @unchecked Sendable {
     private struct TypingTarget {
         let hint: ScreenTargetHint
         let field: AXUIElement?
-        var awaitsNavigation = false
 
         init(_ hint: ScreenTargetHint) {
             self.hint = hint
@@ -132,9 +131,16 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.withLock { typingTargets[runID]?.hint }
     }
 
-    func allowNewTypingTarget(runID: UUID) {
-        // A system prompt can interrupt navigation. Keep the last destination until a window actually appears.
-        lock.withLock { typingTargets[runID]?.awaitsNavigation = true }
+    func recordNavigation(runID: UUID) {
+        let front = EnvironmentProbe.frontmostTarget()
+        guard let bundle = front.bundleID, front.windowID != nil,
+              !TrustGuard.systemPromptBundleIDs.contains(bundle.lowercased()) else { return }
+        let next = TypingTarget(front)
+        lock.withLock {
+            if let previous = typingTargets[runID], previous.hint.processID == front.processID,
+               previous.hint.windowID == front.windowID, previous.field != nil, next.field == nil { return }
+            typingTargets[runID] = next
+        }
     }
 
     func checkTypingTarget(_ front: ScreenTargetHint, runID: UUID) throws {
@@ -149,14 +155,12 @@ final class AgentObservationStore: @unchecked Sendable {
         }
     }
 
-    func setTarget(_ target: ScreenTargetHint, runID: UUID, observing: Bool = false) {
-        let shouldCapture = !observing || lock.withLock { typingTargets[runID]?.awaitsNavigation != false }
-        let capture = shouldCapture && target.windowID != nil ? TypingTarget(target) : nil
+    /// Passive reads can follow focus without authorizing a write in the newly observed field.
+    func setTarget(_ target: ScreenTargetHint, runID: UUID, selecting: Bool = false) {
+        let capture = target.windowID != nil && (selecting || typingTarget(runID: runID) == nil) ? TypingTarget(target) : nil
         lock.lock()
         defer { lock.unlock() }
-        if !observing || (capture != nil && typingTargets[runID]?.awaitsNavigation != false) {
-            typingTargets[runID] = capture
-        }
+        if let capture, selecting || typingTargets[runID] == nil { typingTargets[runID] = capture }
         // The last picture of this window still says where things are, though what it shows may have changed.
         if let context = contexts[runID], let snapshot = context.snapshot, snapshot.isStale || snapshot.screenshotData != nil,
            let window = snapshot.window?.windowID ?? context.target?.windowID, window == target.windowID {
