@@ -1116,8 +1116,10 @@ private final class CachedContextWindowProvider: ModelProvider, @unchecked Senda
 enum WrittenCall {
     static let tool = "ui.do"
 
+    private static let prefixPattern = #/\s*(?:`{0,3}(?:json)?\s*)?\{?\s*"?(?:s|st|ste|step|steps"?\s*(?:[:=].*)?)?/#.dotMatchesNewlines()
+
     static func isBegun(in text: String) -> Bool {
-        text.wholeMatch(of: #/\s*(?:`{0,3}(?:json)?\s*)?\{?\s*"?(?:s|st|ste|step|steps"?\s*(?:[:=].*)?)?/#.dotMatchesNewlines()) != nil
+        text.wholeMatch(of: prefixPattern) != nil
     }
 
     static func read(_ text: String) -> ToolCall? {
