@@ -296,7 +296,7 @@ final class CodexAppServerProviderTests: XCTestCase {
     func testAHealthyQuietTurnIsNotCutOff() async throws {
         var back = CodexWaitLimits(), tool = CodexWaitLimits()
         (back.reconnecting, back.quietBeforeOutput) = (.milliseconds(300), .milliseconds(150))
-        tool.quietBeforeOutput = .milliseconds(300)
+        (tool.quietBeforeOutput, tool.quietAtWork) = (.milliseconds(300), .milliseconds(300))
         let failures = try await outcomes([("recovers", back), ("c", tool)])
         XCTAssertEqual(failures.mapValues(\.message), [:])
     }
