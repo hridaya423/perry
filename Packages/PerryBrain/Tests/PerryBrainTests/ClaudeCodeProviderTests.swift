@@ -102,7 +102,7 @@ final class ClaudeCodeProviderTests: XCTestCase {
             printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"mcp__perry__ui_do"}},"parent_tool_use_id":null}'
             printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"steps\\":[\\"one\\","}},"parent_tool_use_id":null}'
             while [ ! -f '\(answered.path)' ]; do sleep 0.01; done
-            \(isDropped ? #"printf '%s\n' '{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}'; sleep 1"# : "")
+            \(isDropped ? #"printf '%s\n' '{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}'; exec sleep 1"# : "")
             printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
             """)
             let scopes = Scopes(), steps = Steps()
