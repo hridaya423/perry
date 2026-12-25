@@ -773,7 +773,7 @@ final class AgentCoordinator: ObservableObject {
               selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools else { return }
         let thread = await threads.thread(id: threadID) ?? PerryThread(id: threadID)
         guard thread.perryID == nil, thread.turns.reduce(0, { $0 + $1.question.utf8.count + $1.answer.utf8.count }) < Self.earlyHistoryLimit else { return }
-        await earlyTurns.ask(.init(goal: SpokenNumbers.key(goal), threadID: threadID, processID: processID, windowID: windowID)) { [weak self] in
+        await earlyTurns.ask(.init(goal: SpokenNumbers.rehearsalKey(goal), threadID: threadID, processID: processID, windowID: windowID)) { [weak self] in
             await self?.firstMove(goal, observation: observation, skill: skill, thread: thread, selected: selected)
         }
     }
@@ -804,7 +804,7 @@ final class AgentCoordinator: ObservableObject {
         defer { earlyTurns.forget() }
         guard let spatial, spatial.circledArea == nil, spatial.bindings.allSatisfy(\.isWindowLevel),
               let processID = spatial.observation.processID, let windowID = spatial.observation.windowID else { return nil }
-        return await earlyTurns.answer(to: .init(goal: SpokenNumbers.key(goal), threadID: threadID, processID: processID, windowID: windowID), within: Self.earlyTurnLife) ?? nil
+        return await earlyTurns.answer(to: .init(goal: SpokenNumbers.rehearsalKey(goal), threadID: threadID, processID: processID, windowID: windowID), within: Self.earlyTurnLife) ?? nil
     }
 
     /// `index` is nil when a step was already found, so the model only hears about the window if that step fails.

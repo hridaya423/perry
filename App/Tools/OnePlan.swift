@@ -42,7 +42,7 @@ struct OnePlan: Equatable, Sendable {
 
         /// Taking a request apart and joining it up again puts "then" where the user said "and", or only paused.
         static func key(_ goal: String) -> String {
-            SpokenNumbers.key(goal).split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
+            SpokenNumbers.rehearsalKey(goal, ignoringConnectors: true)
         }
 
         func changed(to new: Question) -> String {
@@ -580,6 +580,43 @@ enum SpokenNumbers {
     private static func decimals(after index: Int, in words: [String]) -> [Int]? {
         let digits = words.dropFirst(index + 1).prefix { units[$0].map { $0 < 10 } == true }.compactMap { units[$0] }
         return digits.isEmpty ? nil : digits
+    }
+
+    /// Operators and their positions can change the request even when all the words match.
+    static func rehearsalKey(_ text: String, ignoringConnectors: Bool = false) -> String {
+        let plain: String
+        if text.contains("-") {
+            plain = text.lowercased().replacing(#/\b(\p{L}+)-(\p{L}+)\b/#) { match in
+                guard tens[String(match.1)] != nil, let unit = units[String(match.2)], (1...9).contains(unit) else {
+                    return String(match.0)
+                }
+                return "\(match.1) \(match.2)"
+            }
+        } else {
+            plain = text
+        }
+        // A leading dot or embedded punctuation can identify a different value or file.
+        let checked = plain.replacing(#/\d+(?:,\d{3})*(?:\.\d+)?\b/#, with: "0")
+        if checked.contains(#/[.,!?]\S|\d!/#) || plain.contains(where: { !$0.isLetter && !$0.isNumber && !$0.isWhitespace && !".,!?%’'".contains($0) }) {
+            // SpokenNumbers.key never emits a slash.
+            return "/" + text
+        }
+        var words = key(text)
+        if ignoringConnectors {
+            words = words.split(separator: " ").filter { !["and", "then"].contains($0) }.joined(separator: " ")
+        }
+        // Keep the case of unit symbols (Mb vs MB) without losing spoken number equivalence.
+        if words.contains(where: \.isNumber) {
+            let tokens = text.matches(of: #/\d+|\p{L}+/#).map { $0.0 }
+            for (value, symbol) in zip(tokens, tokens.dropFirst()) {
+                let number = value.lowercased()
+                guard value.first?.isNumber == true || units[number] != nil || tens[number] != nil || scales[number] != nil || number == "hundred" else { continue }
+                if symbol.lowercased().wholeMatch(of: #/[kmgtpnuµc]?(?:i?b|hz|w|v|g|m|l|s|pa|j)/#) != nil {
+                    words += "/" + symbol
+                }
+            }
+        }
+        return words
     }
 
     static func key(_ text: String) -> String {
