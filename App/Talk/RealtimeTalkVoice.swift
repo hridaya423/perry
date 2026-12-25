@@ -125,8 +125,6 @@ final class RealtimeTalkInput: TalkSpeechInput {
 
     func handle(_ event: RealtimeVoiceEvent) {
         switch event {
-        case .transcriptDelta(let text):
-            latestTranscript = text
         case .transcriptFinal(let text):
             finish(transcript: text)
         case .error:
@@ -202,9 +200,7 @@ final class RealtimeTalkInput: TalkSpeechInput {
     private func finish(transcript: String?) {
         guard !settled else { return }
         settled = true
-        if let transcript, !transcript.isEmpty {
-            latestTranscript = transcript
-        }
+        latestTranscript = transcript ?? ""
         finalization?.resume()
         finalization = nil
     }

@@ -219,9 +219,16 @@ actor OpenAICompatibleRealtimeVoiceTransport: RealtimeVoiceTransport {
                 correlation: correlation.transcriptCorrelation(for: payload["item_id"] as? String)
             )
         }
+        if type == "conversation.item.input_audio_transcription.failed"
+            || type == "input_audio_transcription.failed" {
+            return .transcriptFinal(
+                "",
+                correlation: correlation.transcriptCorrelation(for: payload["item_id"] as? String)
+            )
+        }
         if type == "conversation.item.input_audio_transcription.completed"
             || type == "input_audio_transcription.completed" {
-            guard let text = payload["transcript"] as? String, !text.isEmpty else { return .ignored }
+            guard let text = payload["transcript"] as? String else { return .ignored }
             return .transcriptFinal(
                 text,
                 correlation: correlation.transcriptCorrelation(for: payload["item_id"] as? String)

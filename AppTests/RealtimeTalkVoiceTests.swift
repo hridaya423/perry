@@ -22,13 +22,26 @@ final class RealtimeTalkVoiceTests: XCTestCase {
     }
 
     func testTranscribeOnlyCommitPublishesTranscriptWithoutResponse() async throws {
+        try await checkTranscript(
+            #"{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_a","transcript":"click save"}"#,
+            expected: .transcriptFinal("click save")
+        )
+        for frame in [
+            #"{"type":"conversation.item.input_audio_transcription.failed","item_id":"item_a"}"#,
+            #"{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_a","transcript":""}"#,
+        ] {
+            try await checkTranscript(frame, expected: .error(RealtimeVoiceError.emptyInput.localizedDescription))
+        }
+    }
+
+    private func checkTranscript(_ frame: String, expected: RealtimeVoiceEvent) async throws {
         let firstCommitGate = SendGate()
         let configuration = RealtimeVoiceConfiguration(endpoint: endpoint, model: "test")
         let transport = ResponseStreamFixture(
             configuration: configuration,
             frames: [
                 #"{"type":"input_audio_buffer.committed","item_id":"item_a"}"#,
-                #"{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_a","transcript":"click save"}"#,
+                frame,
             ],
             acceptsFinishInput: true,
             acceptsAudio: true,
@@ -60,7 +73,7 @@ final class RealtimeTalkVoiceTests: XCTestCase {
         let operations = await transport.operationLog()
         let tag = RealtimeVoicePacketTag(sessionID: 1, utteranceGeneration: 1)
         XCTAssertEqual(operations, [.commitInput(tag)])
-        XCTAssertEqual(events, [.transcriptFinal("click save")])
+        XCTAssertEqual(events, [expected])
         XCTAssertEqual(session.state, .listening)
     }
 
