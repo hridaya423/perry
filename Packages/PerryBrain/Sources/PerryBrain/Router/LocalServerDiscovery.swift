@@ -36,10 +36,12 @@ public struct LocalServerDiscovery: Sendable {
         }
     }
 
-    public func discover() async -> [LocalModel] {
+    public func discover(onOllama: @Sendable ([LocalModel]) async -> Void = { _ in }) async -> [LocalModel] {
         async let ollama = probeOllama()
         async let lmStudio = probeLMStudio()
-        return await ollama + lmStudio
+        let first = await ollama
+        if !first.isEmpty { await onOllama(first) }
+        return await first + lmStudio
     }
 
     public func loadedContextWindow(for model: LocalModel) async throws -> Int? {
