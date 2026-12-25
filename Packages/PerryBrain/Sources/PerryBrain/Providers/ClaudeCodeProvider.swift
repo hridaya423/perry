@@ -140,12 +140,29 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             do { try process.run() } catch { close(); throw error }
         }
 
+        /// `FileHandle.bytes` makes blocking reads one at a time across the whole process, so one quiet
+        /// `claude` would hold up every other answer.
+        func outputChunks() -> AsyncStream<Data> {
+            let (chunks, continuation) = AsyncStream<Data>.makeStream()
+            output.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(chunk)
+                }
+            }
+            return chunks
+        }
+
         func stop() {
             process.terminate()
             close()
         }
 
         func close() {
+            output.readabilityHandler = nil
             errors.readabilityHandler = nil
             scope?.close()
             try? FileManager.default.removeItem(at: workspace)
@@ -192,19 +209,24 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
 
         var finished = false
         do {
-            try await withTaskCancellationHandler {
-                for try await line in running.output.bytes.lines {
-                    guard let event = Self.event(from: line, provider: id) else { continue }
-                    switch event {
-                    case .done(let reason):
-                        finished = true
-                        continuation.yield(.done(reason))
-                    case .failure(let error):
-                        throw error
-                    case .model(let modelEvent):
-                        continuation.yield(modelEvent)
-                    }
+            func handle(_ line: String) throws {
+                guard let event = Self.event(from: line, provider: id) else { return }
+                switch event {
+                case .done(let reason):
+                    finished = true
+                    continuation.yield(.done(reason))
+                case .failure(let error):
+                    throw error
+                case .model(let modelEvent):
+                    continuation.yield(modelEvent)
                 }
+            }
+            try await withTaskCancellationHandler {
+                var splitter = LineSplitter()
+                for await chunk in running.outputChunks() {
+                    for line in splitter.feed(chunk) { try handle(line) }
+                }
+                if let tail = splitter.finish() { try handle(tail) }
             } onCancel: {
                 process.terminate()
             }
