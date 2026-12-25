@@ -257,7 +257,14 @@ enum WindowLook {
         let seen = shown.map(PreparedText.key), names = Set(seen), long = Set(seen.filter { $0.count >= 12 })
         return page.contains { line in
             let key = PreparedText.key(line)
-            return !names.contains(key) && !long.contains { key.contains($0) || $0.contains(key) }
+            if names.contains(key) { return false }
+            // pageText replaces tabs with " | ". Try whole cells before scanning every visible label.
+            if key.contains("|") {
+                for cell in key.components(separatedBy: " | ") {
+                    if let index = long.firstIndex(of: cell), key.contains(long[index]) { return false }
+                }
+            }
+            return !long.contains { key.contains($0) || $0.contains(key) }
         }
     }
 
