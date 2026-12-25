@@ -408,6 +408,19 @@ enum WindowLook {
     private static func namesakes(among usable: [VerifiedControl], in everything: [VerifiedControl], cells: VerifiedAXSession.Cells) -> [String: String] {
         let pressable = usable.filter { ["AXButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton", "AXLink", "AXTextField"].contains($0.role) }
         let rows = everything.filter { $0.role == "AXRow" }, texts = everything.filter { $0.role == "AXStaticText" }
+        lazy var byLabel = Dictionary(grouping: everything.filter { $0.enabled && $0.role != "AXStaticText" }) {
+            PreparedText.key($0.label)
+        }.mapValues(SpotRunner.fromTheTop)
+
+        func numbered(_ control: VerifiedControl) -> String {
+            let name = cut(control.label, 100)
+            // A shortened or masked name can require value or fuzzy matching.
+            guard let same = byLabel[PreparedText.key(name)] else {
+                return SpotRunner.numbered(name, control, in: everything)
+            }
+            return SpotRunner.numbered(name, control, ordered: same)
+        }
+
         var told: [String: String] = [:]
         for (_, same) in Dictionary(grouping: pressable, by: { PreparedText.key($0.label) }) where (2...20).contains(same.count) {
             let beside = same.map { control -> String? in
@@ -417,11 +430,11 @@ enum WindowLook {
             }
             guard Set(beside.compactMap(\.self)).count > 1 else {
                 // Two days that begin with T, side by side after the same word.
-                if same.count <= 3 { for control in same { told[control.id] = SpotRunner.numbered(cut(control.label, 100), control, in: everything) } }
+                if same.count <= 3 { for control in same { told[control.id] = numbered(control) } }
                 continue
             }
             for (control, beside) in zip(same, beside) {
-                if let beside { told[control.id] = "\(SpotRunner.numbered(cut(control.label, 100), control, in: everything)) (\(cut(beside, 40)))" }
+                if let beside { told[control.id] = "\(numbered(control)) (\(cut(beside, 40)))" }
             }
         }
         return told

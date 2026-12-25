@@ -547,7 +547,7 @@ struct SpotRunner {
         }.joined(separator: " | ")
     }
 
-    private static func fromTheTop(_ controls: [VerifiedControl]) -> [VerifiedControl] {
+    static func fromTheTop(_ controls: [VerifiedControl]) -> [VerifiedControl] {
         controls.sorted { abs($0.frame.midY - $1.frame.midY) > 4 ? $0.frame.midY < $1.frame.midY : $0.frame.minX < $1.frame.minX }
     }
 
@@ -567,7 +567,11 @@ struct SpotRunner {
     /// "Edit #2" for the second Edit from the top, and plain "Edit" for the only one.
     static func numbered(_ name: String, _ one: VerifiedControl, in controls: [VerifiedControl]) -> String {
         let all = called(name, in: controls).filter { $0.enabled && $0.role != "AXStaticText" }
-        guard all.count > 1, numbered(name) == nil, let index = fromTheTop(all).firstIndex(of: one) else { return name }
+        return numbered(name, one, ordered: fromTheTop(all))
+    }
+
+    static func numbered(_ name: String, _ one: VerifiedControl, ordered: [VerifiedControl]) -> String {
+        guard ordered.count > 1, numbered(name) == nil, let index = ordered.firstIndex(of: one) else { return name }
         return "\(name) #\(index + 1)"
     }
 
