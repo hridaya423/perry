@@ -32,7 +32,7 @@ struct SpokenSteps: Equatable {
     ]
 
     init(_ said: String) {
-        steps = Self.clauses(QuickPick.spokenGoal(said)) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
+        steps = Self.clauses(Self.stepText(said)) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
     }
 
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
@@ -58,7 +58,7 @@ struct SpokenSteps: Equatable {
     /// button, so a new verb alone isn't enough, unless the step before it opens an app by its full name.
     static func ready(_ heard: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
         guard !heard.contains(where: \.isNewline), !takesBack(heard) else { return [] }
-        var clauses = clauses(QuickPick.spokenGoal(heard), opensApp: opensApp)
+        var clauses = clauses(stepText(heard), opensApp: opensApp)
         if let last = clauses.last, words(last).count < 2, clauses.count < 2 || !opensApp(clauses[clauses.count - 2]) { clauses.removeLast() }
         return Array(clauses.dropLast().prefix { isPress($0) && !isUnfinished($0) })
     }
@@ -142,12 +142,25 @@ struct SpokenSteps: Equatable {
         text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
     }
 
+    // Both the full request and each queued clause pass through punctuation cleanup.
+    private static func stepText(_ raw: String) -> String {
+        guard raw.contains(".") || raw.contains("!") else { return QuickPick.spokenGoal(raw) }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let decimal = trimmed.hasPrefix(".") && trimmed.dropFirst().first?.isNumber == true
+        let text = QuickPick.spokenGoal(decimal ? "0" + trimmed : trimmed)
+        if trimmed.hasSuffix("!"), text.last?.isNumber == true,
+           text.contains(#/\b(?:plus|minus|times|multiplied|divided|multiply|divide|add|subtract|take)\b/#) {
+            return text + "!"
+        }
+        return text
+    }
+
     private static func clauses(_ goal: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
         let tokens = goal.split(whereSeparator: \.isWhitespace).map(String.init)
         let bare = tokens.map { words($0).joined() }
         var clauses: [String] = [], current: [String] = [], index = 0
         func close() {
-            var clause = QuickPick.spokenGoal(current.joined(separator: " ").trimmingCharacters(in: .init(charactersIn: " ,.;:!")))
+            var clause = stepText(current.joined(separator: " ").trimmingCharacters(in: .init(charactersIn: " ,;:")))
             // "Click Disk, then Energy" leaves out the second verb.
             if let last = clauses.last, isPress(last), let first = words(clause).first, words(clause).count <= 3, !presses.contains(first), !otherVerbs.contains(first) {
                 clause = "click " + clause

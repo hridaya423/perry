@@ -42,7 +42,8 @@ struct SpokenSum: Equatable {
     let parts: [Part]
     private let words: String
 
-    init?(_ goal: String) {
+    private static func validated(_ goal: String) -> String? {
+        if goal.allSatisfy({ $0.isLetter || $0 == " " }) { return goal }
         // SpokenSteps trims punctuation and SpokenNumbers drops symbols, including minus signs.
         let input = goal.trimmingCharacters(in: .whitespacesAndNewlines).replacing(#/\?$/#, with: "")
         let tokens = input.split(whereSeparator: \.isWhitespace)
@@ -50,7 +51,11 @@ struct SpokenSum: Equatable {
             token.wholeMatch(of: #/(?i)(?:[a-z'’]+|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?:one|two|three|four|five|six|seven|eight|nine))[,.]?/#) != nil ||
             token.wholeMatch(of: #/(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)[,.]?/#) != nil
         }) else { return nil }
-        let goal = input.replacing(#/(^|\s)\.(?=[0-9])/#) { String($0.1) + "0." }
+        return input.replacing(#/(^|\s)\.(?=[0-9])/#) { String($0.1) + "0." }
+    }
+
+    init?(_ goal: String) {
+        guard let goal = Self.validated(goal) else { return nil }
         var parts: [Part] = []
         for step in SpokenSteps(goal).steps {
             guard let part = Self.part(SpokenNumbers.key(step)), parts.isEmpty || part.first == nil else { return nil }
