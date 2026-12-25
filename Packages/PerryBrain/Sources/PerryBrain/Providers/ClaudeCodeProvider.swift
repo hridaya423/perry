@@ -219,15 +219,6 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         defer { running.close() }
         stop.onStop = { [weak process] in process?.terminate() }
 
-        do {
-            try running.input.write(contentsOf: message)
-        } catch {
-            process.terminate()
-            for await _ in exits {}
-            throw ModelProviderError(kind: .unavailable, provider: id, message: Self.failureMessage(stderr: stderr.text, status: process.terminationStatus))
-        }
-        try? running.input.close()
-
         var finished = false, retried: Int?, calls = WrittenCalls(names: running.wireNames)
         func failure(after status: Int, _ message: String) -> ModelProviderError? {
             let kind: ModelProviderError.Kind? = switch status {
@@ -268,6 +259,16 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
                 }
             }
             try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                do {
+                    try running.input.write(contentsOf: message)
+                } catch {
+                    process.terminate()
+                    return
+                }
+                try? running.input.close()
+                silence.heard()
+                try Task.checkCancellation()
                 var splitter = LineSplitter()
                 for await chunk in running.outputChunks() {
                     for line in splitter.feed(chunk) { try handle(line) }
