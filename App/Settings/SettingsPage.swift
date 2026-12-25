@@ -379,6 +379,14 @@ extension AppController {
         )
     }
 
+    func saveImportedFacts(_ facts: [LearnedFact]) async {
+        guard !facts.isEmpty else { return }
+        await setMemoryEnabled(true)
+        for fact in facts {
+            _ = await subsystems.memoryStore.remember(MemoryRecord(category: .aboutYou, summary: fact.text, subject: fact.subject))
+        }
+    }
+
     func setMemoryCategoryEnabled(_ category: MemoryRecord.Category, enabled: Bool) async {
         guard !maintenance.isErasureInProgress else { return }
         let current = await subsystems.memoryStore.currentConfiguration()

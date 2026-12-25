@@ -130,6 +130,7 @@ final class MicCapture: @unchecked Sendable {
     /// Moves route preparation off the caller. A Bluetooth route is left alone because opening it can switch the headset profile.
     func prepareInBackground(deviceID: AudioDeviceID?) {
         guard !isRunning, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        let deviceID = deviceID ?? MicrophoneDeviceSelector.insteadOfHeadset()
         if let route = deviceID ?? MicrophoneDeviceSelector.defaultInputDeviceID(), MicrophoneDeviceSelector.isBluetooth(route) {
             return
         }
@@ -175,6 +176,7 @@ final class MicCapture: @unchecked Sendable {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             throw DictationController.DictationError.permissionDenied
         }
+        let deviceID = deviceID ?? MicrophoneDeviceSelector.insteadOfHeadset()
         let defaultInput = MicrophoneDeviceSelector.defaultInputDeviceID()
         let now = ProcessInfo.processInfo.systemUptime
         if let route, !tapInstalled {

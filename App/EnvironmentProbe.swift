@@ -105,7 +105,9 @@ final class EnvironmentProbe {
                 windowTitle: window.title
             )
         }
-        return invocationTarget ?? Self.topTarget()
+        let target = invocationTarget ?? Self.topTarget()
+        guard target.processID == ProcessInfo.processInfo.processIdentifier else { return target }
+        return Self.availableTargets().first ?? target
     }
 
     func presentationTarget() -> ScreenTargetHint? {

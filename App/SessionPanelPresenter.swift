@@ -46,6 +46,7 @@ final class SessionPanelPresenter {
     private let makeContent: () -> NSView
     private var panel: NSPanel?
     private var previousFrontmostApplication: NSRunningApplication?
+    private var closing: Task<Void, Never>?
 
     init(makeContent: @escaping () -> NSView) {
         self.makeContent = makeContent
@@ -83,6 +84,7 @@ final class SessionPanelPresenter {
     }
 
     private func expand() {
+        closing?.cancel()
         guard !(expansion.open && expansion.contentShown) else { return }
         if instant {
             var transaction = Transaction()
@@ -128,20 +130,17 @@ final class SessionPanelPresenter {
             panel.orderOut(nil)
             completion()
         } else {
-            let expansion = expansion
-            withAnimation(reduceMotion ? PerryTheme.Motion.reduced : PerryTheme.Motion.contentOut) {
-                expansion.contentShown = false
-            } completion: { [reduceMotion] in
-                guard !expansion.contentShown else { return }
-                withAnimation(reduceMotion ? PerryTheme.Motion.reduced : PerryTheme.Motion.close) {
-                    expansion.open = false
-                } completion: { [weak panel] in
-                    DispatchQueue.main.async {
-                        guard !expansion.open else { return }
-                        panel?.orderOut(nil)
-                        completion()
-                    }
-                }
+            let expansion = expansion, reduceMotion = reduceMotion
+            withAnimation(reduceMotion ? PerryTheme.Motion.reduced : PerryTheme.Motion.contentOut) { expansion.contentShown = false }
+            // SwiftUI never reports the end of an animation when the view it was on goes away in the same update, as the last step of setup does.
+            closing = Task { [weak panel] in
+                try? await Task.sleep(for: .seconds(reduceMotion ? PerryTheme.Motion.reducedTime : PerryTheme.Motion.contentOutTime))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? PerryTheme.Motion.reduced : PerryTheme.Motion.close) { expansion.open = false }
+                try? await Task.sleep(for: .seconds(reduceMotion ? PerryTheme.Motion.reducedTime : PerryTheme.Motion.closeTime))
+                guard !Task.isCancelled else { return }
+                panel?.orderOut(nil)
+                completion()
             }
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier

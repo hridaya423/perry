@@ -4,7 +4,7 @@ import PerryCore
 import SwiftUI
 
 @MainActor
-final class InterviewListener: ObservableObject {
+final class OnboardingListener: ObservableObject {
     @Published private(set) var listening = false
     private var input: DictationController?
     private var detector: EndOfTurnDetector?

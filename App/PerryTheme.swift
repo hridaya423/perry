@@ -107,11 +107,14 @@ enum PerryTheme {
         static let progress = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.32)
         static let draw = Animation.timingCurve(0.65, 0, 0.35, 1, duration: 0.9)
         static let open = Animation.spring(response: 0.36, dampingFraction: 0.78)
-        static let close = Animation.spring(response: 0.30, dampingFraction: 0.95)
+        static let close = Animation.spring(response: closeTime, dampingFraction: 0.95)
+        static let closeTime = 0.30
         static let resize = Animation.spring(response: 0.32, dampingFraction: 0.90)
         static let contentIn = Animation.easeOut(duration: 0.16).delay(0.04)
-        static let contentOut = Animation.easeOut(duration: 0.10)
-        static let reduced = Animation.easeInOut(duration: 0.15)
+        static let contentOut = Animation.easeOut(duration: contentOutTime)
+        static let contentOutTime = 0.10
+        static let reduced = Animation.easeInOut(duration: reducedTime)
+        static let reducedTime = 0.15
         static let reducedResize = Animation.easeInOut(duration: 0.18)
     }
 }

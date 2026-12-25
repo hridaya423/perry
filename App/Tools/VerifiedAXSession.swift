@@ -301,8 +301,7 @@ actor VerifiedAXSession {
     }
 
     private func pageUnder(_ point: CGPoint) -> AXUIElement? {
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        var hit = AXQuery.hit(app, at: point)
         for _ in 0..<60 {
             guard let element = hit else { return nil }
             if AXQuery.string(element, kAXRoleAttribute) == "AXWebArea" { return element }
@@ -396,9 +395,7 @@ actor VerifiedAXSession {
 
     /// Presses a control that something of the same window lies over, such as a cookie notice, so that a click would go to that instead. Nil when nothing does.
     func pressCovered(_ control: VerifiedControl) -> Bool? {
-        guard let element = held[control.id]?.element, case let point = CGPoint(x: control.frame.midX, y: control.frame.midY) else { return nil }
-        var top: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &top) == .success, let hit = top else { return nil }
+        guard let element = held[control.id]?.element, let hit = AXQuery.hit(app, at: CGPoint(x: control.frame.midX, y: control.frame.midY)) else { return nil }
         func holds(_ outer: AXUIElement, _ inner: AXUIElement) -> Bool {
             var at: AXUIElement? = inner
             for _ in 0..<25 {
@@ -416,9 +413,8 @@ actor VerifiedAXSession {
     /// Those of them that nothing lies over.
     func onTop(_ controls: [VerifiedControl]) -> [VerifiedControl] {
         controls.filter { control in
-            guard let element = held[control.id]?.element else { return false }
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(app, Float(control.frame.midX), Float(control.frame.midY), &hit) == .success, var at = hit else { return false }
+            guard let element = held[control.id]?.element,
+                  var at = AXQuery.hit(app, at: CGPoint(x: control.frame.midX, y: control.frame.midY)) else { return false }
             for _ in 0..<8 {
                 if CFEqual(at, element) { return true }
                 guard let parent = AXQuery.element(at, kAXParentAttribute) else { return false }
@@ -706,8 +702,7 @@ actor VerifiedAXSession {
         _ = try verifiedWindow()
         /// A page can draw itself anew at every step, with a new slider where this one was.
         func hasNewOne() -> Bool {
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(app, Float(slider.control.frame.midX), Float(slider.control.frame.midY), &hit) == .success, let hit,
+            guard let hit = AXQuery.hit(app, at: CGPoint(x: slider.control.frame.midX, y: slider.control.frame.midY)),
                   let new = sequence(first: hit, next: { AXQuery.element($0, kAXParentAttribute) }).prefix(3).first(where: { AXQuery.string($0, kAXRoleAttribute).map(Self.sliderRoles.contains) == true }),
                   !CFEqual(new, element), let read = Range(new), read.value != now.value else { return false }
             (element, now) = (new, read)
@@ -963,9 +958,7 @@ actor VerifiedAXSession {
         // Perry, on this background thread, and SwiftUI locks up. The click goes to this window whatever floats above it.
         AXUIElementSetMessagingTimeout(app, 0.05)
         defer { AXUIElementSetMessagingTimeout(app, Self.messagingTimeout) }
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
-              let hit, Self.hits(hit, element) else { return false }
+        guard let hit = AXQuery.hit(app, at: point), Self.hits(hit, element) else { return false }
         guard !Self.userIsPressing else { throw Failure.controlChanged }
         try Self.check(deadline)
         if readMark != nil { readMark = changes.changeCount }
