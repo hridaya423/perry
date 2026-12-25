@@ -559,7 +559,7 @@ struct OnePlan: Equatable, Sendable {
     }
 
     private static let numericClaim = try! NSRegularExpression(
-        pattern: #"(?i)((?<!\d)[−-]|\bminus\b\h*|\bnegative\b\h*)?(?:(\p{Sc})\h*([−-]?))?(\d+(?:[.,\x{202F}\x{00A0}]\d+)*|[.,]\d+)(?:\h*(%|percent\b|\p{Sc}(?!\h*\d)))?"#
+        pattern: #"(?i)((?<!\d)[−-]\h*|\bminus\b\h*|\bnegative\b\h*)?(?:(\p{Sc})\h*([−-]\h*)?)?(\d+(?:[.,\x{202F}\x{00A0}]\d+)*|[.,]\d+)(?:\h*(%|percent\b|\p{Sc}(?!\h*\d)))?"#
     )
 
     /// Every number in the sentence is one the user said or one on screen now.
@@ -570,21 +570,25 @@ struct OnePlan: Equatable, Sendable {
                     guard let range = Range(match.range(at: index), in: text) else { return "" }
                     return String(text[range])
                 }
-                var value = part(4)
+                var value = part(4).filter { !$0.isWhitespace }
                 if let comma = value.lastIndex(of: ",") {
-                    let decimalComma = value.lastIndex(of: ".").map { comma > $0 }
-                        ?? (comma == value.startIndex || value.hasPrefix("0,") || value[comma...].count != 4)
-                    if decimalComma {
-                        value = value.replacing(".", with: "").replacing(",", with: ".")
-                    } else {
+                    if value.wholeMatch(of: #/[1-9]\d{0,2}(,\d{3})+(\.\d+)?/#) != nil {
                         value = value.replacing(",", with: "")
+                    } else if value.wholeMatch(of: #/(\d*|[1-9]\d{0,2}(\.\d{3})+),\d+/#) != nil,
+                              comma == value.startIndex || value.hasPrefix("0,") || value.contains(".") || value[comma...].count != 4 {
+                        value = value.replacing(".", with: "").replacing(",", with: ".")
                     }
                 }
-                value.removeAll(where: \.isWhitespace)
                 if value.first == "." { value = "0" + value }
-                let sign = part(1).isEmpty && part(3).isEmpty ? "" : "-"
+                let prefix = part(1)
+                var negative = !prefix.isEmpty
+                if (prefix.first == "-" || prefix.first == "−"), let range = Range(match.range(at: 1), in: text) {
+                    negative = text[..<range.lowerBound].last(where: { !$0.isWhitespace })?.isNumber != true
+                }
+                let sign = negative || !part(3).isEmpty ? "-" : ""
                 let suffix = part(5)
-                return sign + part(2) + value + (suffix.count > 1 ? "%" : suffix)
+                let percent = suffix == "%" || suffix.count > 1
+                return sign + part(2) + (percent ? "" : suffix) + value + (percent ? "%" : "")
             }
         }
         var remaining = Set(numbers(say))
