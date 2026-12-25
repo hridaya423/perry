@@ -582,8 +582,10 @@ enum SpokenNumbers {
         return digits.isEmpty ? nil : digits
     }
 
+    private static let groupedDigits = #/(\d)[,\u{202F}](?=\d{3})/#
+
     static func key(_ text: String) -> String {
-        let words = QuickPick.spokenGoal(text).replacing(#/(\d)[,\u{202F}](?=\d{3})/#) { String($0.1) }.replacing("-", with: " ")
+        let words = QuickPick.spokenGoal(text).replacing(groupedDigits) { String($0.1) }.replacing("-", with: " ")
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "." && $0 != "%" }
             .map { $0.trimmingCharacters(in: .init(charactersIn: ".")) }.filter { !$0.isEmpty }
         var out: [String] = [], total = 0, current = 0, last: Int?, index = 0

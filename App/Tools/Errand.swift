@@ -342,39 +342,56 @@ struct Errand: Sendable {
 
     // MARK: Parts
 
+    private static let groupedDigits = #/(\d),(?=\d{3}\b)/#
+    private static let separator = #/[,;:.?!](?=\s|$)|\n|\b(?:and|then|also|but)\b/#.ignoresCase()
+    private static let remark = #/(?i)^(?:so |well |look |please )?(?:(?:don't|do not|without|no need to) (?!forget)|my \w+(?: \w+)? (?:is|are|was|keeps?|hurts?|can't|won't|isn't|aren't)|(?:i'm|i am|it's|it is|there's|because|cos|since|as) )/#
+    private static let answerRequest = #/(?i)\b(?:tell me|let me know|read me|read out|work out|calculate|figure out|add up)\b/#
+    private static let question = #/(?i)^(?:what|what's|which|who|who's|whose|how (?:much|many|long|big|old|far)|when|why|is|are|does|did|has|have i|have you)\b/#
+
     /// "Open a page, write Shopping, and make it bold" has three parts.
     static func parts(of request: String) -> [String] {
-        request.replacing(#/(\d),(?=\d{3}\b)/#) { String($0.1) }
-            .split(separator: #/[,;:.?!](?=\s|$)|\n|\b(?:and|then|also|but)\b/#.ignoresCase())
+        parsedParts(of: request).map(\.text)
+    }
+
+    private static func parsedParts(of request: String) -> [(text: String, words: Set<String>)] {
+        request.replacing(groupedDigits) { String($0.1) }
+            .split(separator: separator)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !content($0).isEmpty && !isRemark($0) }
+            .compactMap { part in
+                let words = content(part)
+                return words.isEmpty || isRemark(part) ? nil : (part, words)
+            }
     }
 
     /// "My eyes are struggling" says why, and "don't run it" says what to leave alone. Neither is a job.
     private static func isRemark(_ part: String) -> Bool {
-        part.replacing("’", with: "'").firstMatch(of: #/(?i)^(?:so |well |look |please )?(?:(?:don't|do not|without|no need to) (?!forget)|my \w+(?: \w+)? (?:is|are|was|keeps?|hurts?|can't|won't|isn't|aren't)|(?:i'm|i am|it's|it is|there's|because|cos|since|as) )/#) != nil
+        part.replacing("’", with: "'").firstMatch(of: remark) != nil
     }
 
     /// The first part nothing done so far, nor the sentence about it, mentions. A key like cmd+b
     /// doesn't say what it is for, so each one pressed may stand for a part nobody mentioned.
     static func missing(from request: String, done: [String], say: String?) -> String? {
-        let parts = parts(of: request), told = content((done + [say].compactMap(\.self)).joined(separator: " "))
-        if !wantsAnswer(request), let part = parts.first(where: { !figures($0).isSubset(of: told) }) { return part }
+        let parts = parsedParts(of: request), told = content((done + [say].compactMap(\.self)).joined(separator: " "))
+        let needsAnswer = wantsAnswer(request)
+        if !needsAnswer, let part = parts.first(where: { !figures($0.words).isSubset(of: told) }) { return part.text }
         guard parts.count > 1 else { return nil }
         // The answer itself shows that Perry got to where it was, whatever that place is called on screen.
-        let isAnswered = say != nil && wantsAnswer(request)
-        let left = parts.filter { part in !(isAnswered && part.firstMatch(of: onTheWay) != nil) && !content(part).contains { word in told.contains { alike($0, word) } } }
-        return left.count > done.count(where: isUnnamed) ? left.first : nil
+        let isAnswered = say != nil && needsAnswer
+        let left = parts.filter { part in
+            if isAnswered && part.text.firstMatch(of: onTheWay) != nil { return false }
+            return part.words.isDisjoint(with: told) && !part.words.contains { word in told.contains { alike($0, word) } }
+        }
+        return left.count > done.count(where: isUnnamed) ? left.first?.text : nil
     }
 
-    private static var onTheWay: Regex<Substring> { #/(?i)^(?:please )?(?:go (?:back )?to|open|visit|head (?:over )?to|navigate to|pull up|bring up|find|look (?:up|at|for)|search(?: up| for)?|check)\b/# }
+    private static let onTheWay = #/(?i)^(?:please )?(?:go (?:back )?to|open|visit|head (?:over )?to|navigate to|pull up|bring up|find|look (?:up|at|for)|search(?: up| for)?|check)\b/#
 
     private static func isUnnamed(_ step: String) -> Bool {
         step.hasPrefix("Pressed ") && step.firstMatch(of: #/(?i)^Pressed (?:return|enter|tab|esc|escape|cmd\+[as])\b/#) == nil
     }
 
     /// Numbers the user gave have to turn up somewhere. Small ones are left out, because "two more slides" can be done as "three in total".
-    private static func figures(_ part: String) -> Set<String> { content(part).filter { (Int($0) ?? 0) >= 10 } }
+    private static func figures(_ words: Set<String>) -> Set<String> { words.filter { (Int($0) ?? 0) >= 10 } }
 
     private static func alike(_ one: String, _ other: String) -> Bool {
         if one == other { return true }
@@ -418,8 +435,8 @@ struct Errand: Sendable {
 
     static func wantsAnswer(_ request: String) -> Bool {
         let request = request.replacing("’", with: "'")
-        return request.firstMatch(of: #/(?i)\b(?:tell me|let me know|read me|read out|work out|calculate|figure out|add up)\b/#) != nil || parts(of: request).contains {
-            $0.firstMatch(of: #/(?i)^(?:what|what's|which|who|who's|whose|how (?:much|many|long|big|old|far)|when|why|is|are|does|did|has|have i|have you)\b/#) != nil
+        return request.firstMatch(of: answerRequest) != nil || parts(of: request).contains {
+            $0.firstMatch(of: question) != nil
         }
     }
 

@@ -52,10 +52,12 @@ enum QuickPick {
     ]
     private static let courtesy = #/^(?:(?:hey )?perry,? |please |(?:can|could|would|will) you (?:please )?|i want to |i'd like to |let's |go ahead and )+/#
 
+    private static let closingCourtesy = #/(?:,? (?:for me|please|quickly|real quick))+$/#
+
     static func spokenGoal(_ goal: String) -> String {
         let lowered = goal.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".!?")))
-        return lowered.replacing(courtesy, with: "").replacing(#/(?:,? (?:for me|please|quickly|real quick))+$/#, with: "")
+        return lowered.replacing(courtesy, with: "").replacing(closingCourtesy, with: "")
     }
 
     /// "Can you open Clock?" is a request, not a question.
