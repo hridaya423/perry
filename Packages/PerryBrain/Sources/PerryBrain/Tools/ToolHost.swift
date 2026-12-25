@@ -1,6 +1,5 @@
 import Foundation
 import OSLog
-import os
 import PerryCore
 
 public struct ToolResult: Sendable, Equatable {
@@ -94,7 +93,6 @@ public protocol ToolExecutor: Sendable {
 
 public final class PerryToolHost: Sendable {
     private let executors: [String: any ToolExecutor]
-    private let groups = OSAllocatedUnfairLock(initialState: [String: [String: any ToolExecutor]]())
     private let logger = Logger(subsystem: "ai.perry.brain", category: "tool-host")
 
     public init(executors: [any ToolExecutor]) {
@@ -105,29 +103,19 @@ public final class PerryToolHost: Sendable {
         self.executors = byName
     }
 
-    public func setExecutors(_ executors: [any ToolExecutor], group: String) {
-        let byName = Dictionary(executors.map { ($0.spec.name, $0) }) { first, _ in first }
-            .filter { self.executors[$0.key] == nil }
-        groups.withLock { $0[group] = byName.isEmpty ? nil : byName }
-    }
-
-    private func executor(named name: String) -> (any ToolExecutor)? {
-        executors[name] ?? groups.withLock { state in state.values.lazy.compactMap { $0[name] }.first }
-    }
-
     public func spec(named name: String) -> ToolSpec? {
-        executor(named: name)?.spec
+        executors[name]?.spec
     }
 
     public func specs(for surface: ToolSurface) -> [ToolSpec] {
-        (executors.values.map(\.spec) + groups.withLock { $0.values.flatMap { $0.values.map(\.spec) } })
+        executors.values.map(\.spec)
             .filter { $0.isOffered(on: surface) && ToolGate.allows($0.name, on: surface) }
             .sorted { $0.name < $1.name }
     }
 
     /// Browser reads can attach to a tab and replace the shared session for the run.
     public func canRunWithoutConsentOrSideEffects(_ call: ToolCall, context: ToolContext) -> Bool {
-        guard let spec = executor(named: call.name)?.spec,
+        guard let spec = executors[call.name]?.spec,
               spec.readOnly, !spec.name.hasPrefix("browser."),
               spec.tier == .green || spec.tier == .yellow,
               spec.isOffered(on: context.surface),
@@ -137,7 +125,7 @@ public final class PerryToolHost: Sendable {
 
     /// The list to read the steps from, when this tool may start before its call is finished.
     func draftedList(of name: String, context: ToolContext) -> String? {
-        guard !context.unattended, let tool = executor(named: name) as? any DraftedToolExecutor, [.green, .yellow].contains(tool.spec.tier),
+        guard !context.unattended, let tool = executors[name] as? any DraftedToolExecutor, [.green, .yellow].contains(tool.spec.tier),
               tool.spec.isOffered(on: context.surface), ToolGate.allows(name, on: context.surface) else { return nil }
         return type(of: tool).draftedList
     }
@@ -147,7 +135,7 @@ public final class PerryToolHost: Sendable {
             .text(call.id, error.localizedDescription, isError: true)
         }
         guard !Task.isCancelled else { return fail(.cancelled) }
-        guard let executor = executor(named: call.name) else {
+        guard let executor = executors[call.name] else {
             return fail(.unknownTool(call.name))
         }
         let spec = executor.spec

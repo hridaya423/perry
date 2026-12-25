@@ -5,7 +5,6 @@ import PerryCore
 public enum ExecutionScope: String, Codable, Hashable, Sendable {
     case computerControl
     case workspaceWrite
-    case integrationWrite
     case sandboxedExecution
 }
 
@@ -155,7 +154,6 @@ public struct ExecutableAction: Codable, Sendable, Identifiable {
 
     public enum Operation: Codable, Equatable, Sendable {
         case computer(window: WindowIdentity, command: ComputerCommand)
-        case integration(accountID: String, command: IntegrationCommand)
         case shell(workspace: URL, executable: ExecutableIdentity, confinement: SandboxConfinement, command: SandboxedCommand)
         case transform(workspace: URL, command: FileTransform)
         case askUser(prompt: String, choices: [String])
@@ -163,7 +161,6 @@ public struct ExecutableAction: Codable, Sendable, Identifiable {
         public var requiredScopes: Set<ExecutionScope> {
             switch self {
             case .computer: return [.computerControl]
-            case .integration: return [.integrationWrite]
             case .shell(_, _, let confinement, _):
                 return confinement == .workspaceReadWrite
                     ? [.sandboxedExecution, .workspaceWrite]
@@ -183,14 +180,6 @@ public struct ExecutableAction: Codable, Sendable, Identifiable {
                 case .visualChange(let baselineSHA256): try ExecutableAction.requireDigest(baselineSHA256)
                 default: throw ExecutablePlanError.invalid("computer action requires observable window evidence")
                 }
-            case .integration(let accountID, let command):
-                try ExecutableAction.requireText(accountID)
-                try command.validate()
-                guard case .integrationResource(let identifier, let expectedText) = postcondition else {
-                    throw ExecutablePlanError.invalid("integration action requires resource read-back")
-                }
-                try ExecutableAction.requireText(identifier)
-                try ExecutableAction.requireText(expectedText)
             case .shell(let workspace, let executable, _, let command):
                 try ExecutableAction.requireWorkspace(workspace)
                 try executable.validate()
@@ -306,28 +295,6 @@ public struct ExecutableAction: Codable, Sendable, Identifiable {
         }
     }
 
-    public enum IntegrationCommand: Codable, Equatable, Sendable {
-        case slackSendMessage(channelID: String, text: String)
-        case notionCreatePage(parentID: String, title: String)
-        case notionUpdatePage(pageID: String, title: String)
-        case notionAppendBlock(blockID: String, text: String)
-        case linearUpdateIssue(issueID: String, title: String)
-
-        fileprivate func validate() throws {
-            let identifier: String
-            let text: String
-            switch self {
-            case .slackSendMessage(let id, let value), .notionCreatePage(let id, let value),
-                 .notionUpdatePage(let id, let value), .notionAppendBlock(let id, let value),
-                 .linearUpdateIssue(let id, let value):
-                identifier = id
-                text = value
-            }
-            try ExecutableAction.requireText(identifier)
-            try ExecutableAction.requireText(text)
-        }
-    }
-
     public struct ExecutableIdentity: Codable, Equatable, Sendable {
         public let path: URL
         public let version: String
@@ -403,7 +370,6 @@ public struct ExecutableAction: Codable, Sendable, Identifiable {
         case trashedItem(device: UInt64, inode: UInt64)
         case elementValue(String)
         case visualChange(baselineSHA256: String)
-        case integrationResource(identifier: String, expectedText: String)
         case workspaceFileContents(path: String, contents: String)
         case answered
     }

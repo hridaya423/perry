@@ -197,20 +197,17 @@ struct PerryDefaultsEraser: @unchecked Sendable, PerryDataEraser {
     private let defaults: UserDefaults
     private let keys: Set<String>
     private let prefixes: [String]
-    private let excludedPrefixes: [String]
 
     init(
         category: PerryErasureCategory,
         defaults: UserDefaults = .standard,
         keys: Set<String> = [],
-        prefixes: [String] = [],
-        excludingPrefixes: [String] = []
+        prefixes: [String] = []
     ) {
         self.category = category
         self.defaults = defaults
         self.keys = keys
         self.prefixes = prefixes
-        excludedPrefixes = excludingPrefixes
     }
 
     func inventory() async throws -> [PerryErasureItem] {
@@ -225,9 +222,7 @@ struct PerryDefaultsEraser: @unchecked Sendable, PerryDataEraser {
 
     private func matchingKeys() -> [String] {
         defaults.dictionaryRepresentation().keys.filter { key in
-            let selected = keys.contains(key) || prefixes.contains { key.hasPrefix($0) }
-            let excluded = excludedPrefixes.contains { key.hasPrefix($0) }
-            return selected && !excluded
+            keys.contains(key) || prefixes.contains { key.hasPrefix($0) }
         }.sorted()
     }
 }
@@ -316,10 +311,9 @@ enum PerryLiveErasureErasers {
             ),
             historyEraser(paths: paths, activityLog: activityLog, transcriptStore: transcriptStore),
             memoryEraser(paths: paths, memoryStore: memoryStore, planMemory: planMemory),
-            approvalsEraser(paths: paths, defaults: defaults),
+            approvalsEraser(paths: paths),
             preferencesEraser(paths: paths, defaults: defaults),
             keychainEraser ?? providerKeychainEraser(),
-            oauthStateEraser(paths: paths, defaults: defaults),
             routinesEraser(paths: paths),
             fileEraser(category: .temporaryMedia, urls: paths.temporaryMediaDirectories),
             fileEraser(category: .caches, urls: paths.cacheDirectories),
@@ -467,22 +461,14 @@ enum PerryLiveErasureErasers {
         )
     }
 
-    private static func approvalsEraser(
-        paths: PerryErasurePaths,
-        defaults: UserDefaults
-    ) -> any PerryDataEraser {
-        let defaultsEraser = PerryDefaultsEraser(
-            category: .approvals,
-            defaults: defaults,
-            prefixes: [PerryPreferences.remoteWritesKeyPrefix]
-        )
+    private static func approvalsEraser(paths: PerryErasurePaths) -> any PerryDataEraser {
         let files = PerryFileEraser(
             category: .approvals,
             targets: paths.supportDirectory.map {
                 [PerryFileEraser.Target(identifier: "approvals.json", url: $0.appendingPathComponent("approvals.json"))]
             } ?? []
         )
-        return combined(category: .approvals, erasers: [defaultsEraser, files])
+        return files
     }
 
     private static func preferencesEraser(
@@ -492,8 +478,7 @@ enum PerryLiveErasureErasers {
         let defaultsEraser = PerryDefaultsEraser(
             category: .preferences,
             defaults: defaults,
-            prefixes: [PerryPreferences.allKeysPrefix],
-            excludingPrefixes: [PerryPreferences.remoteWritesKeyPrefix, PerryPreferences.oauthStateKeyPrefix]
+            prefixes: [PerryPreferences.allKeysPrefix]
         )
         let files = PerryFileEraser(
             category: .preferences,
@@ -540,29 +525,11 @@ enum PerryLiveErasureErasers {
     }
 
     static var providerKeychainServices: [String] {
-        ["dev.perry.integrations", "dev.perry.keys", CustomConnectors.keychainService]
+        ["dev.perry.integrations", "dev.perry.keys", "dev.perry.connectors"]
     }
 
     private static func providerKeychainEraser() -> any PerryDataEraser {
         PerryKeychainEraser(services: providerKeychainServices)
-    }
-
-    private static func oauthStateEraser(
-        paths: PerryErasurePaths,
-        defaults: UserDefaults
-    ) -> any PerryDataEraser {
-        let defaultsEraser = PerryDefaultsEraser(
-            category: .oauthState,
-            defaults: defaults,
-            prefixes: [PerryPreferences.oauthStateKeyPrefix]
-        )
-        let files = PerryFileEraser(
-            category: .oauthState,
-            targets: paths.supportDirectory.map {
-                [PerryFileEraser.Target(identifier: "oauth-state.json", url: $0.appendingPathComponent("oauth-state.json"))]
-            } ?? []
-        )
-        return combined(category: .oauthState, erasers: [defaultsEraser, files])
     }
 
     private static func combined(

@@ -283,7 +283,7 @@ extension VoiceController {
     }
 
     /// Nothing is spoken, so no end of speech takes the words away.
-    private static func readingTime(_ text: String) -> TimeInterval { min(12, 2.5 + Double(text.count) * 0.06) }
+    static func readingTime(_ text: String) -> TimeInterval { min(12, 2.5 + Double(text.count) * 0.06) }
 
     func enqueueSpeech(_ text: String) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -484,17 +484,21 @@ extension VoiceController {
     }
 
     func recover(_ text: String, from error: Error) {
+        if let engine = voicePreview.waiting?.engine {
+            return voicePreview.failed(Self.voiceFailureMessage(engine: engine, error: error, fallback: nil, isPreview: true))
+        }
         let voice = Self.speakingVoice(for: lastDictationLanguageIdentifier)
         hooks.setStatus(Self.voiceFailureMessage(engine: .current, error: error, fallback: voice?.name))
         guard let voice else { return }
         speakWithSystem(text, voice: voice, rate: Self.currentSpeechPreferences().rateMultiplier)
     }
 
-    static func voiceFailureMessage(engine: SpeechEngineChoice, error: Error, fallback: String?) -> String {
+    static func voiceFailureMessage(engine: SpeechEngineChoice, error: Error, fallback: String?, isPreview: Bool = false) -> String {
         let failure = switch engine {
         case .cloud(let service): "\(service.name) couldn’t speak. \(service.voiceErrorMessage(error))"
         case .kokoro, .system: "The voice on this Mac stopped working."
         }
+        if isPreview { return failure }
         return failure + (fallback.map { " I’m using \($0) for now." } ?? " This reply is in text.")
     }
 
@@ -529,21 +533,29 @@ extension VoiceController {
     }
 
     func preview(_ text: String, engine: SpeechEngineChoice, voiceID: String? = nil) {
-        guard AudioRouteMonitor.defaultOutputAvailable(), !AudioRouteMonitor.defaultOutputMuted() else {
-            hooks.setStatus("Audio output is unavailable. Turn the sound on to hear the voice.")
-            return
-        }
+        guard previewIsAudible() else { return }
+        if engine == .kokoro { KokoroHelper.shared.forgiveCrash() }
         stopSpeech(at: .immediate)
-        play(text, route: Self.speechRoute(engine: engine, voiceID: voiceID), rate: Self.currentSpeechPreferences().rateMultiplier)
+        let route = Self.speechRoute(engine: engine, voiceID: voiceID)
+        switch route {
+        case .silent: return voicePreview.failed("That voice isn’t ready yet.")
+        case .neural: voicePreview.began(engine, voiceID: voiceID)
+        case .system: break
+        }
+        play(text, route: route, rate: Self.currentSpeechPreferences().rateMultiplier)
     }
 
-    func previewSpeechVoice(_ voice: AVSpeechSynthesisVoice) {
-        guard AudioRouteMonitor.defaultOutputAvailable(), !AudioRouteMonitor.defaultOutputMuted() else {
-            hooks.setStatus("Audio output is unavailable; choose a voice after reconnecting it.")
-            return
-        }
-        synthesizer.stopSpeaking(at: .immediate)
-        speakWithSystem("This is Perry's voice.", voice: voice, rate: Self.currentSpeechPreferences().rateMultiplier)
+    func previewSpeechVoice(_ voice: AVSpeechSynthesisVoice, text: String) {
+        guard previewIsAudible() else { return }
+        stopSpeech(at: .immediate)
+        speakWithSystem(text, voice: voice, rate: Self.currentSpeechPreferences().rateMultiplier)
+    }
+
+    private func previewIsAudible() -> Bool {
+        voicePreview.ended()
+        guard AudioRouteMonitor.defaultOutputAvailable() else { voicePreview.failed("No speaker or headphones are connected."); return false }
+        guard !AudioRouteMonitor.defaultOutputMuted() else { voicePreview.failed("Your Mac is muted. Turn the sound up to hear the voice."); return false }
+        return true
     }
 
     func copyReplyToClipboard(_ text: String, status: String) {
@@ -611,5 +623,36 @@ struct SystemVoiceWarmth: Equatable {
     mutating func record(voiceID: String, now: ContinuousClock.Instant = .now) {
         self.voiceID = voiceID
         preparedAt = now
+    }
+}
+
+/// What the play buttons in Settings show while a voice gets ready.
+@MainActor
+final class VoicePreview: ObservableObject {
+    struct Voice: Equatable {
+        let engine: SpeechEngineChoice
+        let voiceID: String?
+    }
+
+    @Published private(set) var waiting: Voice?
+    @Published private(set) var failure: String?
+
+    func began(_ engine: SpeechEngineChoice, voiceID: String?) {
+        failure = nil
+        waiting = Voice(engine: engine, voiceID: voiceID)
+    }
+
+    func settled() {
+        if waiting != nil { waiting = nil }
+    }
+
+    func ended() {
+        settled()
+        if failure != nil { failure = nil }
+    }
+
+    func failed(_ message: String) {
+        waiting = nil
+        failure = message
     }
 }

@@ -8,61 +8,42 @@ import PerryGuide
 final class HomeModel: ObservableObject {
     enum Selection: Hashable {
         case thread(UUID)
+        case chats
         case history
         case tasks
-        case files
-        case routines
-        case suggestions
         case settings
         case whatsNew
-        case perryEditor(UUID?)
+        case perryEditor(UUID)
     }
 
     enum ComposerMode: CaseIterable {
-        case ask, guide, task, background
+        case now, background
 
         var title: String {
             switch self {
-            case .ask: "Ask"
-            case .guide: "Guide me"
-            case .task: "Do it"
+            case .now: "Do it"
             case .background: "Background"
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .ask: "bubble.left"
-            case .guide: "hand.point.up.left"
-            case .task: "bolt"
-            case .background: "tray.and.arrow.down"
             }
         }
 
         var prompt: String {
             switch self {
-            case .ask: "Ask Perry anything"
-            case .guide: "What would you like to learn?"
-            case .task: "What should I do for you?"
+            case .now: "Ask for anything"
             case .background: "What can I work on while you’re busy?"
             }
         }
 
         var action: String {
             switch self {
-            case .ask: "Send"
-            case .guide: "Start guide"
-            case .task: "Start task"
-            case .background: "Start background task"
+            case .now: "Send"
+            case .background: "Start in the background"
             }
         }
 
         var hint: String {
             switch self {
-            case .ask: "Ask a question about a window or anything else."
-            case .guide: "I’ll point out each step. You do the clicking."
-            case .task: "Watch me work. You can pause or stop me."
-            case .background: "Check my progress in Tasks."
+            case .now: "I answer, point or do it on your screen, whichever fits."
+            case .background: "I work on it out of your way."
             }
         }
     }
@@ -74,7 +55,6 @@ final class HomeModel: ObservableObject {
         var activityLog: ActivityLog?
         var undoableEntryIDs: (@MainActor () async -> Set<UUID>)?
         var backgroundTasks: BackgroundTaskController?
-        var fileRoots: [URL] = []
     }
 
     struct ConversationScrollPosition: Equatable {
@@ -164,11 +144,9 @@ final class HomeModel: ObservableObject {
 
     var starter: String? {
         guard threads.isEmpty, newConversationDraft.isEmpty, !isCreatingConversation else { return nil }
-        switch composerMode {
-        case .ask: return newConversationTarget == nil ? "Help me plan my week" : "Explain what I’m looking at"
-        case .guide: return "Show me how to turn on Dark Mode"
-        case .task: return "Organize these notes into a checklist"
-        case .background: return "Compare two ways to back up my files"
+        return switch composerMode {
+        case .now: "Turn on Dark Mode"
+        case .background: "Compare two ways to back up my files"
         }
     }
 
@@ -181,13 +159,17 @@ final class HomeModel: ObservableObject {
 
     func draft(for thread: PerryThread) -> String { drafts[thread.id] ?? thread.draft }
 
-    func canSuggest(in thread: PerryThread) -> Bool {
+    func canEditLast(in thread: PerryThread) -> Bool {
         !isBusy(thread.id) && thread.pendingTurn == nil && draft(for: thread).isEmpty
     }
 
-    func suggest(_ text: String, in threadID: UUID) {
-        guard let thread = threads.first(where: { $0.id == threadID }), canSuggest(in: thread) else { return }
-        draftChanged(threadID: threadID, draft: text)
+    /// Background tasks that still need time or an answer. Finished ones are in History.
+    var unfinishedTasks: [TaskRecord] { (deps.backgroundTasks?.records ?? []).filter { !$0.isTerminal } }
+
+    /// The last thing asked for was only to act, so the screen showed the result and the chat has nothing to read.
+    static func onlyActed(_ thread: PerryThread) -> Bool {
+        guard let last = thread.turns.last, thread.pendingTurn == nil else { return false }
+        return last.failureReason == nil && (last.outcome ?? .completed) == .completed && SpokenSteps.onlyActs(last.question)
     }
 
     func displayedTurns(for thread: PerryThread) -> [PerryThread.Turn] {
@@ -211,15 +193,13 @@ final class HomeModel: ObservableObject {
     }
     @Published var perrys: [Perry] = []
     @Published var sidebarSelection: Selection?
-    @Published var composerMode: ComposerMode = .ask
+    @Published var composerMode: ComposerMode = .now
     @Published var composerNotice: String?
     @Published var workingThreads: Set<UUID> = [] {
         didSet { sendQueuedFollowUps() }
     }
     @Published var stoppingThreads: Set<UUID> = []
     @Published var streamingAnswers: [UUID: String] = [:]
-    @Published var suggestions: [SuggestionCard] = []
-    @Published var routines: [LearnedRoutine] = []
     @Published var remembered: [UUID: [MemoryRecord]] = [:]
     var onForgetMemory: ((MemoryRecord) -> Void)?
     var deps = Deps() {
@@ -235,11 +215,6 @@ final class HomeModel: ObservableObject {
     var onSend: ((UUID, String, UUID?) -> Bool)?
     var onQueueFollowUp: ((UUID, PerryThread.WaitingInput) -> Void)?
     var onPerrySelected: ((Perry) -> Void)?
-    var onSuggestionAct: ((SuggestionCard) -> Void)?
-    var onSuggestionAdjust: ((SuggestionCard) -> Void)?
-    var onSuggestionDismiss: ((SuggestionCard) -> Void)?
-    var onRoutineRun: ((LearnedRoutine) -> Void)?
-    var onRoutineRemove: ((LearnedRoutine) -> Void)?
 
     func draftChanged(threadID: UUID, draft: String) {
         drafts[threadID] = draft

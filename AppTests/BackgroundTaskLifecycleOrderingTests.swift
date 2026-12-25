@@ -92,7 +92,7 @@ final class BackgroundTaskLifecycleOrderingTests: XCTestCase {
 
     func testCancellationReportsPartialWorkWithoutRunningPreparedSecondAction() async throws {
         let directory = try makeTemporaryDirectory()
-        let workspace = directory.appendingPathComponent("workspace", isDirectory: true)
+        let workspace = directory.appendingPathComponent("two-files", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)
         let actions = try ["first", "second"].map { name in
             try ExecutableAction(

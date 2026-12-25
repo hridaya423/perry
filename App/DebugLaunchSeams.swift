@@ -164,6 +164,35 @@ extension AppController {
         }
     }
 
+    func installPageDrillTrigger() {
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("app.perry.page-drill"), object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self else { return }
+            let home = self.subsystems.homeController, model = home.homeModel
+            let value = note.userInfo?["value"] as? String ?? ""
+            switch note.userInfo?["action"] as? String {
+            case "open":
+                let pages: [String: HomeModel.Selection] = ["chats": .chats, "history": .history, "tasks": .tasks, "news": .whatsNew]
+                if let index = Int(value), model.threads.indices.contains(index) {
+                    model.sidebarSelection = .thread(model.threads[index].id)
+                } else if let page = SettingsPage(rawValue: value) {
+                    self.openSettings(page)
+                } else {
+                    model.sidebarSelection = pages[value]
+                }
+                if !self.sessionPanel.isVisible { self.showPanel() }
+            case "mode": model.composerMode = value == "background" ? .background : .now
+            case "draft": model.updateNewDraft(value)
+            case "send": model.onStartConversation?(value)
+            case "hide": self.hidePanel()
+            case "peek": self.showPeek()
+            case "preview": self.subsystems.voice.preview(value, engine: .kokoro)
+            default: break
+            }
+        }
+    }
+
     func installTalkDrillTrigger() {
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("app.perry.talk-drill"),

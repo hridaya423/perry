@@ -17,7 +17,6 @@ public struct ScreenContext: Sendable {
     public let spatialRegionDescription: String?
     public let appSkillContext: String?
     public let memoryContext: String?
-    public let remoteIntegrationContext: String?
     public let targetWindow: ExecutableAction.WindowIdentity?
 
     public init(
@@ -31,7 +30,6 @@ public struct ScreenContext: Sendable {
         spatialRegionDescription: String? = nil,
         appSkillContext: String? = nil,
         memoryContext: String? = nil,
-        remoteIntegrationContext: String? = nil,
         targetWindow: ExecutableAction.WindowIdentity? = nil
     ) {
         self.frontAppBundleID = frontAppBundleID
@@ -44,7 +42,6 @@ public struct ScreenContext: Sendable {
         self.spatialRegionDescription = spatialRegionDescription
         self.appSkillContext = appSkillContext
         self.memoryContext = memoryContext
-        self.remoteIntegrationContext = remoteIntegrationContext
         self.targetWindow = targetWindow
     }
 
