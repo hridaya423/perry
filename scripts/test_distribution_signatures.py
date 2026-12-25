@@ -9,6 +9,7 @@ VERIFIER = Path(__file__).with_name("verify-distribution-signatures.sh")
 CODE_PATHS = (
     "Contents/MacOS/Perry",
     "Contents/MacOS/perry-mcp",
+    "Contents/MacOS/perry-voice",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Sparkle",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Autoupdate",
     "Contents/Frameworks/Sparkle.framework/Versions/Current/Updater.app/Contents/MacOS/Updater",
