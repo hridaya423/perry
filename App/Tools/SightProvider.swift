@@ -104,7 +104,7 @@ struct SightProvider: ModelProvider {
     scroll down 5
     open <app or web address>
     wait for <text>, 20 seconds (only for something slow)
-    done <one or two short sentences for the user, in their language: what was done, or the answer to what they asked>
+    done <a few words for the user, in their language: what was done, or just the answer to what they asked>
     tools (on its own: only if the task needs something else than what is on the screen, such as a file, the calendar or a search)
 
     How to work:

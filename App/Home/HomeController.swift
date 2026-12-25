@@ -17,6 +17,7 @@ final class HomeController {
     private var work: [UUID: (task: Task<Void, Never>, cancelOnMaintenance: Bool)] = [:]
     private var inputSaveTask: Task<Void, Error>?
     private var refreshTask: Task<Void, Never>?
+    private var leaving: Task<Void, Never>?
     private let talkContextStore = TalkContextStore()
     private var nextThreadID = UUID()
     private var cancellables = Set<AnyCancellable>()
@@ -160,8 +161,6 @@ final class HomeController {
         await restoreWelcomeDraft()
         await refreshThreads()
         homeModel.perrys = await perryListProvider?() ?? []
-        homeModel.routines = routineListProvider?() ?? []
-        homeModel.suggestions = []
     }
 
     @discardableResult
@@ -185,20 +184,6 @@ final class HomeController {
 
     var perryListProvider: (() async -> [Perry])?
 
-    var suggestionController: SuggestionController?
-
-    var routineListProvider: (() -> [LearnedRoutine])?
-    var onRoutineRun: ((LearnedRoutine) -> Void)?
-    var onRoutineRemove: ((LearnedRoutine) -> Void)?
-
-    func updateSuggestions(_ cards: [SuggestionCard]) {
-        homeModel.suggestions = cards
-    }
-
-    func refreshRoutines() {
-        homeModel.routines = routineListProvider?() ?? []
-    }
-
     func configure(deps: HomeModel.Deps) {
         homeModel.deps = deps
     }
@@ -209,7 +194,6 @@ final class HomeController {
             homeModel.newConversationTarget = captureTarget?()
         }
         if let selection { homeModel.sidebarSelection = selection }
-        refreshRoutines()
         performWork {
             await self.restoreWelcomeDraft()
             await self.refreshThreads()
@@ -315,20 +299,18 @@ final class HomeController {
             guard let self, self.acceptsInput, !self.homeModel.isCreatingConversation,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             let mode = self.homeModel.composerMode
-            if mode != .ask, let controller = self.homeModel.deps.controller {
-                let goal = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if mode != .background, self.startIsBlocked(by: controller) {
+            let goal = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if mode == .background || SpokenSteps.onlyActs(goal), let controller = self.homeModel.deps.controller {
+                if mode == .now, self.startIsBlocked(by: controller) {
                     self.homeModel.composerNotice = "I’m still working on something. Stop it first, or wait."
                     return
                 }
                 self.homeModel.composerNotice = nil
-                self.homeModel.composerMode = .ask
+                self.homeModel.composerMode = .now
                 self.homeModel.updateNewDraft("")
                 switch mode {
-                case .guide: controller.startGuiding(goal: goal)
-                case .task: controller.subsystems.foreground.start(goal: goal)
+                case .now: controller.subsystems.foreground.start(goal: goal, targetHint: self.homeModel.newConversationTarget)
                 case .background: controller.subsystems.backgroundTasks.queue(goal: goal)
-                case .ask: break
                 }
                 return
             }
@@ -361,43 +343,6 @@ final class HomeController {
         homeModel.onDraftChanged = { [weak self] id, draft in
             guard let self, self.acceptsInput else { return }
             self.queueDraft(draft, for: id)
-        }
-        homeModel.onSuggestionAct = { [weak self] card in
-            guard let self, self.acceptsInput else { return }
-            self.performWork {
-                guard let store = self.threadStore else {
-                    self.homeModel.storageError = "Conversation storage is unavailable. The suggestion is still here."
-                    return
-                }
-                let threadID = UUID()
-                do {
-                    try await store.upsert(PerryThread(id: threadID, title: card.title, sourceServiceID: card.sourceServiceID, draft: card.body))
-                    await self.refreshThreads()
-                    self.homeModel.sidebarSelection = .thread(threadID)
-                    self.suggestionController?.act(on: card) { card in
-                        self.homeModel.send(threadID: threadID, text: card.body)
-                    }
-                } catch {
-                    self.homeModel.storageError = "Couldn’t start a conversation from that suggestion. It’s still here. \(error.localizedDescription)"
-                }
-            }
-        }
-        homeModel.onSuggestionAdjust = { [weak self] card in
-            guard let self, self.acceptsInput else { return }
-            self.suggestionController?.adjust(card)
-        }
-        homeModel.onSuggestionDismiss = { [weak self] card in
-            guard let self, self.acceptsInput else { return }
-            self.suggestionController?.dismiss(card)
-        }
-        homeModel.onRoutineRun = { [weak self] routine in
-            guard let self, self.acceptsInput else { return }
-            self.onRoutineRun?(routine)
-        }
-        homeModel.onRoutineRemove = { [weak self] routine in
-            guard let self, self.acceptsInput else { return }
-            self.onRoutineRemove?(routine)
-            self.refreshRoutines()
         }
         homeModel.onPerrySelected = { [weak self] perry in
             guard let self, self.acceptsInput, let uuid = UUID(uuidString: perry.threadID) else { return }
@@ -464,10 +409,43 @@ final class HomeController {
         }
     }
 
-    /// The conversation that words spoken over this window will go to.
-    func spokenThread(for key: TalkContextKey) -> UUID {
-        talkContextStore.thread(for: key).flatMap { id in homeModel.threads.contains { $0.id == id } ? id : nil } ?? nextThreadID
+    /// The conversation that words spoken over this window will go to. Without a window that is the one last used.
+    func spokenThread(for key: TalkContextKey?) -> UUID {
+        if let key { return talkContextStore.thread(for: key).flatMap { id in homeModel.threads.contains { $0.id == id } ? id : nil } ?? nextThreadID }
+        if case .thread(let selected) = homeModel.sidebarSelection { return selected }
+        return nextThreadID
     }
+
+    /// The notch opens on home again once a chat is over, and speaking still continues that chat.
+    func leavePage() {
+        leaving?.cancel()
+        let left = homeModel.sidebarSelection
+        var delay = Self.pageLife
+        switch left {
+        case nil, .perryEditor: return
+        case .thread(let id):
+            guard !homeModel.isBusy(id), let thread = homeModel.threads.first(where: { $0.id == id }), homeModel.draft(for: thread).isEmpty else { return }
+            if HomeModel.onlyActed(thread) { delay = .zero }
+        case .settings: break
+        default: delay = .zero
+        }
+        leaving = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self, self.homeModel.sidebarSelection == left else { return }
+            if case .thread(let id) = left {
+                guard !self.homeModel.isBusy(id) else { return }
+                self.nextThreadID = id
+            }
+            self.homeModel.sidebarSelection = nil
+        }
+    }
+
+    func stayOnPage() {
+        leaving?.cancel()
+        leaving = nil
+    }
+
+    private static let pageLife = Duration.seconds(300)
 
     func acceptInput(_ text: String, threadID requestedThreadID: UUID? = nil, contextKey: TalkContextKey? = nil, waitingInputID: UUID? = nil) -> AcceptedInput {
         guard acceptsInput else {
@@ -479,18 +457,9 @@ final class HomeController {
             threadID = UUID()
         } else if let requestedThreadID {
             threadID = requestedThreadID
-        } else if let contextKey {
-            if let mapped = talkContextStore.thread(for: contextKey),
-               homeModel.threads.contains(where: { $0.id == mapped }) {
-                threadID = mapped
-            } else {
-                threadID = nextThreadID
-                nextThreadID = UUID()
-            }
-        } else if case .thread(let selected) = homeModel.sidebarSelection {
-            threadID = selected
         } else {
-            threadID = UUID()
+            threadID = spokenThread(for: contextKey)
+            if threadID == nextThreadID { nextThreadID = UUID() }
         }
         if let contextKey { talkContextStore.record(contextKey, threadID: threadID) }
         let request = PerryThread.WaitingInput(id: waitingInputID ?? UUID(), text: text)
@@ -680,6 +649,7 @@ final class HomeController {
             homeModel.streamingAnswers[threadID] = nil
         }
         await refreshThreads()
+        if homeModel.deps.controller?.sessionPanel.isVisible == false { leavePage() }
         return finish
     }
 

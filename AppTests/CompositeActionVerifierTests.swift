@@ -32,25 +32,8 @@ final class CompositeActionVerifierTests: XCTestCase {
         }
     }
 
-    func testIntegrationWithoutResponseOrEchoIsUnverified() async throws {
-        let action = try integrationAction()
-        let approved = try await approve(action)
-        let verifier = CompositeActionVerifier(workspace: workspace, worker: nil)
-
-        for result in [
-            ActionExecutionResult(action: action),
-            ActionExecutionResult(action: action, evidence: .integrationResponse(Data(#"{"ok":true}"#.utf8))),
-        ] {
-            let status = await verifier.verify(approvedAction: approved, result: result, context: .empty)
-            guard case .unverified = status else {
-                XCTFail("provider acceptance without an echoed write must not verify, got \(status)")
-                return
-            }
-        }
-    }
-
     func testMismatchedResultIsUnverified() async throws {
-        let action = try integrationAction()
+        let action = try shellAction()
         let approved = try await approve(action)
         let result = ActionExecutionResult(
             actionID: "someone-else",
@@ -95,19 +78,6 @@ final class CompositeActionVerifierTests: XCTestCase {
                 command: .codingTask(runtimeID: "test-runtime", prompt: "write result.txt")
             ),
             postcondition: .workspaceFileContents(path: "result.txt", contents: "expected")
-        )
-    }
-
-    private func integrationAction() throws -> ExecutableAction {
-        try ExecutableAction(
-            id: "send",
-            summary: "Send a message",
-            approvalRequirement: .action,
-            operation: .integration(
-                accountID: "slack",
-                command: .slackSendMessage(channelID: "C1", text: "hello channel")
-            ),
-            postcondition: .integrationResource(identifier: "C1", expectedText: "hello channel")
         )
     }
 }

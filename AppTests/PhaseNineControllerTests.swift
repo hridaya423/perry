@@ -43,85 +43,6 @@ final class PerrySchedulerControllerTests: XCTestCase {
     }
 }
 
-@MainActor
-final class SuggestionControllerTests: XCTestCase {
-    private var directory: URL!
-    private var defaults: UserDefaults!
-    private var suiteName: String!
-
-    override func setUp() async throws {
-        directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("perry-suggestions-\(UUID().uuidString)", isDirectory: true)
-        suiteName = "perry.suggestions.tests.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
-    }
-
-    override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
-        try? FileManager.default.removeItem(at: directory)
-    }
-
-    private var nineAM: Date {
-        Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
-    }
-
-    private func makeController(
-        provider: PhaseNineProvider,
-        services: [IntegrationService] = [StubBackend.connectedService],
-        busy: Bool = false
-    ) -> SuggestionController {
-        let coordinator = AgentCoordinator(
-            provider: { _ in provider },
-            host: PerryToolHost(executors: []),
-            threads: ThreadStore(directory: directory.appendingPathComponent("threads")),
-            consent: ToolConsentStore(directory: nil)
-        )
-        return SuggestionController(
-            coordinator: coordinator, backend: StubBackend(listedServices: services),
-            isBusy: { busy }, defaults: defaults
-        )
-    }
-
-    func testSameDaySecondRunDoesNotRegenerate() async throws {
-        let provider = PhaseNineProvider()
-        let controller = makeController(provider: provider)
-        defaults.set(true, forKey: PerryPreferences.$suggestionsEnabled.key)
-        controller.start(at: nineAM)
-        defer { controller.stop() }
-        await controller.joinAll()
-        XCTAssertEqual(provider.requests.count, 1)
-
-        controller.requestGeneration(at: nineAM.addingTimeInterval(3600))
-        await controller.joinAll()
-        XCTAssertEqual(provider.requests.count, 1)
-    }
-
-    func testGatesSuppressGeneration() async throws {
-        var provider = PhaseNineProvider()
-        var controller = makeController(provider: provider)
-        controller.start(at: nineAM)
-        await controller.joinAll()
-        controller.stop()
-        XCTAssertTrue(provider.requests.isEmpty)
-
-        provider = PhaseNineProvider()
-        controller = makeController(provider: provider)
-        defaults.set(true, forKey: PerryPreferences.$suggestionsEnabled.key)
-        let threeAM = Calendar.current.date(bySettingHour: 3, minute: 0, second: 0, of: Date()) ?? Date()
-        controller.start(at: threeAM)
-        await controller.joinAll()
-        controller.stop()
-        XCTAssertTrue(provider.requests.isEmpty)
-
-        provider = PhaseNineProvider()
-        controller = makeController(provider: provider, services: [])
-        controller.start(at: nineAM)
-        await controller.joinAll()
-        controller.stop()
-        XCTAssertTrue(provider.requests.isEmpty)
-    }
-}
-
 private final class PhaseNineProvider: ModelProvider, @unchecked Sendable {
     let id: ProviderID = "fixture.phase-nine"
     let displayName = "Fixture"
@@ -157,23 +78,5 @@ private final class PhaseNineProvider: ModelProvider, @unchecked Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-    }
-}
-
-private struct StubBackend: IntegrationBackend {
-    let listedServices: [IntegrationService]
-
-    func services() async throws -> [IntegrationService] { listedServices }
-
-    static let connectedService = IntegrationService(
-        id: "mail", name: "Mail", connected: true, writeEnabled: false,
-        operations: [
-            IntegrationOperation(name: "recent.mail", description: "list recent mail", isWrite: false),
-            IntegrationOperation(name: "send.mail", description: "send mail", isWrite: true),
-        ]
-    )
-
-    func perform(service: String, operation: String, arguments: JSONValue) async throws -> JSONValue {
-        .null
     }
 }

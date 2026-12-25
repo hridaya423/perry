@@ -589,8 +589,7 @@ struct SpotRunner {
         guard control.role == kAXImageRole else { return true }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(control.frame.midX), Float(control.frame.midY), &hit) == .success, let hit, AXQuery.string(hit, kAXRoleAttribute) == kAXImageRole else { return true }
+        guard let hit = AXQuery.hit(app, at: CGPoint(x: control.frame.midX, y: control.frame.midY)), AXQuery.string(hit, kAXRoleAttribute) == kAXImageRole else { return true }
         return [kAXTitleAttribute, kAXDescriptionAttribute].contains { AXQuery.string(hit, $0) == control.label }
     }
 

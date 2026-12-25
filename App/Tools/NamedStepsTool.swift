@@ -46,7 +46,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         \(chase) (clicks that thing, then again at once wherever it turns up next, as in a reaction game)
         press and click take 10 times at the end as well. Before sending, paying or deleting what the user didn't ask for, Perry asks them itself, so give the step. Reject or close a cookie notice; accepting is for the user.
         No steps reads the window. Stops at the first step it can't do and says what is there instead. If the steps finish \
-        everything the user asked, put one short sentence for them in say and the task ends: say what is done, never what comes \
+        everything the user asked, put a word or two for them in say ("Done.", "Renamed.", or just the answer) and the task ends: say what is done, never what comes \
         next. say is "" if any part of the request is left, or if they asked something you haven't read yet.
         """
     }

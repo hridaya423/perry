@@ -4,7 +4,7 @@ import PerryCore
 @MainActor
 final class OnboardingDirector: ObservableObject {
     enum Beat: String, CaseIterable, Sendable {
-        case hello, brain, access, interview, firstGoal
+        case hello, brain, access, firstRequest
     }
 
     enum Direction: Sendable {
@@ -14,6 +14,7 @@ final class OnboardingDirector: ObservableObject {
     struct Effects {
         var permissionProbe: () async -> PerryPermissionSnapshot = { await PerryPermissionSnapshot.probe() }
         var grant: (PrivacyPane) async -> Void = { _ in }
+        var firstLook: () async -> Void = {}
         var say: (String) async -> Void = { _ in }
         var saveName: (String) -> Void = { _ in }
         var mark: (StaticString) -> Void = { _ in }
@@ -25,12 +26,12 @@ final class OnboardingDirector: ObservableObject {
     @Published private(set) var direction = Direction.forward
     @Published private(set) var permissions: PerryPermissionSnapshot?
     @Published var choosingBrain = false
-    private var interview: InterviewModel?
 
     private let effects: Effects
     private let defaults: UserDefaults?
     private var firstAnswerMarked = false
     private var isRefreshingPermissions = false
+    private var hasLooked = false
 
     init(effects: Effects = Effects(), defaults: UserDefaults? = nil) {
         self.effects = effects
@@ -47,25 +48,21 @@ final class OnboardingDirector: ObservableObject {
         return permissions.accessibility && permissions.screenRecording.isUsable
     }
 
-    func interviewModel(_ make: () -> InterviewModel) -> InterviewModel {
-        if let interview, interview.step != .done { return interview }
-        let model = make()
-        interview = model
-        return model
-    }
-
     func start(resume: Bool = true) {
-        interview = nil
-        let saved = resume ? defaults?.string(forKey: PerryPreferences.$onboardingBeat.key).flatMap(Beat.init(rawValue:)) : nil
+        let saved = resume ? defaults?.string(forKey: PerryPreferences.$onboardingBeat.key).flatMap(Self.savedBeat) : nil
         defaults?.removeObject(forKey: PerryPreferences.$onboardingDismissed.key)
         firstAnswerMarked = false
         effects.mark("onboarding.start")
         enter(saved ?? .hello, direction: .forward)
     }
 
+    /// Setup used to end with an interview and a question about what to learn.
+    private static func savedBeat(_ name: String) -> Beat? {
+        ["interview", "firstGoal"].contains(name) ? .firstRequest : Beat(rawValue: name)
+    }
+
     func skip() {
         guard let beat else { return }
-        interview?.cancelImport()
         guard let next = neighbor(of: beat, step: 1) else { return finish(keepNotchOpen: false) }
         enter(next, direction: .forward)
     }
@@ -113,7 +110,7 @@ final class OnboardingDirector: ObservableObject {
     func grant(_ pane: PrivacyPane) async {
         guard beat == .access else { return }
         if pane == .screenRecording {
-            await effects.say("Once you allow this, I’ll restart and we’ll carry on.")
+            Task { [effects] in await effects.say("Once you allow this, I’ll restart and we’ll carry on.") }
         }
         await effects.grant(pane)
         await refreshPermissions()
@@ -132,17 +129,19 @@ final class OnboardingDirector: ObservableObject {
         let snapshot = await effects.permissionProbe()
         guard beat == .access else { return }
         permissions = snapshot
+        if snapshot.screenRecording.isUsable, !hasLooked {
+            hasLooked = true
+            Task { [effects] in await effects.firstLook() }
+        }
         if isFirstProbe, direction == .forward, accessGranted { skip() }
     }
 
-    func beginFirstTask() {
-        guard beat == .firstGoal else { return }
+    func beginFirstRequest() {
+        guard beat == .firstRequest else { return }
         finish(keepNotchOpen: true)
     }
 
     private func finish(keepNotchOpen: Bool) {
-        interview?.cancel()
-        interview = nil
         stop()
         defaults?.removeObject(forKey: PerryPreferences.$onboardingBeat.key)
         effects.mark("onboarding.finish")
@@ -163,8 +162,7 @@ final class OnboardingDirector: ObservableObject {
         case .hello: "onboarding.beat.hello"
         case .brain: "onboarding.beat.brain"
         case .access: "onboarding.beat.access"
-        case .interview: "onboarding.beat.interview"
-        case .firstGoal: "onboarding.beat.firstGoal"
+        case .firstRequest: "onboarding.beat.firstRequest"
         }
     }
 }

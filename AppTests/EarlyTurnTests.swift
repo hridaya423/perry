@@ -25,7 +25,7 @@ final class EarlyTurnTests: XCTestCase {
         snapshot: AXSnapshot(appBundleID: "com.example.Editor", windowTitle: "Document", elements: []), processID: 42, windowID: 7, screenshotData: Data([1, 2, 3])
     )
 
-    private func coordinator(_ provider: GroundingTestProvider, _ presses: Presses) throws -> AgentCoordinator {
+    private func coordinator(_ provider: any ModelProvider, _ presses: Presses) throws -> AgentCoordinator {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         return AgentCoordinator(
@@ -55,10 +55,46 @@ final class EarlyTurnTests: XCTestCase {
         }
     }
 
+    /// Runs its tools itself, as Claude Code does.
+    private final class Agent: ModelProvider, @unchecked Sendable {
+        let id: ProviderID = .claudeCode, displayName = "Agent", capabilities: ModelCapabilities = [.vision, .tools, .streaming], executesTools = true
+        let asked = Presses()
+        func warm() async {}
+        func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> { stream(request) { .text($0.id, "") } }
+        func stream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
+            asked.add()
+            return AsyncThrowingStream { events in
+                let task = Task {
+                    do {
+                        let result = try await executeTool(ToolCall(id: "1", name: "ui.press", arguments: .object([:])))
+                        events.yield(.textDelta(result.isError ? "Failed." : "Pressed it."))
+                        events.yield(.done(.endTurn))
+                        events.finish()
+                    } catch { events.finish(throwing: error) }
+                }
+                events.onTermination = { _ in task.cancel() }
+            }
+        }
+    }
+
+    func testABrainThatRunsItsOwnToolsPressesNothingUntilTheUserHasLetGo() async throws {
+        let goal = "would the layout look tidier"
+        for (said, asks) in [(goal, 1), (goal + " in blue", 2)] {
+            let brain = Agent(), presses = Presses(), thread = UUID(), coordinator = try coordinator(brain, presses)
+            await coordinator.askAhead(goal, observation: observation, skill: nil, threadID: thread)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual([brain.asked.count, presses.count], [1, 0])
+            let answer = await run(coordinator, said, in: thread)
+            XCTAssertEqual(answer, "Pressed it.")
+            XCTAssertEqual([brain.asked.count, presses.count], [asks, 1], said)
+        }
+    }
+
     func testPerryNeverReadsItsOwnWindowsOffTheMainThread() async {
         let read = await Task.detached {
             let app = AXUIElementCreateApplication(getpid())
             return AXQuery.string(app, kAXRoleAttribute) != nil || AXQuery.batch(app, [kAXRoleAttribute]) != nil
+                || AXQuery.answer(app, at: .zero).error == .success || Keys.isAnswering(getpid())
         }.value
         XCTAssertFalse(read, "SwiftUI can lock up for good, and the request with it")
     }

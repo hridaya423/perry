@@ -392,6 +392,7 @@ struct Errand: Sendable {
         // The answer itself shows that Perry got to where it was, whatever that place is called on screen.
         let isAnswered = say != nil && needsAnswer
         let left = parts.filter { part in
+            if let site = QuickPick.site(in: part.text), done.contains(where: { $0.contains(site.address) }) { return false }
             if isAnswered && part.text.firstMatch(of: onTheWay) != nil { return false }
             return part.words.isDisjoint(with: told) && !part.words.contains { word in told.contains { alike($0, word) } }
         }

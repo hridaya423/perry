@@ -92,7 +92,6 @@ extension TalkSession {
         turnTask?.cancel()
         guard case .asking(let ask) = sessionController.state else { return }
         if services.output.isSpeaking { services.output.shutUp() }
-        services.output.prewarm()
         let accepted = services.acceptInput(question, ask.threadID, nil)
         sessionController.updateAsk { $0.threadID = accepted.threadID }
         output?.guideSetBuddyState(.thinking)
@@ -108,7 +107,7 @@ extension TalkSession {
             try Task.checkCancellation()
             await presentationTask?.value
             try Task.checkCancellation()
-            let baseline = try await services.capture()
+            let baseline = try await lookOrGoWithout(services.targetHint()) { try await self.services.capture() }
             PerfMark.mark("capture.done")
             try Task.checkCancellation()
             guard case .asking(let ask) = sessionController.state, ask.id == askID else { throw CancellationError() }
@@ -138,7 +137,6 @@ extension TalkSession {
     private func streamAsk(_ events: AsyncStream<AgentLoopEvent>, askID: UUID, observation: GuideObservation) async throws {
         var answer = ""
         var finish: AgentFinish?
-        var gate = AskSpeechGate()
         let preview = AnswerPreview { [weak self] text in
             guard let self, self.activeAskID == askID else { return }
             self.sessionController.updateAsk { $0.answerText = text }
@@ -152,9 +150,6 @@ extension TalkSession {
                 if answer.isEmpty { PerfMark.mark("answer.first_text") }
                 answer += delta
                 preview.submit(answer)
-                speakAsk(gate.feed(delta))
-            case .toolCallStarted(let call): speakAsk(gate.toolStarted(id: call.id))
-            case .toolCallFinished(let result): speakAsk(gate.toolFinished(id: result.callID, failed: result.isError))
             case .draw(let command): marks.draw(command, observation: observation)
             case .finished(let outcome): finish = outcome
             default: break
@@ -164,7 +159,6 @@ extension TalkSession {
         guard activeAskID == askID, case .asking(let ask) = sessionController.state, ask.id == askID else { throw CancellationError() }
         preview.flush()
         guard finish == .completed else {
-            _ = gate.finish(completed: false)
             throw ModelProviderError(kind: .unavailable, provider: "ask", message: finish?.failureReason ?? "The answer ended before completion. Try again.")
         }
         sessionController.updateAsk {
@@ -172,15 +166,7 @@ extension TalkSession {
             $0.turnCount += 1
             $0.isWorking = false
         }
-        speakAsk(gate.finish(completed: true))
         output?.guideSetBuddyState(.success)
         output?.guideSetStatus("Ask a follow-up or press Esc to finish.")
-    }
-
-    private func speakAsk(_ sentences: [String]) {
-        for sentence in sentences {
-            PerfMark.mark("ask.speak.chunk")
-            services.output.speak(sentence)
-        }
     }
 }

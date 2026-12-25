@@ -12,8 +12,16 @@ enum AXQuery {
             $0[kCGWindowOwnerPID as String] as? pid_t == ProcessInfo.processInfo.processIdentifier && ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(point) == true
         }
         guard let element = isUnderOurs ? pid.map(AXUIElementCreateApplication) : AXUIElementCreateSystemWide() else { return nil }
+        return hit(element, at: point)
+    }
+
+    static func hit(_ app: AXUIElement, at point: CGPoint) -> AXUIElement? { answer(app, at: point).hit }
+
+    static func answer(_ app: AXUIElement, at point: CGPoint) -> (hit: AXUIElement?, error: AXError) {
+        guard maySafelyAsk(app) else { return (nil, .notImplemented) }
         var hit: AXUIElement?
-        return AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &hit) == .success ? hit : nil
+        let error = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+        return (error == .success ? hit : nil, error)
     }
 
     // Stage Manager may report thumbnail geometry. Match WindowServer identity, never a guessed rectangle.
@@ -33,7 +41,7 @@ enum AXQuery {
     }
 
     /// macOS answers for Perry's own windows on the thread that asks, and there SwiftUI can lock up for good on any thread but the main one.
-    private static func maySafelyAsk(_ element: AXUIElement) -> Bool {
+    static func maySafelyAsk(_ element: AXUIElement) -> Bool {
         var pid: pid_t = 0
         return Thread.isMainThread || AXUIElementGetPid(element, &pid) != .success || pid != getpid()
     }

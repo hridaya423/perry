@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
     public var executesTools: Bool { true }
@@ -21,43 +22,46 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
 
     public func warm() async {}
 
-    /// Starting the command line tool takes longer than a short answer, so it is started while the user is still talking.
-    /// Two are kept, because a guess made just before the user stops talking uses one.
+    /// Starting the command line tool takes a third of a second, so it is started while the user is still talking.
+    /// Two are kept for plans, because a guess made just before the user stops talking uses one.
     public func prepare(for request: ModelRequest) async {
-        guard request.tools.isEmpty else { return }
-        keepSpares(arguments(for: request))
+        keepSpares(start(for: request))
     }
 
-    private func arguments(for request: ModelRequest) -> [String] {
-        Self.baseArguments(system: request.system, model: models().model(for: request.tier), effort: Self.effort(for: request.tier))
+    /// Everything a start is told before it knows the request. Only a request that would have told it the same may use it.
+    private struct Start: Equatable { let arguments: [String], tools: [ToolSpec] }
+
+    private func start(for request: ModelRequest) -> Start {
+        Start(arguments: Self.baseArguments(system: request.system, model: models().model(for: request.tier), effort: Self.effort(for: request.tier)), tools: request.tools)
     }
 
     private struct Spare {
-        let arguments: [String], running: Running, expiry: Task<Void, Never>
+        let start: Start, running: Running, expiry: Task<Void, Never>
     }
 
     private let lock = NSLock()
     private var spares: [Spare] = []
-    private static let sparesKept = 2
     private static let spareLife: Duration = .seconds(45)
 
-    private func takeSpare(_ arguments: [String]) -> Running? {
+    private func takeSpare(_ start: Start) -> Running? {
         lock.withLock {
-            guard let index = spares.firstIndex(where: { $0.arguments == arguments && $0.running.process.isRunning }) else { return nil }
+            guard let index = spares.firstIndex(where: { $0.start == start && $0.running.process.isRunning }) else { return nil }
             let spare = spares.remove(at: index)
             spare.expiry.cancel()
             return spare.running
         }
     }
 
-    private func keepSpares(_ arguments: [String]) {
+    private func keepSpares(_ start: Start) {
         let old = lock.withLock { () -> [Spare] in
-            let old = spares.filter { $0.arguments != arguments || !$0.running.process.isRunning }
-            var kept = spares.filter { $0.arguments == arguments && $0.running.process.isRunning }.map(\.running)
-            while kept.count < Self.sparesKept, let running = try? Running(executable: executable, arguments: arguments) { kept.append(running) }
-            spares.forEach { $0.expiry.cancel() }
-            spares = kept.map { running in
-                Spare(arguments: arguments, running: running, expiry: Task { [weak self] in
+            func isSameKind(_ spare: Spare) -> Bool { spare.start.tools.isEmpty == start.tools.isEmpty }
+            func isUsable(_ spare: Spare) -> Bool { spare.start == start && spare.running.process.isRunning }
+            let old = spares.filter { isSameKind($0) && !isUsable($0) }
+            var kept = spares.filter(isUsable).map(\.running)
+            while kept.count < (start.tools.isEmpty ? 2 : 1), let running = try? Running(start, executable: executable, helper: helper, scopes: scopes, id: id) { kept.append(running) }
+            spares.filter(isSameKind).forEach { $0.expiry.cancel() }
+            spares = spares.filter { !isSameKind($0) } + kept.map { running in
+                Spare(start: start, running: running, expiry: Task { [weak self] in
                     guard (try? await Task.sleep(for: Self.spareLife)) != nil else { return }
                     self?.dropSpare(running)
                 })
@@ -88,13 +92,32 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         let process = Process(), stderr = StderrTail(), exits: AsyncStream<Void>
         let input: FileHandle, output: FileHandle
         private let errors: FileHandle, workspace: URL
+        let turnStop = AgentTurnStop()
+        private var scope: MCPScope?
+        private let handler = OSAllocatedUnfairLock<ToolExecutionHandler?>(initialState: nil)
 
-        init(executable: URL, arguments: [String]) throws {
+        /// Who runs the tools is only known once there is a request.
+        func runTools(with execute: ToolExecutionHandler?) { handler.withLock { $0 = execute } }
+
+        init(_ start: Start, executable: URL, helper: URL?, scopes: (any MCPScopeHost)?, id: ProviderID) throws {
             let input = Pipe(), output = Pipe(), errors = Pipe()
             (self.input, self.output, self.errors) = (input.fileHandleForWriting, output.fileHandleForReading, errors.fileHandleForReading)
             workspace = FileManager.default.temporaryDirectory.appendingPathComponent("perry-claude-\(UUID().uuidString)", isDirectory: true)
             let (exits, exited) = AsyncStream<Void>.makeStream()
             self.exits = exits
+            var arguments = start.arguments
+            if !start.tools.isEmpty {
+                guard let helper, let scopes else {
+                    throw ModelProviderError(kind: .notConfigured, provider: id, message: "Perry’s tool helper is missing from this build, so Claude Code can’t use Perry’s tools.")
+                }
+                let bridge = AgentTurnBridge(tools: start.tools, execute: { [handler] call in
+                    guard let execute = handler.withLock({ $0 }) else { throw CancellationError() }
+                    return try await execute(call)
+                }, stop: turnStop)
+                let opened = try scopes.openScope(bridge)
+                scope = opened
+                arguments += ClaudeCodeProvider.toolArguments(helper: helper, scope: opened, wireNames: bridge.wireNames)
+            }
             try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             process.executableURL = executable
             process.arguments = arguments
@@ -118,6 +141,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
 
         func close() {
             errors.readabilityHandler = nil
+            scope?.close()
             try? FileManager.default.removeItem(at: workspace)
         }
     }
@@ -140,26 +164,14 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         _ request: ModelRequest, executeTool: ToolExecutionHandler?,
         continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation
     ) async throws {
-        let stop = AgentTurnStop()
-        var arguments = arguments(for: request)
-        var scope: MCPScope?
-        defer { scope?.close() }
-        if let executeTool, !request.tools.isEmpty {
-            guard let helper, let scopes else {
-                throw ModelProviderError(kind: .notConfigured, provider: id, message: "Perry’s tool helper is missing from this build, so Claude Code can’t use Perry’s tools.")
-            }
-            let bridge = AgentTurnBridge(tools: request.tools, execute: executeTool, stop: stop)
-            let opened = try scopes.openScope(bridge)
-            scope = opened
-            arguments += Self.toolArguments(helper: helper, scope: opened, wireNames: bridge.wireNames)
-        }
-
+        let start = start(for: request)
         let message = try Self.inputLine(for: request.messages)
-        let spare = takeSpare(arguments)
-        let running = try spare ?? Running(executable: executable, arguments: arguments)
+        let spare = takeSpare(start)
+        let running = try spare ?? Running(start, executable: executable, helper: helper, scopes: scopes, id: id)
+        running.runTools(with: executeTool)
         // The next guess at what is being said should not wait for a start either.
-        if spare != nil, request.minimalReasoning { Task { [arguments] in keepSpares(arguments) } }
-        let process = running.process, exits = running.exits, stderr = running.stderr
+        if spare != nil, request.minimalReasoning || !request.tools.isEmpty { Task { keepSpares(start) } }
+        let stop = running.turnStop, process = running.process, exits = running.exits, stderr = running.stderr
         defer { running.close() }
         stop.onStop = { [weak process] in process?.terminate() }
 
@@ -278,7 +290,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
                 let detail = payload["result"]?.stringValue ?? payload["subtype"]?.stringValue ?? "unknown error"
                 let lowered = detail.lowercased()
                 let kind: ModelProviderError.Kind = lowered.contains("login") || lowered.contains("auth") ? .unauthenticated : .unavailable
-                return .failure(ModelProviderError(kind: kind, provider: provider, message: "Claude Code stopped: \(detail)"))
+                return .failure(ModelProviderError(kind: kind, provider: provider, message: detail.hasPrefix("Claude") ? detail : "Claude Code stopped: \(detail)"))
             }
             return .done(payload["stop_reason"]?.stringValue == "max_tokens" ? .maxTokens : .endTurn)
         default:

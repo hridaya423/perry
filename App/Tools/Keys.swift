@@ -258,6 +258,7 @@ enum Keys {
     /// False while an app is too busy to say anything, as when it opens its first document.
     static func isAnswering(_ pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
+        guard AXQuery.maySafelyAsk(app) else { return false }
         AXUIElementSetMessagingTimeout(app, 0.1)
         var role: CFTypeRef?
         let isAnswering = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) != .cannotComplete

@@ -70,6 +70,20 @@ struct KokoroVoice: NeuralVoice {
         KokoroHelper.shared.warm()
     }
 
+    /// macOS compiles the voice again for every new copy of Perry or of itself, which takes about ten seconds.
+    /// Doing that once at launch keeps the first spoken word from waiting for it.
+    @MainActor static func prepareAfterUpdate() {
+        guard isInstalled, SpeechEngineChoice.current == .kokoro, let copy = thisCopy, PerryPreferences.kokoroPreparedFor != copy,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        KokoroHelper.shared.warm { Task { @MainActor in PerryPreferences.kokoroPreparedFor = copy } }
+    }
+
+    private static var thisCopy: String? {
+        guard let helper = Bundle.main.url(forAuxiliaryExecutable: "perry-voice"),
+              let built = try? FileManager.default.attributesOfItem(atPath: helper.path)[.modificationDate] as? Date else { return nil }
+        return "\(Int(built.timeIntervalSince1970)) \(ProcessInfo.processInfo.operatingSystemVersionString)"
+    }
+
     static func install(progress: @escaping @Sendable (String) -> Void) async throws {
         try FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
         guard let helper = Bundle.main.url(forAuxiliaryExecutable: "perry-voice") else {
@@ -197,13 +211,17 @@ final class KokoroHelper: @unchecked Sendable {
 
     var crashed: Bool { crashFlag.withLock { $0 } }
 
-    func warm() {
+    func warm(onReady: (@Sendable () -> Void)? = nil) {
         guard !crashed else { return }
         queue.async { [self] in
-            _ = try? started(prewarm: true)
+            let ready = (try? started(prewarm: true)) != nil
             scheduleIdleExit()
+            if ready { onReady?() }
         }
     }
+
+    /// One crash keeps replies off this voice. Asking to hear it is a reason to try it again.
+    func forgiveCrash() { crashFlag.withLock { $0 = false } }
 
     // Stays loaded while chosen: macOS purges the compiled Neural Engine models on a low disk,
     // and a new process then spends about 10 s compiling them again.

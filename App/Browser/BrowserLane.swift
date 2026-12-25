@@ -41,17 +41,20 @@ actor BrowserLane {
     let devTools: ChromeDevTools
     private var attachments: [UUID: Attachment] = [:]
 
-    init(devTools: ChromeDevTools) {
+    private let front: @Sendable () -> String?
+
+    init(devTools: ChromeDevTools, front: @escaping @Sendable () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }) {
         self.devTools = devTools
+        self.front = front
     }
 
     /// Looking for Chrome's own door while another browser is in front takes ten seconds and finds nothing.
-    static func checkBrowser() throws {
-        if let front = NSWorkspace.shared.frontmostApplication, let name = ChromeEndpoint.otherBrowser(front.bundleIdentifier) { throw BrowserError.notThisBrowser(name) }
+    nonisolated func checkBrowser() throws {
+        if let name = ChromeEndpoint.otherBrowser(front()) { throw BrowserError.notThisBrowser(name) }
     }
 
     func tabs() async throws -> [Tab] {
-        try Self.checkBrowser()
+        try checkBrowser()
         return try await devTools.send("Target.getTargets")["targetInfos"]?.arrayValue?.compactMap { info -> Tab? in
             guard info["type"]?.stringValue == "page", let id = info["targetId"]?.stringValue else { return nil }
             return Tab(id: id, title: info["title"]?.stringValue ?? "", url: info["url"]?.stringValue ?? "")
@@ -237,7 +240,7 @@ actor BrowserLane {
             guard let reattached = attachments[run] else { throw BrowserError.tabClosed }
             return reattached
         }
-        try Self.checkBrowser()
+        try checkBrowser()
         let pages = try await tabs().filter { !Self.isInternal($0.url) }
         let front = await MainActor.run { ChromeEndpoint.onScreenWindows().first { ChromeEndpoint.isBrowser(bundleID: $0.bundleID) }?.title }
         let chosen = front.flatMap { title in pages.first { !$0.title.isEmpty && title.hasPrefix($0.title) } } ?? pages.first
