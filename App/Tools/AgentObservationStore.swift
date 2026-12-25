@@ -137,8 +137,10 @@ final class AgentObservationStore: @unchecked Sendable {
               !TrustGuard.systemPromptBundleIDs.contains(bundle.lowercased()) else { return }
         let next = TypingTarget(front)
         lock.withLock {
-            if let previous = typingTargets[runID], previous.hint.processID == front.processID,
-               previous.hint.windowID == front.windowID, previous.field != nil, next.field == nil { return }
+            if let previous = typingTargets[runID] {
+                guard previous.hint.processID == front.processID, previous.hint.bundleID == bundle else { return }
+                if previous.hint.windowID == front.windowID, previous.field != nil, next.field == nil { return }
+            }
             typingTargets[runID] = next
         }
     }

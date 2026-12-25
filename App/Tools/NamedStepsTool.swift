@@ -177,10 +177,8 @@ struct NamedStepsTool: DraftedToolExecutor {
                 defer {
                     if receipts.count > count {
                         worker.observations.did(receipts[count], runID: runID)
-                        switch step {
-                        case .key where Self.key(step)?.staysPut == true || Self.isStyle(step): break
-                        case .press, .spot, .key, .menu, .file: worker.observations.recordNavigation(runID: runID)
-                        default: break
+                        if Self.changesTypingFocus(step) {
+                            worker.observations.recordNavigation(runID: runID)
                         }
                     }
                 }
@@ -871,6 +869,22 @@ struct NamedStepsTool: DraftedToolExecutor {
         case .menu(let path): !CursorText.styles.isDisjoint(with: MenuCommand.words(path.components(separatedBy: MenuCommand.separator).last ?? path))
         case .key(let keys): Keys.parse(keys)?.style != nil
         case .open, .press, .type, .spot, .wait, .hold, .sum, .find, .file: false
+        }
+    }
+
+    private static func changesTypingFocus(_ step: OnePlan.Step) -> Bool {
+        switch step {
+        case .press: return true
+        case .spot(let spot): return [.click, .doubleclick, .tripleclick].contains(spot.action)
+        case .key(let keys):
+            guard let key = Keys.parse(keys) else { return false }
+            let flags = CGEventFlags(rawValue: key.flags)
+            if key.name == "tab" { return flags.isSubset(of: .maskShift) }
+            return flags == .maskCommand && ["n", "o", "f", "l"].contains(key.name)
+        case .menu(let path):
+            guard let item = path.components(separatedBy: MenuCommand.separator).last else { return false }
+            return ["new", "new document", "open", "find", "save as", "go to folder"].contains(MenuCommand.key(item))
+        default: return false
         }
     }
 
