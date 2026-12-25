@@ -7,6 +7,12 @@ final class NamedStepsToolTests: XCTestCase {
         VerifiedControl(id: label + role, role: role, label: label, value: value, enabled: true, frame: CGRect(x: 0, y: 200, width: 20, height: 20))
     }
 
+    func testALineBreakInAPageNeverPressesReturnAlone() throws {
+        let events = try XCTUnwrap(NativeDocumentInput.events(["Hi", "\n", "there"], pressingReturn: true))
+        XCTAssertEqual(events.map { $0.getIntegerValueField(.keyboardEventKeycode) }, [0, 0, 36, 36, 0, 0])
+        XCTAssertEqual(events.map { $0.flags.contains(.maskShift) }, [false, false, true, true, false, false])
+    }
+
     func testStepsAreReadTheWayModelsWriteThem() {
         XCTAssertEqual(NamedStepsTool.parse("open Font Book"), [.open("Font Book")])
         XCTAssertEqual(NamedStepsTool.parse("cmd+z"), NamedStepsTool.parse("key cmd+z"))
