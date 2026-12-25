@@ -108,8 +108,8 @@ final class NeuralSpeechPlayer {
     static let maxScheduledAheadFrames = 24_000 * 5
     /// Short enough that a piece played again after the sound moves to another device isn't noticed as a repeat.
     private static let pieceBytes = 9_600
-    /// How long after the last sentence a cloud voice that never answered is left alone.
-    private static let unansweredRest: Duration = .seconds(30)
+    /// How long after the last sentence a cloud voice that failed is left alone.
+    private static let failedRest: Duration = .seconds(30)
 
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
@@ -130,7 +130,7 @@ final class NeuralSpeechPlayer {
     private var tuner = PCMBufferTuner()
     private var previousText: String?
     private var shutdown: DispatchWorkItem?
-    private var unanswered: (error: Error, until: ContinuousClock.Instant)?
+    private var failed: (error: Error, until: ContinuousClock.Instant)?
 
     private var active: (voice: any NeuralVoice, routeKey: String?)?
 
@@ -182,15 +182,15 @@ final class NeuralSpeechPlayer {
             await self.waitForRoom(generation: generation)
             guard self.generation == generation, !Task.isCancelled else { return }
             var skipped: AsyncThrowingStream<Data, Error>?
-            if voice is CloudVoice, let unanswered = self.unanswered, unanswered.until > .now {
-                self.unanswered?.until = .now + Self.unansweredRest
-                skipped = AsyncThrowingStream { $0.finish(throwing: unanswered.error) }
+            if voice is CloudVoice, let failed = self.failed, failed.until > .now {
+                self.failed?.until = .now + Self.failedRest
+                skipped = AsyncThrowingStream { $0.finish(throwing: failed.error) }
             }
             let stream = skipped ?? voice.audio(for: text, previous: previous)
             self.warmAudioEngineIfNeeded()
-            var sawFirstChunk = false
             do {
                 var chunker = PCMChunker()
+                var sawFirstChunk = false
                 for try await chunk in stream {
                     guard self.generation == generation else { return }
                     if !sawFirstChunk {
@@ -204,9 +204,8 @@ final class NeuralSpeechPlayer {
                 if let tail = chunker.finish() { self.schedule(tail, generation: generation) }
             } catch {
                 guard self.generation == generation else { return }
-                if skipped == nil, !sawFirstChunk, voice is CloudVoice, (error as? URLError)?.code == .timedOut {
-                    self.unanswered = (error, .now + Self.unansweredRest)
-                }
+                // The player cannot hear the system voice, so a later cloud sentence would talk over it.
+                if skipped == nil, voice is CloudVoice { self.failed = (error, .now + Self.failedRest) }
                 // The next sentence is fetched while this voice is still talking; the fallback must not talk over it.
                 await self.waitForRoom(generation: generation, frames: 0)
                 guard self.generation == generation else { return }
@@ -239,7 +238,7 @@ final class NeuralSpeechPlayer {
         playback += 1
         previousText = nil
         active = nil
-        unanswered = nil
+        failed = nil
         player.stop()
         releaseRoomWaiter()
         scheduleShutdown()
