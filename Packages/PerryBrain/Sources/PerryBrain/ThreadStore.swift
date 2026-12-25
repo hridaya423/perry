@@ -209,7 +209,25 @@ public actor ThreadStore {
         return thread
     }
 
-    public func stageInput(_ input: PerryThread.WaitingInput, to id: UUID) throws {
+    private func refreshForRetry(_ id: UUID) {
+        guard cache != nil, issues.isEmpty, FileManager.default.isReadableFile(atPath: directory.path) else {
+            _ = reload()
+            return
+        }
+        let file = directory.appendingPathComponent("\(id.uuidString).json")
+        do {
+            let current = try decodeRecord(Data(contentsOf: file))
+            guard current.id == id else { throw ThreadStoreError.unreadableRecord(file) }
+            cache?[id] = current
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            cache?[id] = nil
+        } catch {
+            _ = reload()
+        }
+    }
+
+    public func stageInput(_ input: PerryThread.WaitingInput, to id: UUID, retry: Bool = false) throws {
+        if retry { refreshForRetry(id) }
         var thread = thread(id: id) ?? PerryThread(id: id)
         var waiting = thread.waitingInputs ?? []
         if let existing = waiting.first(where: { $0.id == input.id }) {
