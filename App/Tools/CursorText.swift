@@ -93,6 +93,11 @@ enum CursorText {
         }
     }
 
+    /// Chromium leaves out a line break that comes as text. It takes Shift and Return, which begins a new line even where Return alone sends a message.
+    static func dropsLineBreaks(_ field: AXUIElement) -> Bool { AXQuery.raw(field, "ChromeAXNodeId") != nil }
+
+    static func isInPage(_ field: AXUIElement) -> Bool { AXQuery.raw(field, "AXDOMIdentifier") != nil }
+
     static func isInField(_ pid: pid_t?) -> Bool {
         guard let pid, let field = field(pid) else { return false }
         return [kAXTextFieldRole, kAXComboBoxRole].contains(AXQuery.string(field, kAXRoleAttribute))
@@ -246,31 +251,29 @@ enum CursorText {
 
         func write(_ text: String) async throws {
             var rest = Substring(text)
+            // A page can put a line in after the one that was sent behind it, so there each has to land before the next is sent.
+            let goesByLine = text.contains("\n") && CursorText.isInPage(field)
             while !rest.isEmpty {
                 var piece = ""
                 while let next = rest.first, piece.utf16.count + next.utf16.count <= NativeInputPlan.limit {
+                    if goesByLine, !piece.isEmpty, next == "\n" || piece == "\n" { break }
                     piece.append(next)
                     rest = rest.dropFirst()
                 }
-                let count = piece.utf16.count, keys = Self.keys(piece)
+                let count = piece.utf16.count, keys = Self.keys(piece), pressesReturn = keys.contains("\n") && CursorText.dropsLineBreaks(field)
                 guard count > 0 else { throw ScreenError.targetMismatch }
                 let start = try await now()
                 guard abs(start - place.withLock { $0 }) <= Self.slack, await isFocused() else { throw ScreenError.targetMismatch }
-                guard let source = CGEventSource(stateID: .privateState) else { throw ScreenError.targetMismatch }
                 func send() throws {
-                    for units in keys.map({ Array($0.utf16) }) {
-                        for isDown in [true, false] {
-                            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) else { throw ScreenError.targetMismatch }
-                            event.flags = []
-                            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                            event.postToPid(pid)
-                        }
-                    }
+                    guard let events = NativeDocumentInput.events(keys, pressingReturn: pressesReturn) else { throw ScreenError.targetMismatch }
+                    for event in events { event.postToPid(pid) }
                 }
                 let length = self.length, sent = ContinuousClock.now, deadline = sent + Self.patience
                 try send()
                 var delay = Duration.milliseconds(1), at = start, isSentAgain = false
                 while at < start + count - max(count / 10, Self.slack) || at == start {
+                    // Some editors don't say that the cursor has moved until the new line holds something.
+                    if goesByLine, piece == "\n", sent.duration(to: .now) > .milliseconds(150) { break }
                     guard ContinuousClock.now < deadline else {
                         PerfMark.write("cursor.stuck.\(start).\(count).\(at).\(length ?? -1).\(self.length ?? -1)")
                         throw ScreenError.toolRejected("The app stopped taking them.")

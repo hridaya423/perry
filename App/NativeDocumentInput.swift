@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 /// Puts words where the cursor is and proves that they landed.
 enum NativeDocumentInput {
@@ -14,6 +15,28 @@ enum NativeDocumentInput {
         guard let window = AXQuery.frontWindow(app),
               let field = AXQuery.element(app, kAXFocusedUIElementAttribute) else { return nil }
         return (window, field)
+    }
+
+    /// The keys that write these pieces, or nil when one of them doesn't fit in a key. A piece that is only a line break can be sent as Shift and Return.
+    static func events(_ pieces: [String], pressingReturn: Bool) -> [CGEvent]? {
+        guard let source = CGEventSource(stateID: .privateState) else { return nil }
+        var events: [CGEvent] = []
+        for piece in pieces {
+            let units = Array(piece.utf16), isReturn = pressingReturn && piece == "\n"
+            for isDown in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: source, virtualKey: isReturn ? CGKeyCode(kVK_Return) : 0, keyDown: isDown) else { return nil }
+                event.flags = isReturn ? .maskShift : []
+                if !isReturn { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units) }
+                if units.count > 64 {
+                    var length = 0
+                    var encoded = [UniChar](repeating: 0, count: units.count)
+                    event.keyboardGetUnicodeString(maxStringLength: encoded.count, actualStringLength: &length, unicodeString: &encoded)
+                    guard length == units.count, encoded == units else { return nil }
+                }
+                events.append(event)
+            }
+        }
+        return events
     }
 
     /// False when nothing was sent, because the cursor isn't in an editor that says what it holds.
@@ -61,23 +84,11 @@ enum NativeDocumentInput {
               role == kAXTextAreaRole || !insertion.contains(where: { $0 == "\n" || $0 == "\t" }),
               let selection = NativeInputPlan.range(attributes[3]),
               let range = Range(selection, in: before), NSRange(range, in: before) == selection,
-              let source = CGEventSource(stateID: .privateState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
+              case let pressesReturn = insertion.contains("\n") && CursorText.dropsLineBreaks(field),
+              let events = events(pressesReturn ? CursorText.Cursor.keys(insertion) : [insertion], pressingReturn: pressesReturn) else { return false }
         let expected = before.replacingCharacters(in: range, with: insertion)
         // Boxes such as Go to Folder open with the last words in them, selected.
         guard !expected.utf8.elementsEqual(before.utf8) else { return true }
-        let units = Array(insertion.utf16)
-        for event in [down, up] {
-            event.flags = []
-            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-            if units.count > 64 {
-                var length = 0
-                var encoded = [UniChar](repeating: 0, count: units.count)
-                event.keyboardGetUnicodeString(maxStringLength: encoded.count, actualStringLength: &length, unicodeString: &encoded)
-                guard length == units.count, encoded == units else { return false }
-            }
-        }
         // Subscribe before writing, so a value change that lands before the first read still wakes the wait.
         let changes = AXAppChangeMonitor()
         let isSubscribed = changes.arm(pid: target.processID, notifications: [kAXValueChangedNotification]) != nil
@@ -91,7 +102,7 @@ enum NativeDocumentInput {
         try Task.checkCancellation()
         let mark = changes.changeCount
         PerfMark.write("editor.insert.dispatch")
-        Keys.post([down, up], to: target.processID)
+        Keys.post(events, to: target.processID)
         let landed = try await SettleWait.until(
             signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16)
         ) {
