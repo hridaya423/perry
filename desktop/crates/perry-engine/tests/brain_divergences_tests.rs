@@ -37,7 +37,7 @@ const DIVERGENCES: [(&str, &str); 29] = [
         "The pinned Codex binary hash is per system (CODEX_RUNTIME_PINS, 0.158.0): Windows x64 and arm64 from the .exe.tar.gz assets, Linux x64 and arm64 from the musl archives.",
     ),
     (
-        "scripts/llama-server.lock:2",
+        "App/Brain/LocalEngineInstaller.swift:5",
         "llama-server b11927 uses the Vulkan builds on Windows and Linux (x64 and arm64); the CPU builds are pinned but unused. The Windows archive holds llama-server.exe beside llama-server-impl.dll at its root; the Linux archive holds it under llama-b11927/.",
     ),
     (
