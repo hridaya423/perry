@@ -114,6 +114,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         if wasAsked { EnvironmentProbe.raiseFocusedWindow(target) }
         worker.observations.began(with: { WindowList.copy([])?.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value }.max() }, runID: runID)
         var lastWindow = began, place: CursorText.Place?, namesBefore: Set<String>?, isDrawn = false, written: [Written?] = []
+        var emptyArea: CursorText.EmptyArea?
         let readsBack = (feed.isOpen || FinishClaim.sentence(call.arguments) != nil) && !Self.namesPlace(worker.observations.errand(runID: runID).request)
         PerfMark.write(feed.isOpen ? "do.begin_drafted" : "do.begin", runID: runID)
         defer { PerfMark.write("do.end", runID: runID) }
@@ -264,7 +265,15 @@ struct NamedStepsTool: DraftedToolExecutor {
                         (isProven, isDrawn, isAtCursor) = (false, self.isDrawn(runID), ![.scroll, .hover].contains(group.last?.action))
                     case .press, .type:
                         let named = feed.steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key, .spot, .wait, .hold, .sum, .find, .file: false } }
+                        if receipts.isEmpty, feed.steps.count == 1, case .type(let text) = step,
+                           readsBack, text.utf8.count <= 200, Errand.isPromise(text),
+                           !PreparedText.isSensitive(text), !PreparedText.isSecret(text),
+                           let expected = worker.observations.target(runID: runID),
+                           expected.processID == now.processID, expected.windowID == now.windowID {
+                            emptyArea = CursorText.EmptyArea(now)
+                        }
                         let (receipt, count, checked, typed) = try await act(Array(named), screenIsChanging: screenIsChanging, isAtCursor: isAtCursor && Self.types(named.prefix(1)), since: pressedIn, from: place, after: last, mayReplace: mayReplace, readsBack: readsBack, context: context)
+                        if !checked { emptyArea = nil }
                         // A sheet shows what a formula comes to, never the formula.
                         if case .type(let text) = feed.steps[count - 1], !checked, !text.split(whereSeparator: { "\t\n".contains($0) }).contains(where: { $0.hasPrefix("=") }) { written.append(typed) }
                         receipts.append(receipt)
@@ -322,7 +331,8 @@ struct NamedStepsTool: DraftedToolExecutor {
         if wasAsked, isProven, isRead || !isCanvas || feed.call.arguments["planned"]?.boolValue != true, let say = FinishClaim.sentence(feed.call.arguments) {
             let shown = !isCanvas && say.contains(where: \.isNumber) ? await WindowLook.look(observations: worker.observations, runID: runID, screenIsChanging: true).shown : []
             if OnePlan.isBorneOut(say, goal: receipts.joined(separator: " "), by: shown) {
-                guard let open = worker.observations.markFinished(callID: call.id, text: say, afterActing: true, isUnsaved: CursorText.isUnsaved(EnvironmentProbe.frontmostTarget().processID), runID: runID) else {
+                let readBack = receipts.count == 1 ? emptyArea?.readBack() : nil
+                guard let open = worker.observations.markFinished(callID: call.id, text: say, afterActing: true, isUnsaved: CursorText.isUnsaved(EnvironmentProbe.frontmostTarget().processID), readBack: readBack, runID: runID) else {
                     return .text(call.id, "Done: \(receipts.joined(separator: " "))")
                 }
                 objection = open + "\n\n"

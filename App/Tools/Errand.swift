@@ -20,7 +20,7 @@ struct Errand: Sendable {
     private static let maxAnswersHeld = 3
 
     /// Why a sentence from the model can't end the task yet, in words the model can act on.
-    mutating func objection(to say: String, afterActing: Bool, isUnsaved: Bool = false) -> String? {
+    mutating func objection(to say: String, afterActing: Bool, isUnsaved: Bool = false, readBack: String? = nil) -> String? {
         guard !request.isEmpty else { return nil }
         // Saying it again without steps always gets through, so this one is asked every time, within reason.
         if afterActing, answersHeld < Self.maxAnswersHeld, Self.wantsAnswer(request), !Self.isSum(request, say) {
@@ -29,7 +29,7 @@ struct Errand: Sendable {
         }
         let reason: String? = if isUnsaved {
             "the cursor is still in the box of a pop-up, and most apps save what is in it only once it closes. If it has to be saved, key Return does that."
-        } else if Self.isPromise(say) {
+        } else if Self.isPromise(say), !afterActing || !reportsWrite(say, readBack: readBack) {
             "say told the user what you will do, and the task ends when it is said."
         } else if Self.claimsUntyped(say, done: done + typed.map { "Typed “\($0)”." }) {
             "say told the user something was typed, and nothing has been."
@@ -405,6 +405,15 @@ struct Errand: Sendable {
     /// "A two thousand word story". Short lengths are left to the model.
     static func length(asked request: String) -> Int? {
         SpokenNumbers.key(request).replacing(#/(\d),(?=\d{3}\b)/#, with: { String($0.1) }).firstMatch(of: #/\b(\d{3,5})[ -]?words?\b/#).flatMap { Int($0.1) }
+    }
+
+    private func reportsWrite(_ say: String, readBack: String?) -> Bool {
+        guard let text = readBack, typed.count == 1, done.count == 1,
+              typed[0].utf8.elementsEqual(text.utf8), done[0].utf8.elementsEqual(say.utf8),
+              say.utf8.elementsEqual("Typed “\(text)”.".utf8),
+              request.utf8.elementsEqual("Write “\(text)”".utf8) || request.utf8.elementsEqual("Type “\(text)”".utf8),
+              !text.contains(where: { $0.isNewline || "“”\"".contains($0) }) else { return false }
+        return !PreparedText.isSensitive(text) && !PreparedText.isSecret(text)
     }
 
     static func isPromise(_ say: String) -> Bool {

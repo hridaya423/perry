@@ -14,6 +14,30 @@ enum CursorText {
         return AXQuery.words(field)
     }
 
+    struct EmptyArea: @unchecked Sendable {
+        private let field: AXUIElement
+        private let pid: pid_t
+        private let window: Int64
+
+        init?(_ target: ScreenTargetHint) {
+            guard let pid = target.processID, let window = target.windowID, let field = CursorText.field(pid),
+                  AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole,
+                  AXQuery.string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
+                  let owner = AXQuery.element(field, kAXWindowAttribute), AXQuery.windowID(owner) == window,
+                  AXQuery.string(field, kAXValueAttribute) == "" else { return nil }
+            (self.field, self.pid, self.window) = (field, pid, window)
+        }
+
+        func readBack() -> String? {
+            let front = EnvironmentProbe.frontmostTarget()
+            guard front.processID == pid, front.windowID == window,
+                  let now = CursorText.field(pid), CFEqual(now, field),
+                  let owner = AXQuery.element(now, kAXWindowAttribute), AXQuery.windowID(owner) == window,
+                  AXQuery.string(now, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return nil }
+            return AXQuery.string(now, kAXValueAttribute)
+        }
+    }
+
     /// Where the cursor was at one moment.
     struct Place: @unchecked Sendable {
         private let element: AXUIElement?
