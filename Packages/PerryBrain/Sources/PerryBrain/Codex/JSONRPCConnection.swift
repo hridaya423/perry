@@ -54,7 +54,6 @@ public actor JSONRPCConnection {
     private var isReading = false
     private var isClosed = false
     public var closed: Bool { isClosed }
-    private let readBuffer = ReadBuffer()
     private var lineSink: AsyncStream<Data>.Continuation?
 
     private final class ReadBuffer: @unchecked Sendable {
@@ -102,11 +101,11 @@ public actor JSONRPCConnection {
     }
 
     public func start() {
-        guard !isReading else { return }
+        guard !isReading, !isClosed else { return }
         isReading = true
         let (lines, lineSink) = AsyncStream<Data>.makeStream()
         self.lineSink = lineSink
-        let buffer = readBuffer
+        let buffer = ReadBuffer()
         readHandle.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
