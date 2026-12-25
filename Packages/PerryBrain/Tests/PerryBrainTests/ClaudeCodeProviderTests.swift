@@ -155,6 +155,67 @@ final class ClaudeCodeProviderTests: XCTestCase {
         XCTAssertTrue(done)
     }
 
+    func testACallStartedWhileBeingWrittenRunsOnceAndIsNotAskedForAgain() async throws {
+        for isDropped in [false, true] {
+            let answered = FileManager.default.temporaryDirectory.appendingPathComponent("answered-\(UUID().uuidString)")
+            let log = FileManager.default.temporaryDirectory.appendingPathComponent("starts-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: answered); try? FileManager.default.removeItem(at: log) }
+            let tool = try script("""
+            echo start >> '\(log.path)'
+            cat > /dev/null
+            printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"mcp__perry__ui_do"}},"parent_tool_use_id":null}'
+            printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"steps\\":[\\"one\\","}},"parent_tool_use_id":null}'
+            while [ ! -f '\(answered.path)' ]; do sleep 0.01; done
+            \(isDropped ? #"printf '%s\n' '{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}'; exec sleep 1"# : "")
+            printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
+            """)
+            let scopes = Scopes(), steps = Steps()
+            steps.didStart = {
+                if isDropped { FileManager.default.createFile(atPath: answered.path, contents: nil); return }
+                Task {
+                    let call = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ui_do","arguments":{"steps":["one","two"]},"_meta":{"claudecode/toolUseId":"toolu_1"}}}"#
+                    _ = await MCPServer(bridge: scopes.first!, version: "t").handle(call)
+                    FileManager.default.createFile(atPath: answered.path, contents: nil)
+                }
+            }
+            let loop = AgentLoop(provider: ClaudeCodeProvider(executable: tool, helper: tool, scopes: scopes), host: PerryToolHost(executors: [steps]))
+            var finished: [String] = [], end: AgentFinish?
+            for await event in loop.run(system: "s", messages: [.user([.text("go")])], context: ToolContext(surface: .agent)) {
+                if case .toolCallFinished(let result) = event, case .text(let text)? = result.content.first { finished.append(text) }
+                if case .finished(let reason) = event { end = reason }
+            }
+            XCTAssertEqual(steps.did, isDropped ? ["one"] : ["one", "two"])
+            XCTAssertEqual(finished.count, 1, "\(finished)")
+            let lost = AgentFinish.providerError("The model dropped a call after Perry had started on it. Check what is done before you ask again.")
+            XCTAssertEqual(end, isDropped ? lost : .completed)
+            XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "start\n")
+        }
+    }
+
+    private final class Steps: DraftedToolExecutor, @unchecked Sendable {
+        static let draftedList = "steps"
+        let spec = ToolSpec(name: "ui.do", description: "", inputSchema: .object([:]), tier: .yellow, surfaces: [.agent])
+        private let lock = NSLock()
+        private var log: [String] = []
+        var did: [String] { lock.withLock { log } }
+        var didStart: @Sendable () -> Void = {}
+
+        func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+            func take(_ items: [String]) {
+                for step in items.dropFirst(did.count) {
+                    lock.withLock { log.append(step) }
+                    if did.count == 1 { didStart() }
+                }
+            }
+            if let draft = context.draft {
+                for await state in draft.states { take(state.items) }
+            } else {
+                take(call.arguments["steps"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            }
+            return .text(call.id, did.joined(separator: ","))
+        }
+    }
+
     private final class Scopes: MCPScopeHost, @unchecked Sendable {
         private let lock = NSLock()
         private var bridges: [any MCPBridge] = []

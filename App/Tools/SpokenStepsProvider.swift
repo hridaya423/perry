@@ -37,6 +37,7 @@ final class SpokenStepsProvider: ModelProvider, @unchecked Sendable {
     var displayName: String { base.displayName }
     var capabilities: ModelCapabilities { base.capabilities }
     var executesTools: Bool { base.executesTools }
+    var streamsToolCalls: Bool { base.streamsToolCalls }
     func warm() async { await base.warm() }
     func contextWindow(for tier: ModelTier) async throws -> Int? { try await base.contextWindow(for: tier) }
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> { base.stream(request) }

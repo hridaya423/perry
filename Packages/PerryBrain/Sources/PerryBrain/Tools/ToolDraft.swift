@@ -54,6 +54,8 @@ public final class ToolDraft: Sendable {
     public func close(_ call: ToolCall?) {
         scan.withLock { scan in
             guard scan.state.isOpen else { return }
+            // A call that comes by another way than its pieces can overtake the last of them.
+            if let steps = call?.arguments[list]?.arrayValue { scan.state.items = steps.compactMap(\.stringValue) }
             scan.state.call = call
             scan.state.isCut = call == nil
             scan.state.partial = nil
