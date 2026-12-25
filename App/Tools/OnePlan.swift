@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import PerryBrain
 
 /// Asks a fast model once for every step of a request, using the names of the controls already on screen.
@@ -279,9 +280,12 @@ struct OnePlan: Equatable, Sendable {
     static func ask(_ provider: any ModelProvider, _ prompt: String, mayBeDone: Bool = false) async -> OnePlan? {
         let (steps, begun) = AsyncStream<[Step]>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let whole = Task {
+            let released = OSAllocatedUnfairLock(initialState: false)
             defer { begun.finish() }
             return await QuickPick.reply(provider, request(prompt), limit: limit, maxBytes: 1600) { text in
-                if let steps = Self.begun(text) { begun.yield(steps) }
+                guard !released.withLock({ $0 }), let steps = Self.begun(text) else { return }
+                released.withLock { $0 = true }
+                begun.yield(steps)
             }
         }
         return await withTaskCancellationHandler {
