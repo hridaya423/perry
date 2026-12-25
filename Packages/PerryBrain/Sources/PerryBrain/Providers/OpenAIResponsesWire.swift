@@ -93,12 +93,15 @@ struct OpenAIResponsesWire: WireFormat {
 
         mutating func consume(_ event: SSEEvent) throws -> [ModelEvent] {
             guard event.data != "[DONE]",
-                  let payload = try? JSONValue(parsing: Data(event.data.utf8)),
-                  let type = payload["type"]?.stringValue else { return [] }
-            switch type {
-            case "response.output_text.delta":
-                guard let delta = payload["delta"]?.stringValue else { return [] }
+                  let raw = try? JSONSerialization.jsonObject(with: Data(event.data.utf8), options: [.fragmentsAllowed]),
+                  let object = raw as? [String: Any],
+                  let type = object["type"] as? String else { return [] }
+            if type == "response.output_text.delta" {
+                guard let delta = object["delta"] as? String else { return [] }
                 return [.textDelta(delta)]
+            }
+            guard let payload = JSONValue(raw) else { return [] }
+            switch type {
             case "response.output_item.added":
                 if let item = payload["item"], item["type"]?.stringValue == "function_call",
                    let itemID = item["id"]?.stringValue {
