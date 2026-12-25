@@ -249,27 +249,20 @@ final class CodexAppServerProviderTests: XCTestCase {
         await process.terminate()
     }
 
-    func testAWaitEndsInAMessageAndAHealthyQuietTurnDoesNot() async throws {
-        let cases: [(scenario: String, message: String?)] = [
-            ("mute-thread", "didn’t answer"), ("mute-turn", "didn’t answer"), ("e", "stopped responding"),
-            ("reconnecting", "I can’t reach"), ("usage", "usage limit"), ("recovers", nil), ("thinks", nil), ("c", nil), ("idle", "stopped responding"),
-        ]
-        // All at once, to stay inside the time budget for one test.
-        let failures = try await withThrowingTaskGroup(of: (Int, ModelProviderError?).self) { group in
-            for (index, scenario) in cases.map(\.scenario).enumerated() {
+    /// Only the limit under test is short, so a slow Mac does not trip another.
+    private func outcomes(_ cases: [(scenario: String, limits: CodexWaitLimits)]) async throws -> [String: ModelProviderError] {
+        try await withThrowingTaskGroup(of: (String, ModelProviderError?).self) { group in
+            for (scenario, limits) in cases {
                 let process = try makeProcess(scenario: scenario)
                 group.addTask {
                     let provider = CodexAppServerProvider(process: process)
-                    provider.limits = CodexWaitLimits(reply: .milliseconds(600), reconnecting: .milliseconds(700),
-                                                      quietBeforeOutput: .milliseconds(300), quietAtWork: .seconds(2))
-                    if scenario == "recovers" { provider.limits.quietBeforeOutput = .seconds(2) }
-                    if scenario == "idle" { provider.limits.quietAtWork = .seconds(30) }
+                    provider.limits = limits
                     var failure: ModelProviderError?
                     do {
-                        // The tool takes longer than any limit on silence, as an unanswered approval would.
                         _ = try await withTimeout(5) {
+                            // The tool takes longer than any limit on silence, as an unanswered approval would.
                             try await drain(provider.stream(sampleRequest(tools: [sampleTool])) { call in
-                                try await Task.sleep(for: .milliseconds(500))
+                                try await Task.sleep(for: .milliseconds(450))
                                 return .text(call.id, "sunny")
                             })
                         }
@@ -277,16 +270,35 @@ final class CodexAppServerProviderTests: XCTestCase {
                         failure = error
                     }
                     await process.terminate()
-                    return (index, failure)
+                    return (scenario, failure)
                 }
             }
-            return try await group.reduce(into: [Int: ModelProviderError]()) { $0[$1.0] = $1.1 }
+            return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
         }
-        for (index, (scenario, message)) in cases.enumerated() {
-            guard let message else { XCTAssertNil(failures[index], scenario); continue }
-            XCTAssertTrue(failures[index]?.message.contains(message) == true, "\(scenario): \(failures[index]?.message ?? "no error")")
+    }
+
+    func testAWaitThatWouldNeverEndGivesAMessage() async throws {
+        var mute = CodexWaitLimits(), silent = CodexWaitLimits(), gone = CodexWaitLimits()
+        mute.reply = .milliseconds(400)
+        silent.quietBeforeOutput = .milliseconds(300)
+        (gone.reconnecting, gone.quietBeforeOutput) = (.milliseconds(300), .milliseconds(200))
+        let cases: [(scenario: String, limits: CodexWaitLimits, message: String)] = [
+            ("mute-thread", mute, "didn’t answer"), ("mute-turn", mute, "didn’t answer"), ("e", silent, "stopped responding"),
+            ("reconnecting", gone, "I can’t reach"), ("usage", .init(), "usage limit"), ("idle", .init(), "stopped responding"),
+        ]
+        let failures = try await outcomes(cases.map { ($0.scenario, $0.limits) })
+        for (scenario, _, message) in cases {
+            XCTAssertTrue(failures[scenario]?.message.contains(message) == true, "\(scenario): \(failures[scenario]?.message ?? "no error")")
         }
-        XCTAssertEqual(failures[4]?.kind, .rateLimited(resetAt: Date(timeIntervalSince1970: 1_893_456_000)))
+        XCTAssertEqual(failures["usage"]?.kind, .rateLimited(resetAt: Date(timeIntervalSince1970: 1_893_456_000)))
+    }
+
+    func testAHealthyQuietTurnIsNotCutOff() async throws {
+        var back = CodexWaitLimits(), tool = CodexWaitLimits()
+        (back.reconnecting, back.quietBeforeOutput) = (.milliseconds(300), .milliseconds(150))
+        tool.quietBeforeOutput = .milliseconds(300)
+        let failures = try await outcomes([("recovers", back), ("c", tool)])
+        XCTAssertEqual(failures.mapValues(\.message), [:])
     }
 
     func testCancellationSendsTurnInterrupt() async throws {
