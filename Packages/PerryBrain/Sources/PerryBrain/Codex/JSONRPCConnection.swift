@@ -237,7 +237,7 @@ public actor JSONRPCConnection {
     }
 
     private struct Frame {
-        let data: Data
+        let message: JSONValue
         let requestID: Int?
         let complete: (isolated JSONRPCConnection, Error?) -> Void
     }
@@ -266,8 +266,6 @@ public actor JSONRPCConnection {
             fields["jsonrpc"] = .string("2.0")
             message = .object(fields)
         }
-        var data = try message.data()
-        data.append(0x0A)
         if channel == nil {
             let fd = fcntl(writeHandle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
             guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -275,17 +273,27 @@ public actor JSONRPCConnection {
                 Darwin.close(fd)
             }
         }
-        frames.append(Frame(data: data, requestID: requestID, complete: complete))
+        frames.append(Frame(message: message, requestID: requestID, complete: complete))
         if frames.count == 1 { startFrame() }
     }
 
     private func startFrame() {
-        guard let frame = frames.first else { return }
-        let bytes = frame.data.withUnsafeBytes { DispatchData(bytes: $0) }
-        channel?.write(offset: 0, data: bytes, queue: .global()) { [weak self] done, _, error in
-            guard done else { return }
-            Task { await self?.finishFrame(error) }
+        // A stalled pipe should retain only one encoded line.
+        while let frame = frames.first {
+            do {
+                var data = try frame.message.data()
+                data.append(0x0A)
+                let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+                channel?.write(offset: 0, data: bytes, queue: .global()) { [weak self] done, _, error in
+                    guard done else { return }
+                    Task { await self?.finishFrame(error) }
+                }
+                return
+            } catch {
+                frames.removeFirst().complete(self, error)
+            }
         }
+        if closing { abort() }
     }
 
     private func finishFrame(_ error: Int32) {
@@ -298,7 +306,7 @@ public actor JSONRPCConnection {
             return
         }
         frames.removeFirst().complete(self, nil)
-        if closing && frames.isEmpty { abort() } else { startFrame() }
+        startFrame()
     }
 
     private func finishClosed() {

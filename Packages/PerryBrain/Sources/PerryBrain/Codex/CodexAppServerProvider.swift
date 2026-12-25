@@ -732,7 +732,6 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                         ]))
                     } catch {
                         mark("codex.turn.interrupt.failed")
-                        return
                     }
                 }
                 result = completion.result
