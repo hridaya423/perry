@@ -586,12 +586,13 @@ struct CloudVoice: NeuralVoice {
     let key: String
     var speed: Double = 1
     var session: URLSession = .shared
+    var patience: TimeInterval?
 
     var spellsNumbers: Bool { provider == .elevenLabs }
 
     /// Limits only the wait for the first audio; a stream that has started may be as slow as it likes.
     /// OpenAI's slowest healthy starts come close to four seconds; the others answer within one.
-    var firstAudioLimit: TimeInterval { provider == .openAI ? 5 : 3 }
+    var firstAudioLimit: TimeInterval { patience ?? (provider == .openAI ? 5 : 3) }
 
     func prewarm() {
         provider.warmConnection(session: session)

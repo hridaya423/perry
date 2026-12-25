@@ -61,6 +61,61 @@ final class StubSpeechProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class UnhurriedProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var answers = false
+    nonisolated(unsafe) static var requests = 0
+
+    static func voice(answers: Bool) -> CloudVoice {
+        Self.answers = answers
+        requests = 0
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [UnhurriedProtocol.self]
+        return CloudVoice(provider: .elevenLabs, voiceID: "v", key: "k",
+                          session: URLSession(configuration: configuration), patience: 0.5)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.requests += 1
+        guard Self.answers else { return }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "audio/pcm"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(count: 2))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { [self] in
+            client?.urlProtocol(self, didLoad: Data(count: 2))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+@MainActor
+final class SilentCloudVoiceTests: XCTestCase {
+    func testAVoiceThatNeverAnswersIsGivenUpOnForTheRestOfTheReply() async throws {
+        let player = NeuralSpeechPlayer()
+        let voice = UnhurriedProtocol.voice(answers: false)
+        let handed = expectation(description: "both sentences handed back")
+        var sentences: [String] = []
+        player.onFailure = { text, _ in
+            sentences.append(text)
+            if sentences.count == 2 { handed.fulfill() }
+        }
+        player.enqueue("One.", voice: voice)
+        player.enqueue("Two.", voice: voice)
+        await fulfillment(of: [handed], timeout: 1.2)
+        XCTAssertEqual(sentences, ["One.", "Two."])
+        XCTAssertEqual(UnhurriedProtocol.requests, 1)
+    }
+
+    func testAVoiceThatHasStartedIsNotCutOffForBeingSlow() async throws {
+        var bytes = 0
+        for try await chunk in UnhurriedProtocol.voice(answers: true).audio(for: "One.", previous: nil) { bytes += chunk.count }
+        XCTAssertEqual(bytes, 4)
+    }
+}
+
 private struct CrashingVoice: NeuralVoice {
     var spellsNumbers: Bool { false }
     func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error> {
