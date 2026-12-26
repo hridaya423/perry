@@ -315,7 +315,8 @@ impl ClaudeCodeProvider {
                 JsonValue::object([("role", JsonValue::string("user")), ("content", JsonValue::Array(blocks))]),
             ),
         ]);
-        let mut data = line.data();
+        // The CLI envelope contains only sorted objects, arrays and strings. Match Foundation's escaped slashes.
+        let mut data = serde_json::to_string(&line).unwrap_or_default().replace('/', "\\/").into_bytes();
         data.push(b'\n');
         data
     }
