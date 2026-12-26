@@ -15,13 +15,13 @@
   const reach = $derived(
     wayland
       ? `Perry stays reachable from its ${icon}.`
-      : `Perry stays reachable: ${gestureVerb(preferences.talk_gesture).toLowerCase()} ${keys(preferences.talk_gesture)} to talk, or use the ${icon}.`,
+      : `When hidden, ${gestureVerb(preferences.talk_gesture).toLowerCase()} ${keys(preferences.talk_gesture)} to talk, or use the ${icon}.`,
   );
 </script>
 
 <Scroll>
   <Card title="Top of the screen">
-    <Toggle title="Show Perry’s eyes" detail="Perry’s eyes rest at the top of the screen. Turn this off to hide them. {reach}" on={preferences.notch_status_enabled} key="perry.notchStatus.enabled" />
+    <Toggle title="Show Perry at the top of the screen" detail={reach} on={preferences.notch_status_enabled} key="perry.notchStatus.enabled" />
     <Toggle title="Sounds" detail="A soft cue when Perry starts listening and when a task is done." on={preferences.sounds_enabled} key="perry.sounds.enabled" />
   </Card>
   <Card title="Startup">
