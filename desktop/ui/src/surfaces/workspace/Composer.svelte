@@ -38,14 +38,12 @@
     snapshot.background_tasks.running_count > 0 ||
     snapshot.background_tasks.records.some(task => task.needs_ok !== null || task.file_to_approve !== null) ||
     snapshot.notch.entries.some(entry => entry.priority === "approval" || entry.card.kind === "routine_review"));
-  const command = $derived(draft.trim().match(/^(?:please +)?(record (?:a (?:new )?)?routine|(?:list|show) (?:my )?routines)[.!]?$/i)?.[1]);
 
   function confirm() {
     if (!request || busy || !canSend) return;
     if (request.action === "record") dispatch({ type: "routine_toggle_recording" });
     if (request.action === "run") dispatch({ type: "routine_run_library", id: request.id });
     if (request.action === "delete") dispatch({ type: "routine_remove", id: request.id });
-    request = null;
     edit("");
     focus();
   }
@@ -61,6 +59,7 @@
     }
   });
   const hasText = $derived(draft.trim().length > 0);
+  const command = $derived(draft.trim().match(/^(?:please +)?(record (?:a (?:new )?)?routine|(?:list|show) (?:my )?routines)[.!]?$/i)?.[1]);
 
   function edit(value: string) {
     request = null;
