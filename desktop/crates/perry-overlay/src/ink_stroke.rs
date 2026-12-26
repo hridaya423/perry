@@ -91,43 +91,39 @@ fn evaluate(p: [Point; 4], t: [f64; 4], at: f64) -> Point {
     lerp(b1, b2, t[1], t[2])
 }
 
-/// `InkStroke.widths(count:baseWidth:seed:)`: tapered at both ends with a
-/// little wobble, never under 0.5.
-pub fn widths(count: usize, base_width: f64, seed: u64) -> Vec<f64> {
+/// Open strokes widen towards the pen over the first 40% of the path.
+pub fn widths(count: usize, base_width: f64, _seed: u64) -> Vec<f64> {
     if count == 0 || base_width <= 0.0 {
         return Vec::new();
     }
-    let mut rng = SplitMix64::new(seed ^ 0xA5A5_A5A5);
     (0..count)
         .map(|i| {
             let progress = i as f64 / (count.max(2) - 1) as f64;
-            let end = (progress.min(1.0 - progress) / 0.15).min(1.0);
-            let taper = 0.35 + 0.65 * end;
-            let wobble = 0.82 + 0.36 * rng.unit();
-            (base_width * taper * wobble).max(0.5)
+            (base_width * (0.25 + 0.75 * (progress / 0.4).min(1.0))).max(0.5)
         })
         .collect()
 }
 
-/// `InkStroke.rectangle(in:)`.
 pub fn rectangle(r: Rect) -> Vec<Point> {
-    let (x0, xm, x1, y0, ym, y1) = (r.min_x(), r.mid_x(), r.max_x(), r.min_y(), r.mid_y(), r.max_y());
-    sampled(
-        &[
-            Point::new(x0, y0),
-            Point::new(xm, y0),
-            Point::new(x1, y0),
-            Point::new(x1, ym),
-            Point::new(x1, y1),
-            Point::new(xm, y1),
-            Point::new(x0, y1),
-            Point::new(x0, ym),
-            Point::new(x0, y0),
-        ],
-        DEFAULT_STEP,
-        DEFAULT_JITTER,
-        0,
-    )
+    if r.width <= 0.0 || r.height <= 0.0 {
+        return Vec::new();
+    }
+    let radius = 8.0_f64.min(r.width / 2.0).min(r.height / 2.0);
+    let corners = [
+        (r.max_x() - radius, r.min_y() + radius),
+        (r.max_x() - radius, r.max_y() - radius),
+        (r.min_x() + radius, r.max_y() - radius),
+        (r.min_x() + radius, r.min_y() + radius),
+    ];
+    let mut control = Vec::with_capacity(29);
+    for (i, (x, y)) in corners.into_iter().enumerate() {
+        for step in 0..=6 {
+            let angle = (i as f64 - 1.0 + f64::from(step) / 6.0) * std::f64::consts::FRAC_PI_2;
+            control.push(Point::new(x + radius * angle.cos(), y + radius * angle.sin()));
+        }
+    }
+    control.push(control[0]);
+    sampled(&control, DEFAULT_STEP, 0.0, 0)
 }
 
 /// `InkStroke.ellipse(in:controlPoints:seed:)`.
@@ -138,12 +134,12 @@ pub fn ellipse(r: Rect, count: usize, seed: u64) -> Vec<Point> {
     let (rx, ry) = (r.width / 2.0, r.height / 2.0);
     let mut control: Vec<Point> = (0..count)
         .map(|i| {
-            let theta = i as f64 / count as f64 * 2.0 * std::f64::consts::PI + 0.35;
+            let theta = i as f64 / count as f64 * 2.0 * std::f64::consts::PI - std::f64::consts::FRAC_PI_2;
             Point::new(r.mid_x() + rx * theta.cos(), r.mid_y() + ry * theta.sin())
         })
         .collect();
     control.push(control[0]);
-    sampled(&control, DEFAULT_STEP, DEFAULT_JITTER, seed)
+    sampled(&control, DEFAULT_STEP, 0.0, seed)
 }
 
 /// `InkStroke.point(on:progress:)`: the point `progress` of the way along the polyline.
@@ -209,7 +205,7 @@ pub fn stroke_shape(samples: &[Point], widths: &[f64], progress: f64) -> Path {
     path
 }
 
-/// `InkColor`: mint ink on dark backgrounds, teal on light ones.
+/// `InkColor`: orange ink adjusted for background luminance.
 pub mod ink_color {
     use super::ACCENT_RGB;
 
@@ -217,7 +213,7 @@ pub mod ink_color {
         format!("{ACCENT_RGB:X}")
     }
 
-    pub const ON_LIGHT_HEX: &str = "3C7765";
+    pub const ON_LIGHT_HEX: &str = "B84300";
     pub const THRESHOLD: f64 = 0.45;
 
     /// Mean Rec. 601 luminance of RGBA pixels, 0 to 1; `None` for no whole pixel.

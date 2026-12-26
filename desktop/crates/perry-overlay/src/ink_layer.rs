@@ -4,7 +4,7 @@
 use perry_platform::geometry::{Point, Rect, Size};
 use perry_platform::overlay::{LineCap, Rgba};
 
-use crate::character::{self, Pose, Rig};
+use crate::character::{self, Rig};
 use crate::ink_stroke;
 use crate::state::{GuidanceKind, GuidanceOverlay};
 use crate::theme::motion::{AMBIENT_PULSE, Animation, repeat_autoreverse};
@@ -100,14 +100,16 @@ pub fn draw_progress(overlay: &GuidanceOverlay, elapsed: f64, reduce_motion: boo
 }
 
 /// A working-mood character riding the pen tip, with its glow.
-fn draw_pen(canvas: &mut Canvas, tip: Point, color: Rgba, pose: &Pose, size: f64) {
+fn draw_pen(canvas: &mut Canvas, tip: Point, color: Rgba, size: f64) {
+    let body_tip = character::body::TIP;
     let body = character::body::unit_path();
     let silhouette = body.transformed(
         &crate::theme::paint::Affine::scale(size, size)
-            .then(crate::theme::paint::Affine::translate(tip.x, tip.y - pose.hop * size * 0.32)),
+            .then(crate::theme::paint::Affine::translate(tip.x - body_tip.x * size, tip.y - body_tip.y * size)),
     );
     canvas.shadow(&silhouette, with_opacity(color, 0.65), 6.0, Point::default());
-    character::draw(canvas, pose, tip, size, character::SAGE);
+    canvas.fill(silhouette.stroked(0.07 * size, LineCap::Butt, Join::Round, 3.0), colors::CARBON);
+    canvas.fill(silhouette, colors::ACCENT);
 }
 
 /// One guidance mark in local coordinates, at draw-on `progress`.
@@ -126,17 +128,17 @@ pub fn draw_mark(
         GuidanceKind::Scribble => {
             let local: Vec<Point> =
                 overlay.points.iter().map(|p| crate::companion_follower::space::local_point(*p, frame)).collect();
-            let samples = ink_stroke::sampled(&local, ink_stroke::DEFAULT_STEP, ink_stroke::DEFAULT_JITTER, 0);
+            let samples = ink_stroke::sampled(&local, ink_stroke::DEFAULT_STEP, 0.0, 0);
             let widths = ink_stroke::widths(samples.len(), line_width, 0);
             let shape = ink_stroke::stroke_shape(&samples, &widths, progress);
             let (glow, radius) = if reduce_motion { (0.30, 2.0) } else { (0.68, 7.0) };
             canvas.shadow(&shape, with_opacity(color, glow), radius, Point::default());
             canvas.fill(shape, color);
-            if let (Some(rig), Some(tip)) = (pen, ink_stroke::point_on(&samples, progress))
+            if let (Some(_), Some(tip)) = (pen, ink_stroke::point_on(&samples, progress))
                 && !reduce_motion
                 && progress < 0.995
             {
-                draw_pen(canvas, tip, color, &rig.pose(), 24.0);
+                draw_pen(canvas, tip, color, 24.0);
             }
         }
         GuidanceKind::Rectangle | GuidanceKind::Ellipse => {
@@ -144,20 +146,20 @@ pub fn draw_mark(
             let local = crate::companion_follower::space::local_rect(screen_rect, frame);
             let ellipse = overlay.kind == GuidanceKind::Ellipse;
             let ink_rect = rect::inset(Rect::new(local.x, local.y, local.width, local.height), line_width, line_width);
-            let samples = if ellipse { ink_stroke::ellipse(ink_rect, 14, 1) } else { ink_stroke::rectangle(ink_rect) };
-            let widths = ink_stroke::widths(samples.len(), line_width, 0);
+            let samples = if ellipse { ink_stroke::ellipse(ink_rect, 32, 1) } else { ink_stroke::rectangle(ink_rect) };
+            let widths = vec![line_width; samples.len()];
             let fill_shape = if ellipse { Path::ellipse(local) } else { Path::rect(local) };
             canvas.fill(fill_shape, with_opacity(color, overlay.style.fill_opacity * progress));
             let shape = ink_stroke::stroke_shape(&samples, &widths, progress);
             let (glow, radius) = if reduce_motion { (0.30, 2.0) } else { (0.70, 9.0) };
             canvas.shadow(&shape, with_opacity(color, glow), radius, Point::default());
             canvas.fill(shape, color);
-            if let Some(rig) = pen
+            if pen.is_some()
                 && !reduce_motion
                 && progress < 0.995
                 && let Some(tip) = ink_stroke::point_on(&samples, progress)
             {
-                draw_pen(canvas, tip, color, &rig.pose(), 24.0);
+                draw_pen(canvas, tip, color, 24.0);
             }
         }
     }
