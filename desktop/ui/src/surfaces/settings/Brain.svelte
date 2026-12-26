@@ -467,4 +467,10 @@
   .existing { display: flex; flex-direction: column; gap: 6px; padding: var(--space-section) var(--space-panel); }
   .progress { padding: var(--space-section) var(--space-panel); }
   .screen { margin: 0; padding: var(--space-section) var(--space-panel); }
+  @container (max-width: 375px) {
+    .choice { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; row-gap: 4px; }
+    .choice .text { overflow-wrap: anywhere; }
+    .title-line, .line, .field, .buttons { flex-wrap: wrap; }
+    .row-status, .size { grid-column: 2; max-width: 100%; }
+  }
 </style>

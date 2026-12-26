@@ -47,4 +47,8 @@
   [role="tab"].selected, [role="tab"].selected:hover { background: var(--accent); color: var(--on-accent); }
   [role="tab"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   [role="tabpanel"] { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  @container (max-width: 250px) {
+    [role="tablist"] { flex-wrap: wrap; gap: 4px; }
+    [role="tab"] { flex-basis: 45%; }
+  }
 </style>

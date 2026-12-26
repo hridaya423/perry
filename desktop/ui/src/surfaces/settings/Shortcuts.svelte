@@ -75,4 +75,9 @@
   .preset { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 999px; color: var(--text-secondary); white-space: nowrap; }
   .preset:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
   .preset.selected, .preset.selected:hover, .preset.selected:active { background: var(--accent); color: var(--on-accent); opacity: 1; }
+  @container (max-width: 375px) {
+    .line { flex-wrap: wrap; }
+    .grow { flex-basis: 100px; }
+    .pill { min-width: 0; max-width: 100%; padding-inline: 10px; overflow-wrap: anywhere; }
+  }
 </style>
