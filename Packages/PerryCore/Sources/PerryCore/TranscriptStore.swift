@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
     public enum Outcome: String, Codable, Equatable, Sendable {
@@ -100,12 +101,25 @@ public actor TranscriptStore {
     public func search(_ query: String) -> [TranscriptEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return entries }
-        return entries.filter { entry in
+        @Sendable func matches(_ entry: TranscriptEntry) -> Bool {
             [entry.request, entry.appBundleID ?? "", entry.summary, entry.steps.joined(separator: " ")]
                 .joined(separator: " ")
                 .lowercased()
                 .contains(needle)
         }
+
+        guard entries.count >= 1_024 else { return entries.filter(matches) }
+        let snapshot = entries
+        let batchSize = 256
+        let batches = (snapshot.count + batchSize - 1) / batchSize
+        let results = OSAllocatedUnfairLock(initialState: Array(repeating: [Int](), count: batches))
+        DispatchQueue.concurrentPerform(iterations: batches) { batch in
+            let start = batch * batchSize
+            let end = min(start + batchSize, snapshot.count)
+            let indices = (start..<end).filter { matches(snapshot[$0]) }
+            results.withLock { $0[batch] = indices }
+        }
+        return results.withLock { $0 }.joined().map { snapshot[$0] }
     }
 
     public func export(_ ids: Set<UUID>, format: TranscriptExportFormat) throws -> Data {
