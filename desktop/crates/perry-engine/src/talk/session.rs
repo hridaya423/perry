@@ -399,6 +399,7 @@ struct State {
     click_metered_at: f64,
     screen_access_notice_shown: bool,
     input: Option<Rc<dyn TalkSpeechInput>>,
+    input_start: Option<AbortHandle>,
     warm_task: Option<Job<()>>,
     capture_task: Option<Job<Result<GuideObservation, TalkError>>>,
     turn_task: Option<Job<()>>,
@@ -426,6 +427,7 @@ impl Default for State {
             click_metered_at: f64::NEG_INFINITY,
             screen_access_notice_shown: false,
             input: None,
+            input_start: None,
             warm_task: None,
             capture_task: None,
             turn_task: None,
@@ -691,13 +693,13 @@ impl TalkSession {
             Ok(started) => started,
             Err(error) => {
                 self.input_failed(error.as_ref());
-                true
+                return;
             }
         };
         if !started_synchronously {
             let session = self.weak();
             let speech = Rc::downgrade(&speech);
-            tokio::task::spawn_local(async move {
+            let start = tokio::task::spawn_local(async move {
                 let Some(speech) = speech.upgrade() else { return };
                 if let Err(error) = speech.start().await
                     && let Some(session) = TalkSession::upgrade(&session)
@@ -705,6 +707,7 @@ impl TalkSession {
                     session.input_failed(error.as_ref());
                 }
             });
+            self.state_mut().input_start = Some(start.abort_handle());
         }
         let capture = self.services().capture.clone();
         let warm = self.services().warm.clone();
@@ -743,7 +746,6 @@ impl TalkSession {
             return;
         }
         self.abort_active_work();
-        self.inner.tracer.stop();
         self.set_buddy(BuddyState::Idle);
         self.inner.session.borrow_mut().request_dismissal();
     }
@@ -751,12 +753,15 @@ impl TalkSession {
     pub fn cancel(&self) {
         self.cancel_ask();
         self.abort_active_work();
-        self.inner.tracer.stop();
         self.inner.marks.clear();
         self.set_buddy(BuddyState::Idle);
     }
 
     fn abort_active_work(&self) {
+        if self.phase() == Phase::Listening {
+            self.inner.tracer.stop();
+        }
+        abort(self.state_mut().input_start.take());
         let (turn, warm, capture, input) = {
             let mut state = self.state_mut();
             (state.turn_task.take(), state.warm_task.take(), state.capture_task.take(), state.input.take())
@@ -777,13 +782,14 @@ impl TalkSession {
     }
 
     fn input_failed(&self, error: &(dyn std::error::Error + 'static)) {
-        let input = self.state_mut().input.take();
-        if let Some(input) = input {
-            input.cancel();
-        }
         if self.phase() != Phase::Listening {
+            let input = self.state_mut().input.take();
+            if let Some(input) = input {
+                input.cancel();
+            }
             return;
         }
+        self.abort_active_work();
         let dictation = error.downcast_ref::<DictationError>();
         let recovery = match dictation {
             Some(DictationError::PermissionDenied) => Some(FailureRecovery::Privacy(PrivacyPane::Microphone)),
@@ -792,10 +798,7 @@ impl TalkSession {
         };
         let message = dictation.map_or_else(|| COULD_NOT_HEAR.to_owned(), ToString::to_string);
         self.inner.output.report_failure(&message, recovery);
-        self.update_talk(|talk| talk.is_listening = false);
-        self.set_voice(VoicePhase::Idle);
         self.set_buddy(BuddyState::Idle);
-        self.state_mut().phase = Phase::Idle;
     }
 
     async fn run(&self, trace: Vec<TraceSample>) {
@@ -826,6 +829,7 @@ impl TalkSession {
         let speech = self.state().input.clone().ok_or(TalkError::Cancelled)?;
         tokio::time::sleep(RELEASE_TAIL).await;
         let (transcript, words) = speech.finalize().await;
+        abort(self.state_mut().input_start.take());
         self.state_mut().input = None;
         self.update_talk(|talk| talk.transcript = transcript.clone());
         if trimmed(&transcript).is_empty() {
