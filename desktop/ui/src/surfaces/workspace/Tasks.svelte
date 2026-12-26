@@ -8,7 +8,7 @@
   import Icon from "../../components/Icon.svelte";
   import LeadSpinner from "../../components/LeadSpinner.svelte";
   import StatusMark from "../../components/StatusMark.svelte";
-  import type { TaskRow } from "../../../contract.ts";
+  import type { TaskRow } from "../../contract.ts";
 
   const tasks = $derived(app.state!.background_tasks);
   let reviewing = $state<string | null>(null);

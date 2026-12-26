@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { MenuModel, ShellEvent } from "../../../contract.ts";
+  import type { MenuModel, ShellEvent } from "../../contract.ts";
   import { invoke, showNotice } from "../../lib/bridge.svelte.ts";
   import WindowControl from "../../components/WindowControl.svelte";
 
