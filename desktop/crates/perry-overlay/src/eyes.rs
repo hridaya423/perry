@@ -255,6 +255,24 @@ impl NotchEyes {
     }
 
     pub fn set_reduce_motion(&mut self, reduce_motion: bool, now: f64) {
+        if reduce_motion && !self.reduce_motion {
+            self.blink_timer = None;
+            self.glance_timer = None;
+            self.completions.clear();
+            self.lid = 1.0;
+            self.look = Size::default();
+            let p = &mut self.presentation;
+            p.lid = Animated::new(self.lid);
+            p.look_x = Animated::new(0.0);
+            p.look_y = Animated::new(0.0);
+            // Animated::set ignores unchanged targets, even mid-transition.
+            for value in [&mut p.swollen, &mut p.body_extra, &mut p.body_offset, &mut p.presence]
+                .into_iter()
+                .chain(p.fill.iter_mut())
+            {
+                *value = Animated::new(value.target());
+            }
+        }
         self.reduce_motion = reduce_motion;
         self.observed(now);
     }
@@ -277,7 +295,13 @@ impl NotchEyes {
         let was_active = self.mood.is_active();
         self.mood = mood;
         let active = mood.is_active();
-        let animation = Some(if active != was_active { Animation::spring(0.30, 0.82) } else { animation });
+        let animation = if self.reduce_motion {
+            None
+        } else if active != was_active {
+            Some(Animation::spring(0.30, 0.82))
+        } else {
+            Some(animation)
+        };
         let p = &mut self.presentation;
         let fill = eye_fill(mood);
         for (channel, value) in p.fill.iter_mut().zip([fill.red, fill.green, fill.blue, fill.alpha]) {
