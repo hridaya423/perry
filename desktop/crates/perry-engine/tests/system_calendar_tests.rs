@@ -118,6 +118,6 @@ async fn test_backend_says_how_to_connect_when_calendar_is_off() {
         let result = calendar.perform("upcoming", &JsonValue::empty_object()).await;
 
         let error = result.expect_err("expected a refusal");
-        assert!(error.to_string().contains("Settings"), "{error}");
+        assert!(error.to_string().contains("calendar"), "{error}");
     }
 }

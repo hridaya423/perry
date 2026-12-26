@@ -1462,7 +1462,7 @@ pub(super) fn only_acts(text: &str) -> bool {
         .trim()
         .trim_end_matches(['!', '.'])
         .to_lowercase()
-        .replace('’', "'")
+        .replace('\'', "’")
         .replace([',', ';', ':', '!', '\n', '\r'], " then ");
     let mut needs_action = true;
     for word in lower.split_whitespace() {
@@ -1476,19 +1476,19 @@ pub(super) fn only_acts(text: &str) -> bool {
                 continue;
             }
             "please" if needs_action => continue,
-            "nothing" | "neither" | "kidding" | "joking" | "actually" | "wait" | "no" | "not" | "don't" | "dont" | "never" | "instead" | "cancel" | "undo"
+            "nothing" | "neither" | "kidding" | "joking" | "actually" | "wait" | "no" | "not" | "don’t" | "dont" | "never" | "instead" | "cancel" | "undo"
             | "sorry" | "scratch" | "if" | "unless" | "when" | "until" | "after" | "before" | "or" | "without"
-            | "except" | "maybe" | "but" | "how" | "what" | "what's" | "which" | "who" | "who's" | "whose" | "why"
+            | "except" | "maybe" | "but" | "how" | "what" | "what’s" | "which" | "who" | "who’s" | "whose" | "why"
             | "where" | "should" | "could" | "would" | "tell" | "work" | "calculate" | "find" | "check" | "look"
             | "read" | "figure" | "ask" | "summarize" | "summarise" | "explain" | "describe" | "see" | "say" | "is"
-            | "are" | "does" | "did" | "do" | "can" | "draw" | "highlight" | "circle" | "annotate" | "cannot"
+            | "are" | "does" | "did" | "do" | "can" | "draw" | "highlight" | "circle" | "annotate"
             | "whether" | "guide" | "teach" => return false,
             "open" | "launch" | "start" | "click" | "tap" | "press" | "hit" | "choose" | "select" | "pick"
             | "switch" | "go" | "jump" | "take" | "bring" | "stop" | "play" | "pause" | "resume" | "reset" | "type"
             | "write" | "enter" | "search" | "turn" | "set" | "make" | "create" | "add" | "scroll" | "close"
             | "send" | "reply" | "delete" | "remove" | "save" | "copy" | "paste" | "drag" | "move" | "rename"
             | "download" | "give" | "put" | "change" | "draft" | "fill" => (),
-            _ if needs_action || token.ends_with("n't") => return false,
+            _ if needs_action || token.ends_with("n’t") || token.ends_with("not") => return false,
             _ => (),
         }
         needs_action = word.ends_with('.');

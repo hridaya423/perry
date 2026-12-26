@@ -226,6 +226,11 @@
       "text": "text"
     },
     {
+      "type": "submit_composer",
+      "text": "text",
+      "background": true
+    },
+    {
       "type": "start_conversation",
       "text": "text"
     },
@@ -772,8 +777,16 @@
       "height": 2.0
     },
     {
+      "type": "measure_workspace",
+      "height": 2.0
+    },
+    {
       "type": "measure_onboarding",
       "height": 2.0
+    },
+    {
+      "type": "open_status_line",
+      "id": "00000000-0000-0000-0000-0000000000a1"
     },
     {
       "type": "set_memory_enabled",
