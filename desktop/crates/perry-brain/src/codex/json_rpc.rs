@@ -67,7 +67,7 @@ struct State {
 
 struct Inner {
     state: Mutex<State>,
-    writer: tokio::sync::Mutex<Writer>,
+    writer: Arc<tokio::sync::Mutex<Writer>>,
     reader: Mutex<Option<Reader>>,
     reader_task: Mutex<Option<cancel::TaskHandle<()>>>,
     stamps_version: bool,
@@ -114,7 +114,7 @@ impl JsonRpcConnection {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
-                writer: tokio::sync::Mutex::new(Box::new(write)),
+                writer: Arc::new(tokio::sync::Mutex::new(Box::new(write))),
                 reader: Mutex::new(Some(Box::new(read))),
                 reader_task: Mutex::new(None),
                 stamps_version,
@@ -219,6 +219,18 @@ impl JsonRpcConnection {
     }
 
     pub async fn request(&self, method: &str, params: JsonValue) -> Result<JsonValue, BrainError> {
+        let reply = self.send_request(method, params).await?;
+        tokio::select! {
+            outcome = reply => outcome,
+            _ = cancel::cancelled() => Err(BrainError::Cancelled),
+        }
+    }
+
+    pub(super) async fn send_request(
+        &self,
+        method: &str,
+        params: JsonValue,
+    ) -> Result<impl Future<Output = Result<JsonValue, BrainError>> + Send + use<>, BrainError> {
         let (id, receiver) = {
             let mut state = lock(&self.inner.state);
             if state.closed {
@@ -233,23 +245,24 @@ impl JsonRpcConnection {
             state.pending.insert(format!("n:{id}"), sender);
             (id, receiver)
         };
-        struct Pending<'a>(&'a Inner, String);
-        impl Drop for Pending<'_> {
+        struct Pending(Arc<Inner>, String);
+        impl Drop for Pending {
             fn drop(&mut self) {
                 lock(&self.0.state).pending.remove(&self.1);
             }
         }
-        let _guard = Pending(&self.inner, format!("n:{id}"));
+        let pending = Pending(self.inner.clone(), format!("n:{id}"));
         let message = JsonValue::object([
             ("id", JsonValue::Number(id as f64)),
             ("method", JsonValue::string(method)),
             ("params", params),
         ]);
-        self.write(message).await?;
-        tokio::select! {
-            outcome = receiver => outcome.unwrap_or_else(|_| Err(BrainError::JsonRpc(JsonRpcError::closed()))),
-            _ = cancel::cancelled() => Err(BrainError::Cancelled),
-        }
+        let written = self.begin_write(message).await?;
+        Ok(async move {
+            let _guard = pending;
+            written.await.map_err(std::io::Error::other)??;
+            receiver.await.unwrap_or_else(|_| Err(BrainError::JsonRpc(JsonRpcError::closed())))
+        })
     }
 
     pub async fn notify(&self, method: &str, params: JsonValue) -> Result<(), BrainError> {
@@ -272,6 +285,14 @@ impl JsonRpcConnection {
     }
 
     async fn write(&self, message: JsonValue) -> Result<(), BrainError> {
+        self.begin_write(message).await?.await.map_err(std::io::Error::other)??;
+        Ok(())
+    }
+
+    async fn begin_write(
+        &self,
+        message: JsonValue,
+    ) -> Result<tokio::task::JoinHandle<std::io::Result<()>>, BrainError> {
         let message = match message {
             JsonValue::Object(mut fields) if self.inner.stamps_version => {
                 fields.insert("jsonrpc".into(), JsonValue::string("2.0"));
@@ -281,10 +302,24 @@ impl JsonRpcConnection {
         };
         let mut data = message.data();
         data.push(b'\n');
-        let mut writer = self.inner.writer.lock().await;
-        writer.write_all(&data).await?;
-        writer.flush().await?;
-        Ok(())
+        let mut writer = self.inner.writer.clone().lock_owned().await;
+        cancel::check()?;
+        if self.is_closed() {
+            return Err(BrainError::JsonRpc(JsonRpcError::closed()));
+        }
+        // Once admitted, the entire frame owns the writer even if its caller stops.
+        let connection = self.clone();
+        Ok(tokio::spawn(async move {
+            let result = async {
+                writer.write_all(&data).await?;
+                writer.flush().await
+            }
+            .await;
+            if result.is_err() {
+                connection.close();
+            }
+            result
+        }))
     }
 
     fn finish_closed(&self) {
