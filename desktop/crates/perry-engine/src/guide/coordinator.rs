@@ -16,7 +16,7 @@ use perry_contract::state::guide_controls::GuideControlsSlice;
 use perry_contract::ui::Cue;
 use perry_core::date::Date;
 use perry_core::transcript_store::TranscriptOutcome;
-use perry_drivers::models::screen::{ScreenCapturedWindow, ScreenTargetHint, ScreenWorkerScope};
+use perry_drivers::models::screen::{ScreenCapturedWindow, ScreenDriverError, ScreenTargetHint, ScreenWorkerScope};
 use perry_drivers::screen_worker::ScreenWorker;
 use perry_guide::ax_models::{AXElementFrame, Point as AxPoint};
 use perry_guide::guide_engine::{AdvanceResult, GuideEngine};
@@ -902,11 +902,11 @@ impl GuideSessionCoordinator {
             scope.bind(engine.clone());
         }
         scope.target_store.set(Some(target_hint.clone()));
-        self.yield_frontmost(&target_hint).await;
-        if !self.guide_is_current(guide.id) || cancel.is_cancelled() {
-            return;
-        }
         let run = async {
+            self.yield_frontmost(&target_hint).await?;
+            if !self.guide_is_current(guide.id) || cancel.is_cancelled() {
+                return Err(Failure::Cancelled);
+            }
             if full {
                 let capture = match &self.inner.services.full_guide_capture_loader {
                     Some(loader) => loader(worker.clone(), target_hint.clone())
@@ -967,24 +967,36 @@ impl GuideSessionCoordinator {
         }
     }
 
-    async fn yield_frontmost(&self, target: &ScreenTargetHint) {
+    async fn yield_frontmost(&self, target: &ScreenTargetHint) -> Result<(), Failure> {
+        use tokio::time::{Instant, sleep_until};
+
+        if target.process_id.is_none() && target.bundle_id.is_none() {
+            return Ok(());
+        }
         let workspace = &self.inner.services.workspace;
-        let me = workspace.current_process_id();
-        if workspace.frontmost().map(|app| app.process_id) != Some(me) {
-            return;
+        let matches_target = |app: &perry_platform::workspace::AppRef| match target.process_id {
+            Some(pid) => pid as u32 == app.process_id,
+            None => target.bundle_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&app.id)),
+        };
+        let not_in_front = || Failure::Other(ScreenDriverError::WindowNotInFront.to_string());
+        let front = workspace.frontmost().ok_or_else(not_in_front)?;
+        if matches_target(&front) {
+            return Ok(());
         }
-        let app = workspace.running_apps().into_iter().find(|app| {
-            target.process_id.is_some_and(|pid| pid as u32 == app.process_id)
-                || target.bundle_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&app.id))
-        });
-        let Some(app) = app else { return };
-        let _ = workspace.activate(&app);
-        for _ in 0..40 {
-            if workspace.frontmost().map(|front| front.process_id) == Some(app.process_id) {
-                break;
+        if front.process_id != workspace.current_process_id() {
+            return Err(not_in_front());
+        }
+        let app = workspace.running_apps().into_iter().find(matches_target).ok_or_else(not_in_front)?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        workspace.activate(&app).map_err(|_| not_in_front())?;
+        while Instant::now() < deadline {
+            let front = workspace.frontmost();
+            if front.is_some_and(|front| front.process_id == app.process_id) && Instant::now() < deadline {
+                return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            sleep_until(deadline.min(Instant::now() + Duration::from_millis(25))).await;
         }
+        Err(not_in_front())
     }
 
     async fn run_two_step_guide(&self, guide: &GuideSessionState, engine: &Arc<GuideEngine>) -> Result<(), Failure> {
