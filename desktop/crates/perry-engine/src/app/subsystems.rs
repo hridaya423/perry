@@ -270,6 +270,13 @@ impl Engine {
                 cloud_voices: RefCell::new(Default::default()),
             }),
         };
+        if let Some(support) = &engine.inner.config.support_directory
+            && let Err(error) = std::fs::create_dir_all(support.join("workspace"))
+        {
+            engine.inner.home.model().set_storage_error(Some(format!(
+                "Couldn’t prepare Perry’s work folder. File tasks won’t start until it exists. {error}"
+            )));
+        }
         let core = crate::app::core::build(crate::app::core::CoreParts {
             platform: &engine.inner.platform,
             config: &engine.inner.config,
@@ -1192,13 +1199,6 @@ impl Engine {
     /// actor's `LocalSet`.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
         let (core, features, interaction) = (self.core_ref(), self.features_ref(), self.interaction_ref());
-        if let Some(support) = &self.inner.config.support_directory
-            && let Err(error) = std::fs::create_dir_all(support.join("workspace"))
-        {
-            self.inner.home.model().set_storage_error(Some(format!(
-                "Couldn’t prepare Perry’s work folder. File tasks won’t start until it exists. {error}"
-            )));
-        }
         self.write_permissions();
         self.listen_for_notification_replies();
         self.listen_for_session_events();
