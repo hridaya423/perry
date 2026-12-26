@@ -499,6 +499,10 @@ impl HomeController {
         match event {
             ShellEvent::NewDraftChanged { text } => model.update_new_draft(text),
             ShellEvent::SubmitComposer { text, background } => {
+                let draft = model.state().new_conversation_draft.clone();
+                if !draft.is_empty() && draft != *text {
+                    return true;
+                }
                 let mode = if *background {
                     ComposerMode::Background
                 } else if only_acts(text) {
@@ -1461,7 +1465,7 @@ fn target_choice((target, application): (ScreenTargetHint, String)) -> TargetCho
 // SpokenSteps.onlyActs, restricted to unambiguous typed commands. Unknown clauses stay in Chat.
 pub(super) fn only_acts(text: &str) -> bool {
     use perry_guide::guide_support::{GuideIntentParser, Intent};
-    if text.contains(['?', '？'])
+    if text.contains(['?', '？', '(', ')', '—', '–', '…'])
         || matches!(GuideIntentParser::parse(text), Intent::Guide { .. } | Intent::ShowEverything { .. })
     {
         return false;
@@ -1474,6 +1478,9 @@ pub(super) fn only_acts(text: &str) -> bool {
         .replace([',', ';', ':', '!', '\n', '\r'], " then ");
     let mut needs_action = true;
     for word in lower.split_whitespace() {
+        if needs_action && !word.starts_with(char::is_alphabetic) {
+            return false;
+        }
         let token = word.trim_matches(|c: char| !c.is_alphanumeric());
         match token {
             "and" | "then" | "next" => {
@@ -1481,7 +1488,7 @@ pub(super) fn only_acts(text: &str) -> bool {
                 continue;
             }
             "please" if needs_action => continue,
-            "actually" | "wait" | "no" | "not" | "don't" | "dont" | "never" | "instead" | "cancel" | "undo"
+            "nothing" | "neither" | "kidding" | "joking" | "actually" | "wait" | "no" | "not" | "don't" | "dont" | "never" | "instead" | "cancel" | "undo"
             | "sorry" | "scratch" | "if" | "unless" | "when" | "until" | "after" | "before" | "or" | "without"
             | "except" | "maybe" | "but" | "how" | "what" | "what's" | "which" | "who" | "who's" | "whose" | "why"
             | "where" | "should" | "could" | "would" | "tell" | "work" | "calculate" | "find" | "check" | "look"
