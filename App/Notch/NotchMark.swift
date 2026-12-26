@@ -174,6 +174,8 @@ struct NotchMarkView: View {
     static let wing: CGFloat = 38
     static let padding: CGFloat = 10
 
+    static func width(over notch: CGSize?) -> CGFloat { (notch?.width ?? 150) + 4 + wing * 2 + NotchShape.closed.topRadius * 2 }
+
     @ObservedObject var model: NotchMarkModel
     let notch: CGSize?
     let height: CGFloat

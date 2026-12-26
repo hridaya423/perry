@@ -377,6 +377,14 @@ enum QuickPick {
 
     static func site(in goal: String) -> (name: String, address: String)? { place(in: goal).flatMap { sites[$0] } }
 
+    /// "Google" may still become "Google Docs", and "X" may become "Xcode".
+    static func mayBeCutShort(_ goal: String) -> Bool {
+        guard let name = place(in: goal) ?? appName(in: goal), !AppTools.isBrowserName(name) else { return false }
+        let start = name.count > 2 ? name + " " : name
+        func goesOn(_ other: String) -> Bool { other != name && other.hasPrefix(start) }
+        return sites.keys.contains(where: goesOn) || installedApps().contains { goesOn(PreparedText.key($0.deletingPathExtension().lastPathComponent)) }
+    }
+
     private static func place(in goal: String) -> String? {
         spokenGoal(goal).wholeMatch(of: #/(?:open(?: up)?|go(?: over)? to|visit|head(?: over)? to|take me to|bring up|navigate to|browse to)(?: the| my)?(?: (?:web)?(?:site|page))? (.+?)(?: (?:web)?(?:site|page))?/#)
             .map { String($0.1) }

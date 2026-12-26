@@ -36,6 +36,8 @@ final class VoiceMode {
         let input: any TalkSpeechInput
         let generation: Int
         var heard = ""
+        /// Everything the microphone picked up, Perry's own voice included.
+        var words = ""
         /// The talk session has it, and is acting on what it hears.
         var isTaken = false
         var hasEnded = false
@@ -214,6 +216,10 @@ final class VoiceMode {
 
     private func note(_ text: String) {
         guard let ear else { return }
+        // Two recognizers listen. The slower one repeats words that were heard before, and the faster one leaves out the punctuation.
+        let new = Self.words(text), known = Self.words(ear.words)
+        guard new.count > known.count || !known.starts(with: new) || new == known && text.count > ear.words.count else { return }
+        self.ear?.words = text
         if ear.isTaken { self.ear?.heard = text }
         let said = withoutEcho(text)
         if !said.isEmpty { show(said, isHearing: true, for: .seconds(3)) }

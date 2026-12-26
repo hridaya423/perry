@@ -58,7 +58,7 @@ struct SpokenSteps: Equatable {
     private static let reworded: Set<String> = [
         "while", "until", "till", "til", "after", "when", "once", "there", "can", "could", "would", "will", "i", "i'd", "you", "let's", "let", "ahead", "on",
         "basically", "first", "now", "okay", "ok", "alright", "right", "well", "yeah", "please", "just", "like", "also", "or", "if", "real", "me", "head", "hop",
-        "jump", "navigate", "back", "over", "in", "into", "onto", "inside", "get", "visit", "up", "keep", "scrolling",
+        "jump", "navigate", "back", "over", "in", "into", "onto", "inside", "get", "visit", "up", "keep", "scrolling", "look",
     ]
 
     private static func reword(_ said: String) -> String {
@@ -73,6 +73,7 @@ struct SpokenSteps: Equatable {
             .replacing(#/(?i)[,.]?\s*\b(?:and )?(?:after that|(?:once|when|after) (?:you|that|it)(?:'re|'s|'ve| are| is| have| has)? (?:there|in|done|open|opens|opened|loads|loaded|up)|from there)\b[,.]*/#, with: ", then")
             .replacing(#/(?i)\b(?:can|could|would|will) you (?:(?:please|also|just) )*/#, with: "")
             .replacing(#/(?i)(^\s*|[,.;:?!]\s*|\b(?:and|then|so) )(?:(?:i mean|you know|i(?:'d| would) like (?:you )?to|i (?:want|need) (?:you )?to|i wanna|let's|let us|go ahead and|go on(?=,)|basically|first of all|first|now|okay|ok|alright|right|well|yeah|please|just|like|also)\b[,.]*\s*)+(?=\w)/#) { $0.1 }
+            .replacing(#/(?i)\b(?:look|have a look|take a look)(?: (?:through|around|over|at))?(?: (?:it|them|that|there))?,? and (?=(?:then )?(?:go|open|click|switch|scroll)\b)/#, with: "")
             .replacing(#/(?i),? (?:or something(?: like that)?|or whatever|if you can|if possible|real quick|for me)(?=\s*(?:[,.;?!]|$|\band\b|\bthen\b))/#, with: "")
             .replacing(#/(?i)\b(?:head|hop|jump|navigate|go|get)(?: (?:back|on|over|in))* to (?=\w)/#, with: "go to ")
             .replacing(#/(?i)\b(?:go|hop|jump|get|head)(?: back)? (?:on|onto|into|inside) (?!(?:and|then|with|a|to)\b)(?=\w)/#, with: "go to ")
@@ -101,10 +102,19 @@ struct SpokenSteps: Equatable {
     /// The opening steps that are certain: the user has already moved on to the next one. "Click save and close" could be one
     /// button, so a new verb alone isn't enough, unless the step before it opens an app by its full name.
     static func ready(_ heard: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
-        guard !heard.contains(where: \.isNewline), !isTakenBack(heard) else { return [] }
+        guard !heard.contains(where: \.isNewline) else { return [] }
+        if isTakenBack(heard) { return beforeSecondThoughts(heard, opensApp: opensApp) }
         var clauses = clauses(stepText(withoutFillers(heard)), opensApp: opensApp)
         if let last = clauses.last, words(last).count < 2, clauses.count < 2 || !opensApp(clauses[clauses.count - 2]) { clauses.removeLast() }
         return Array(clauses.dropLast().prefix { isPress($0) && !isUnfinished($0) })
+    }
+
+    /// "Go to Gmail, go to spam. Actually, change my account" may take back going to spam, and still means Gmail.
+    private static func beforeSecondThoughts(_ heard: String, opensApp: (String) -> Bool) -> [String] {
+        guard let thought = heard.firstRange(of: #/(?i)\b(?:and |but |so |then )*actually\b/#) else { return [] }
+        let before = String(heard[..<thought.lowerBound])
+        guard !before.isEmpty, !isTakenBack(before), regrets.subtracting(["actually"]).isDisjoint(with: words(heard)) else { return [] }
+        return Array(clauses(stepText(withoutFillers(before)), opensApp: opensApp).dropLast().prefix { isPress($0) && !isUnfinished($0) && (movesBetweenScreens($0) || opensApp($0)) })
     }
 
     /// The step being said right now, with every step before it certain. Only moving around, which is harmless even if more
@@ -114,7 +124,7 @@ struct SpokenSteps: Equatable {
         let clauses = clauses(stepText(withoutFillers(heard)), opensApp: opensApp)
         guard let last = clauses.last, ready(heard, opensApp: opensApp).count == clauses.count - 1 else { return nil }
         if last.hasPrefix("open "), opensApp(last), QuickPick.launch(last)?.call.name == AppTools.launchName { return (last, clauses.count - 1, true) }
-        if QuickPick.scroll(last) != nil { return (last, clauses.count - 1, true) }
+        if QuickPick.scroll(last) != nil || opensApp(last) { return (last, clauses.count - 1, true) }
         guard movesBetweenScreens(last), !last.hasPrefix("open "), isPress(last), !isUnfinished(last), !isConsequential(last) else { return nil }
         return (last, clauses.count - 1, false)
     }
@@ -135,6 +145,11 @@ struct SpokenSteps: Equatable {
     private static let questionWords: Set<String> = ["what", "what's", "which", "who", "who's", "whose", "how", "when", "where", "why"]
 
     static func joined(_ steps: [String]) -> String { steps.joined(separator: ", then ") }
+
+    /// "I mean, actually" is only a start.
+    static func saysNothingYet(_ goal: String) -> Bool {
+        words(withoutFillers(goal)).count { !chatter.contains($0) && !joiners.contains($0) && !regrets.contains($0) } < 2
+    }
 
     /// "Look up laconic and tell me what it means" ends in a question. Perry does the steps, and a model answers from what they show.
     var endsInAQuestion: Bool {
@@ -269,6 +284,8 @@ struct SpokenSteps: Equatable {
             current.append(tokens[index])
             index += 1
         }
+        // "Go to spam and" is still going to spam.
+        while current.count > 1, let last = current.last, joiners.contains(words(last).joined()) { current.removeLast() }
         close()
         return clauses
     }
@@ -293,7 +310,8 @@ struct EarlySteps {
     enum Source: CaseIterable { case decoder, recognizer }
 
     private(set) var done: [Done] = []
-    private(set) var latest = ""
+    private(set) var latest = "" { didSet { if latest != oldValue { changes += 1 } } }
+    private(set) var changes = 0
     private let opensApp: (String) -> Bool
     private var heard: [Source: String] = [:]
     private var notFound: Set<String> = []
@@ -311,7 +329,7 @@ struct EarlySteps {
     var next: String? { next(opensApp: opensApp) }
 
     private func next(opensApp: (String) -> Bool) -> String? {
-        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
+        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) || SpokenSteps.ready($0, opensApp: opensApp).count > done.count }) else { return nil }
         for source in Source.allCases {
             let ready = SpokenSteps.ready(heard[source] ?? "", opensApp: opensApp)
             if ready.count > done.count, zip(done, ready).allSatisfy({ SpokenSteps.same($0.step, $1) }), !notFound.contains(ready[done.count]) {

@@ -94,7 +94,7 @@ final class EarlyTalkTests: XCTestCase {
             }
             return self.canPlan
         }
-        services.askAhead = { goal, _ in self.askedAhead.append(goal) }
+        services.askAhead = { goal, _, _ in self.askedAhead.append(goal) }
         services.repin = { self.pins += 1 }
         services.hasSteerableTasks = { self.steerable }
         let talk = TalkSession(sessionController: session, overlayState: PerryCursorState(), output: output, services: services)

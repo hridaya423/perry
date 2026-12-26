@@ -42,6 +42,7 @@ final class SpokenStepsTests: XCTestCase {
             ("Open X or something, go on to bookmarks, keep scrolling until you see a post by me", ["open x", "go to bookmarks", "scroll down", find]),
             ("Yeah, can you hop on YouTube real quick. When it loads, go into subscriptions", ["go to youtube", "go to subscriptions"]),
             ("Go to, go to X, then visit bookmarks and scroll up until you reach the top", ["go to x", "go to bookmarks", "scroll up", "scroll to the top"]),
+            ("So can you go to my browser and then I want you to go to my Gmail and then I want you to look through and go to spam and", ["go to my browser", "go to my gmail", "go to spam"]),
             ("Open X and find the post where I said what I want to do", ["open x", "find the post where i said what i want to do"]),
             ("Open Notes and type I mean let's head to the beach", ["open notes", "type i mean let's head to the beach"]),
         ]
@@ -49,6 +50,9 @@ final class SpokenStepsTests: XCTestCase {
             XCTAssertEqual(SpokenSteps(text).steps, steps, text)
             XCTAssertEqual(SpokenSteps.ready(text) { QuickPick.launch($0) != nil }, Array(steps.dropLast()), text)
         }
+        // What came before the last step is not taken back by a second thought about it.
+        let thought = "Can you go to my browser and then go to my Gmail and then go to spam. And actually, um, change my account, go to good 2123"
+        XCTAssertEqual(SpokenSteps.ready(thought), ["go to my browser", "go to my gmail"])
         for text in ["Open X, actually open YouTube, go to history", "Open X and find my post, no wait", "Open Clock until it's late then go to Calendar"] {
             XCTAssertEqual(SpokenSteps.ready(text), [], text)
         }

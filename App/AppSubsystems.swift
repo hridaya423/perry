@@ -236,10 +236,10 @@ final class AppSubsystems {
                     let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
                     return await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
                 },
-                askAhead: { [unowned self] goal, observation in
+                askAhead: { [unowned self] goal, done, observation in
                     guard PerryPreferences.actsWhileTalking else { return }
                     let threadID = self.homeController.spokenThread(for: .init(observation.processID, observation.windowID))
-                    await self.agentCoordinator.askAhead(goal, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
+                    await self.agentCoordinator.askAhead(goal, after: done, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
                 },
                 lookFor: { step, hint in
                     guard VerifiedPlanTool.enabled else { return }

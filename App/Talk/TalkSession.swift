@@ -69,7 +69,7 @@ final class TalkSession: ObservableObject {
         /// False when the request needs the main brain.
         var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Bool)?
         /// Asks the main brain for its first move, which waits until the user lets go.
-        var askAhead: ((String, GuideObservation) async -> Void)?
+        var askAhead: ((_ heard: String, _ done: [EarlySteps.Done], GuideObservation) async -> Void)?
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         var stopLookingEarly: (() -> Void)?
@@ -399,7 +399,7 @@ final class TalkSession: ObservableObject {
         let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
         let key = SpokenNumbers.rehearsalKey(goal)
         // The slower recognizer repeats words the faster one already sent.
-        let canPlan = OnePlan.eligible(goal), canAsk = !isFinal && done.isEmpty && services.askAhead != nil && AgentCoordinator.canAskAhead(goal)
+        let canPlan = OnePlan.eligible(goal), canAsk = !isFinal && services.askAhead != nil && !SpokenSteps.saysNothingYet(goal) && AgentCoordinator.canAskAhead(goal)
         guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), canPlan || canAsk,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         // The same words again are the same question, and cancelling it would throw away the answer on its way.
@@ -415,14 +415,17 @@ final class TalkSession: ObservableObject {
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
             if canPlan, await plan(goal, pinned, isFinal) { return }
+            // With a key to let go of, a pause is nearly always the end. Without one, people stop to think.
+            if self?.isAlwaysOn == true { try? await Task.sleep(for: Self.thoughtTime, tolerance: .zero) }
             guard canAsk, let self, !Task.isCancelled, input?.isPausing == true, asks < Self.maxAsks else { return }
             asks += 1
-            await services.askAhead?(goal, observation)
+            await services.askAhead?(heard, early.done, observation)
         }
     }
 
     private static let maxPlans = 10
     private static let maxAsks = 2
+    private static let thoughtTime: Duration = .milliseconds(200)
     private static let longestWait: Duration = .milliseconds(400)
 
     /// A question about half a sentence is thrown away, and each one costs the user a model call. More words cancel this wait.
@@ -434,11 +437,32 @@ final class TalkSession: ObservableObject {
     }
 
     /// The words before a step can still change for a moment after they are heard.
-    private static let steadyTime: Duration = .milliseconds(140)
+    private static let steadyTime: Duration = .milliseconds(60)
     /// "Open Photo" may still become "open Photo Booth".
     private static let appSteadyTime: Duration = .milliseconds(300)
     /// "Go to settings" may still become "go to settings and privacy".
-    private static let nameSteadyTime: Duration = .milliseconds(600)
+    private static let nameSteadyTime: Duration = .milliseconds(300)
+    private static let pausedSteadyTime: Duration = .milliseconds(120)
+
+    /// Returns at once when new words make the step another one.
+    private func waitUntilSteady(_ step: String) async -> Bool {
+        let started = ContinuousClock.now
+        var changes = early.changes
+        let limit: Duration = if early.next != nil { Self.steadyTime }
+            else if let said = early.beingSaid, said.isWhole { QuickPick.mayBeCutShort(said.step) ? Self.appSteadyTime : Self.steadyTime }
+            else { Self.nameSteadyTime }
+        while !Task.isCancelled, phase == .listening {
+            if early.changes != changes {
+                changes = early.changes
+                if early.next != nil || early.beingSaid?.step != step { return true }
+            }
+            let waited = ContinuousClock.now - started
+            if waited >= limit || waited >= Self.pausedSteadyTime && input?.isPausing == true { return true }
+            guard (try? await Task.sleep(for: min(limit - waited, .milliseconds(20)), tolerance: .zero)) != nil else { return false }
+        }
+        return false
+    }
+
     /// A site goes on drawing itself after the browser says it has loaded.
     private static let drawingTime: Duration = .seconds(6)
 
@@ -449,9 +473,9 @@ final class TalkSession: ObservableObject {
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         earlyTask = Task { @MainActor [weak self] in
             while self?.phase == .listening, let step = self?.early.next ?? self?.early.beingSaid?.step {
-                let steady = self?.early.next != nil ? Self.steadyTime : self?.early.beingSaid?.isWhole == true ? Self.appSteadyTime : Self.nameSteadyTime
-                guard (try? await Task.sleep(for: steady, tolerance: .zero)) != nil, self?.phase == .listening else { break }
-                guard self?.early.next == step || self?.early.beingSaid?.step == step else { continue }
+                let wasCertain = self?.early.next == step
+                guard await self?.waitUntilSteady(step) == true else { break }
+                guard self?.early.next == step || wasCertain == false && self?.early.beingSaid?.step == step else { continue }
                 self?.actingEarly = true
                 let outcome = await act(step, self?.early.done.isEmpty == false)
                 guard !Task.isCancelled, let self else { return }

@@ -650,7 +650,7 @@ final class AgentCoordinator: ObservableObject {
             turn.finish = .completed
             return
         }
-        let ahead = quick == nil && speechPreparation == nil && earlyReceipts.isEmpty && pendingSteers[threadID] == nil
+        let ahead = quick == nil && speechPreparation == nil && pendingSteers[threadID] == nil
             ? await earlyTurn(for: goal, spatial: spatial, threadID: threadID) : nil
         if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
             if selected.capabilities.contains(.vision) {
@@ -798,24 +798,26 @@ final class AgentCoordinator: ObservableObject {
     }
 
     /// Asks for the first move while the user may still be talking. No tool runs: the answer waits until they let go, and is dropped if they said more.
-    func askAhead(_ goal: String, observation: GuideObservation, skill: String?, threadID: UUID) async {
+    func askAhead(_ goal: String, after done: [EarlySteps.Done] = [], observation: GuideObservation, skill: String?, threadID: UUID) async {
         guard !runningThreads.contains(threadID), pendingSteers[threadID] == nil,
               (try? GuideTargetValidator.requireUnprotected(observation)) != nil,
               let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)),
               selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools || selected.id == .claudeCode || selected.id == .antigravity else { return }
         let thread = await threads.thread(id: threadID) ?? PerryThread(id: threadID)
         guard thread.perryID == nil, thread.turns.reduce(0, { $0 + $1.question.utf8.count + $1.answer.utf8.count }) < Self.earlyHistoryLimit else { return }
-        await earlyTurns.ask(.init(goal: SpokenNumbers.rehearsalKey(goal), threadID: threadID, processID: observation.processID, windowID: observation.windowID)) { [weak self] in
-            await self?.firstMove(goal, observation: observation, skill: skill, thread: thread, selected: selected)
+        await earlyTurns.ask(.init(goal: SpokenNumbers.rehearsalKey(goal), done: done.map(\.step), threadID: threadID, processID: observation.processID, windowID: observation.windowID)) { [weak self] in
+            await self?.firstMove(goal, after: done, observation: observation, skill: skill, thread: thread, selected: selected)
         }
     }
 
-    private func firstMove(_ goal: String, observation: GuideObservation, skill: String?, thread: PerryThread, selected: any ModelProvider) async -> EarlyTurn? {
-        let spatial = SpatialContext(observation: observation, bindings: [], skill: skill), target = spatial.target
+    private func firstMove(_ goal: String, after done: [EarlySteps.Done], observation: GuideObservation, skill: String?, thread: PerryThread, selected: any ModelProvider) async -> EarlyTurn? {
+        var context = SpatialContext(observation: observation, bindings: [], skill: skill)
+        context.early = done
+        let spatial = context, target = spatial.target
         async let inputs = promptInputs(for: thread, about: goal)
         async let image = Self.fitWindow(observation)
         async let menus = MenuCommand.entries(target.processID)
-        let view = await WindowLook.look(screenIsChanging: false, waitsForList: !BusyApps.isAskedAbout(goal))
+        let view = await WindowLook.look(screenIsChanging: !done.isEmpty, waitsForList: !BusyApps.isAskedAbout(goal))
         guard !Task.isCancelled, var opening = try? await opening(
             goal, thread: thread, inputs: await inputs, selected: selected, mode: .talk, target: target, spatial: spatial,
             index: ElementIndex(elements: observation.observedElements), image: await image, view: view, menus: await menus, runID: nil
@@ -837,7 +839,7 @@ final class AgentCoordinator: ObservableObject {
     private func earlyTurn(for goal: String, spatial: SpatialContext?, threadID: UUID) async -> EarlyTurn? {
         defer { earlyTurns.forget() }
         guard let spatial, spatial.circledArea == nil, spatial.bindings.allSatisfy(\.isWindowLevel) else { return nil }
-        return await earlyTurns.answer(to: .init(goal: SpokenNumbers.rehearsalKey(goal), threadID: threadID, processID: spatial.observation.processID, windowID: spatial.observation.windowID), within: Self.earlyTurnLife) ?? nil
+        return await earlyTurns.answer(to: .init(goal: SpokenNumbers.rehearsalKey(goal), done: spatial.early.map(\.step), threadID: threadID, processID: spatial.observation.processID, windowID: spatial.observation.windowID), within: Self.earlyTurnLife) ?? nil
     }
 
     /// `index` is nil when a step was already found, so the model only hears about the window if that step fails.
@@ -895,9 +897,9 @@ final class AgentCoordinator: ObservableObject {
             contextParts.append("The microphone is always on, so this may be talk between people, or a video. If it clearly isn’t meant for you, do nothing and answer only with …")
         }
         if !earlyReceipts.isEmpty {
-            let isJustAsking = SpokenSteps(goal).onlyAsks(after: spatial?.early.map(\.step) ?? [])
-            contextParts.append("While the user was still speaking, you already did this: \(earlyReceipts.joined(separator: " ")) "
-                + (isJustAsking ? "Don’t do it again. Only the question is left." : "Do the rest."))
+            let spoken = SpokenSteps(goal), done = spatial?.early.map(\.step) ?? [], left = spoken.remaining(after: done)
+            contextParts.append("While the user was still speaking, you already did this: \(earlyReceipts.joined(separator: " ")) Don’t do it again. "
+                + (spoken.onlyAsks(after: done) ? "Only the question is left." : left.count == spoken.steps.count ? "Do the rest." : "What is left: \(SpokenSteps.joined(left))."))
         }
         if let target {
             let metadata = JSONValue.object([

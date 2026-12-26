@@ -29,6 +29,8 @@ public struct EndOfTurnDetector: Sendable {
         public var hardCap: TimeInterval = 2.5
         public var noSpeechAbort: TimeInterval = 8
         public var turnCap: TimeInterval = 60
+        /// Sound that brings no new words for this long is the room, not the user.
+        public var wordlessLimit: TimeInterval = 2
         public var widening: TimeInterval = 0.3
         public var maxWidenings = 3
         public var nearMiss = 0.6
@@ -49,6 +51,9 @@ public struct EndOfTurnDetector: Sendable {
     public private(set) var widenings = 0
     private let startedAt: TimeInterval
     private var floor: Double?
+    /// The quietest moment of each quarter second lately. Speech has gaps, so the lowest of them is the room.
+    private var quietest: [(slot: Int, level: Double)] = []
+    private var wordsChangedAt: TimeInterval?
     private var loudSince: TimeInterval?
     private var speaking = false
     private var lastVoiceAt: TimeInterval = 0
@@ -60,7 +65,7 @@ public struct EndOfTurnDetector: Sendable {
     public init(startedAt: TimeInterval, noiseFloor: Double? = nil, parameters: Parameters = Parameters()) {
         self.startedAt = startedAt
         self.parameters = parameters
-        floor = noiseFloor.map { 20 * log10(max($0, 1e-7)) }
+        floor = noiseFloor.map(Self.decibels)
     }
 
     public var isPending: Bool { pendingAnnounced }
@@ -91,8 +96,8 @@ public struct EndOfTurnDetector: Sendable {
 
     public mutating func frame(at t: TimeInterval, rms: Double) -> Event? {
         guard !finished else { return nil }
-        let level = 20 * log10(max(rms, 1e-7))
-        let floor = self.floor ?? level
+        let level = Self.decibels(rms)
+        let floor = max(self.floor ?? level, roomLevel(at: t, hearing: level))
         let loud = level > floor + parameters.onsetDecibels
         let voiced = level > floor + parameters.voicedDecibels
         if !voiced {
@@ -115,6 +120,7 @@ public struct EndOfTurnDetector: Sendable {
 
         if t - startedAt >= parameters.turnCap { return finish(.commit(.turnCap)) }
         if voiced {
+            if let wordsChangedAt, t - max(wordsChangedAt, lastWordEnd) >= parameters.wordlessLimit { return finish(.commit(.silence)) }
             return heardVoice(at: t)
         }
         let since = max(lastVoiceAt, lastWordEnd)
@@ -135,6 +141,7 @@ public struct EndOfTurnDetector: Sendable {
         guard !finished, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let changed = text != transcript
         transcript = text
+        if changed { wordsChangedAt = t }
         if lastWordEnd > self.lastWordEnd {
             self.lastWordEnd = lastWordEnd
         }
@@ -144,6 +151,20 @@ public struct EndOfTurnDetector: Sendable {
             return .resumed
         }
         return nil
+    }
+
+    /// No microphone is quieter than this. One that has just started sends zeros.
+    private static func decibels(_ rms: Double) -> Double { 20 * log10(max(rms, 1e-4)) }
+
+    private mutating func roomLevel(at t: TimeInterval, hearing level: Double) -> Double {
+        let slot = Int(t * 4)
+        if let last = quietest.last, last.slot == slot {
+            quietest[quietest.count - 1].level = min(last.level, level)
+        } else {
+            quietest.removeAll { slot - $0.slot > 8 }
+            quietest.append((slot, level))
+        }
+        return quietest.count > 8 ? quietest.map(\.level).min() ?? level : -.infinity
     }
 
     private mutating func startSpeech(at t: TimeInterval) -> Event {
