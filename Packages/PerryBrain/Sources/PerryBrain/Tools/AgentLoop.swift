@@ -1064,11 +1064,36 @@ public actor AgentLoop {
         var hasher = Hasher()
         for part in result.content {
             switch part {
-            case .text(let text): hasher.combine(text.replacing(#/[\d.]+ s after your last step/#, with: ""))
+            case .text(let text): hasher.combine(withoutElapsedTime(text))
             case .image(let data, _): hasher.combine(data)
             }
         }
         return hasher.finalize()
+    }
+
+    private static func withoutElapsedTime(_ text: String) -> String {
+        var kept = text.startIndex
+        var output = ""
+        // Searching from every digit retries the entire run when the suffix is missing.
+        for suffix in text.ranges(of: " s after your last step") {
+            var start = suffix.lowerBound
+            while start > kept {
+                let previous = text.index(before: start)
+                let character = text[previous]
+                if character.isASCII {
+                    guard character == "." || character.isWholeNumber else { break }
+                } else if text[previous..<start].wholeMatch(of: #/[\d.]/#) == nil {
+                    break
+                }
+                start = previous
+            }
+            guard start < suffix.lowerBound else { continue }
+            output += text[kept..<start]
+            kept = suffix.upperBound
+        }
+        guard kept != text.startIndex else { return text }
+        output += text[kept...]
+        return output
     }
 
     private func unwrapped(_ call: ToolCall) -> ToolCall { menu?.unwrap(call) ?? call }
