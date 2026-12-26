@@ -268,7 +268,8 @@ impl Accessibility for SystemAccessibility {
                 "Wayland gives windows no position on the desktop, so Perry cannot find what is at a point".into(),
             ));
         };
-        let physical = x11.layout().to_physical_point(point);
+        let layout = x11.layout();
+        let physical = layout.to_physical_point(point);
         let frame = self
             .atspi
             .frames(&application)
@@ -281,21 +282,15 @@ impl Accessibility for SystemAccessibility {
         let parent = self.atspi.parent(&hit);
         let parent_is_application = parent.as_ref().is_none_or(|parent| self.atspi.role_name(parent) == "application");
         let order = neighbourhood(hit, parent, parent_is_application, |node| self.atspi.children(node));
-        Ok(order
+        Ok(self
+            .atspi
+            .describe(&order)
             .into_iter()
-            .filter_map(|node| {
-                let frame = self.atspi.extents(&node)?;
-                let role = self.atspi.role_name(&node);
-                let label = self.atspi.name(&node);
-                Some(NearbyElement {
-                    is_secure: atspi_is_secure(&role),
-                    role,
-                    label: Some(label).filter(|label| !label.is_empty()),
-                    frame: match &self.x11 {
-                        Some(x11) => x11.layout().to_logical_rect(frame),
-                        None => frame,
-                    },
-                })
+            .map(|(frame, role, label)| NearbyElement {
+                is_secure: atspi_is_secure(&role),
+                role,
+                label: Some(label).filter(|label| !label.is_empty()),
+                frame: layout.to_logical_rect(frame),
             })
             .collect())
     }
