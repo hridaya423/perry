@@ -1,15 +1,16 @@
 <script lang="ts">
   import { app, dispatch } from "../../lib/bridge.svelte.ts";
-  import { pcKeys } from "../../lib/gesture.ts";
   import Icon from "../../components/Icon.svelte";
   import InkButton from "../../components/InkButton.svelte";
+  import type { Snippet } from "svelte";
+  import Advanced from "./Advanced.svelte";
+  import Toggle from "./Toggle.svelte";
   import Card from "./Card.svelte";
   import Row from "./Row.svelte";
-  import Scroll from "./Scroll.svelte";
 
+  let { children }: { children: Snippet } = $props();
   const state = $derived(app.state!);
   const preferences = $derived(state.settings.preferences);
-  const meter = $derived(state.settings.mic_meter);
   const replacements = $derived(state.settings.replacements);
   let spoken = $state("");
   let replacement = $state("");
@@ -26,21 +27,15 @@
   ];
 </script>
 
-<Scroll>
-  <Card title="Input" footer={meter.problem ? pcKeys(meter.problem) : null}>
-    <Row title="Microphone" detail="Perry listens on your system’s default microphone.">
-      <span class="t-body secondary-text">Automatic</span>
-    </Row>
-    <Row title="Level">
-      <div class="bars" role="img" aria-label={meter.is_running ? `Microphone level, ${Math.round(meter.level * 100)} percent` : "Microphone level, not testing"}>{#each Array(18) as _, index}<span class="bar" class:lit={index < meter.level * 18}></span>{/each}</div>
-      <InkButton tier="secondary" size="small" label={meter.is_running ? "Stop" : "Test"} onclick={() => dispatch(meter.is_running ? { type: "mic_meter_stop" } : { type: "mic_meter_start", device_id: preferences.dictation_input_device_id })} />
-    </Row>
-    <Row title="Language">
-      <select class="t-body popup" aria-label="Language" value={preferences.dictation_language} onchange={(event) => dispatch({ type: "set_preference", key: "perry.dictation.language", value: event.currentTarget.value })}>
-        {#each languages as [code, name]}<option value={code}>{name}</option>{/each}
-      </select>
-    </Row>
-  </Card>
+<Card title="Listening">
+  <Toggle title="Say “hey Perry” to wake" detail="Listens on this PC for the phrase and keeps no transcript." on={preferences.wake_word_enabled} key="perry.wakeWord.enabled" />
+  <Row title="Language">
+    <select class="t-body popup" aria-label="Language" value={preferences.dictation_language} onchange={(event) => dispatch({ type: "set_preference", key: "perry.dictation.language", value: event.currentTarget.value })}>
+      {#each languages as [code, name]}<option value={code}>{name}</option>{/each}
+    </select>
+  </Row>
+</Card>
+<Advanced>
   <Card title="Replacements" footer="When you say the first phrase, Perry types the second.">
     {#each replacements as entry (entry.spoken)}
       <div class="entry t-body">
@@ -56,12 +51,10 @@
       <InkButton tier="secondary" size="small" label="Add" type="submit" disabled={!ready} />
     </form>
   </Card>
-</Scroll>
 
+  {@render children()}
+</Advanced>
 <style>
-  .bars { display: flex; gap: 3px; margin-right: 4px; }
-  .bar { width: 4px; height: 14px; border-radius: 2px; background: rgba(255, 255, 255, 0.14); transition: background-color 60ms linear; }
-  .bar.lit { background: var(--accent); }
   .add { display: flex; align-items: center; gap: 8px; padding: var(--space-section) var(--space-panel); }
   .add input { flex: 1; min-width: 0; }
   .entry { display: flex; align-items: center; gap: 8px; padding: var(--space-section) var(--space-panel); }

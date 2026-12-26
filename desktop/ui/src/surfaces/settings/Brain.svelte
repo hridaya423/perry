@@ -384,28 +384,28 @@
       </Row>
     </Card>
   {/if}
-  <Card title="Coding agents" footer={agentsFooter}>
-    {#each brain.runtime_commands as runtime (runtime.name)}
-      <div class="agent"><StatusMark kind={runtime.ready ? "ok" : "attention"} /><span class="text"><span class="t-body">{runtime.name}</span><span class="t-secondary secondary-text">{pcKeys(runtime.status)}</span>{#if runtime.sign_in_here}<span class="t-secondary secondary-text">Sign in with ChatGPT under Brain above.</span>{/if}</span></div>
-    {/each}
-    <Row title="Status"><InkButton tier="secondary" size="small" label="Check again" onclick={() => dispatch({ type: "refresh_setup_states" })} /></Row>
-  </Card>
-  <Card title="Screen control" footer="Lets Perry see your screen and act in other apps.">
-    <p class="t-body secondary-text screen" aria-label="Screen control status">{app.state!.settings.screen_status ?? "Checking…"}</p>
-  </Card>
-  {#if commands.length}
-    <Advanced>
-      <Card>
-        {#each commands as runtime (runtime.name)}
-          <Row title={runtime.name}>
-            {#if runtime.sign_in}<InkButton tier="secondary" size="small" label={copied === runtime.sign_in ? "Copied" : "Copy sign-in"} onclick={() => copy(runtime.sign_in!)} />{/if}
-            {#if runtime.sign_out}<InkButton tier="secondary" size="small" label={copied === runtime.sign_out ? "Copied" : "Copy sign-out"} onclick={() => copy(runtime.sign_out!)} />{/if}
-          </Row>
-        {/each}
-        <Row title="Run the copied command in a terminal, then choose Check again."><InkButton tier="secondary" size="small" label="Open Terminal" onclick={openTerminal} /></Row>
-      </Card>
-    </Advanced>
-  {/if}
+  <Advanced>
+    <Card title="Coding agents" footer={agentsFooter}>
+      {#each brain.runtime_commands as runtime (runtime.name)}
+        <div class="agent"><StatusMark kind={runtime.ready ? "ok" : "attention"} /><span class="text"><span class="t-body">{runtime.name}</span><span class="t-secondary secondary-text">{pcKeys(runtime.status)}</span>{#if runtime.sign_in_here}<span class="t-secondary secondary-text">Sign in with ChatGPT under Brain above.</span>{/if}</span></div>
+      {/each}
+      <Row title="Status"><InkButton tier="secondary" size="small" label="Check again" onclick={() => dispatch({ type: "refresh_setup_states" })} /></Row>
+    </Card>
+    <Card title="Screen control" footer="Lets Perry see your screen and act in other apps.">
+      <p class="t-body secondary-text screen" aria-label="Screen control status">{app.state!.settings.screen_status ?? "Checking…"}</p>
+    </Card>
+    {#if commands.length}
+        <Card>
+          {#each commands as runtime (runtime.name)}
+            <Row title={runtime.name}>
+              {#if runtime.sign_in}<InkButton tier="secondary" size="small" label={copied === runtime.sign_in ? "Copied" : "Copy sign-in"} onclick={() => copy(runtime.sign_in!)} />{/if}
+              {#if runtime.sign_out}<InkButton tier="secondary" size="small" label={copied === runtime.sign_out ? "Copied" : "Copy sign-out"} onclick={() => copy(runtime.sign_out!)} />{/if}
+            </Row>
+          {/each}
+          <Row title="Run the copied command in a terminal, then choose Check again."><InkButton tier="secondary" size="small" label="Open Terminal" onclick={openTerminal} /></Row>
+        </Card>
+    {/if}
+  </Advanced>
 </Scroll>
 
 {#if failure}

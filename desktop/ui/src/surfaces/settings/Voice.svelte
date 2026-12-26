@@ -2,10 +2,9 @@
   import { onMount } from "svelte";
   import { app, dispatch } from "../../lib/bridge.svelte.ts";
   import type { PreferenceKey, VoiceService } from "../../../contract.ts";
-  import Icon from "../../components/Icon.svelte";
+  import Dictation from "./Dictation.svelte";
   import InkButton from "../../components/InkButton.svelte";
   import Slider from "../../components/Slider.svelte";
-  import StatusMark from "../../components/StatusMark.svelte";
   import Card from "./Card.svelte";
   import Row from "./Row.svelte";
   import Scroll from "./Scroll.svelte";
@@ -55,17 +54,9 @@
     dispatch({ type: "voice_key_submit", text: pasted });
     pasted = "";
   }
-  const pronunciations = $derived(state.settings.pronunciations);
-  let written = $state("");
-  let spoken = $state("");
-  const ready = $derived(written.trim() !== "" && spoken.trim() !== "");
-
-  function add() {
-    if (!ready) return;
-    const name = written.trim();
-    dispatch({ type: "add_pronunciation", written: name, spoken: spoken.trim() });
-    dispatch({ type: "say_pronunciation", written: name });
-    written = spoken = "";
+  function selectVoice(id: string) {
+    dispatch({ type: "voice_select", id });
+    dispatch({ type: "voice_preview", voice_id: id });
   }
 </script>
 
@@ -81,17 +72,17 @@
           {#each cloud as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
         </select>
       </Row>
-      {#each voices as voice (voice.id)}
-        <div class="option">
-          <button class="pressable say" aria-label="Preview {voice.name}" onclick={() => dispatch({ type: "voice_preview", voice_id: voice.id })}><span class="disc"><Icon name="play.fill" size={9} /></span></button>
-          <button class="pressable voice t-body" aria-pressed={voice.selected} aria-label={voice.name} onclick={() => dispatch({ type: "voice_select", id: voice.id })}>
-            <span>{voice.name}</span>
-            {#if voice.detail}<span class="secondary-text detail">{voice.detail}</span>{/if}
-            <span class="grow"></span>
-            {#if voice.selected}<StatusMark kind="ok" />{/if}
-          </button>
-        </div>
-      {/each}
+      {#if voices.length}
+        <Row title="Sounds like">
+          <select class="t-body popup" aria-label="Sounds like" value={voices.find(voice => voice.selected)?.id ?? ""}
+            onchange={(event) => selectVoice(event.currentTarget.value)}>
+            <option disabled value="">Choose a voice</option>
+            {#each voices as voice (voice.id)}
+              <option value={voice.id}>{voice.name}{voice.detail ? ` (${voice.detail})` : ""}</option>
+            {/each}
+          </select>
+        </Row>
+      {/if}
       {#if service}
         {#if keySaved}
           <Row title="{service.name} key" detail="Saved in this PC’s credential store.">
@@ -118,84 +109,61 @@
       </Row>
     {/if}
   </Card>
-  <Card title="Pronunciations" footer="Perry says these names your way and hears them better too.">
-    {#each pronunciations as entry (entry.written)}
-      <div class="entry t-body">
-        <button class="pressable say" aria-label="Say {entry.written}" onclick={() => dispatch({ type: "say_pronunciation", written: entry.written })}><span class="disc"><Icon name="play.fill" size={9} /></span></button>
-        <span>{entry.written}</span>
-        <span class="secondary-text spoken">says “{entry.spoken}”</span>
-        <button class="pressable remove" aria-label="Remove {entry.written}" onclick={() => dispatch({ type: "remove_pronunciation", written: entry.written })}><Icon name="minus.circle" size={13} weight="regular" /></button>
-      </div>
-    {/each}
-    <form class="add" onsubmit={(event) => { event.preventDefault(); add(); }}>
-      <input class="t-body text-field" placeholder="Name" aria-label="Name" bind:value={written} />
-      <input class="t-body text-field" placeholder="Say it like" aria-label="Say it like" bind:value={spoken} />
-      <InkButton tier="secondary" size="small" label="Add" type="submit" disabled={!ready} />
-    </form>
-  </Card>
-  <Card title="Captions">
-    <Row title="Caption opacity">
-      <div class="slider wide"><Slider value={preferences.voice_response_caption_opacity} min={0.55} max={1} step={0.05} label="Caption opacity" onchange={(value) => dispatch({ type: "set_preference", key: "perry.captionOpacity.default", value })} /></div>
-      <span class="t-secondary value" style:width="44px">{Math.round(preferences.voice_response_caption_opacity * 100)}%</span>
-    </Row>
-  </Card>
-  <Advanced title="Realtime voice">
-    <Card footer={realtime ? `Audio and replies stream through ${realtime.id === "custom" ? "your endpoint" : realtime.name} under its data policies.` : "Perry speaks with on-device voices. Pick a provider for faster, more natural speech."}>
-      <Row title="Provider">
-        <select class="t-body popup" aria-label="Provider" value={realtime?.id ?? "off"} onchange={(event) => setPreference("perry.realtimeVoice.provider", event.currentTarget.value)}>
-          <option value="off">Off</option>
-          {#each realtimeProviders as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
-        </select>
+  <Dictation>
+    <Card title="Captions">
+      <Row title="Caption opacity">
+        <div class="slider wide"><Slider value={preferences.voice_response_caption_opacity} min={0.55} max={1} step={0.05} label="Caption opacity" onchange={(value) => dispatch({ type: "set_preference", key: "perry.captionOpacity.default", value })} /></div>
+        <span class="t-secondary value" style:width="44px">{Math.round(preferences.voice_response_caption_opacity * 100)}%</span>
       </Row>
-      {#if realtime}
-        <p class="note t-secondary secondary-text">{realtime.cost}</p>
-        {#if realtime.id === "custom"}
-          <Row title="Endpoint"><input class="t-body text-field field" aria-label="Endpoint" placeholder="wss://…" value={preferences.realtime_voice_endpoint ?? ""} onchange={(event) => setPreference("perry.realtimeVoice.endpoint", event.currentTarget.value)} /></Row>
-          <Row title="Model"><input class="t-body text-field field" aria-label="Model" placeholder="Model name" value={preferences.realtime_voice_model ?? ""} onchange={(event) => setPreference("perry.realtimeVoice.model", event.currentTarget.value)} /></Row>
-          <Row title="Voice"><input class="t-body text-field field" aria-label="Realtime voice" placeholder="Voice" value={preferences.realtime_voice_voice} onchange={(event) => setPreference("perry.realtimeVoice.voice", event.currentTarget.value)} /></Row>
-          <Row title="Protocol">
-            <select class="t-body popup" aria-label="Protocol" value={preferences.realtime_voice_protocol} onchange={(event) => setPreference("perry.realtimeVoice.protocol", event.currentTarget.value)}>
-              {#each realtimeProtocols as mode (mode.id)}<option value={mode.id}>{mode.title}</option>{/each}
-            </select>
-          </Row>
-        {:else}
-          <Row title="Voice">
-            <select class="t-body popup" aria-label="Realtime voice" value={realtimeVoice} onchange={(event) => setPreference("perry.realtimeVoice.voice", event.currentTarget.value)}>
-              {#each realtime.voices as voice (voice)}<option value={voice}>{capitalized(voice)}</option>{/each}
-            </select>
-          </Row>
-          <Row title="Model"><input class="t-body text-field field" aria-label="Model" placeholder={realtime.model} value={preferences.realtime_voice_model ?? ""} onchange={(event) => setPreference("perry.realtimeVoice.model", event.currentTarget.value)} /></Row>
-        {/if}
-        <form class="paste" onsubmit={(event) => { event.preventDefault(); saveRealtimeKey(); }}>
-          <input class="t-body text-field" type="password" autocomplete="off" placeholder={state.settings.realtime_key_saved ? "Saved. Paste a new key to replace it" : "Paste your key"} aria-label="API key" bind:value={realtimeKey} />
-          <InkButton tier="secondary" size="small" label="Save" type="submit" disabled={realtimeKey.trim() === ""} />
-        </form>
-        <Row title="Response speed">
-          <div class="slider"><Slider value={preferences.realtime_voice_speed} min={0.25} max={1.5} step={0.05} label="Response speed" onchange={(value) => setPreference("perry.realtimeVoice.speed", value)} /></div>
-          <span class="t-secondary value" style:width="48px">{preferences.realtime_voice_speed.toFixed(2)}×</span>
-        </Row>
-        <div class="paste"><textarea class="t-body text-field instructions" rows="3" aria-label="Voice instructions" placeholder="Voice instructions" value={preferences.realtime_voice_instructions} onchange={(event) => setPreference("perry.realtimeVoice.instructions", event.currentTarget.value)}></textarea></div>
-      {/if}
     </Card>
-  </Advanced>
+    <Advanced title="Realtime voice">
+      <Card footer={realtime ? `Audio and replies stream through ${realtime.id === "custom" ? "your endpoint" : realtime.name} under its data policies.` : "Perry speaks with on-device voices. Pick a provider for faster, more natural speech."}>
+        <Row title="Provider">
+          <select class="t-body popup" aria-label="Provider" value={realtime?.id ?? "off"} onchange={(event) => setPreference("perry.realtimeVoice.provider", event.currentTarget.value)}>
+            <option value="off">Off</option>
+            {#each realtimeProviders as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
+          </select>
+        </Row>
+        {#if realtime}
+          <p class="note t-secondary secondary-text">{realtime.cost}</p>
+          {#if realtime.id === "custom"}
+            <Row title="Endpoint"><input class="t-body text-field field" aria-label="Endpoint" placeholder="wss://…" value={preferences.realtime_voice_endpoint ?? ""} onchange={(event) => setPreference("perry.realtimeVoice.endpoint", event.currentTarget.value)} /></Row>
+            <Row title="Model"><input class="t-body text-field field" aria-label="Model" placeholder="Model name" value={preferences.realtime_voice_model ?? ""} onchange={(event) => setPreference("perry.realtimeVoice.model", event.currentTarget.value)} /></Row>
+            <Row title="Voice"><input class="t-body text-field field" aria-label="Realtime voice" placeholder="Voice" value={preferences.realtime_voice_voice} onchange={(event) => setPreference("perry.realtimeVoice.voice", event.currentTarget.value)} /></Row>
+            <Row title="Protocol">
+              <select class="t-body popup" aria-label="Protocol" value={preferences.realtime_voice_protocol} onchange={(event) => setPreference("perry.realtimeVoice.protocol", event.currentTarget.value)}>
+                {#each realtimeProtocols as mode (mode.id)}<option value={mode.id}>{mode.title}</option>{/each}
+              </select>
+            </Row>
+          {:else}
+            <Row title="Voice">
+              <select class="t-body popup" aria-label="Realtime voice" value={realtimeVoice} onchange={(event) => setPreference("perry.realtimeVoice.voice", event.currentTarget.value)}>
+                {#each realtime.voices as voice (voice)}<option value={voice}>{capitalized(voice)}</option>{/each}
+              </select>
+            </Row>
+            <Row title="Model"><input class="t-body text-field field" aria-label="Model" placeholder={realtime.model} value={preferences.realtime_voice_model ?? ""} onchange={(event) => setPreference("perry.realtimeVoice.model", event.currentTarget.value)} /></Row>
+          {/if}
+          <form class="paste" onsubmit={(event) => { event.preventDefault(); saveRealtimeKey(); }}>
+            <input class="t-body text-field" type="password" autocomplete="off" placeholder={state.settings.realtime_key_saved ? "Saved. Paste a new key to replace it" : "Paste your key"} aria-label="API key" bind:value={realtimeKey} />
+            <InkButton tier="secondary" size="small" label="Save" type="submit" disabled={realtimeKey.trim() === ""} />
+          </form>
+          <Row title="Response speed">
+            <div class="slider"><Slider value={preferences.realtime_voice_speed} min={0.25} max={1.5} step={0.05} label="Response speed" onchange={(value) => setPreference("perry.realtimeVoice.speed", value)} /></div>
+            <span class="t-secondary value" style:width="48px">{preferences.realtime_voice_speed.toFixed(2)}×</span>
+          </Row>
+          <div class="paste"><textarea class="t-body text-field instructions" rows="3" aria-label="Voice instructions" placeholder="Voice instructions" value={preferences.realtime_voice_instructions} onchange={(event) => setPreference("perry.realtimeVoice.instructions", event.currentTarget.value)}></textarea></div>
+        {/if}
+      </Card>
+    </Advanced>
+  </Dictation>
 </Scroll>
 
 <style>
   .slider { width: 160px; }
   .slider.wide { width: 180px; }
-  .option { display: flex; align-items: center; gap: 10px; padding: var(--space-section) var(--space-panel); }
-  .voice { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; }
-  .voice:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); border-radius: var(--radius-control); }
-  .voice .detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .grow { flex: 1; }
   .value { text-align: right; font-variant-numeric: tabular-nums; }
-  .entry, .add, .paste { display: flex; align-items: center; gap: 10px; padding: var(--space-section) var(--space-panel); }
-  .add, .paste { gap: 8px; }
-  .add input, .paste input { flex: 1; min-width: 0; }
-  .say { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; }
-  .disc { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--chip); color: var(--text); }
-  .spoken { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .remove { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--icon); }
+  .paste { display: flex; align-items: center; gap: 8px; padding: var(--space-section) var(--space-panel); }
+  .paste input { flex: 1; min-width: 0; }
   .note { margin-block: 0; padding: 0 14px 8px; }
   :global(.card > .note.note) { border-top: 0; border-image: none; }
   .field { width: 240px; }

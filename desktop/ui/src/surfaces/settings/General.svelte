@@ -3,6 +3,7 @@
   import { gestureVerb, keys } from "../../lib/gesture.ts";
   import { system } from "../../lib/platform.ts";
   import InkButton from "../../components/InkButton.svelte";
+  import Shortcuts from "./Shortcuts.svelte";
   import Card from "./Card.svelte";
   import Row from "./Row.svelte";
   import Scroll from "./Scroll.svelte";
@@ -21,7 +22,6 @@
 <Scroll>
   <Card title="Top of the screen">
     <Toggle title="Show Perry’s eyes" detail="Perry’s eyes rest at the top of the screen. Turn this off to hide them. {reach}" on={preferences.notch_status_enabled} key="perry.notchStatus.enabled" />
-    <Toggle title="Quick peek on hover" detail={wayland ? "Wayland doesn’t tell apps where the pointer is, so Perry can’t peek. Click Perry at the top of the screen instead." : "Point at Perry at the top of the screen to see what it’s doing."} on={preferences.notch_hover_peek && !wayland} disabled={wayland} key="perry.notch.hoverPeek" />
     <Toggle title="Sounds" detail="A soft cue when Perry starts listening and when a task is done." on={preferences.sounds_enabled} key="perry.sounds.enabled" />
   </Card>
   <Card title="Startup">
@@ -30,6 +30,7 @@
       <InkButton tier="secondary" size="small" label="Replay" onclick={() => dispatch({ type: "run_onboarding", force: true })} />
     </Row>
   </Card>
+  <Shortcuts />
   <Card title={preferences.last_seen_version ? `Perry ${preferences.last_seen_version}` : "Perry"}>
     <Row title="Updates">
       <InkButton tier="secondary" size="small" label="Check for updates" onclick={() => dispatch({ type: "check_for_updates" })} />
