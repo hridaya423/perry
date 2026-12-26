@@ -262,6 +262,7 @@ enum WindowLook {
     /// What a page says that can't be seen without scrolling. Told once for each page: the model would spend a turn on every scroll.
     private static func goesOn(_ page: [String], past shown: [String]) -> Bool {
         let seen = shown.map(PreparedText.key), names = Set(seen), long = Set(seen.filter { $0.count >= 12 })
+        var next = 0
         return page.contains { line in
             let key = PreparedText.key(line)
             if names.contains(key) { return false }
@@ -271,6 +272,16 @@ enum WindowLook {
                     if let index = long.firstIndex(of: cell), key.contains(long[index]) { return false }
                 }
             }
+            // Page lines often follow control order. Stop predicting after the first miss.
+            for i in next..<min(next + 4, seen.count) {
+                guard let index = long.firstIndex(of: seen[i]) else { continue }
+                let label = long[index]
+                if key.contains(label) || label.contains(key) {
+                    next = i + 1
+                    return false
+                }
+            }
+            next = seen.count
             return !long.contains { key.contains($0) || $0.contains(key) }
         }
     }
