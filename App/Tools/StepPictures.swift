@@ -69,18 +69,20 @@ extension NamedStepsTool {
             return await Self.develop(image, .now, of: camera.target, drawn: drawn, showing: frame, places: places)
         }
         defer { PerfMark.write("do.photographed", runID: runID) }
+        var compared: WindowEyes.Pixels?
         if let begun = await begun, let before = begun.pixels, let now = WindowEyes.Pixels(image) {
             if now.isSame(as: before, in: camera.target) { return begun }
+            compared = now
             PerfMark.write("do.picture_changed.\(now.countOfChanges(from: before))", runID: runID)
         }
-        return await Self.develop(image, taken, of: camera.target, drawn: drawn, places: places)
+        return await Self.develop(image, taken, of: camera.target, drawn: drawn, places: places, compared: compared)
     }
 
-    @concurrent private static func develop(_ image: CGImage, _ taken: ContinuousClock.Instant, of window: ScreenWindowTarget, drawn: CGRect?, showing wide: CGRect? = nil, places: Places) async -> Shot? {
+    @concurrent private static func develop(_ image: CGImage, _ taken: ContinuousClock.Instant, of window: ScreenWindowTarget, drawn: CGRect?, showing wide: CGRect? = nil, places: Places, compared: WindowEyes.Pixels? = nil) async -> Shot? {
         let fitted = ModelImage.fitted(image, showing: (wide ?? window.frame).width), size = places.size(of: CGSize(width: fitted.width, height: fitted.height))
         async let words = drawn == nil ? [] : Self.words(in: image, of: wide ?? window.frame, within: wide == nil ? drawn : nil, scaledTo: size)
         async let kept = ModelImage.encoded(fitted, quality: 0.85)
-        let pixels = wide == nil ? WindowEyes.Pixels(image) : nil
+        let pixels = wide == nil ? compared ?? WindowEyes.Pixels(image) : nil
         guard let sent = await ModelImage.encoded(fitted, quality: ModelImage.sentQuality), let data = await kept else { return nil }
         return Shot(snapshot: .init(
             index: ElementIndex(elements: []), window: window, screenshotData: data,
