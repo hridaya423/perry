@@ -131,7 +131,7 @@
   >
     <div style="height: {CAMERA_INSET}px; flex: none"></div>
     {#if notice.text}<div class="notice t-secondary" role="status">{pcKeys(notice.text)}</div>{/if}
-    {#if !peeking && current && notch.shows_interaction}
+    {#if !peeking && current && current.card.kind !== "voice" && notch.shows_interaction}
       <div class="bar" style="height: {INTERACTION_BAR}px">
         <WindowControl icon="chevron.left" label="Back to Perry" onclick={() => dispatch({ type: "show_workspace" })} />
         <WindowControl icon="chevron.up" label="Collapse" onclick={() => dispatch({ type: "collapse_notch" })} />

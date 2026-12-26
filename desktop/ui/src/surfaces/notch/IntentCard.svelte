@@ -14,8 +14,8 @@
   let full = $state(false);
   let phrase = $state<HTMLInputElement | null>(null);
   const red = $derived(card.tier === "red");
-  const required = $derived(card.required_phrase ?? "");
-  const valid = $derived(!red || typed.trim() === required);
+  const required = $derived(card.required_phrase ?? card.target_summary ?? "");
+  const valid = $derived(!red || (required.length > 0 && typed.trim() === required));
   const color = $derived(tierColor(card.tier));
   const approveTitle = $derived.by(() => {
     const label = card.approve_label?.trim();
@@ -72,14 +72,14 @@
   {/if}
   {#if card.detail}
     <div class="detail-block">
-      <div class="detail t-body secondary-text scroll" class:clamped={!full} class:full>{pcKeys(card.detail)}</div>
+      <div class="detail t-body secondary-text scroll" class:clamped={long && !full} class:full>{pcKeys(card.detail)}</div>
       {#if long}
         <button class="pressable more t-secondary" onclick={() => (full = !full)}>{full ? "Show less" : "Show more"}</button>
       {/if}
     </div>
   {/if}
   {#if red}
-    <div class="t-secondary secondary-text">Type “{required}” to confirm. Voice can’t approve this.</div>
+    <div class="t-secondary secondary-text">Type this phrase to confirm. Voice can’t approve this.</div>
     <div class="t-code phrase">{required}</div>
     <input
       bind:this={phrase}
@@ -100,20 +100,20 @@
 </div>
 
 <style>
-  .intent { display: flex; flex-direction: column; gap: 16px; }
+  .intent { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 10px; }
   .head { display: flex; flex-direction: column; gap: 8px; }
   .tier { display: flex; align-items: center; gap: 6px; }
   .dot { width: 7px; height: 7px; border-radius: 50%; }
   .facts { display: flex; flex-direction: column; gap: 4px; }
   .fact { display: flex; gap: 6px; align-items: baseline; }
-  .label { font: 600 12px/1.35 var(--sans); color: var(--text-secondary); }
+  .label { flex: none; font: 600 12px/1.35 var(--sans); color: var(--text-secondary); }
   .detail-block { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
   .detail { white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
   .clamped { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .full { max-height: 200px; }
   .more { color: var(--accent); }
   .phrase { color: var(--danger); }
-  .field { height: 24px; padding: 0 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--separator); }
+  .field { height: 24px; padding: 0 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--separator); }
   .field:focus { border-color: var(--accent); }
-  .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

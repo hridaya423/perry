@@ -48,7 +48,9 @@
     top: 0;
     left: 50%;
     transform: translateX(-50%);
-    min-width: 220px;
+    max-width: 100%;
+    width: max-content;
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -57,13 +59,13 @@
     font-variant-numeric: tabular-nums;
     padding: 0 16px 9px;
     background: #000;
-    color: #fff;
+    color: var(--text);
     border-radius: 0 0 14px 14px;
     animation: in 0.18s var(--ease-out);
   }
   .pill.pill:not(:disabled):active { transform: translateX(-50%) scale(0.97); }
   .accent { color: var(--accent); display: inline-flex; }
-  .sep { color: rgba(235, 235, 245, 0.6); }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: #ff453a; }
+  .sep { color: var(--text-secondary); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
   @keyframes in { from { opacity: 0; } }
 </style>

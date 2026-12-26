@@ -25,5 +25,5 @@
 
 <style>
   .approval { display: flex; flex-direction: column; gap: 12px; }
-  .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>
