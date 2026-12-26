@@ -275,11 +275,20 @@ fn json(value: &JsonValue) -> String {
 }
 
 fn truncated(text: String) -> String {
-    if text.chars().count() > TEXT_LIMIT {
-        text.chars().take(TEXT_LIMIT).collect::<String>() + "\n…truncated"
-    } else {
-        text
+    if text.len() <= TEXT_LIMIT {
+        return text;
     }
+    let mut chars = text.chars();
+    chars.nth(TEXT_LIMIT - 1);
+    if chars.as_str().is_empty() {
+        return text;
+    }
+    let end = text.len() - chars.as_str().len();
+    let suffix = "\n…truncated";
+    let mut output = String::with_capacity(end + suffix.len());
+    output.push_str(&text[..end]);
+    output.push_str(suffix);
+    output
 }
 
 fn params(entries: Vec<(&str, JsonValue)>) -> JsonValue {
@@ -324,7 +333,10 @@ impl BrowserTools {
                     |selector| format!("document.querySelector({})", literal(&selector)),
                 );
                 let text = Self::evaluate(&format!("({target}||{{innerText:''}}).innerText"), None, lane, run).await?;
-                reply(truncated(text.as_str().unwrap_or("").to_owned()))
+                reply(match text {
+                    JsonValue::String(text) => truncated(text),
+                    _ => String::new(),
+                })
             }
             "browser.tabs" => {
                 let current = lane.current_tab(run).await.ok().map(|tab| tab.id);
@@ -505,7 +517,10 @@ impl BrowserTools {
                     run,
                 )
                 .await?;
-                reply(truncated(value.as_str().map_or_else(|| json(&value), str::to_owned)))
+                reply(truncated(match value {
+                    JsonValue::String(text) => text,
+                    _ => json(&value),
+                }))
             }
             "browser.wait" => {
                 let seconds = number_argument("seconds").unwrap_or(10.0).min(30.0);
