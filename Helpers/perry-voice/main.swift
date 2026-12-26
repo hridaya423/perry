@@ -52,6 +52,19 @@ func encodeInt16PCM(_ samples: [Float]) -> Data {
     return pcm
 }
 
+/// Drops the silence Kokoro puts around speech. Only samples quieter than -60 dBFS are removed.
+func trimSilence(_ samples: [Float], rate: Int, text: String) -> [Float] {
+    let audible: (Float) -> Bool = { abs($0) > 0.001 }
+    guard let first = samples.firstIndex(where: audible), let last = samples.lastIndex(where: audible) else { return samples }
+    let closing = text.unicodeScalars.reversed().first {
+        !($0.properties.isWhitespace || $0.properties.isQuotationMark || $0.properties.generalCategory == .closePunctuation)
+    }
+    let endsSentence = closing.map { $0.properties.isSentenceTerminal || $0 == "…" } ?? false
+    let start = max(0, first - rate * 30 / 1_000)
+    let end = min(samples.count, last + 1 + rate * (endsSentence ? 250 : 60) / 1_000)
+    return Array(samples[start..<end])
+}
+
 func makeStore() -> KokoroAneModelStore {
     if #available(macOS 15, *), !arguments.contains("--legacy") {
         return KokoroAneModelStore(directory: directory, version: .v3)
@@ -97,7 +110,7 @@ Task {
         }
         do {
             let result = try await manager.synthesizeDetailed(text: request.text, voice: request.voice, speed: request.speed ?? 1)
-            let pcm = encodeInt16PCM(result.samples)
+            let pcm = encodeInt16PCM(trimSilence(result.samples, rate: result.sampleRate, text: request.text))
             send(["bytes": pcm.count, "rate": result.sampleRate], payload: pcm)
         } catch {
             send(["error": "\(error)", "bytes": 0])
