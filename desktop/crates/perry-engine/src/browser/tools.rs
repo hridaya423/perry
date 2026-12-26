@@ -516,14 +516,43 @@ impl BrowserTools {
                 if let Some(text) = text_argument("text") {
                     check += &format!("&&document.body.innerText.includes({})", literal(&text));
                 }
-                let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
-                while Instant::now() < deadline {
-                    if Self::evaluate(&check, None, lane, run).await?.as_bool() == Some(true) {
-                        return reply("ready".into());
-                    }
-                    cancel::sleep(Duration::from_millis(250)).await?;
+                let seconds = seconds.max(0.0);
+                let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+                if seconds == 0.0 {
+                    return reply("still waiting after 0 s".into());
                 }
-                reply(format!("still waiting after {} s", seconds as i64))
+                // Let Chrome finish attaching so the lane can release the session even if setup takes the whole budget.
+                let session = lane.pin_wait(run).await?;
+                cancel::check()?;
+                let mut delay = Duration::from_millis(50);
+                while Instant::now() < deadline {
+                    let check_tab = async {
+                        lane.check_wait(run, &session).await?;
+                        runtime_evaluate(&check, |params| {
+                            lane.devtools.send("Runtime.evaluate", params, Some(&session), EVALUATE_TIMEOUT)
+                        })
+                        .await
+                    };
+                    let result = tokio::select! {
+                        biased;
+                        timer = cancel::sleep(deadline.saturating_duration_since(Instant::now())) => {
+                            timer?;
+                            break;
+                        }
+                        result = check_tab => result,
+                    };
+                    match result {
+                        Ok(JsonValue::Bool(true)) if Instant::now() < deadline => return reply("ready".into()),
+                        Ok(_) => {}
+                        Err(BrowserError::Chrome(message)) if message.contains("Execution context was destroyed") => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let pause = delay.min((remaining / 2).max(Duration::from_millis(30)));
+                    cancel::sleep(pause.min(remaining)).await?;
+                    delay = (delay + Duration::from_millis(50)).min(Duration::from_millis(250));
+                }
+                reply(format!("still waiting after {seconds} s"))
             }
             "browser.dialog" => {
                 let mut entries = vec![("accept", JsonValue::Bool(flag("accept").unwrap_or(true)))];

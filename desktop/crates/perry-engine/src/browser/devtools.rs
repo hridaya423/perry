@@ -370,6 +370,13 @@ impl ChromeDevTools {
             state.pending.insert(id, reply);
             id
         };
+        struct Pending<'a>(&'a Inner, i64);
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                self.0.lock().pending.remove(&self.1);
+            }
+        }
+        let _pending = Pending(&self.inner, id);
         let mut message = vec![
             ("id", JsonValue::Number(id as f64)),
             ("method", JsonValue::string(method)),
@@ -378,23 +385,13 @@ impl ChromeDevTools {
         if let Some(session) = session {
             message.push(("sessionId", JsonValue::string(session)));
         }
-        if outgoing.send(Message::text(JsonValue::object(message).to_json_string())).is_err() {
-            self.fail(id, BrowserError::ConnectionLost);
-        }
-        match tokio::time::timeout(timeout, answer).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(BrowserError::ConnectionLost),
-            Err(_) => {
-                self.fail(id, BrowserError::TimedOut(method.to_owned()));
-                Err(BrowserError::TimedOut(method.to_owned()))
-            }
-        }
-    }
-
-    fn fail(&self, id: i64, error: BrowserError) {
-        if let Some(reply) = self.inner.lock().pending.remove(&id) {
-            let _ = reply.send(Err(error));
-        }
+        outgoing
+            .send(Message::text(JsonValue::object(message).to_json_string()))
+            .map_err(|_| BrowserError::ConnectionLost)?;
+        tokio::time::timeout(timeout, answer)
+            .await
+            .map_err(|_| BrowserError::TimedOut(method.to_owned()))?
+            .map_err(|_| BrowserError::ConnectionLost)?
     }
 
     async fn connected(&self) -> Result<mpsc::UnboundedSender<Message>, BrowserError> {
