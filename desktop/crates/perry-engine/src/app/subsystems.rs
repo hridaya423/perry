@@ -2,7 +2,7 @@
 //! perry-platform trait objects and a [`Shell`], wires every slice to the [`Store`], and routes
 //! [`ShellEvent`]s to the controllers that own them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -95,7 +95,7 @@ struct EngineTalkOutput(Weak<Inner>);
 impl crate::talk::session::TalkOutput for EngineTalkOutput {
     fn show_overlay(&self) {
         if let Some(this) = Engine::upgrade(&self.0) {
-            this.show_overlay();
+            this.reveal_overlay();
         }
     }
 
@@ -204,6 +204,8 @@ struct Inner {
     core: RefCell<Option<Rc<crate::app::core::Core>>>,
     features: RefCell<Option<Rc<crate::app::features::Features>>>,
     interaction: RefCell<Option<Rc<crate::app::interaction::Interaction>>>,
+    overlay_retired: Cell<bool>,
+    manual_overlay: Cell<bool>,
     task_offer: RefCell<Option<CancellationToken>>,
     pill: RefCell<StatusPillState>,
     suggestions: RefCell<Option<crate::home::suggestions::SuggestionController>>,
@@ -254,6 +256,8 @@ impl Engine {
                 core: RefCell::new(None),
                 features: RefCell::new(None),
                 interaction: RefCell::new(None),
+                overlay_retired: Cell::new(false),
+                manual_overlay: Cell::new(false),
                 task_offer: RefCell::new(None),
                 pill: RefCell::new(StatusPillState::default()),
                 suggestions: RefCell::new(None),
@@ -598,6 +602,7 @@ impl Engine {
             })
         };
         let (erasing, verified) = (self.weak(), self.weak());
+        let retire = self.weak();
         let offer = Rc::new(self.routine_offer());
         crate::tasks::foreground::Hooks {
             set_status: text(|this, text| this.set_status(text)),
@@ -624,6 +629,7 @@ impl Engine {
                     this.features_ref().routines.record_verified_run(id);
                 }
             }),
+            retire_overlay: Rc::new(move || Self::upgrade(&retire).is_none_or(|this| this.retire_overlay())),
             gui_task_completed: Rc::new(move || offer.task_finished(true)),
             speak: text(|this, text| this.interaction_ref().voice.speak(text, false)),
             deliver_answer: text(|this, text| this.interaction_ref().voice.deliver_answer(text)),
@@ -743,6 +749,11 @@ impl Engine {
             let Some(this) = Self::upgrade(&weak) else { return };
             if let Some(core) = this.core() {
                 core.foreground.handle_session_state(state);
+            }
+            if !matches!(state, SessionState::Idle | SessionState::Reporting(_) | SessionState::Failed(_))
+                && this.inner.overlay_retired.get()
+            {
+                this.reveal_overlay();
             }
             let old = previous.replace(state.clone());
             if let Some(cue) = cue(&old, state) {
