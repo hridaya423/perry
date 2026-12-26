@@ -15,6 +15,7 @@
     talkGesture,
     onchange,
     onsend,
+    onbackground,
     onvoice,
   }: {
     text: string;
@@ -25,6 +26,7 @@
     talkGesture: string;
     onchange: (text: string) => void;
     onsend: (text: string) => void;
+    onbackground?: (text: string) => void;
     onvoice?: () => void;
   } = $props();
 
@@ -99,9 +101,9 @@
   }
   onDestroy(onUi((command) => command.kind === "focus_composer" && field?.focus()));
 
-  function submit() {
+  function submit(send = onsend) {
     if (!hasText || !canSend) return;
-    onsend(draft);
+    send(draft);
     focus();
   }
 
@@ -148,7 +150,10 @@
     {onkeydown}
   ></textarea>
   {#if hasText}
-    <button class="pressable send" disabled={!canSend} title="{sendLabel} (Enter)" aria-label={sendLabel} onclick={submit}><Icon name="arrow.up" size={13} weight="semibold" /></button>
+    {#if onbackground}
+      <button class="rail mic" disabled={!canSend} title="Run in background" aria-label="Run in background" onclick={() => submit(onbackground)}><Icon name="tray.and.arrow.down" /></button>
+    {/if}
+    <button class="pressable send" disabled={!canSend} title="{sendLabel} (Enter)" aria-label={sendLabel} onclick={() => submit()}><Icon name="arrow.up" size={13} weight="semibold" /></button>
   {:else if onvoice}
     <button class="rail mic" title="{spoken(talkGesture)} to talk" aria-label="Talk to Perry" onclick={onvoice}><Icon name="mic" size={13} /></button>
   {/if}
