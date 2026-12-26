@@ -92,6 +92,18 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         }
     }
 
+    func testWhatTheLocalModelMaySaveCarriesNothingAboutTheUser() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let provider = PreparingProvider(capabilities: [.vision, .tools, .streaming, .local])
+        for text in [nil, "Likes tea"] {
+            await coordinator(provider: provider, tools: [observeTool(CallCounter())], root: root, memory: { _ in (text != nil, text) })
+                .prepareSpokenTask()
+        }
+        XCTAssertEqual(provider.prepared.count, 2)
+        XCTAssertEqual(provider.prepared.first, provider.prepared.last)
+    }
+
     func testAnUnprovenPressGoesToTheModelAndIsNeverSentAgain() async throws {
         let counter = CallCounter()
         let tool = selectTool(counter, isError: true)
@@ -279,7 +291,8 @@ private final class SlowSummaryProvider: ModelProvider, @unchecked Sendable {
 private final class PreparingProvider: ModelProvider, @unchecked Sendable {
     let id: ProviderID = .claudeCode
     let displayName = "Claude Code"
-    let capabilities: ModelCapabilities = [.vision, .tools, .streaming]
+    let capabilities: ModelCapabilities
+    init(capabilities: ModelCapabilities = [.vision, .tools, .streaming]) { self.capabilities = capabilities }
     private let lock = NSLock()
     private var requests: (prepared: [ModelRequest], asked: [ModelRequest]) = ([], [])
     var prepared: [ModelRequest] { lock.withLock { requests.prepared } }

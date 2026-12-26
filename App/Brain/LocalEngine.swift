@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import PerryBrain
 
 protocol LocalEngineProcess: AnyObject {
     var isRunning: Bool { get }
@@ -49,6 +50,12 @@ final class LocalEngine {
         let task: Task<Endpoint, Error>
     }
 
+    /// A request's place in line at one server: how many were let through to it before.
+    struct Turn: Equatable, Sendable {
+        let server: String
+        let earlier: Int
+    }
+
     nonisolated static let contextTokens = 32768
 
     private let binary: URL
@@ -67,6 +74,8 @@ final class LocalEngine {
     private var lastUse = ContinuousClock.now
     private var leases = 0
     private var spare: Task<Void, Never>?
+    private var sent = 0
+    private var slotWork: Task<Bool, Never>?
     private(set) var endpoint: Endpoint?
     private(set) var lane: Lane?
     private(set) var loaded: Model?
@@ -154,7 +163,11 @@ final class LocalEngine {
         guard FileManager.default.createFile(atPath: keyFile.path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        let process = try launch(binary, Self.arguments(lane: lane, model: model, port: port, keyFile: keyFile, sleepIdleSeconds: sleepIdleSeconds))
+        var arguments = Self.arguments(lane: lane, model: model, port: port, keyFile: keyFile, sleepIdleSeconds: sleepIdleSeconds)
+        if (try? FileManager.default.createDirectory(at: promptDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil {
+            arguments += ["--slot-save-path", promptDirectory.path + "/"]
+        }
+        let process = try launch(binary, arguments)
         self.process = process
         try? String(process.processIdentifier).write(to: pidFile, atomically: true, encoding: .utf8)
         let baseURL = URL(string: "http://127.0.0.1:\(port)")!
@@ -165,6 +178,7 @@ final class LocalEngine {
                 guard await ownsServer(baseURL, key: key, process: process) else { break }
                 let endpoint = Endpoint(baseURL: baseURL.appendingPathComponent("v1"), apiKey: key)
                 self.endpoint = endpoint
+                sent = 0
                 self.lane = lane
                 loaded = model
                 noteUse(exitAfterIdle: exitAfterIdle)
@@ -220,6 +234,42 @@ final class LocalEngine {
         await task.value
         spare = nil
     }
+
+    /// Every request takes a turn before it is sent. It waits while the slot is being saved or restored.
+    func takeTurn(at server: Endpoint) async -> Turn {
+        while let slotWork { _ = await slotWork.value }
+        defer { sent += 1 }
+        return Turn(server: server.apiKey, earlier: sent)
+    }
+
+    /// Saves or restores the slot, only if no request has been let through since `turn`, and holds back later ones meanwhile.
+    /// So what a new server saves is exactly what it was first sent.
+    func holdSlot(_ turn: Turn, _ work: @escaping @Sendable () async -> Bool) async -> Bool {
+        guard slotWork == nil, endpoint?.apiKey == turn.server, sent == turn.earlier + 1 else { return false }
+        let task = Task {
+            defer { slotWork = nil }
+            return await work()
+        }
+        slotWork = task
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Where the running server's copy of these instructions would be. Anything that changes what llama-server would write changes the name.
+    func promptFile(system: String, tools: [ToolSpec]) -> LocalPromptFile? {
+        guard let loaded, let lane else { return nil }
+        let arguments = Self.arguments(lane: lane, model: loaded, port: 0, keyFile: directory, sleepIdleSeconds: nil)
+        let files = [binary, loaded.weights, loaded.projector, loaded.draft].compactMap { $0 }.map { file in
+            let found = try? FileManager.default.attributesOfItem(atPath: file.path)
+            return "\(file.path) \(found?[.size] ?? 0) \(found?[.modificationDate] ?? 0)"
+        }
+        var parts = (files + arguments + [ProcessInfo.processInfo.operatingSystemVersionString, system]).map { Data($0.utf8) }
+        for tool in tools {
+            parts += [Data(tool.name.utf8), Data(tool.description.utf8), (try? tool.inputSchema.data()) ?? Data()]
+        }
+        return LocalPromptFile(directory: promptDirectory, parts: parts)
+    }
+
+    private var promptDirectory: URL { directory.appendingPathComponent("prompts", isDirectory: true) }
 
     /// Critical pressure frees the weights now. A warning waits for the server to go quiet, so a running request is never cut off.
     func memoryPressure(_ pressure: Pressure = .critical) {
