@@ -286,7 +286,9 @@ final class PromptCacheWireTests: XCTestCase {
         XCTAssertEqual(tools[1]["cache_control"]?["type"], .string("ephemeral"))
         XCTAssertEqual(body["system"], .array([.object(["type": .string("text"), "text": .string("be terse"), "cache_control": .object(["type": .string("ephemeral")])])]))
         let messages = try XCTUnwrap(body["messages"]?.arrayValue)
-        XCTAssertNil(messages[0]["content"]?.arrayValue?.last?["cache_control"])
+        // The next step may change the last message, so what was already answered is marked too, and a fifth mark is refused.
+        XCTAssertEqual(messages[0]["content"]?.arrayValue?.last?["cache_control"]?["type"], .string("ephemeral"))
+        XCTAssertEqual(String(decoding: transport.requests.first?.httpBody ?? Data(), as: UTF8.self).components(separatedBy: "\"cache_control\"").count - 1, 4)
         let result = try XCTUnwrap(messages[2]["content"]?.arrayValue?.last)
         XCTAssertEqual(result["cache_control"]?["type"], .string("ephemeral"))
         XCTAssertEqual(result["content"]?.arrayValue?.count, 2)
