@@ -386,12 +386,18 @@ actor VerifiedAXSession {
     }
 
     /// Everything this shows, as copying it would give it. Safari and Chrome both answer that for a whole page within a millisecond or two.
-    private static func said(by element: AXUIElement, maxBytes: Int) -> [String]? {
+    private static func rawText(of element: AXUIElement) -> String? {
         var range: CFTypeRef?, text: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(element, "AXTextMarkerRangeForUIElement" as CFString, element, &range) == .success, let range,
               AXUIElementCopyParameterizedAttributeValue(element, "AXStringForTextMarkerRange" as CFString, range, &text) == .success else { return nil }
-        guard let raw = text as? String else { return nil }
+        return text as? String
+    }
 
+    private static func said(by element: AXUIElement) -> String? {
+        rawText(of: element)?.replacing("\u{fffc}", with: "")
+    }
+
+    private static func pageLines(_ raw: String, maxBytes: Int) -> [String]? {
         var remaining = raw[...]
         var lines: [String] = []
         var bytes = 0
@@ -495,7 +501,7 @@ actor VerifiedAXSession {
 
     /// Everything the web page of the last read says, from top to bottom.
     func pageText(maxBytes: Int, budget: Duration = .milliseconds(500)) -> [String] {
-        if let page, let lines = Self.said(by: page, maxBytes: maxBytes) { return lines }
+        if let page, let raw = Self.rawText(of: page), let lines = Self.pageLines(raw, maxBytes: maxBytes) { return lines }
         guard let page, let pieces = Self.pieces(of: page, ["AXSearchKey": ["AXStaticTextSearchKey"], "AXResultsLimit": 4000]) else { return [] }
         let deadline = ContinuousClock.now + budget
         var said: [String] = [], bytes = 0
