@@ -23,6 +23,10 @@ pub trait TalkSpeechInput {
     }
     async fn start(&self) -> Result<(), TalkSpeechError>;
     async fn finalize(&self) -> (String, Vec<SpokenWord>);
+    /// True only when finalize returned a recognizer final for this capture.
+    fn has_final_transcript(&self) -> bool {
+        false
+    }
     fn cancel(&self);
 }
 
@@ -321,6 +325,14 @@ impl TalkSpeechInput for RealtimeTalkInput {
         let transcript = self.final_transcript.borrow().clone();
         let words = self.words(&transcript);
         (transcript, words)
+    }
+
+    fn has_final_transcript(&self) -> bool {
+        if self.is_using_realtime.get() {
+            !self.final_transcript.borrow().is_empty()
+        } else {
+            self.fallback.has_final_transcript()
+        }
     }
 
     fn cancel(&self) {

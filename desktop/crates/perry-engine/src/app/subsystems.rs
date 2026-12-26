@@ -1313,6 +1313,7 @@ impl Engine {
         let wake_listening = self.weak();
         let may_start = self.weak();
         let windows = self.weak();
+        let composer = self.weak();
         let talk_bridge = self.guide_output();
         crate::app::interaction::InteractionParts {
             platform: &self.inner.platform,
@@ -1331,6 +1332,11 @@ impl Engine {
                     if let Some(this) = Self::upgrade(&preview) {
                         let text = text.to_owned();
                         this.inner.store.write(SliceId::Session, |state| state.session.transcript_preview = text);
+                    }
+                }),
+                composer_request: Rc::new(move |request| {
+                    if let Some(this) = Self::upgrade(&composer) {
+                        this.spoken_request(request);
                     }
                 }),
                 dispatch: Box::new(move |text, scope| {
@@ -2186,6 +2192,50 @@ impl Engine {
         }
         self.write_brain();
         true
+    }
+
+    fn spoken_request(&self, request: crate::session::command_router::SpokenRequest) {
+        use crate::notch::dialog::{Action, DialogSpec, NotchDialog};
+        use crate::session::command_router::SpokenRequest;
+        use perry_contract::card::NotchPriority;
+
+        if self.maintenance().is_erasure_in_progress() {
+            return;
+        }
+        let mut dialog = match request {
+            SpokenRequest::Tasks => {
+                self.inner.home.open_home(Some(Selection::Tasks));
+                self.show_panel();
+                return;
+            }
+            SpokenRequest::ListRoutines => {
+                let routines = self.features_ref().routines.routines();
+                let mut dialog = DialogSpec::new("Saved routines", vec![]);
+                dialog.cancel_title = "Close".into();
+                dialog.message = Some(if routines.is_empty() {
+                    "No saved routines yet.".into()
+                } else {
+                    routines.into_iter().map(|routine| routine.name).collect::<Vec<_>>().join("\n")
+                });
+                dialog
+            }
+            SpokenRequest::ConfirmRecording => {
+                if !self.routine_available(false) {
+                    return;
+                }
+                let weak = self.weak();
+                let start = Action::new("Start recording", None, move || {
+                    if let Some(this) = Self::upgrade(&weak) {
+                        this.request_recording();
+                    }
+                });
+                let mut dialog = DialogSpec::new("Record a routine?", vec![start]);
+                dialog.message = Some("Perry will capture your clicks and typing. You can review the steps before saving.".into());
+                dialog
+            }
+        };
+        dialog.priority = NotchPriority::Routine;
+        NotchDialog::new(dialog, &self.inner.notch).present();
     }
 
     fn request_recording(&self) {

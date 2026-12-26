@@ -139,6 +139,7 @@ pub fn harness(options: Options) -> Harness {
     let voices = Arc::new(RecordingTextToSpeech { voices: options.voices, ..Default::default() });
     let overlay = perry_engine::overlay_cell::SharedOverlay::shared();
     let hooks = Hooks {
+        composer_request: Rc::new(|_| {}),
         set_status: {
             let statuses = statuses.clone();
             Box::new(move |text| statuses.borrow_mut().push(text.to_owned()))
