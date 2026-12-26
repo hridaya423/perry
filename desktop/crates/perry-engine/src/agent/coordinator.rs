@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use futures::future::{BoxFuture, FutureExt, LocalBoxFuture, Shared};
 use futures::{Stream, StreamExt};
@@ -42,6 +43,7 @@ use perry_platform::image_codec::{ImageCodec, RustImageCodec};
 use perry_runtimes::do_supervisor::DoOutcome;
 use perry_runtimes::runtime_types::StepResult;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::agent::approval::Approver;
@@ -324,6 +326,7 @@ struct Inner {
     support_directory: Option<PathBuf>,
     running_threads: RefCell<BTreeSet<Uuid>>,
     accepts_runs: Cell<bool>,
+    typing: Cell<Option<(Option<Uuid>, Instant)>>,
     loops: RefCell<HashMap<Uuid, AgentLoop>>,
     tasks: RefCell<HashMap<Uuid, Running>>,
     paused_threads: RefCell<HashSet<Uuid>>,
@@ -419,6 +422,7 @@ impl AgentCoordinatorBuilder {
                 support_directory: self.support_directory,
                 running_threads: RefCell::default(),
                 accepts_runs: Cell::new(true),
+                typing: Cell::default(),
                 loops: RefCell::default(),
                 tasks: RefCell::default(),
                 paused_threads: RefCell::default(),
@@ -573,6 +577,60 @@ impl AgentCoordinator {
         RunEvents { receiver, token: started.map(|(token, _)| token), finished: false }
     }
 
+    /// Starts Claude Code once a question is being typed, and again every 15 seconds of typing so
+    /// that the start stays ready. `thread_id` is `None` for a new conversation.
+    pub fn prepare_while_typing(&self, thread_id: Option<Uuid>, draft: &str) {
+        if draft.is_empty() {
+            return self.inner.typing.set(None);
+        }
+        let now = Instant::now();
+        if self.inner.typing.get().is_some_and(|(last, at)| last == thread_id && now - at < Duration::from_secs(15)) {
+            return;
+        }
+        self.inner.typing.set(Some((thread_id, now)));
+        let (this, draft) = (self.clone(), draft.to_owned());
+        tokio::task::spawn_local(async move {
+            let kind = RunKind::Chat;
+            let thread = thread_id.and_then(|id| this.inner.threads.thread(id));
+            let mode = kind.prompt_mode(thread.as_ref().is_some_and(|thread| thread.perry_id.is_some()));
+            let requirement = RouteRequirement::new(kind.capabilities(), kind.tier(), None);
+            let key = thread_id.map(perry_core::uuid_string);
+            this.prepare(requirement, thread, mode, kind.surface(), Some(draft), key).await;
+        });
+    }
+
+    /// Starts Claude Code for a spoken question while the user is still speaking.
+    pub async fn prepare_spoken(&self) {
+        let requirement =
+            RouteRequirement::new(ModelCapabilities::VISION | ModelCapabilities::STREAMING, ModelTier::Fast, None);
+        // Any question: a run ranks memory against its own, which orders it differently from no question.
+        let question = Some(" ".to_owned());
+        self.prepare(requirement, None, PromptMode::Talk, ToolSurface::Talk, question, None).await;
+    }
+
+    /// The process is only used if it was told exactly what `agent_turn` will tell it.
+    async fn prepare(
+        &self,
+        requirement: RouteRequirement,
+        thread: Option<PerryThread>,
+        mode: PromptMode,
+        surface: ToolSurface,
+        question: Option<String>,
+        conversation_key: Option<String>,
+    ) {
+        let Ok(selected) = (self.inner.provider)(requirement.clone()).await else { return };
+        let thread = thread.unwrap_or_else(|| PerryThread::new(Uuid::new_v4()));
+        let system = self.system_prompt(&thread, selected.as_ref(), mode, question).await;
+        // The brain may have been changed, or setup stopped, while the prompt was put together.
+        let Ok(selected) = (self.inner.provider)(requirement.clone()).await else { return };
+        if !self.inner.accepts_runs.get() || selected.id().0 != perry_brain::model_types::ProviderId::CLAUDE_CODE {
+            return;
+        }
+        let mut request = AgentLoop::opening(selected.as_ref(), &self.inner.host, &system, surface, requirement.tier);
+        request.conversation_key = conversation_key;
+        selected.prepare(&request);
+    }
+
     /// Saves the turn, then runs the guide's `operation` as this conversation's task.
     /// `None` when the turn was refused; `on_finish` has already been told why.
     pub fn run_guide(
@@ -657,7 +715,7 @@ impl AgentCoordinator {
         let mut request = request;
         request.system = format!(
             "{}\n\n{}",
-            self.system_prompt(&thread, provider.as_ref(), PromptMode::Guide).await,
+            self.system_prompt(&thread, provider.as_ref(), PromptMode::Guide, Self::pending_question(&thread)).await,
             request.system
         );
         request.messages = ConversationContext::prepare(
@@ -878,7 +936,7 @@ impl AgentCoordinator {
         };
         cancel::check()?;
         let capabilities = selected.capabilities();
-        let system = self.system_prompt(&thread, selected.as_ref(), mode).await;
+        let system = self.system_prompt(&thread, selected.as_ref(), mode, Self::pending_question(&thread)).await;
         let mut context_parts: Vec<String> = Vec::new();
         let circled_area = spatial.and_then(SpatialContext::circled_area_in_window);
         let circled_image = circled_area.and_then(|area| {
@@ -1071,13 +1129,18 @@ impl AgentCoordinator {
         }
     }
 
-    async fn system_prompt(&self, thread: &PerryThread, provider: &dyn ModelProvider, mode: PromptMode) -> String {
+    async fn system_prompt(
+        &self,
+        thread: &PerryThread,
+        provider: &dyn ModelProvider,
+        mode: PromptMode,
+        question: Option<String>,
+    ) -> String {
         let inner = &self.inner;
         let perry = inner.perrys.as_ref().and_then(|perrys| {
             perrys.list().into_iter().find(|perry| Some(perry_core::uuid_string(perry.id)) == thread.perry_id)
         });
-        let (enabled, about) =
-            (inner.memory_context)(thread.pending_turn.as_ref().map(|pending| pending.question.clone())).await;
+        let (enabled, about) = (inner.memory_context)(question).await;
         let perry_memory = match (&perry, &inner.perrys) {
             (Some(perry), Some(perrys)) if enabled => Some(perrys.memory(perry.id)),
             _ => None,
@@ -1098,6 +1161,10 @@ impl AgentCoordinator {
             ),
             None => prompt,
         }
+    }
+
+    fn pending_question(thread: &PerryThread) -> Option<String> {
+        thread.pending_turn.as_ref().map(|pending| pending.question.clone())
     }
 
     async fn capability_snapshot(&self, provider: Option<&dyn ModelProvider>, mode: PromptMode) -> CapabilitySnapshot {

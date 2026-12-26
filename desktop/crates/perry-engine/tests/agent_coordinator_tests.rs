@@ -1,9 +1,12 @@
+mod agent_support;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agent_support::recording_tool::RecordingTool;
 use async_trait::async_trait;
 use futures::FutureExt;
 use perry_brain::cancel;
@@ -19,6 +22,7 @@ use perry_brain::thread_store::{PerryThread, ThreadStore, Turn, TurnOutcome, Wai
 use perry_brain::tools::agent_loop::{AgentFinish, AgentLoopEvent};
 use perry_brain::tools::tool_consent::ToolConsentStore;
 use perry_brain::tools::tool_host::PerryToolHost;
+use perry_core::TrustTier;
 use perry_core::date::Date;
 use perry_engine::agent::coordinator::{
     AgentCoordinator, PromptEnvironment, ProviderSource, RunEvents, RunKind, SpatialContext,
@@ -36,6 +40,8 @@ struct ConversationTestProvider {
     condense_stop_reason: Option<ModelStopReason>,
     capacity: Option<i64>,
     recorded: Mutex<Vec<ModelRequest>>,
+    id: &'static str,
+    prepared: Mutex<Vec<ModelRequest>>,
 }
 
 impl Default for ConversationTestProvider {
@@ -46,6 +52,8 @@ impl Default for ConversationTestProvider {
             condense_stop_reason: None,
             capacity: None,
             recorded: Mutex::new(Vec::new()),
+            id: ProviderId::CODEX,
+            prepared: Mutex::new(Vec::new()),
         }
     }
 }
@@ -59,7 +67,7 @@ impl ConversationTestProvider {
 #[async_trait]
 impl ModelProvider for ConversationTestProvider {
     fn id(&self) -> ProviderId {
-        ProviderId::new(ProviderId::CODEX)
+        ProviderId::new(self.id)
     }
     fn display_name(&self) -> String {
         "Test".into()
@@ -81,6 +89,9 @@ impl ModelProvider for ConversationTestProvider {
         Box::pin(futures::stream::iter(events))
     }
     async fn warm(&self) {}
+    fn prepare(&self, request: &ModelRequest) {
+        self.prepared.lock().unwrap().push(request.clone());
+    }
     async fn context_window(&self, _tier: ModelTier) -> Result<Option<i64>, BrainError> {
         Ok(self.capacity)
     }
@@ -955,5 +966,32 @@ fn test_a_busy_conversation_refuses_a_second_run_before_it_is_saved() {
         let saved = ThreadStore::new(root).thread(id).unwrap();
         assert_eq!(saved.turns.iter().map(|turn| turn.question.as_str()).collect::<Vec<_>>(), ["First"]);
         assert_eq!(provider.requests().len(), 1);
+    });
+}
+
+#[test]
+fn test_what_is_prepared_while_typing_is_what_the_typed_run_sends() {
+    main_actor(async {
+        let provider =
+            Arc::new(ConversationTestProvider { id: ProviderId::CLAUDE_CODE, ..ConversationTestProvider::default() });
+        let threads = store(&directory());
+        let tools = PerryToolHost::new(vec![RecordingTool::new("files.read", TrustTier::Green)]);
+        let coordinator = AgentCoordinator::builder(
+            source(&provider),
+            Arc::new(tools),
+            threads,
+            Arc::new(ToolConsentStore::new(None)),
+        )
+        .build();
+        coordinator.prepare_while_typing(None, "Sum");
+        while provider.prepared.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        collect(chat(&coordinator, Uuid::new_v4(), "Summarise my week")).await;
+        let prepared = provider.prepared.lock().unwrap()[0].clone();
+        let sent = provider.requests()[0].clone();
+        assert!(!sent.tools.is_empty());
+        assert_eq!((prepared.system, prepared.tools, prepared.tier), (sent.system, sent.tools, sent.tier));
+        assert!(prepared.messages.is_empty());
     });
 }

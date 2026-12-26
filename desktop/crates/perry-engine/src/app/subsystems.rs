@@ -1439,6 +1439,12 @@ impl Engine {
         home.set_capture_target(move || probe.presentation_target());
         let probe = core.probe.clone();
         home.set_available_targets(move || probe.available_targets());
+        let (agent, brain) = (core.agent.clone(), core.brain.clone());
+        home.set_on_typing(move |thread_id, draft| {
+            if brain.model_choice() == perry_contract::state::brain::ModelChoice::ClaudeCode {
+                agent.prepare_while_typing(thread_id, draft);
+            }
+        });
         let weak = self.weak();
         home.set_answer_provider(Rc::new(move |input, target, on_partial| {
             let Some(this) = Self::upgrade(&weak) else {

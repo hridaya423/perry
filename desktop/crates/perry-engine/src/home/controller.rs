@@ -141,12 +141,15 @@ struct Work {
 
 type Slot<F> = RefCell<Option<Rc<F>>>;
 
+type Typing = dyn Fn(Option<Uuid>, &str);
+
 #[derive(Default)]
 struct Hooks {
     capture_target: Slot<dyn Fn() -> Option<ScreenTargetHint>>,
     available_targets: Slot<dyn Fn() -> Vec<(ScreenTargetHint, String)>>,
     answer_provider: RefCell<Option<AnswerProvider>>,
     on_stop: Slot<dyn Fn(Uuid)>,
+    on_typing: Slot<Typing>,
     on_open_conversation: Slot<dyn Fn()>,
     on_close_home: Slot<dyn Fn()>,
     perry_list_provider: RefCell<Option<PerryListProvider>>,
@@ -252,6 +255,18 @@ impl HomeController {
     /// Asks the agent coordinator to stop a conversation's run.
     pub fn set_on_stop(&self, on_stop: impl Fn(Uuid) + 'static) {
         *self.inner.hooks.on_stop.borrow_mut() = Some(Rc::new(on_stop));
+    }
+
+    /// A question is being typed, in the conversation given or a new one.
+    pub fn set_on_typing(&self, on_typing: impl Fn(Option<Uuid>, &str) + 'static) {
+        *self.inner.hooks.on_typing.borrow_mut() = Some(Rc::new(on_typing));
+    }
+
+    fn typing(&self, thread_id: Option<Uuid>, draft: &str) {
+        let on_typing = self.inner.hooks.on_typing.borrow().clone();
+        if let Some(on_typing) = on_typing {
+            on_typing(thread_id, draft);
+        }
     }
 
     /// Shows the workspace (`onOpenConversation`).
@@ -606,6 +621,9 @@ impl HomeController {
             if !this.accepts_input() {
                 return;
             }
+            if this.inner.model.state().composer_mode == ComposerMode::Ask {
+                this.typing(None, &text);
+            }
             this.inner.welcome_draft_edited.set(true);
             if let Some(previous) = this.inner.welcome_draft_save_task.borrow().as_ref() {
                 previous.token.cancel();
@@ -795,6 +813,7 @@ impl HomeController {
             if !this.accepts_input() {
                 return;
             }
+            this.typing(Some(id), &draft);
             let saving = this.clone();
             let task = this.perform_work(false, async move {
                 let saved = match saving.store() {

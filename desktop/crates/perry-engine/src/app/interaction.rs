@@ -290,9 +290,15 @@ pub fn build(parts: InteractionParts<'_>) -> Interaction {
         drop(guide.start_guiding(&input.request.text, id, Some(spatial.target()), full, Some(input.request.id)));
     }));
     let warm_brain = core.brain.clone();
+    let warm_agent = core.agent.clone();
     services.warm = Rc::new(move || {
         let brain = warm_brain.clone();
+        let agent = warm_agent.clone();
         async move {
+            if brain.model_choice() == perry_contract::state::brain::ModelChoice::ClaudeCode {
+                // Not part of this future, which ends with the talk turn.
+                tokio::task::spawn_local(async move { agent.prepare_spoken().await });
+            }
             let requirement =
                 RouteRequirement::new(ModelCapabilities::VISION | ModelCapabilities::STREAMING, ModelTier::Fast, None);
             if let Ok(decision) = brain.route(requirement).await {

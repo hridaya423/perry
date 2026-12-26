@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use perry_platform::process::ProcessTree;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::agent_turn::{AgentTurnBridge, AgentTurnPrompt, AgentTurnStop};
@@ -19,7 +22,7 @@ use crate::json_value::{JsonLookup, JsonValue};
 use crate::mcp::scope::{McpScope, McpScopeHost};
 use crate::model_types::{
     EventStream, ModelCapabilities, ModelContentPart, ModelEvent, ModelMessage, ModelProvider, ModelProviderError,
-    ModelProviderErrorKind, ModelRequest, ModelStopReason, ModelTier, ProviderId, ToolExecutionHandler,
+    ModelProviderErrorKind, ModelRequest, ModelStopReason, ModelTier, ProviderId, ToolExecutionHandler, ToolSpec,
 };
 
 pub type ModelsReader = Arc<dyn Fn() -> BrainModelDefaults + Send + Sync>;
@@ -29,6 +32,41 @@ struct Inner {
     helper: Option<PathBuf>,
     scopes: Option<Arc<dyn McpScopeHost>>,
     models: ModelsReader,
+    spare: Mutex<Option<Spare>>,
+}
+
+const SPARE_LIFE: Duration = Duration::from_secs(45);
+
+/// Everything a process is told before it knows the request. Only a request that would tell it the same may use it.
+#[derive(PartialEq)]
+struct Start {
+    arguments: Vec<String>,
+    tools: Vec<ToolSpec>,
+}
+
+/// One `claude` process waiting for its input. Dropping it ends its whole process tree.
+struct Running {
+    tree: Arc<ProcessTree>,
+    child: tokio::process::Child,
+    stderr: StderrTail,
+    stderr_task: Option<JoinHandle<()>>,
+    /// Empty until a request adopts the process, so no tool can run before then.
+    handler: Arc<Mutex<Option<ToolExecutionHandler>>>,
+    stop: Arc<AgentTurnStop>,
+    _scope: ScopeGuard,
+    _workspace: RemoveOnDrop,
+}
+
+impl Running {
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+struct Spare {
+    start: Start,
+    running: Running,
+    expires: Instant,
 }
 
 /// `ClaudeCodeProvider`: one `claude -p` process per turn, speaking stream-json.
@@ -159,7 +197,8 @@ impl ClaudeCodeProvider {
         scopes: Option<Arc<dyn McpScopeHost>>,
         models: ModelsReader,
     ) -> Self {
-        Self { inner: Arc::new(Inner { executable: executable.into(), helper, scopes, models }) }
+        let spare = Mutex::new(None);
+        Self { inner: Arc::new(Inner { executable: executable.into(), helper, scopes, models, spare }) }
     }
 
     fn run(&self, request: ModelRequest, execute_tool: Option<ToolExecutionHandler>) -> EventStream {
@@ -177,26 +216,14 @@ impl ClaudeCodeProvider {
         sink: EventSink,
     ) -> Result<(), BrainError> {
         let id = ProviderId::new(ProviderId::CLAUDE_CODE);
-        let workspace = std::env::temp_dir().join(format!("perry-claude-{}", perry_core::uuid_string(Uuid::new_v4())));
-        create_private_dir(&workspace)?;
-        let _workspace = RemoveOnDrop(workspace.clone());
-
-        let stop = Arc::new(AgentTurnStop::default());
-        let models = (self.inner.models)();
-        let mut arguments =
-            Self::base_arguments(&request.system, Some(models.model(request.tier)), Some(Self::effort(request.tier)));
-        let mut scope = ScopeGuard(None);
+        let start = self.start(&request);
+        let spare = self.spare().take_if(|spare| spare.start == start).map(|spare| spare.running);
+        let mut running = match spare.and_then(|mut running| running.is_alive().then_some(running)) {
+            Some(running) => running,
+            None => self.spawn(&start)?,
+        };
         let (active, mut tools) = watch::channel(0usize);
-        if let Some(execute_tool) = execute_tool
-            && !request.tools.is_empty()
-        {
-            let (Some(helper), Some(scopes)) = (&self.inner.helper, &self.inner.scopes) else {
-                return Err(BrainError::Provider(ModelProviderError::new(
-                    ModelProviderErrorKind::NotConfigured,
-                    id,
-                    "Perry’s tool helper is missing from this build, so Claude Code can’t use Perry’s tools.",
-                )));
-            };
+        if let Some(execute_tool) = execute_tool {
             let execute_tool: ToolExecutionHandler = Arc::new(move |call| {
                 active.send_modify(|count| *count += 1);
                 let guard = ActiveTool(active.clone());
@@ -206,25 +233,9 @@ impl ClaudeCodeProvider {
                     result.await
                 })
             });
-            let bridge = Arc::new(AgentTurnBridge::new(&request.tools, execute_tool, stop.clone(), false));
-            let wire_names = bridge.wire_names.clone();
-            let opened = scopes.open_scope(bridge)?;
-            arguments.extend(Self::tool_arguments(helper, &opened, &wire_names));
-            scope.0 = Some(opened);
+            *running.handler.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(execute_tool);
         }
-
-        let mut command = tokio::process::Command::new(&self.inner.executable);
-        command
-            .args(&arguments)
-            .current_dir(&workspace)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let (mut child, tree) = ProcessTree::spawn(&mut command)?;
-        let tree = Arc::new(tree);
-        let stderr = StderrTail::default();
-        let stderr_task = child.stderr.take().map(|pipe| stderr.drain_from(pipe));
+        let Running { tree, child, stderr, stderr_task, stop, .. } = &mut running;
         {
             let tree = tree.clone();
             stop.set_on_stop(move || {
@@ -262,7 +273,7 @@ impl ClaudeCodeProvider {
             }
             let status = watch_silence(&mut tools, async {
                 let status = child.wait().await?;
-                if let Some(task) = stderr_task {
+                if let Some(task) = stderr_task.take() {
                     let _ = task.await;
                 }
                 Ok::<_, std::io::Error>(status)
@@ -283,6 +294,80 @@ impl ClaudeCodeProvider {
         }
         cancel::check()?;
         run
+    }
+
+    fn start(&self, request: &ModelRequest) -> Start {
+        let models = (self.inner.models)();
+        let effort = Some(Self::effort(request.tier));
+        Start {
+            arguments: Self::base_arguments(&request.system, Some(models.model(request.tier)), effort),
+            tools: request.tools.clone(),
+        }
+    }
+
+    fn spare(&self) -> MutexGuard<'_, Option<Spare>> {
+        self.inner.spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Ends the process kept ready by [`ModelProvider::prepare`].
+    pub fn drop_spare(&self) {
+        *self.spare() = None;
+    }
+
+    fn spawn(&self, start: &Start) -> Result<Running, BrainError> {
+        let id = ProviderId::new(ProviderId::CLAUDE_CODE);
+        let workspace = std::env::temp_dir().join(format!("perry-claude-{}", perry_core::uuid_string(Uuid::new_v4())));
+        create_private_dir(&workspace)?;
+        let workspace = RemoveOnDrop(workspace);
+
+        let stop = Arc::new(AgentTurnStop::default());
+        let handler = Arc::new(Mutex::new(None::<ToolExecutionHandler>));
+        let mut arguments = start.arguments.clone();
+        let mut scope = ScopeGuard(None);
+        if !start.tools.is_empty() {
+            let (Some(helper), Some(scopes)) = (&self.inner.helper, &self.inner.scopes) else {
+                return Err(BrainError::Provider(ModelProviderError::new(
+                    ModelProviderErrorKind::NotConfigured,
+                    id,
+                    "Perry’s tool helper is missing from this build, so Claude Code can’t use Perry’s tools.",
+                )));
+            };
+            let slot = handler.clone();
+            let execute_tool: ToolExecutionHandler = Arc::new(move |call| {
+                let run = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                match run {
+                    Some(run) => run(call),
+                    None => Box::pin(async { Err(BrainError::Cancelled) }),
+                }
+            });
+            let bridge = Arc::new(AgentTurnBridge::new(&start.tools, execute_tool, stop.clone(), false));
+            let wire_names = bridge.wire_names.clone();
+            let opened = scopes.open_scope(bridge)?;
+            arguments.extend(Self::tool_arguments(helper, &opened, &wire_names));
+            scope.0 = Some(opened);
+        }
+
+        let mut command = tokio::process::Command::new(&self.inner.executable);
+        command
+            .args(&arguments)
+            .current_dir(&workspace.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let (mut child, tree) = ProcessTree::spawn(&mut command)?;
+        let stderr = StderrTail::default();
+        let stderr_task = child.stderr.take().map(|pipe| stderr.drain_from(pipe));
+        Ok(Running {
+            tree: Arc::new(tree),
+            child,
+            stderr,
+            stderr_task,
+            handler,
+            stop,
+            _scope: scope,
+            _workspace: workspace,
+        })
     }
 
     pub fn effort(tier: ModelTier) -> &'static str {
@@ -476,4 +561,27 @@ impl ModelProvider for ClaudeCodeProvider {
     }
 
     async fn warm(&self) {}
+
+    fn prepare(&self, request: &ModelRequest) {
+        let start = self.start(request);
+        let mut slot = self.spare();
+        let kept = slot.take().filter(|spare| spare.start == start).map(|spare| spare.running);
+        let running = match kept.and_then(|mut running| running.is_alive().then_some(running)) {
+            Some(running) => running,
+            // A start that fails here fails again, with its reason shown, when the request is sent.
+            None => match self.spawn(&start) {
+                Ok(running) => running,
+                Err(_) => return,
+            },
+        };
+        let expires = Instant::now() + SPARE_LIFE;
+        *slot = Some(Spare { start, running, expires });
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(expires).await;
+            if let Some(inner) = inner.upgrade() {
+                inner.spare.lock().unwrap_or_else(|p| p.into_inner()).take_if(|spare| spare.expires <= expires);
+            }
+        });
+    }
 }
