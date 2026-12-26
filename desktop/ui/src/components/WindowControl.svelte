@@ -17,7 +17,7 @@
     flex: none;
     transition: background-color var(--snap);
   }
-  .control:hover { background: rgba(255, 255, 255, 0.05); }
-  .control:active { background: rgba(255, 255, 255, 0.1); }
+  .control:hover { background: var(--veil-hover); }
+  .control:active { background: var(--veil-press); }
   .control:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 </style>

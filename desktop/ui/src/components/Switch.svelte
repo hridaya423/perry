@@ -17,7 +17,7 @@
     width: 32px;
     height: 18px;
     border-radius: 9px;
-    background: rgba(255, 255, 255, 0.14);
+    background: color-mix(in srgb, var(--text) 14%, transparent);
     position: relative;
     flex: none;
     transition: background-color var(--glide);
@@ -30,11 +30,11 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    background: #fff;
+    background: var(--text);
     box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.25);
     transition: transform var(--glide);
   }
-  .on .knob { transform: translateX(14px); }
+  .on .knob { background: var(--on-accent); transform: translateX(14px); }
   .switch:focus-visible { outline: none; }
   .switch:focus-visible .track { box-shadow: 0 0 0 2px var(--canvas), 0 0 0 4px var(--accent); }
 </style>
