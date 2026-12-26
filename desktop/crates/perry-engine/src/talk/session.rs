@@ -712,6 +712,7 @@ impl TalkSession {
             });
             self.state_mut().input_start = Some(start.abort_handle());
         }
+        self.services().output.prewarm();
         let capture = self.services().capture.clone();
         let warm = self.services().warm.clone();
         let mut state = self.state_mut();

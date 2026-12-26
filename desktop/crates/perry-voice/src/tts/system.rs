@@ -93,6 +93,10 @@ impl super::neural::NeuralVoice for SystemVoice {
         false
     }
 
+    fn warm(&self) {
+        self.engine.warm();
+    }
+
     fn audio(&self, text: &str, _previous: Option<&str>) -> super::neural::NeuralAudio {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         match self.engine.speak(text, Some(&self.voice), self.rate.clamp(0.5, 1.5)) {

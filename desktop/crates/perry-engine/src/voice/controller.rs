@@ -562,6 +562,9 @@ impl VoiceController {
                         "Listening. Release to steer the task.".into()
                     };
                     controller.status(&status);
+                    if !controller.inner.state.borrow().dictation_inserts_without_prefix {
+                        controller.warm_speech_for_expected_reply();
+                    }
                 }
                 Err(error) => {
                     controller.set_voice(VoicePhase::Idle, Some(BuddyState::Idle));

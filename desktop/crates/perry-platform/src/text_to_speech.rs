@@ -39,6 +39,8 @@ pub struct SpeechPcm {
 pub trait TextToSpeech: Send + Sync {
     fn voices(&self) -> Vec<Voice>;
     fn speak(&self, text: &str, voice: Option<&str>, rate: f64) -> ServiceResult<Events<ServiceResult<SpeechPcm>>>;
+    /// Gets ready for a sentence that is expected soon, without blocking.
+    fn warm(&self) {}
 }
 
 const KOKORO_REVISION: &str =
@@ -193,6 +195,31 @@ impl HelperTextToSpeech {
 }
 
 impl TextToSpeech for HelperTextToSpeech {
+    fn warm(&self) {
+        if !self.is_installed() {
+            return;
+        }
+        let (link, uses, launcher, request) =
+            (self.link.clone(), self.uses.clone(), self.launcher.clone(), self.request.clone());
+        let use_count = {
+            let mut uses = lock(&uses);
+            *uses += 1;
+            *uses
+        };
+        let _ = std::thread::Builder::new().name("perry-voice-warm".into()).spawn(move || {
+            {
+                let mut guard = lock(&link);
+                if guard.is_none() {
+                    *guard = VoiceHelperLink::launch(launcher.as_ref(), &request).ok();
+                }
+            }
+            std::thread::sleep(Self::IDLE_EXIT);
+            if *lock(&uses) == use_count {
+                lock(&link).take();
+            }
+        });
+    }
+
     fn voices(&self) -> Vec<Voice> {
         if !self.is_installed() {
             return Vec::new();

@@ -39,6 +39,8 @@ pub type NeuralAudio = Events<Result<Vec<u8>, NeuralSpeechError>>;
 pub trait NeuralVoice {
     fn spells_numbers(&self) -> bool;
     fn audio(&self, text: &str, previous: Option<&str>) -> NeuralAudio;
+    /// Gets ready for a sentence that is expected soon.
+    fn warm(&self) {}
 }
 
 /// `SpeechEngineChoice`.

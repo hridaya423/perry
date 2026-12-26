@@ -182,6 +182,26 @@ impl KokoroHelper {
         result
     }
 
+    /// Starts the helper, which loads the model, without blocking the caller.
+    pub fn warm(self: &Arc<Self>) {
+        let helper = self.clone();
+        let _ = std::thread::Builder::new().name("perry-voice-warm".into()).spawn(move || {
+            let use_count = {
+                let mut pipes = helper.pipes.lock().unwrap();
+                let mut last_use = helper.last_use.lock().unwrap();
+                *last_use += 1;
+                let use_count = *last_use;
+                drop(last_use);
+                if helper.started(&mut pipes).is_err() {
+                    return;
+                }
+                use_count
+            };
+            std::thread::sleep(IDLE_EXIT);
+            helper.exit_if_idle(use_count);
+        });
+    }
+
     fn exit_if_idle(&self, use_count: u64) {
         if *self.last_use.lock().unwrap() == use_count {
             self.pipes.lock().unwrap().take();
@@ -204,6 +224,10 @@ pub struct KokoroVoice {
 impl NeuralVoice for KokoroVoice {
     fn spells_numbers(&self) -> bool {
         false
+    }
+
+    fn warm(&self) {
+        self.helper.warm();
     }
 
     fn audio(&self, text: &str, _previous: Option<&str>) -> NeuralAudio {

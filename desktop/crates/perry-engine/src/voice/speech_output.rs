@@ -229,6 +229,37 @@ impl VoiceController {
         overlay.expire_task_bubble(1.5, now());
     }
 
+    /// `warmSpeechForExpectedReply()`: loads the chosen voice while the user is still talking.
+    pub fn warm_speech_for_expected_reply(&self) {
+        if self.realtime_voice_session().is_some_and(|session| {
+            matches!(
+                session.state(),
+                RealtimeVoiceSessionState::Connecting
+                    | RealtimeVoiceSessionState::Listening
+                    | RealtimeVoiceSessionState::Responding
+            )
+        }) {
+            return;
+        }
+        let defaults = self.inner.environment.defaults.as_ref();
+        let speech = current_speech_preferences(defaults);
+        let route = (self.inner.output_route.borrow())();
+        if !speech.output_enabled || !route.available || route.muted {
+            return;
+        }
+        let language = self.inner.state.borrow().last_dictation_language_identifier.clone();
+        match self.speech_route(language.as_deref(), current_engine(defaults), None) {
+            SpeechRoute::Neural(voice) => voice.warm(),
+            SpeechRoute::System(voice) => SystemVoice {
+                engine: self.inner.environment.system_speech.clone(),
+                voice: voice.id,
+                rate: speech.rate_multiplier,
+            }
+            .warm(),
+            SpeechRoute::Silent => {}
+        }
+    }
+
     /// `enqueueSpeech(_:)`: one more sentence of a reply that is already playing.
     pub fn enqueue_speech(&self, text: &str) {
         let cleaned = text.trim();
