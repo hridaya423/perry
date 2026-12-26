@@ -167,6 +167,7 @@ pub fn harness(options: Options) -> Harness {
             let executing = executing_task.clone();
             Box::new(move || executing.get())
         },
+        wake_without_command: Box::new(|| {}),
         play_wake_cue: {
             let cues = cues.clone();
             Box::new(move || cues.set(cues.get() + 1))

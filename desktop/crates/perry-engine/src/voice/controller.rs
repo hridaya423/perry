@@ -56,6 +56,7 @@ pub struct Hooks {
     pub executing_task_id: Box<dyn Fn() -> Option<Uuid>>,
     /// `SoundPlayer.play(.wake)`, through `Shell::play_cue`.
     pub play_wake_cue: Box<dyn Fn()>,
+    pub wake_without_command: Box<dyn Fn()>,
 }
 
 impl Default for Hooks {
@@ -69,6 +70,7 @@ impl Default for Hooks {
             wake_listening_changed: Box::new(|_| {}),
             executing_task_id: Box::new(|| None),
             play_wake_cue: Box::new(|| {}),
+            wake_without_command: Box::new(|| {}),
         }
     }
 }
@@ -874,7 +876,11 @@ impl VoiceController {
         (self.inner.hooks.wake_listening_changed)(false);
         self.set_voice(VoicePhase::Idle, None);
         let trimmed = command.trim();
-        if !(self.inner.hooks.session_is_idle)() || trimmed.is_empty() {
+        let idle = (self.inner.hooks.session_is_idle)();
+        if idle && trimmed.is_empty() {
+            (self.inner.hooks.wake_without_command)();
+        }
+        if !idle || trimmed.is_empty() {
             self.refresh_wake_word_listener();
             return;
         }

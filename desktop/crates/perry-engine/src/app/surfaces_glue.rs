@@ -19,6 +19,10 @@ impl Engine {
 
     pub(super) fn reveal_overlay(&self) {
         self.inner.overlay_retired.set(false);
+        self.display_overlay();
+    }
+
+    pub(super) fn display_overlay(&self) {
         if let Some(point) = self.inner.platform.input.pointer_location() {
             self.place_overlay_pointer(point);
         }

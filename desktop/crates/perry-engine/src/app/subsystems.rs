@@ -1323,6 +1323,7 @@ impl Engine {
             (self.weak(), self.weak(), self.weak(), self.weak(), self.weak(), self.weak(), self.weak());
         let failure = self.weak();
         let wake_listening = self.weak();
+        let empty_wake = self.weak();
         let may_start = self.weak();
         let windows = self.weak();
         let talk_bridge = self.guide_output();
@@ -1371,7 +1372,17 @@ impl Engine {
                 }),
                 play_wake_cue: Box::new(move || {
                     if let Some(this) = Self::upgrade(&cue) {
+                        if this.inner.overlay_retired.get() {
+                            this.display_overlay();
+                        }
                         this.inner.sound.play(this.inner.shell.as_ref(), perry_contract::ui::Cue::Wake);
+                    }
+                }),
+                wake_without_command: Box::new(move || {
+                    if let Some(this) = Self::upgrade(&empty_wake)
+                        && this.inner.overlay_retired.get()
+                    {
+                        this.retire_overlay();
                     }
                 }),
             },
