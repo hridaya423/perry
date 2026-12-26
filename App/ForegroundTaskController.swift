@@ -21,6 +21,7 @@ final class ForegroundTaskController: ObservableObject {
         var stopGuideObservation: () -> Void = {}
         var makeConfirmer: () -> any Confirmer = { InteractiveConfirmer(controller: nil) }
         var routineVerified: (UUID) -> Void = { _ in }
+        var taskFinished: () -> Void = {}
     }
 
     let sessionController: SessionController
@@ -636,6 +637,7 @@ final class ForegroundTaskController: ObservableObject {
         activityStripState.handedToHuman = false
         voice.refreshWakeWordListener()
         scheduleActivityRetirement(taskID: taskID, generation: foregroundActivityGeneration, after: 8)
+        hooks.taskFinished()
         return finalizationOutcome
     }
 

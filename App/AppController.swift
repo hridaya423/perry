@@ -59,6 +59,9 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var transcriptPreview = ""
     let sessionController: SessionController
     private var sessionStateObservation: AnyCancellable?
+    private var overlayRetirement: Task<Void, Never>?
+    private var overlayReturn: AnyCancellable?
+    var overlayRetirementDelay = Duration.seconds(8)
     var agentRunningObservation: AnyCancellable?
 
     init(sessionController: SessionController, overrides: LaunchOverrides) {
@@ -347,6 +350,50 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         subsystems.voice.refreshWakeWordListener()
     }
 
+
+    func retireOverlayAfterTask() {
+        overlayReturn = nil
+        overlayRetirement?.cancel()
+        overlayRetirement = Task { [weak self, delay = overlayRetirementDelay] in
+            var wait = delay
+            repeat {
+                guard (try? await Task.sleep(for: wait)) != nil else { return }
+                wait = min(delay, .milliseconds(500))
+            } while self?.overlayIsNeeded == true
+            self?.retireOverlay()
+        }
+    }
+
+    private var overlayIsNeeded: Bool {
+        guard Self.isOver(sessionState) else { return true }
+        let overlay = subsystems.overlayState
+        let background = subsystems.backgroundTasks
+        return overlay.voiceState != .idle || subsystems.voice.isSpeaking
+            || !overlay.visualGuidanceOverlays.isEmpty || overlay.detectedElementScreenLocation != nil
+            || background.runningCount > 0
+            || background.records.contains { !$0.isTerminal && $0.checkpoint.isAwaitingApproval }
+            || NotchPresentation.shared.entries.contains { $0.priority != .activity }
+    }
+
+    private static func isOver(_ state: SessionState) -> Bool {
+        switch state {
+        case .idle, .reporting, .failed: true
+        default: false
+        }
+    }
+
+    private func retireOverlay() {
+        guard subsystems.overlayManager.isShowingOverlay() else { return }
+        let overlay = subsystems.overlayState
+        subsystems.overlayManager.fadeOutAndHideOverlay()
+        overlay.buddyState = .idle
+        overlay.agentTaskBubbleText = nil
+        overlay.taskBubbleText = nil
+        overlayReturn = sessionController.$state.map { !Self.isOver($0) }
+            .merge(with: overlay.$voiceState.map { $0 != .idle }, overlay.$buddyState.map { $0 != .idle })
+            .first { $0 }
+            .sink { [weak self] _ in self?.showOverlayForMarks() }
+    }
 
     @objc private func handleSystemSleep() {
         subsystems.foreground.takeOver()

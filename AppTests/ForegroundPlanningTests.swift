@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import XCTest
+import PerryOverlay
 import SwiftUI
 import PerryCore
 import PerryBrain
@@ -39,6 +40,58 @@ final class ForegroundPlanningTests: XCTestCase {
         XCTAssertTrue(coordinator.runningThreads.isEmpty)
         XCTAssertFalse(controller.subsystems.foreground.supervisorActive)
         controller.dismiss()
+    }
+
+    func testBirdLeavesAfterAFinishedFailedOrStoppedTaskAndTheNextRequestBringsItBack() async throws {
+        for ending in ["finished", "failed", "stopped"] {
+            let directory = try makeTemporaryDirectory()
+            let controller = makeWakingController(directory: directory, session: SessionController())
+            controller.overlayRetirementDelay = .milliseconds(50)
+            let gate = FinalizationGate()
+            var provider = ForegroundAnswerProvider(reason: ending == "failed" ? nil : .endTurn)
+            if ending == "stopped" { provider.waitAfterFirstText = { await gate.pause() } }
+            installAgentRunner(on: controller, directory: directory, provider: provider)
+            controller.showOverlayForMarks()
+            let run = Task { try await controller.subsystems.foreground.debugRun(goal: "Read the synthetic fixture") }
+            if ending == "stopped" {
+                await gate.waitForEntry()
+                controller.subsystems.foreground.cancel()
+                await gate.release()
+            }
+            _ = try await run.value
+            controller.subsystems.voice.shutUp()
+
+            let left = await waitUntil { !controller.subsystems.overlayManager.isShowingOverlay() }
+            XCTAssertTrue(left, ending)
+            XCTAssertTrue(controller.sessionController.beginInvokingIfNeeded())
+            XCTAssertTrue(controller.subsystems.overlayManager.isShowingOverlay(), ending)
+            controller.dismiss()
+        }
+    }
+
+    func testBirdStaysAfterATaskWhileItIsStillNeeded() async throws {
+        let controller = makeWakingController(directory: try makeTemporaryDirectory(), session: SessionController())
+        controller.overlayRetirementDelay = .milliseconds(20)
+        let overlay = controller.subsystems.overlayState
+        let question = UUID()
+        let mark = PerryGuidanceOverlay.rectangle(rect: CGRect(x: 0, y: 0, width: 10, height: 10))
+        let needs: [(String, () -> Void, () -> Void)] = [
+            ("talking", { overlay.voiceState = .listening }, { overlay.voiceState = .idle }),
+            ("new request", { _ = controller.sessionController.beginInvokingIfNeeded() }, { _ = controller.sessionController.requestDismissal() }),
+            ("question", { NotchPresentation.shared.present(id: question, priority: .approval, content: EmptyView()) }, { NotchPresentation.shared.remove(question) }),
+            ("marks", { overlay.visualGuidanceOverlays = [mark] }, { overlay.visualGuidanceOverlays = [] }),
+            ("pointing", { overlay.detectedElementScreenLocation = .zero }, { overlay.detectedElementScreenLocation = nil })
+        ]
+        for (name, begin, end) in needs {
+            controller.showOverlayForMarks()
+            begin()
+            controller.retireOverlayAfterTask()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(controller.subsystems.overlayManager.isShowingOverlay(), name)
+            end()
+            let left = await waitUntil { !controller.subsystems.overlayManager.isShowingOverlay() }
+            XCTAssertTrue(left, name)
+        }
     }
 
     func testUnsavedAskGuideRequestRemainsAvailableAndCannotCapture() async throws {
