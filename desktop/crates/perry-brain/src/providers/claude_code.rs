@@ -111,6 +111,20 @@ impl Drop for ActiveTool {
     }
 }
 
+async fn next_progress(
+    lines: &mut tokio::io::Lines<impl tokio::io::AsyncBufRead + Unpin>,
+) -> std::io::Result<Option<JsonValue>> {
+    while let Some(line) = lines.next_line().await? {
+        let payload = JsonValue::parse(line.as_bytes()).unwrap_or_default();
+        // Claude's retry notices must not renew the silence deadline.
+        if payload.at("type").str() == Some("system") && payload.at("subtype").str() == Some("api_retry") {
+            continue;
+        }
+        return Ok(Some(payload));
+    }
+    Ok(None)
+}
+
 async fn watch_silence<T>(
     tools: &mut watch::Receiver<usize>,
     operation: impl Future<Output = T>,
@@ -229,8 +243,8 @@ impl ClaudeCodeProvider {
             let mut lines = BufReader::new(stdout).lines();
             if delivered {
                 loop {
-                    let Some(line) = watch_silence(&mut tools, lines.next_line()).await?? else { break };
-                    let Some(event) = Self::event(&line, &id) else { continue };
+                    let Some(payload) = watch_silence(&mut tools, next_progress(&mut lines)).await?? else { break };
+                    let Some(event) = Self::payload_event(&payload, &id) else { continue };
                     match event {
                         StreamEvent::Done(reason) => {
                             sink.send(ModelEvent::Done(reason));
@@ -356,7 +370,10 @@ impl ClaudeCodeProvider {
     }
 
     pub fn event(line: &str, provider: &ProviderId) -> Option<StreamEvent> {
-        let payload = JsonValue::parse(line.as_bytes()).ok()?;
+        Self::payload_event(&JsonValue::parse(line.as_bytes()).ok()?, provider)
+    }
+
+    fn payload_event(payload: &JsonValue, provider: &ProviderId) -> Option<StreamEvent> {
         match payload.at("type").str() {
             Some("stream_event") => {
                 if payload.at("parent_tool_use_id").str().is_some() {
