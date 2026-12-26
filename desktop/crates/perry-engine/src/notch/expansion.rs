@@ -10,6 +10,7 @@ pub struct NotchExpansion {
     pub peeking: bool,
     pub onboarding_height: Option<f64>,
     pub peek_height: Option<f64>,
+    pub workspace: perry_overlay::notch_layout::Workspace,
     pub peek_thread: Option<Uuid>,
 }
 

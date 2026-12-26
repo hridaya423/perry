@@ -1,7 +1,7 @@
 //! `RoutineLibraryController`: records a demonstration, reviews it, saves it and runs saved
 //! routines.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -54,6 +54,7 @@ pub struct RoutineLibraryHooks {
 struct Inner {
     services: RoutineLibraryServices,
     hooks: RoutineLibraryHooks,
+    recording_request: Cell<Option<Uuid>>,
     recorder: RefCell<Option<Rc<DemonstrationRecorder>>>,
     pending_routine: RefCell<Option<LearnedRoutine>>,
     pending_run: RefCell<Option<LearnedRoutine>>,
@@ -73,6 +74,7 @@ impl RoutineLibraryController {
             inner: Rc::new(Inner {
                 services,
                 hooks,
+                recording_request: Cell::new(None),
                 recorder: RefCell::new(None),
                 pending_routine: RefCell::new(None),
                 pending_run: RefCell::new(None),
@@ -165,40 +167,59 @@ impl RoutineLibraryController {
     }
 
     pub fn remove(&self, id: Uuid) {
-        let _ = self.inner.services.store.remove(id);
+        if let Err(error) = self.inner.services.store.remove(id) {
+            self.set_status(&format!("I couldn’t delete the routine: {error}"));
+        }
     }
 
-    pub fn toggle_recording(&self) {
-        let this = self.clone();
-        tokio::task::spawn_local(async move {
-            if this.is_recording() {
-                this.stop_recording_for_review().await;
-            } else {
-                this.begin_recording().await;
-            }
-        });
+    pub(crate) fn cancel_recording_request(&self) {
+        if let Some(id) = self.inner.recording_request.take() {
+            self.inner.services.notch.remove(id);
+        }
     }
 
-    pub async fn begin_recording(&self) {
-        if self.is_recording() {
+    pub(crate) fn request_recording(&self, available: impl Fn() -> bool + 'static) {
+        if (self.inner.hooks.input_monitoring_granted)() {
+            self.start_recording();
             return;
         }
-        if !(self.inner.hooks.input_monitoring_granted)() {
-            match (self.inner.hooks.guide_input_monitoring)().await {
+        use crate::notch::dialog::{DialogSpec, NotchDialog};
+        let mut dialog = DialogSpec::new("Waiting for Input Monitoring permission to start recording.", vec![]);
+        let request = dialog.id;
+        self.inner.recording_request.set(Some(request));
+        let weak = self.weak();
+        dialog.on_clear_source = Rc::new(move || {
+            if let Some(inner) = weak.upgrade()
+                && inner.recording_request.get() == Some(request)
+            {
+                inner.recording_request.set(None);
+            }
+        });
+        NotchDialog::new(dialog, &self.inner.services.notch).present();
+        let this = self.clone();
+        tokio::task::spawn_local(async move {
+            let current = || this.inner.recording_request.get() == Some(request);
+            if !current() {
+                return;
+            }
+            let grant = (this.inner.hooks.guide_input_monitoring)().await;
+            if !current() {
+                return;
+            }
+            this.cancel_recording_request();
+            match grant {
+                GrantStatus::Granted if available() => this.start_recording(),
                 GrantStatus::Granted => {}
                 GrantStatus::NeedsRelaunch => {
                     let message = "Input Monitoring is on. Restart Perry, then start the recording again.";
-                    self.set_status(message);
-                    self.speak(message);
-                    return;
+                    this.set_status(message);
+                    this.speak(message);
                 }
                 GrantStatus::NotGranted => {
-                    self.set_status("I need Input Monitoring to see your typing, so I have not started recording.");
-                    return;
+                    this.set_status("I need Input Monitoring to see your typing, so I have not started recording.");
                 }
             }
-        }
-        self.start_recording();
+        });
     }
 
     pub fn stop(&self) {
@@ -308,7 +329,7 @@ impl RoutineLibraryController {
         routine.provenance = RoutineProvenance::Reviewed;
         let saved = match self.inner.services.store.save(&routine) {
             Ok(()) => {
-                self.set_status(&format!("Saved routine “{}”. Run it from the menu.", routine.name));
+                self.set_status(&format!("Saved routine “{}”. Type “list my routines” to run it.", routine.name));
                 true
             }
             Err(error) => {
@@ -324,6 +345,7 @@ impl RoutineLibraryController {
     }
 
     pub fn discard_pending_review(&self) {
+        self.cancel_recording_request();
         *self.inner.pending_routine.borrow_mut() = None;
         *self.inner.pending_run.borrow_mut() = None;
         let recorder = self.inner.recorder.borrow_mut().take();

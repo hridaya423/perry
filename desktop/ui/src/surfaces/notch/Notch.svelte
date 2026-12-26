@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app, dispatch, invoke, notice } from "../../lib/bridge.svelte.ts";
   import { CAMERA_INSET, CLOSED, CONTENT_INSET, BOTTOM_INSET, INTERACTION_BAR, SHAPE_CLOSED, SHAPE_OPEN, cap, drawn, shapePath, size, type Surface } from "../../lib/notch.ts";
+  import { measureWorkspace } from "../../lib/measure.ts";
   import { pcKeys } from "../../lib/gesture.ts";
   import { reducedMotion } from "../../lib/platform.ts";
   import { SpringGroup, motion } from "../../lib/spring.ts";
@@ -12,20 +13,38 @@
   import Workspace from "../workspace/Workspace.svelte";
   import Onboarding from "../onboarding/Onboarding.svelte";
 
-  const state = $derived(app.state!);
-  const notch = $derived(state.notch);
+  const snapshot = $derived(app.state!);
+  const notch = $derived(snapshot.notch);
   const current = $derived(notch.entries.find((entry) => entry.id === notch.current) ?? null);
-  const peeking = $derived(notch.peeking && notch.open && !state.home.onboarding_active);
+  const peeking = $derived(notch.peeking && notch.open && !snapshot.home.onboarding_active);
   const showsInteraction = $derived(current !== null && notch.shows_interaction && !(peeking && current.priority === "activity"));
-  const onboarding = $derived(state.home.onboarding_active && state.home.sidebar_selection?.kind !== "settings");
-  const fillsToBottom = $derived(current === null && !peeking && (state.home.sidebar_selection?.kind === "settings" || !state.home.onboarding_active));
+  const onboarding = $derived(snapshot.home.onboarding_active && snapshot.home.sidebar_selection?.kind !== "settings");
+  const fillsToBottom = $derived(current === null && !peeking && (snapshot.home.sidebar_selection?.kind === "settings" || !snapshot.home.onboarding_active));
 
   let windowWidth = $state(innerWidth);
   let windowHeight = $state(innerHeight);
   let pixelRatio = $state(devicePixelRatio);
   let measured = $state<{ surface: Surface; height: number } | null>(null);
   const surface = $derived<Surface>(peeking ? "peek" : showsInteraction ? "focused" : onboarding ? "onboarding" : "workspace");
-  const target = $derived(size(drawn(surface, notch.layout_mode, measured), null, cap(windowWidth, windowHeight)));
+  let content: HTMLDivElement;
+  let workspaceHeight = $state<number | null>(null);
+  const selection = $derived(snapshot.home.sidebar_selection);
+  const workspace = $derived(selection === null ? "home" : selection.kind === "settings" ? "settings" : null);
+  const target = $derived(size(drawn(surface, notch.layout_mode, measured),
+    surface === "workspace" ? workspaceHeight : null, cap(windowWidth, windowHeight, surface === "workspace" && workspace !== null), workspace));
+
+  $effect(() => {
+    if (surface !== "workspace" || !notch.open) return;
+    workspaceHeight = null;
+    if (!workspace) {
+      dispatch({ type: "measure_workspace", height: null });
+      return;
+    }
+    return measureWorkspace(content, (height) => {
+      workspaceHeight = height;
+      dispatch({ type: "measure_workspace", height });
+    });
+  });
   const reduced = reducedMotion();
   const grown = $derived(notch.open || reduced);
 
@@ -124,6 +143,7 @@
   </svg>
 
   <div
+    bind:this={content}
     class="content"
     class:shown={notch.content_shown}
     class:reduced

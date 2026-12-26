@@ -147,6 +147,7 @@ pub fn build(parts: InteractionParts<'_>) -> Interaction {
     let kokoro_downloading = Rc::new(std::cell::Cell::new(false));
     let kokoro = kokoro_paths(config).map(|paths| kokoro_setup(&paths, kokoro_downloading.clone()));
     let keys = KeychainStore::new("dev.perry.keys", platform.secrets.clone());
+    let composer_request = voice_hooks.composer_request.clone();
     let voice = VoiceController::new(
         core.overlay.clone(),
         VoiceEnvironment {
@@ -267,6 +268,7 @@ pub fn build(parts: InteractionParts<'_>) -> Interaction {
         Rc::new(move |input, spatial| run_home.run_spoken_turn(input, spatial, &run_agent)),
     );
     services.target_hint = target_hint;
+    services.composer_request = composer_request;
     services.mark = Rc::new(crate::maintenance::perf_log::mark);
     let spatial = core.spatial.clone();
     services.circled_area = Rc::new(move || {
@@ -313,6 +315,7 @@ pub fn build(parts: InteractionParts<'_>) -> Interaction {
             Some(click_audio.clone()),
             DictationCallbacks {
                 on_transcript: callbacks.on_transcript,
+                on_timeout_transcript: Some(callbacks.on_timeout_transcript),
                 on_partial: callbacks.on_partial,
                 on_level: callbacks.on_level,
                 on_failure: callbacks.on_failure,

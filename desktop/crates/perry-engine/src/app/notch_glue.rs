@@ -311,13 +311,9 @@ impl Engine {
                     self.focus_without_activating();
                     return;
                 }
-                model.update(|state| state.sidebar_selection = Some(Selection::History));
+                model.update(|state| state.sidebar_selection = Some(Selection::Tasks));
             }
-            PeekRowKind::Perry => {
-                let id = uuid::Uuid::parse_str(&row.id).ok();
-                model.update(|state| state.sidebar_selection = Some(Selection::PerryEditor { id }));
-            }
-            PeekRowKind::Suggestion => model.update(|state| state.sidebar_selection = Some(Selection::Suggestions)),
+            PeekRowKind::Perry | PeekRowKind::Suggestion => return,
         }
         self.show_panel();
     }
@@ -368,6 +364,16 @@ impl Engine {
             ShellEvent::PeekBack => {
                 self.inner.panel.borrow_mut().expansion.peek_thread = None;
                 self.write_panel();
+            }
+            ShellEvent::MeasureWorkspace { height } => {
+                use perry_overlay::notch_layout::Workspace;
+                let workspace = match (&self.inner.home.model().state().sidebar_selection, height) {
+                    (None, Some(h)) => Workspace::Home(*h),
+                    (Some(Selection::Settings), Some(h)) => Workspace::Settings(*h),
+                    _ => Workspace::Other,
+                };
+                self.inner.panel.borrow_mut().expansion.workspace = workspace;
+                self.refresh_notch_layout();
             }
             ShellEvent::MeasurePeek { height } => {
                 self.inner.panel.borrow_mut().expansion.peek_height = Some(*height);

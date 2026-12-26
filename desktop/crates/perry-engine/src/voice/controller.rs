@@ -49,6 +49,7 @@ use perry_voice::stt::session::VoiceInvocationGate;
 pub struct Hooks {
     pub set_status: Box<dyn Fn(&str)>,
     pub set_transcript_preview: Box<dyn Fn(&str)>,
+    pub composer_request: Rc<dyn Fn(crate::session::command_router::SpokenRequest)>,
     pub dispatch: Box<dyn Fn(Option<String>, Option<Uuid>)>,
     pub wake: Box<dyn Fn()>,
     pub session_is_idle: Box<dyn Fn() -> bool>,
@@ -64,6 +65,7 @@ impl Default for Hooks {
         Self {
             set_status: Box::new(|_| {}),
             set_transcript_preview: Box::new(|_| {}),
+            composer_request: Rc::new(|_| {}),
             dispatch: Box::new(|_, _| {}),
             wake: Box::new(|| {}),
             session_is_idle: Box::new(|| false),
@@ -665,6 +667,7 @@ impl VoiceController {
                 self.handle_partial_transcript(&buffer);
             }
             RealtimeVoiceEvent::TranscriptFinal(text) => {
+                let is_final = !text.is_empty();
                 let transcript = {
                     let mut state = self.inner.state.borrow_mut();
                     let buffer = std::mem::take(&mut state.realtime_transcript_buffer);
@@ -681,7 +684,7 @@ impl VoiceController {
                     }
                     state.realtime_command_dispatched = true;
                 }
-                self.handle_transcript(&transcript);
+                self.route_transcript(&transcript, is_final);
             }
             RealtimeVoiceEvent::Error(message) => {
                 let Some(session) = self.inner.state.borrow_mut().realtime_voice_session.take() else { return };
@@ -918,20 +921,24 @@ fn dictation_callbacks(weak: &Weak<Inner>) -> DictationCallbacks {
     fn same(controller: &VoiceController, id: Uuid) -> bool {
         controller.inner.state.borrow().voice_invocation.id() == Some(id)
     }
-    let transcript = weak.clone();
+    let transcript = |is_final| {
+        let transcript = weak.clone();
+        Box::new(move |text: String| {
+            let Some(id) = invocation(&transcript) else { return };
+            later(&transcript, move |controller| {
+                if controller.inner.state.borrow_mut().voice_invocation.claim(id) {
+                    controller.route_transcript(&text, is_final);
+                }
+            });
+        })
+    };
     let partial = weak.clone();
     let failure = weak.clone();
     let fallback = weak.clone();
     let language = weak.clone();
     DictationCallbacks {
-        on_transcript: Box::new(move |text| {
-            let Some(id) = invocation(&transcript) else { return };
-            later(&transcript, move |controller| {
-                if controller.inner.state.borrow_mut().voice_invocation.claim(id) {
-                    controller.handle_transcript(&text);
-                }
-            });
-        }),
+        on_transcript: transcript(true),
+        on_timeout_transcript: Some(transcript(false)),
         on_partial: Box::new(move |text| {
             let Some(id) = invocation(&partial) else { return };
             later(&partial, move |controller| {

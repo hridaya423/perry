@@ -20,6 +20,25 @@ pub enum Route {
     OfferTask(String),
 }
 
+pub enum SpokenRequest {
+    ConfirmRecording,
+    ListRoutines,
+    Tasks,
+}
+
+impl SpokenRequest {
+    pub fn parse(text: &str) -> Option<Self> {
+        let lower = text.trim().to_ascii_lowercase();
+        let phrase = lower.strip_suffix(['.', '!']).unwrap_or(&lower);
+        match phrase.strip_prefix("please ").unwrap_or(phrase) {
+            "record a routine" => Some(Self::ConfirmRecording),
+            "list my routines" => Some(Self::ListRoutines),
+            "show my tasks" => Some(Self::Tasks),
+            _ => None,
+        }
+    }
+}
+
 pub const TASK_MOVED_ON: &str = "That task already moved on. Hold the shortcut again to steer the current one.";
 pub const CANNOT_TAKE_DIRECTION: &str = "I can’t take direction right now. Use the task controls, or say “stop”.";
 pub const TASK_STARTED_WHILE_SPEAKING: &str =

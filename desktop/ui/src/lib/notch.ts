@@ -11,8 +11,8 @@ export const CLOSED = { width: 120, height: 24 };
 export const SHAPE_CLOSED = { top: 6, bottom: 14 };
 export const SHAPE_OPEN = { top: 18, bottom: 22 };
 
-export function cap(windowWidth: number, windowHeight: number) {
-  const padding = Math.min(SHADOW_PADDING, Math.max(8, (windowWidth - 480) / 2));
+export function cap(windowWidth: number, windowHeight: number, reserveShadow = false) {
+  const padding = reserveShadow ? SHADOW_PADDING : Math.min(SHADOW_PADDING, Math.max(8, (windowWidth - 480) / 2));
   return { width: windowWidth - padding * 2, height: windowHeight - SHADOW_PADDING };
 }
 
@@ -24,7 +24,9 @@ export function drawn(surface: Surface, engine: LayoutMode, measured: { surface:
   return { kind: surface, content: content ?? (measured?.surface === surface ? measured.height : null) };
 }
 
-export function size(mode: LayoutMode, measured: number | null, limit: { width: number; height: number }) {
+export type Workspace = "home" | "settings" | null;
+
+export function size(mode: LayoutMode, measured: number | null, limit: { width: number; height: number }, workspace: Workspace = null) {
   const content = mode.kind === "workspace" ? null : (mode.content ?? measured);
   let width: number;
   let height: number;
@@ -42,8 +44,16 @@ export function size(mode: LayoutMode, measured: number | null, limit: { width: 
       height = content === null ? 520 : Math.max(CAMERA_INSET + content + BOTTOM_INSET, 120);
       break;
     case "workspace":
-      width = 780;
-      height = 520;
+      if (workspace === "home") {
+        width = 560;
+        height = measured === null ? 200 : Math.max(CAMERA_INSET + measured, 120);
+      } else if (workspace === "settings") {
+        width = 620;
+        height = measured === null ? 520 : Math.min(Math.max(CAMERA_INSET + measured, 220), 520);
+      } else {
+        width = 780;
+        height = 520;
+      }
       break;
   }
   return { width: Math.min(width, limit.width), height: Math.min(height, limit.height) };

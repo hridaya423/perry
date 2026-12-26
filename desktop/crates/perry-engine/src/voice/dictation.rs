@@ -36,6 +36,7 @@ pub struct DictationAudio {
 }
 
 pub struct DictationCallbacks {
+    pub on_timeout_transcript: Option<Box<dyn Fn(String)>>,
     pub on_transcript: Box<dyn Fn(String)>,
     pub on_partial: Box<dyn Fn(String)>,
     pub on_level: Box<dyn Fn(f64, f64)>,
@@ -48,6 +49,7 @@ pub struct DictationCallbacks {
 impl Default for DictationCallbacks {
     fn default() -> Self {
         Self {
+            on_timeout_transcript: None,
             on_transcript: Box::new(|_| {}),
             on_partial: Box::new(|_| {}),
             on_level: Box::new(|_, _| {}),
@@ -252,7 +254,7 @@ impl DictationController {
                 state.latest_partial.clone()
             };
             match partial {
-                Some(partial) => controller.deliver_transcript(partial, generation),
+                Some(partial) => controller.deliver_transcript(partial, generation, false),
                 None => {
                     controller.abort_recognition();
                     (controller.inner.callbacks.on_failure)(DictationError::Unavailable);
@@ -363,7 +365,7 @@ impl DictationController {
                     }
                     return;
                 }
-                self.deliver_transcript(text, generation);
+                self.deliver_transcript(text, generation, true);
             }
             DictationRecognitionEvent::Transcript { text, is_final: false, words } => {
                 (self.inner.callbacks.on_words)(words);
@@ -451,7 +453,7 @@ impl DictationController {
         Ok(())
     }
 
-    fn deliver_transcript(&self, transcript: String, generation: i64) {
+    fn deliver_transcript(&self, transcript: String, generation: i64, is_final: bool) {
         {
             let mut state = self.inner.state.borrow_mut();
             if !state.gate.claim(generation) {
@@ -461,7 +463,12 @@ impl DictationController {
                 timer.abort();
             }
         }
-        (self.inner.callbacks.on_transcript)(transcript);
+        let callbacks = &self.inner.callbacks;
+        if !is_final && let Some(timeout) = &callbacks.on_timeout_transcript {
+            timeout(transcript);
+        } else {
+            (callbacks.on_transcript)(transcript);
+        }
         self.abort_recognition();
     }
 

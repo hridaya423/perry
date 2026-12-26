@@ -8,7 +8,7 @@
   import Icon from "../../components/Icon.svelte";
   import LeadSpinner from "../../components/LeadSpinner.svelte";
   import StatusMark from "../../components/StatusMark.svelte";
-  import type { TaskRow } from "../../../contract.ts";
+  import type { TaskRow } from "../../contract.ts";
 
   const tasks = $derived(app.state!.background_tasks);
   let reviewing = $state<string | null>(null);
@@ -49,7 +49,9 @@
         <span class="t-secondary secondary-text">Tasks are saved on this PC. Perry resumes them only between steps.</span>
         <span class="t-secondary secondary-text">{tasks.running_count} active · {tasks.records.length} saved</span>
       </div>
-      <InkButton tier="secondary" size="small" label="Resume all" onclick={() => dispatch({ type: "bg_resume_all" })} />
+      {#if tasks.records.filter(record => record.can_resume).length > 1}
+        <InkButton tier="secondary" size="small" label="Resume all" onclick={() => dispatch({ type: "bg_resume_all" })} />
+      {/if}
     </div>
     <div class="rows scroll">
       {#each tasks.records as record (record.id)}
@@ -146,7 +148,7 @@
   .buttons { display: flex; justify-content: flex-end; gap: 8px; }
   .head { display: flex; align-items: flex-start; gap: 12px; }
   .column { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
-  .grow { flex: 1; }
+  .grow { flex: 1; overflow-wrap: anywhere; }
   .rows { display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0; }
   .row { display: flex; gap: 12px; align-items: flex-start; padding: 9px 0; border-bottom: 1px solid var(--separator); }
   .medium { font-weight: 500; }
@@ -157,4 +159,9 @@
   .message { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .actions { display: flex; gap: 6px; }
   .issue { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; }
+  @container (max-width: 400px) {
+    .head { flex-direction: column; gap: 6px; }
+    .row { flex-wrap: wrap; gap: 8px 12px; }
+    .actions { flex-basis: 100%; flex-wrap: wrap; justify-content: flex-end; }
+  }
 </style>

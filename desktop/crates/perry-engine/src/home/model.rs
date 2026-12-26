@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use perry_brain::perrys::perry_store::Perry;
 use perry_brain::perrys::suggestion_engine::SuggestionCard;
-use perry_brain::thread_store::{PerryThread, ThreadSnapshot, Turn, WaitingInput};
+use perry_brain::thread_store::{PerryThread, ThreadSnapshot, Turn, TurnOutcome, WaitingInput};
 use perry_brain::tools::agent_loop::AgentFinish;
 use perry_contract::state::home::{
     AnswerPart, ComposerMode, HomeSlice, MemoryRow, PendingQuestion, PerryRow, QueuedFollowUp, RoutineRow,
@@ -644,20 +644,26 @@ impl HomeModel {
         now: Date,
     ) -> Vec<PeekRow> {
         let state = self.state();
+        let mut tasks: Vec<_> =
+            needs_you.into_iter().chain(setup_parked.then(setup_row)).chain(background).take(2).collect();
+        if tasks.len() == 2 {
+            return tasks;
+        }
         let working = |thread: &PerryThread| state.working_threads.contains(&thread.id);
         let mut threads: Vec<&PerryThread> = state
             .threads
             .iter()
             .map(Arc::as_ref)
-            .filter(|thread| working(thread) || now.seconds_since(thread.updated_at) < 86_400.0)
+            .filter(|thread| {
+                working(thread) || (now.seconds_since(thread.updated_at) < 86_400.0 && !only_acted(thread))
+            })
             .collect();
         threads.sort_by(|a, b| {
             (working(b) as u8, b.updated_at.unix())
                 .partial_cmp(&(working(a) as u8, a.updated_at.unix()))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        let mut tasks = background;
-        tasks.extend(threads.into_iter().map(|thread| {
+        tasks.extend(threads.into_iter().take(2 - tasks.len()).map(|thread| {
             let busy = working(thread);
             let last = thread.turns.last();
             let status = if busy {
@@ -684,30 +690,20 @@ impl HomeModel {
                 brand: None,
             }
         }));
-        let perrys = state
-            .perrys
-            .iter()
-            .map(|perry| PeekRow {
-                id: perry_core::uuid_string(perry.id),
-                kind: PeekRowKind::Perry,
-                title: perry.name.clone(),
-                status: perry.job.clone(),
-                brand: None,
-            })
-            .collect();
-        let suggestions = state
-            .suggestions
-            .iter()
-            .map(|card| PeekRow {
-                id: perry_core::uuid_string(card.id),
-                kind: PeekRowKind::Suggestion,
-                title: card.title.clone(),
-                status: card.body.clone(),
-                brand: card.source_service_id.clone(),
-            })
-            .collect();
-        choose_peek_rows(needs_you, setup_parked.then(setup_row), tasks, perrys, suggestions)
+        tasks
     }
+}
+
+fn only_acted(thread: &PerryThread) -> bool {
+    let Some(last) = thread.turns.last() else { return false };
+    if thread.pending_turn.is_some()
+        || last.failure_reason.is_some()
+        || !matches!(last.outcome, None | Some(TurnOutcome::Completed))
+    {
+        return false;
+    }
+
+    super::controller::only_acts(&last.question)
 }
 
 /// `PeekRow.setup`.

@@ -37,7 +37,8 @@ pub fn layout(
     };
     let shows_peek = expansion.peeking && !onboarding_active;
     let mode = notch_layout::mode(&inputs, shows_peek);
-    let size = notch_layout::size(mode, geometry.camera_inset(), display.frame.size());
+    let size =
+        notch_layout::size_with_workspace(mode, geometry.camera_inset(), display.frame.size(), expansion.workspace);
     Layout { window, visible: notch_layout::visible_frame(size, window), mode }
 }
 
