@@ -43,9 +43,9 @@ pub fn is_ink(c: [f64; 4]) -> bool {
     c[3] > 0.5 && c[0] > 0.95 && (c[1] - 0.51).abs() < 0.05 && (c[2] - 0.17).abs() < 0.05
 }
 
-/// `InkRenderTests.isCaption`.
+/// Measure the bubble, independent of the system font's glyph widths.
 pub fn is_caption(c: [f64; 4]) -> bool {
-    c[3] > 0.8 && c[0] > 0.9 && c[1] > 0.9 && c[2] > 0.9
+    c[3] > 0.8 && c[0] < 0.1 && c[1] < 0.1 && c[2] < 0.1
 }
 
 /// The bounds, in points, of the pixels that match.

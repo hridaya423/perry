@@ -188,7 +188,7 @@ pub fn draw_text(
 }
 
 /// `PerryCaptionBubble` (`CaptionLayer.swift:84-117`): 11-point semibold
-/// rounded black text on a white bubble, padding 9 by 5, radius 7, at most
+/// cream text on a black bubble, padding 9 by 5, radius 7, at most
 /// 340 wide and 5 lines, centred on `position`. `opacity` is the caption
 /// opacity preference, kept within 0.55...1.
 pub fn draw_caption_bubble(
