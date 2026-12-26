@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use perry_platform::helper_link::connect_to_parent;
+use perry_platform::text_to_speech::pronounce::{LEXICONS, Pronouncer};
 use perry_platform::text_to_speech::{KOKORO_SPEAKERS, kokoro_pin};
 use serde_json::{Value, json};
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig, OfflineTtsModelConfig};
@@ -47,7 +48,7 @@ fn main() {
 
 fn load(models: &Path) -> Option<OfflineTts> {
     let path = |name: &str| Some(models.join(name).to_string_lossy().into_owned());
-    let lexicons = format!("{},{}", models.join("lexicon-us-en.txt").display(), models.join("lexicon-gb-en.txt").display());
+    let lexicons = LEXICONS.map(|file| models.join(file).display().to_string()).join(",");
     OfflineTts::create(&OfflineTtsConfig {
         model: OfflineTtsModelConfig {
             kokoro: OfflineTtsKokoroModelConfig {
@@ -71,10 +72,13 @@ fn load(models: &Path) -> Option<OfflineTts> {
 fn serve(link: std::net::TcpStream, models: &Path) {
     let Ok(mut writer) = link.try_clone() else { return };
     let mut reader = BufReader::new(link);
+    let words = models.to_path_buf();
+    let pronouncer = std::thread::spawn(move || Pronouncer::load(&words));
     let Some(tts) = load(models) else {
         let _ = writeln!(writer, "{}", json!({"ready": false, "error": "the Kokoro model could not be loaded"}));
         return;
     };
+    let pronouncer = pronouncer.join().ok().and_then(Result::ok);
     if writeln!(writer, "{}", json!({"ready": true})).is_err() {
         return;
     }
@@ -90,7 +94,8 @@ fn serve(link: std::net::TcpStream, models: &Path) {
         let voice = request.get("voice").and_then(Value::as_str).unwrap_or("af_heart");
         let speed = request.get("speed").and_then(Value::as_f64).unwrap_or(1.0) as f32;
         let sid = KOKORO_SPEAKERS.iter().find(|(id, _)| *id == voice).map_or(3, |(_, sid)| *sid);
-        let config = GenerationConfig { sid, speed, ..Default::default() };
+        let config =
+            GenerationConfig { sid, speed, phoneme_codepoints: pronouncer.as_ref().and_then(|words| words.phonemes(text)), ..Default::default() };
         let reply = match tts.generate_with_config(text, &config, None::<fn(&[f32], f32) -> bool>) {
             Some(audio) => {
                 let pcm: Vec<u8> = audio
