@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app, dispatch } from "../../lib/bridge.svelte.ts";
-  import type { IntegrationRow } from "../../../contract.ts";
+  import type { IntegrationRow } from "../../contract.ts";
   import BrandMark from "../../components/BrandMark.svelte";
   import InkButton from "../../components/InkButton.svelte";
   import Icon from "../../components/Icon.svelte";

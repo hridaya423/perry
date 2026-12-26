@@ -80,6 +80,9 @@ fn build_holding(
     let hotkeys = Arc::new(hotkeys);
     let speech = Arc::new(testing::speech_to_text::ScriptedSpeechToText { on_device: true, ..Default::default() });
     let defaults = Arc::new(MemoryDefaults::default());
+    if !hotkeys.taken.is_empty() {
+        perry_engine::preferences::SETTINGS_TAB.set(defaults.as_ref(), "voice".into());
+    }
     perry_engine::preferences::ONBOARDING_COMPLETED.set(defaults.as_ref(), onboarded);
     let workspace = Arc::new(MemoryWorkspace { process_id: PERRY_PID, ..MemoryWorkspace::default() });
     let secrets = Arc::new(MemorySecretStore::default());
@@ -656,7 +659,7 @@ async fn test_escape_collapses_an_open_notch_and_a_peek_row_opens_its_page() {
             assert!(until(|| hides(&shell) > before).await, "Escape did not collapse the open notch");
 
             engine.handle(ShellEvent::PeekApps);
-            assert_eq!(engine.store().read(|state| state.settings.preferences.settings_tab.clone()), "apps");
+            assert_eq!(engine.store().read(|state| state.settings.preferences.settings_tab.clone()), "general");
             assert_eq!(engine.store().read(|state| state.home.sidebar_selection.clone()), Some(Selection::Settings));
             engine.handle(ShellEvent::OpenSettings { page: Some("voice".into()) });
             assert_eq!(engine.store().read(|state| state.settings.preferences.settings_tab.clone()), "voice");
@@ -1329,7 +1332,7 @@ fn default_wake() -> (perry_platform::global_hotkeys::Chord, String) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn test_a_taken_wake_shortcut_is_named_in_the_status_and_opens_shortcuts() {
+async fn test_a_taken_wake_shortcut_is_named_in_the_status_and_opens_general() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (chord, keys) = default_wake();
@@ -1337,16 +1340,16 @@ async fn test_a_taken_wake_shortcut_is_named_in_the_status_and_opens_shortcuts()
             let _publisher = engine.start();
 
             let expected = if cfg!(target_os = "macos") {
-                format!("I couldn’t set {keys}. Choose another shortcut in Settings > Shortcuts.")
+                format!("I couldn’t set {keys}. Choose another shortcut in Settings > General.")
             } else {
-                format!("Another app is using {keys}. Choose another shortcut in Settings > Shortcuts.")
+                format!("Another app is using {keys}. Choose another shortcut in Settings > General.")
             };
             assert_eq!(engine.store().read(|state| state.session.status_line.clone()), expected);
             let notice = engine.store().read(|state| state.settings.shortcuts[3].notice.clone()).unwrap();
             assert!(notice.ends_with(" is taken by another app. Pick another."), "{notice}");
             assert!(
-                until(|| engine.store().read(|state| state.settings.preferences.settings_tab == "shortcuts")).await,
-                "Settings > Shortcuts never opened"
+                until(|| engine.store().read(|state| state.settings.preferences.settings_tab == "general")).await,
+                "Settings > General never opened"
             );
         })
         .await;
@@ -1364,21 +1367,21 @@ async fn test_a_taken_wake_shortcut_at_first_launch_waits_for_onboarding_to_end(
             tokio::time::sleep(Duration::from_millis(1_200)).await;
             assert_ne!(
                 engine.store().read(|state| state.settings.preferences.settings_tab.clone()),
-                "shortcuts",
+                "general",
                 "Settings opened over onboarding"
             );
 
             perry_engine::preferences::ONBOARDING_COMPLETED.set(defaults.as_ref(), true);
             assert!(
-                until(|| engine.store().read(|state| state.settings.preferences.settings_tab == "shortcuts")).await,
-                "Settings > Shortcuts never opened"
+                until(|| engine.store().read(|state| state.settings.preferences.settings_tab == "general")).await,
+                "Settings > General never opened"
             );
         })
         .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn test_a_wake_shortcut_replaced_during_onboarding_does_not_reopen_shortcuts() {
+async fn test_a_wake_shortcut_replaced_during_onboarding_does_not_reopen_general() {
     use perry_contract::event::ShellEvent;
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -1393,7 +1396,7 @@ async fn test_a_wake_shortcut_replaced_during_onboarding_does_not_reopen_shortcu
             perry_engine::preferences::ONBOARDING_COMPLETED.set(defaults.as_ref(), true);
             tokio::time::sleep(Duration::from_millis(2_200)).await;
 
-            assert_ne!(engine.store().read(|state| state.settings.preferences.settings_tab.clone()), "shortcuts");
+            assert_ne!(engine.store().read(|state| state.settings.preferences.settings_tab.clone()), "general");
         })
         .await;
 }

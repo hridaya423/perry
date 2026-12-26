@@ -347,8 +347,7 @@ impl Engine {
                 self.open_peek_row(row);
             }
             ShellEvent::PeekExpand => self.expand_peek(),
-            ShellEvent::PeekSettings => self.open_peek_settings(SettingsPage::General),
-            ShellEvent::PeekApps => self.open_peek_settings(SettingsPage::Apps),
+            ShellEvent::PeekSettings | ShellEvent::PeekApps => self.open_peek_settings(SettingsPage::General),
             ShellEvent::PeekBack => {
                 self.inner.panel.borrow_mut().expansion.peek_thread = None;
                 self.write_panel();

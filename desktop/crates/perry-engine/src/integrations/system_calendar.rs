@@ -26,7 +26,7 @@ pub enum SystemCalendarError {
 
 impl fmt::Display for SystemCalendarError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Calendar access is off. Turn it on in Perry Settings > Apps.")
+        f.write_str("Perry doesn’t have access to your calendar.")
     }
 }
 

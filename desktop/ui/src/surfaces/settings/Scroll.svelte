@@ -14,4 +14,7 @@
   .column :global(.t-section), .column :global(.t-meta) { line-height: 13px; }
   .column :global(.t-row-title) { line-height: 17px; }
   .column :global(.t-title) { line-height: 18px; }
+  @container (max-width: 375px) {
+    .column { padding: 16px 12px; gap: 18px; --space-panel: 12px; }
+  }
 </style>

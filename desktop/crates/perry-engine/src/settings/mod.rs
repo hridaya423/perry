@@ -28,23 +28,9 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 8] = [
-        Self::General,
-        Self::You,
-        Self::Voice,
-        Self::Dictation,
-        Self::Shortcuts,
-        Self::Brain,
-        Self::Apps,
-        Self::Privacy,
-    ];
+    pub const ALL: [Self; 4] = [Self::General, Self::Voice, Self::Brain, Self::Privacy];
 
-    pub const GROUPS: [(Option<&'static str>, &'static [Self]); 4] = [
-        (None, &[Self::General, Self::You]),
-        (Some("Talk"), &[Self::Voice, Self::Dictation, Self::Shortcuts]),
-        (Some("Connect"), &[Self::Brain, Self::Apps]),
-        (Some("Trust"), &[Self::Privacy]),
-    ];
+    pub const GROUPS: [(Option<&'static str>, &'static [Self]); 1] = [(None, &Self::ALL)];
 
     pub fn raw_value(self) -> &'static str {
         match self {
@@ -62,20 +48,16 @@ impl SettingsPage {
     /// `init(stored:)`: the page a saved tab names, old tab names included.
     pub fn from_stored(stored: &str) -> Self {
         match stored {
-            "runtimes" => Self::Brain,
-            "integrations" => Self::Apps,
-            "memory" => Self::You,
-            "safety" => Self::Privacy,
+            "runtimes" | "perrys" => Self::Brain,
+            "dictation" => Self::Voice,
+            "memory" | "you" | "safety" => Self::Privacy,
             _ => Self::ALL.into_iter().find(|page| page.raw_value() == stored).unwrap_or(Self::General),
         }
     }
 
     /// `init(perryPage:)`: the page the `perry.settings` tool asks for.
     pub fn from_perry_page(page: Option<&str>) -> Self {
-        match page {
-            Some("perrys") => Self::Brain,
-            page => Self::from_stored(page.unwrap_or_default()),
-        }
+        Self::from_stored(page.unwrap_or_default())
     }
 
     pub fn title(self) -> &'static str {
