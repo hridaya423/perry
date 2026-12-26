@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app, dispatch } from "../../lib/bridge.svelte.ts";
-  import type { InterviewView, MemoryService } from "../../../contract.ts";
+  import type { InterviewView, MemoryService } from "../../contract.ts";
   import { Echoes } from "../../lib/echo.ts";
   import { pcKeys } from "../../lib/gesture.ts";
   import { isSubmit } from "../../lib/keys.ts";

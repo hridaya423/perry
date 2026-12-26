@@ -4,7 +4,7 @@
   import { measure } from "../../lib/measure.ts";
   import { reducedMotion } from "../../lib/platform.ts";
   import { isSubmit, onControl } from "../../lib/keys.ts";
-  import type { Beat } from "../../../contract.ts";
+  import type { Beat } from "../../contract.ts";
   import Icon from "../../components/Icon.svelte";
   import WindowControl from "../../components/WindowControl.svelte";
   import Access from "./Access.svelte";

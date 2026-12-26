@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app, dispatch } from "../../lib/bridge.svelte.ts";
-  import type { ModelChoice } from "../../../contract.ts";
+  import type { ModelChoice } from "../../contract.ts";
   import Character from "../../components/Character.svelte";
   import { percentDone, signInLabel } from "../../lib/providers.ts";
   import { pcKeys } from "../../lib/gesture.ts";
@@ -14,10 +14,10 @@
   import Footer from "./Footer.svelte";
   import Primary from "./Primary.svelte";
 
-  const state = $derived(app.state!);
-  const brain = $derived(state.brain);
-  const choosing = $derived(state.onboarding.choosing_brain);
-  const preferences = $derived(state.settings.preferences);
+  const appState = $derived(app.state!);
+  const brain = $derived(appState.brain);
+  const choosing = $derived(appState.onboarding.choosing_brain);
+  const preferences = $derived(appState.settings.preferences);
   const titles: Record<ModelChoice, string> = { chatGPT: "ChatGPT", claudeCode: "Claude Code", acp: "Coding agent", direct: "API key", local: "On this PC" };
   const cloud = $derived(brain.selected_model === "local" ? "chatGPT" : brain.selected_model);
   const cloudState = $derived(brain.setup_states.find((entry) => entry.choice === cloud)?.state ?? null);
@@ -38,9 +38,9 @@
     if (!brain.setup_states.length) return "Looking for your brains…";
     return cloudReady ? `${titles[cloud]}. Ready.` : `${titles[cloud]}. Not connected yet.`;
   });
-  const voices = $derived(state.settings.voices ?? []);
+  const voices = $derived(appState.settings.voices ?? []);
   const voiceDetail = $derived(
-    state.brain.kokoro.downloading ? "Downloading the natural voice…" : state.brain.kokoro.failure ? "The download stopped." : preferences.speech_engine === "system" ? "System voice" : "On-device voice, 380 MB",
+    appState.brain.kokoro.downloading ? "Downloading the natural voice…" : appState.brain.kokoro.failure ? "The download stopped." : preferences.speech_engine === "system" ? "System voice" : "On-device voice, 380 MB",
   );
   const primaryTitle = $derived(brain.is_signing_in ? signInLabel(brain.codex_download) : needsChatGPT ? "Connect ChatGPT" : "Looks good");
   const cloudChoices: ModelChoice[] = ["chatGPT", "claudeCode", "direct"];
@@ -136,7 +136,7 @@
             <SymbolTile icon="waveform" tint="var(--text-secondary)" size={28} />
             <span class="text"><span class="t-row-title">Voice</span><span class="t-secondary secondary-text line">{voiceDetail}</span></span>
             <span class="trail">
-              {#if state.brain.kokoro.downloading}
+              {#if appState.brain.kokoro.downloading}
                 <span class="spinner" role="progressbar" aria-label="Downloading"></span>
               {:else if !brain.kokoro.failure && (preferences.speech_engine === "system" || voices.length)}
                 <InkButton tier="secondary" size="small" icon="play.fill" title="Play a sample" aria-label="Play a sample" onclick={() => dispatch({ type: "voice_preview", voice_id: voices.find((voice) => voice.selected)?.id ?? "" })} />

@@ -8,13 +8,13 @@
   import Footer from "./Footer.svelte";
   import Primary from "./Primary.svelte";
 
-  const state = $derived(app.state!);
-  const saved = $derived(state.onboarding.interview?.facts.goal ?? "");
-  const heard = $derived(state.onboarding.heard.trim());
-  const talk = $derived(spoken(state.settings.preferences.talk_gesture));
+  const appState = $derived(app.state!);
+  const saved = $derived(appState.onboarding.interview?.facts.goal ?? "");
+  const heard = $derived(appState.onboarding.heard.trim());
+  const talk = $derived(spoken(appState.settings.preferences.talk_gesture));
   let closing = $state(false);
   let draft = $state<string | null>(null);
-  const listening = $derived(draft === null && state.onboarding.listening);
+  const listening = $derived(draft === null && appState.onboarding.listening);
   const goal = $derived((draft ?? saved).trim());
   let field = $state<HTMLInputElement | null>(null);
 
