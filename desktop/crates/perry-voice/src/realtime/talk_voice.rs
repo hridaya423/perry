@@ -193,7 +193,7 @@ pub struct RealtimeTalkInput {
     finalize_budget: Cell<Duration>,
     began_at: Cell<Instant>,
     ended_at: Cell<Option<Instant>>,
-    latest_transcript: RefCell<String>,
+    final_transcript: RefCell<String>,
     settled: Cell<bool>,
     finalization: RefCell<Option<oneshot::Sender<()>>>,
     is_using_realtime: Cell<bool>,
@@ -207,7 +207,7 @@ impl RealtimeTalkInput {
             finalize_budget: Cell::new(Duration::from_secs(5)),
             began_at: Cell::new(Instant::now()),
             ended_at: Cell::new(None),
-            latest_transcript: RefCell::default(),
+            final_transcript: RefCell::default(),
             settled: Cell::new(false),
             finalization: RefCell::new(None),
             is_using_realtime: Cell::new(false),
@@ -228,7 +228,6 @@ impl RealtimeTalkInput {
 
     pub fn handle(&self, event: &RealtimeVoiceEvent) {
         match event {
-            RealtimeVoiceEvent::TranscriptDelta(text) => *self.latest_transcript.borrow_mut() = text.clone(),
             RealtimeVoiceEvent::TranscriptFinal(text) => self.finish(Some(text)),
             RealtimeVoiceEvent::Error(_) => self.finish(None),
             _ => {}
@@ -238,7 +237,7 @@ impl RealtimeTalkInput {
     fn begin(&self) {
         self.began_at.set(Instant::now());
         self.ended_at.set(None);
-        self.latest_transcript.borrow_mut().clear();
+        self.final_transcript.borrow_mut().clear();
         self.settled.set(false);
         self.is_using_realtime.set(true);
     }
@@ -249,7 +248,7 @@ impl RealtimeTalkInput {
         }
         self.settled.set(true);
         if let Some(transcript) = transcript.filter(|text| !text.is_empty()) {
-            *self.latest_transcript.borrow_mut() = transcript.to_owned();
+            *self.final_transcript.borrow_mut() = transcript.to_owned();
         }
         if let Some(finalization) = self.finalization.borrow_mut().take() {
             let _ = finalization.send(());
@@ -308,6 +307,7 @@ impl TalkSpeechInput for RealtimeTalkInput {
             if session.has_pending_input_audio() {
                 session.finish_input_transcribing();
             } else {
+                session.discard_input();
                 self.finish(None);
             }
             if !self.settled.get() {
@@ -318,7 +318,7 @@ impl TalkSpeechInput for RealtimeTalkInput {
                 }
             }
         }
-        let transcript = self.latest_transcript.borrow().clone();
+        let transcript = self.final_transcript.borrow().clone();
         let words = self.words(&transcript);
         (transcript, words)
     }
@@ -333,6 +333,7 @@ impl TalkSpeechInput for RealtimeTalkInput {
             self.fallback.cancel();
         }
         self.is_using_realtime.set(false);
+        self.final_transcript.borrow_mut().clear();
         self.finish(None);
     }
 }

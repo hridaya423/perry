@@ -460,7 +460,8 @@ impl RealtimeVoiceCommitBarrier {
             return TranscriptResult::Duplicate;
         }
         let text = text.trim();
-        if text.is_empty() {
+        // An empty provider final settles the item under the same commit barrier as speech.
+        if text.is_empty() && source == RealtimeVoiceTranscriptSource::Fallback {
             return TranscriptResult::Stale;
         }
         let candidate = RealtimeVoiceTranscriptCommit { tag, text: text.into(), source };
