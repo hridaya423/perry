@@ -44,7 +44,7 @@ struct Inner {
     failures: Mutex<HashMap<ProviderId, Failure>>,
 }
 
-/// `ProviderRouter`: picks the first healthy provider, in preference order, that can serve a request.
+/// `ProviderRouter`: skips unhealthy providers only for automatic routing.
 #[derive(Clone)]
 pub struct ProviderRouter {
     inner: Arc<Inner>,
@@ -112,7 +112,8 @@ impl ProviderRouter {
                     }
                     continue;
                 }
-                if let Some(state) = failures.get(&provider.id())
+                if requirement.provider_id.is_none()
+                    && let Some(state) = failures.get(&provider.id())
                     && state.count >= 2
                     && let Some(until) = state.unhealthy_until
                     && until > now
