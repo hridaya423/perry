@@ -2,6 +2,7 @@
   import { app, dispatch } from "../../lib/bridge.svelte.ts";
   import { spoken } from "../../lib/gesture.ts";
   import { isSubmit } from "../../lib/keys.ts";
+  import Chip from "../../components/Chip.svelte";
   import Icon from "../../components/Icon.svelte";
   import Beat from "./Beat.svelte";
   import Footer from "./Footer.svelte";
@@ -27,8 +28,8 @@
     closing = true;
   }
 
-  function start() {
-    if (goal) dispatch({ type: "onb_begin_first_task", goal });
+  function start(request = goal) {
+    if (request) dispatch({ type: "onb_begin_first_task", goal: request });
   }
 
   $effect(() => {
@@ -46,7 +47,7 @@
     {#snippet actions()}<Footer>{#snippet primary()}<Primary title="Done" onclick={() => dispatch({ type: "onb_close" })} />{/snippet}</Footer>{/snippet}
   </Beat>
 {:else}
-  <Beat title="What would you like to learn?" message="{talk} to talk, or type a question.">
+  <Beat title="What shall we do first?" message={listening ? "I’m listening. You can also switch to typing." : talk + " to talk, or type here."}>
     {#snippet detail()}
       {#if listening}
         <div class="heard t-input" role="status">
@@ -54,15 +55,20 @@
           <span>{heard || (saved ? `Start with ${saved}? Say yes or name another topic.` : "Listening…")}</span>
         </div>
       {:else}
-        <input class="field t-input" placeholder="How do I use auto layout in Figma?" bind:this={field}
+        <input class="field t-input" placeholder="Ask Perry to do something" bind:this={field}
           value={draft ?? saved} oninput={(event) => edit(event.currentTarget.value)}
-          aria-label="What you want to learn" onkeydown={(event) => isSubmit(event) && start()} />
+          aria-label="Your request" onkeydown={(event) => isSubmit(event) && start()} />
       {/if}
+      <div class="examples">
+        {#each ["Turn on dark mode", "What’s on my screen?"] as example}
+          <Chip label={example} onclick={() => start(example)} />
+        {/each}
+      </div>
     {/snippet}
     {#snippet actions()}
       <Footer>
-        {#snippet leading()}{#if listening}<button class="link link-text" onclick={() => edit(saved)}>Type</button>{/if}{/snippet}
-        {#snippet primary()}{#if !listening || goal}<Primary title="Start" disabled={!goal} onclick={start} />{/if}{/snippet}
+        {#snippet leading()}{#if listening}<button class="link link-text" onclick={() => edit(heard || saved)}>Type</button>{/if}{/snippet}
+        {#snippet primary()}{#if !listening || goal}<Primary title="Start" disabled={!goal} onclick={() => start()} />{/if}{/snippet}
         {#snippet trailing()}<button class="link link-text" onclick={leave}>Not now</button>{/snippet}
       </Footer>
     {/snippet}
@@ -70,6 +76,7 @@
 {/if}
 
 <style>
+  .examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
   .field, .heard { width: 380px; max-width: 100%; margin: 0 auto; text-align: left; }
   .field { display: block; height: 44px; padding: 0 16px; border-radius: var(--radius-panel); background: var(--surface); border: 1px solid var(--separator); color: var(--text); user-select: text; -webkit-user-select: text; }
   .heard { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--accent); }

@@ -74,7 +74,7 @@
 </script>
 
 <Beat title={choosing ? "Choose a brain" : "Your setup"}>
-  {#snippet art()}<Character size={36} face="happy" gaze={[0, 0.6]} />{/snippet}
+  {#snippet art()}<Character size={36} fold={1} />{/snippet}
   {#snippet detail()}
     {#if choosing}
       <div class="stack chooser">
@@ -121,10 +121,9 @@
         </div>
         <div class="card">
           <div class="row">
-            <SymbolTile icon="sparkles" tint="var(--tint-lilac)" size={28} />
+            <SymbolTile icon="sparkles" tint="var(--text-secondary)" size={28} />
             <span class="text"><span class="t-row-title">Brain</span><span class="t-secondary secondary-text line">{brainDetail}</span></span>
             <span class="trail">
-              {#if needsChatGPT && !brain.is_signing_in}<InkButton tier="secondary" size="small" label="Connect" onclick={() => dispatch({ type: "sign_in_chat_gpt" })} />{/if}
               {#if localPick && brain.local_phase.kind === "failed"}<InkButton tier="secondary" size="small" label="Try again" onclick={() => dispatch({ type: "set_up_local_brain" })} />{/if}
               <InkButton tier="secondary" size="small" label="Change" onclick={() => dispatch({ type: "onb_choose_brain", choosing: true })} />
             </span>
@@ -134,7 +133,7 @@
           {/if}
           <div class="divider"></div>
           <div class="row">
-            <SymbolTile icon="waveform" tint="var(--tint-pink)" size={28} />
+            <SymbolTile icon="waveform" tint="var(--text-secondary)" size={28} />
             <span class="text"><span class="t-row-title">Voice</span><span class="t-secondary secondary-text line">{voiceDetail}</span></span>
             <span class="trail">
               {#if state.brain.kokoro.downloading}
@@ -148,13 +147,13 @@
           </div>
           <div class="divider"></div>
           <div class="row">
-            <SymbolTile icon="mic.fill" tint="var(--tint-teal)" size={28} />
+            <SymbolTile icon="mic.fill" tint="var(--text-secondary)" size={28} />
             <span class="text"><span class="t-row-title">Hearing</span><span class="t-secondary secondary-text line">On this PC. Works offline.</span></span>
           </div>
           {#if !localPick}
             <div class="divider"></div>
             <div class="row">
-              <SymbolTile icon="lock.fill" tint="var(--tint-blue)" size={28} />
+              <SymbolTile icon="lock.fill" tint="var(--text-secondary)" size={28} />
               <span class="text"><span class="t-row-title">Hide personal details</span><span class="t-secondary secondary-text line">Placeholders replace names and emails.</span></span>
               <span class="toggle"><Switch on={preferences.hide_personal_details} label="Hide personal details" onchange={(value) => dispatch({ type: "set_preference", key: "perry.privacy.hidePersonalDetails", value })} /></span>
             </div>
@@ -197,7 +196,7 @@
   .pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 16px; text-align: left; }
   .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
   .pick .text { gap: 2px; }
-  .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .line { overflow-wrap: anywhere; }
   .toggle { width: 32px; flex: none; }
   .toggle :global(.switch) { gap: 0; }
   .trail { display: flex; align-items: center; gap: 6px; flex: none; }
@@ -206,4 +205,6 @@
   .caution { color: var(--caution); overflow-wrap: anywhere; }
   .fetch { padding: 0 14px 10px; }
   .help { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; text-align: left; }
+  @media (max-width: 480px) { .row { gap: 8px; padding: 6px 10px; } .tab { padding-inline: 6px; } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 </style>

@@ -54,7 +54,7 @@
 <style>
   :global(html), :global(body) { background: transparent !important; }
   .frame { position: fixed; inset: 0; display: flex; align-items: flex-end; }
-  .card { width: 100%; padding: 16px; border-radius: var(--radius-panel); background: var(--crown); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); display: flex; flex-direction: column; gap: 12px; color: var(--text); }
+  .card { width: 100%; padding: 16px; border-radius: var(--radius-panel); background: var(--canvas); box-shadow: inset 0 0 0 1px var(--separator); display: flex; flex-direction: column; gap: 12px; color: var(--text); }
   .head { display: flex; align-items: flex-start; gap: 10px; }
   .disc { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--tint); background: color-mix(in srgb, var(--tint) 18%, transparent); flex: none; }
   .disc > span { display: grid; }
