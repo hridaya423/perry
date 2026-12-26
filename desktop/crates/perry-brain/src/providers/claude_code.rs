@@ -227,15 +227,19 @@ impl ClaudeCodeProvider {
             }
             let stdout = child.stdout.take().expect("stdout is piped");
             let mut lines = BufReader::new(stdout).lines();
-            let mut finished = false;
             if delivered {
                 loop {
                     let Some(line) = watch_silence(&mut tools, lines.next_line()).await?? else { break };
                     let Some(event) = Self::event(&line, &id) else { continue };
                     match event {
                         StreamEvent::Done(reason) => {
-                            finished = true;
                             sink.send(ModelEvent::Done(reason));
+                            // The result is terminal even if a descendant keeps a pipe open.
+                            tokio::select! {
+                                _ = cancel::cancelled() => return Err(BrainError::Cancelled),
+                                _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()) => {}
+                            }
+                            return Ok(());
                         }
                         StreamEvent::Failure(error) => return Err(error),
                         StreamEvent::Model(event) => sink.send(event),
@@ -250,7 +254,11 @@ impl ClaudeCodeProvider {
                 Ok::<_, std::io::Error>(status)
             })
             .await??;
-            Ok::<_, BrainError>((finished, status))
+            Err(BrainError::Provider(ModelProviderError::new(
+                ModelProviderErrorKind::Unavailable,
+                id,
+                Self::failure_message(&stderr.text(), termination_status(status)),
+            )))
         }
         .await;
         if run.is_err() {
@@ -260,15 +268,7 @@ impl ClaudeCodeProvider {
             return Err(reason);
         }
         cancel::check()?;
-        let (finished, status) = run?;
-        if !finished {
-            return Err(BrainError::Provider(ModelProviderError::new(
-                ModelProviderErrorKind::Unavailable,
-                id,
-                Self::failure_message(&stderr.text(), termination_status(status)),
-            )));
-        }
-        Ok(())
+        run
     }
 
     pub fn effort(tier: ModelTier) -> &'static str {
