@@ -350,15 +350,20 @@ enum WindowLook {
         return "The cursor is in a document that says\(start.utf8.count < document.utf8.count ? " (the start of it\(isThorough ? "" : ", screen.observe reads more"))" : ""):\n\(start)"
     }
 
+    private static let secretPattern = #"(?i)passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=]"#
+    private static let asciiSecret = try! NSRegularExpression(pattern: secretPattern)
+    private static let secret = try! Regex(secretPattern)
+
     private static func withoutSecrets(_ document: String, stoppingAfter limit: Int = .max) -> String {
-        // Line by line: one pattern for the whole line takes seconds on a long paragraph.
-        let secret = #/(?i)passw|passcode|(?:api|secret|access|private)[ _-]?key|credentials?\s*[:=]|secret\s*[:=]|token\s*[:=]/#
         var remaining = document[...]
         var result = ""
         while true {
             let end = remaining.firstIndex(of: "\n") ?? remaining.endIndex
             let line = remaining[..<end]
-            result += line.firstMatch(of: secret) == nil ? line : "(a line about a password or a key, which Perry doesn't pass on)"
+            // ICU can rule out ASCII lines quickly. Swift decides every possible match and all Unicode text.
+            let possible = !line.utf8.allSatisfy { $0 < 128 }
+                || asciiSecret.firstMatch(in: String(line), range: NSRange(location: 0, length: line.utf8.count)) != nil
+            result += possible && line.firstMatch(of: secret) != nil ? "(a line about a password or a key, which Perry doesn't pass on)" : line
             if end == remaining.endIndex { return result }
             result.append("\n")
             if result.utf8.count > limit { return result }
