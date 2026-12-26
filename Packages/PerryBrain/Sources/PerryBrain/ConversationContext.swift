@@ -269,7 +269,7 @@ public enum ConversationContext {
                 guard text.utf8.count <= limit else { throw ConversationContextError.incompleteSummary }
             case .done(.endTurn): completed = true
             case .done, .toolCall: throw ConversationContextError.incompleteSummary
-            case .usage, .toolCallPart: break
+            case .usage, .toolCallPart, .toolCallDropped: break
             }
         }
         try Task.checkCancellation()

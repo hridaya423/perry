@@ -35,7 +35,7 @@ struct SightProvider: ModelProvider {
                         switch event {
                         case .textDelta(let part): text += part
                         case .usage: continuation.yield(event)
-                        case .toolCallPart, .toolCall, .done: break
+                        case .toolCallPart, .toolCall, .toolCallDropped, .done: break
                         }
                     }
                     switch Reply(text) {

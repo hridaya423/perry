@@ -29,7 +29,10 @@ final class BrainController: ObservableObject {
             let changed = selectedModel != newValue
             selectedModel = newValue
             defaults.set(newValue.rawValue, forKey: PerryPreferences.$modelChoice.key)
-            if changed { warmSelectedCodex() }
+            if changed {
+                warmSelectedCodex()
+                if newValue != .claudeCode { claudeCode?.dropSpares() }
+            }
         }
     }
 
@@ -404,6 +407,7 @@ final class BrainController: ObservableObject {
         loginCleanupTask = nil
         for task in tasks { await task.value }
         codex = nil
+        claudeCode?.dropSpares()
         cachedRouting = nil
         account = .unknown
         localModels = []
@@ -637,7 +641,7 @@ final class BrainController: ObservableObject {
                         throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The guide answer was too long. Try a more specific question.")
                     }
                 case .done(.endTurn): completed = true
-                case .done, .toolCall, .toolCallPart:
+                case .done, .toolCall, .toolCallPart, .toolCallDropped:
                     throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The brain didn’t finish the guide. Try again.")
                 case .usage: break
                 }

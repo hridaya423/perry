@@ -169,6 +169,7 @@ private extension ModelEvent {
         switch self {
         case .textDelta: "text"
         case .toolCallPart: "part"
+        case .toolCallDropped: "dropped"
         case .toolCall: "toolCall"
         case .usage: "usage"
         case .done: "done"

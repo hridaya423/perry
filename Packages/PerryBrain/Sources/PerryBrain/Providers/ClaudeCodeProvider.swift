@@ -3,6 +3,7 @@ import os
 
 public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
     public var executesTools: Bool { true }
+    public var streamsToolCalls: Bool { true }
 
     public let id: ProviderID = .claudeCode
     public let displayName = "Claude Code"
@@ -12,8 +13,11 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
     private let helper: URL?
     private let scopes: (any MCPScopeHost)?
     private let models: @Sendable () -> BrainModelDefaults
+    private let silenceLimit: Duration
 
-    public init(executable: URL, helper: URL?, scopes: (any MCPScopeHost)?, models: @escaping @Sendable () -> BrainModelDefaults = { BrainModelCatalog.claudeCode }) {
+    /// A healthy turn, thinking or writing a long tool call, sends a line every couple of seconds.
+    public init(executable: URL, helper: URL?, scopes: (any MCPScopeHost)?, models: @escaping @Sendable () -> BrainModelDefaults = { BrainModelCatalog.claudeCode }, silenceLimit: Duration = .seconds(30)) {
+        self.silenceLimit = silenceLimit
         self.executable = executable
         self.helper = helper
         self.scopes = scopes
@@ -80,12 +84,18 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         if isMine { running.stop() }
     }
 
-    deinit {
-        for spare in spares {
+    public func dropSpares() {
+        let dropped = lock.withLock { () -> [Spare] in
+            defer { spares = [] }
+            return spares
+        }
+        for spare in dropped {
             spare.expiry.cancel()
             spare.running.stop()
         }
     }
+
+    deinit { dropSpares() }
 
     /// One start of the command line tool, waiting for its input.
     private final class Running: @unchecked Sendable {
@@ -94,6 +104,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         private let errors: FileHandle, workspace: URL
         let turnStop = AgentTurnStop()
         private var scope: MCPScope?
+        private(set) var wireNames: [String: String] = [:]
         private let handler = OSAllocatedUnfairLock<ToolExecutionHandler?>(initialState: nil)
 
         /// Who runs the tools is only known once there is a request.
@@ -116,12 +127,21 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
                 }, stop: turnStop)
                 let opened = try scopes.openScope(bridge)
                 scope = opened
+                wireNames = bridge.wireNames
                 arguments += ClaudeCodeProvider.toolArguments(helper: helper, scope: opened, wireNames: bridge.wireNames)
             }
             try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             process.executableURL = executable
             process.arguments = arguments
             process.currentDirectoryURL = workspace
+            // Ten retries, the default, leave the user waiting three minutes with no word when there is no network.
+            // Five outlast a short drop in the middle of a task. Before any tool has run, two are waited for.
+            // The other two spare a start the connections it makes for updates and telemetry.
+            process.environment = [
+                "CLAUDE_CODE_MAX_RETRIES": "5",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "DISABLE_TELEMETRY": "1",
+            ].merging(ProcessInfo.processInfo.environment) { _, set in set }
             process.standardInput = input
             process.standardOutput = output
             process.standardError = errors
@@ -134,12 +154,29 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             do { try process.run() } catch { close(); throw error }
         }
 
+        /// `FileHandle.bytes` makes blocking reads one at a time across the whole process, so one quiet
+        /// `claude` would hold up every other answer.
+        func outputChunks() -> AsyncStream<Data> {
+            let (chunks, continuation) = AsyncStream<Data>.makeStream()
+            output.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(chunk)
+                }
+            }
+            return chunks
+        }
+
         func stop() {
             process.terminate()
             close()
         }
 
         func close() {
+            output.readabilityHandler = nil
             errors.readabilityHandler = nil
             scope?.close()
             try? FileManager.default.removeItem(at: workspace)
@@ -168,37 +205,75 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         let message = try Self.inputLine(for: request.messages)
         let spare = takeSpare(start)
         let running = try spare ?? Running(start, executable: executable, helper: helper, scopes: scopes, id: id)
-        running.runTools(with: executeTool)
+        let silence = Silence(limit: silenceLimit)
+        running.runTools(with: executeTool.map { run -> ToolExecutionHandler in
+            { @Sendable call in
+                silence.toolStarted()
+                defer { silence.toolEnded() }
+                return try await run(call)
+            }
+        })
         // The next guess at what is being said should not wait for a start either.
         if spare != nil, request.minimalReasoning || !request.tools.isEmpty { Task { keepSpares(start) } }
         let stop = running.turnStop, process = running.process, exits = running.exits, stderr = running.stderr
         defer { running.close() }
         stop.onStop = { [weak process] in process?.terminate() }
 
-        do {
-            try running.input.write(contentsOf: message)
-        } catch {
-            process.terminate()
-            for await _ in exits {}
-            throw ModelProviderError(kind: .unavailable, provider: id, message: Self.failureMessage(stderr: stderr.text, status: process.terminationStatus))
+        var finished = false, retried: Int?, calls = WrittenCalls(names: running.wireNames)
+        func failure(after status: Int, _ message: String) -> ModelProviderError? {
+            let kind: ModelProviderError.Kind? = switch status {
+            case 0: .network
+            case 429: .rateLimited(resetAt: nil)
+            case 500...: .http(status)
+            default: nil
+            }
+            return kind.map { ModelProviderError(kind: $0, provider: id, message: message) }
         }
-        try? running.input.close()
-
-        var finished = false
+        silence.heard()
+        let watch = Task {
+            while !Task.isCancelled {
+                let left = silence.left
+                if left <= .zero { return silence.expire { process.terminate() } }
+                try? await Task.sleep(for: left)
+            }
+        }
+        defer { watch.cancel() }
         do {
-            try await withTaskCancellationHandler {
-                for try await line in running.output.bytes.lines {
-                    guard let event = Self.event(from: line, provider: id) else { continue }
-                    switch event {
-                    case .done(let reason):
-                        finished = true
-                        continuation.yield(.done(reason))
-                    case .failure(let error):
-                        throw error
-                    case .model(let modelEvent):
-                        continuation.yield(modelEvent)
-                    }
+            func handle(_ line: String) throws {
+                silence.heard()
+                if let retry = Self.retry(line) {
+                    retried = retry.status
+                    // Nothing has been done yet, so the agent loop can ask again from the start.
+                    if retry.attempt > 2, !silence.ranTool,
+                       let error = failure(after: retry.status, "Claude Code is still failing after two retries.") { throw error }
+                } else if line.contains(#""type":"stream_event""#) { retried = nil }
+                guard let event = Self.event(from: line, provider: id, calls: &calls) else { return }
+                switch event {
+                case .done(let reason):
+                    finished = true
+                    continuation.yield(.done(reason))
+                case .failure(let error):
+                    throw retried.flatMap { failure(after: $0, error.localizedDescription) } ?? error
+                case .model(let modelEvent):
+                    continuation.yield(modelEvent)
                 }
+            }
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                do {
+                    try running.input.write(contentsOf: message)
+                } catch {
+                    process.terminate()
+                    return
+                }
+                try? running.input.close()
+                silence.heard()
+                try Task.checkCancellation()
+                var splitter = LineSplitter()
+                for await chunk in running.outputChunks() {
+                    for line in splitter.feed(chunk) { try handle(line) }
+                }
+                if let tail = splitter.finish() { try handle(tail) }
             } onCancel: {
                 process.terminate()
             }
@@ -209,8 +284,39 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         for await _ in exits {}
         if let reason = stop.reason { throw reason }
         try Task.checkCancellation()
+        if silence.expired, !finished {
+            let message = "Claude Code sent nothing for \(silenceLimit.components.seconds) seconds."
+            throw retried.flatMap { failure(after: $0, message) } ?? ModelProviderError(kind: .network, provider: id, message: message)
+        }
         guard finished else {
             throw ModelProviderError(kind: .unavailable, provider: id, message: Self.failureMessage(stderr: stderr.text, status: process.terminationStatus))
+        }
+    }
+
+    /// A request the command line tool is about to send again. The status is 0 when nothing came back.
+    static func retry(_ line: String) -> (status: Int, attempt: Int)? {
+        guard line.contains(#""api_retry""#), let payload = try? JSONValue(parsing: Data(line.utf8)),
+              payload["type"]?.stringValue == "system", payload["subtype"]?.stringValue == "api_retry" else { return nil }
+        return (payload["error_status"]?.doubleValue.map { Int($0) } ?? 0, payload["attempt"]?.doubleValue.map { Int($0) } ?? 0)
+    }
+
+    /// How long since the command line tool last said anything, not counting while one of Perry's tools runs.
+    private final class Silence: @unchecked Sendable {
+        private let lock = NSLock(), limit: Duration
+        private var since = ContinuousClock.now, tools = 0, started = 0, gaveUp = false
+
+        init(limit: Duration) { self.limit = limit }
+
+        func heard() { lock.withLock { since = .now } }
+        func toolStarted() { lock.withLock { (tools, started) = (tools + 1, started + 1) } }
+        func toolEnded() { lock.withLock { (tools, since) = (tools - 1, .now) } }
+        var left: Duration { lock.withLock { tools > 0 ? limit : limit - (.now - since) } }
+        var ranTool: Bool { lock.withLock { started > 0 } }
+        var expired: Bool { lock.withLock { gaveUp } }
+
+        func expire(_ stop: () -> Void) {
+            lock.withLock { gaveUp = true }
+            stop()
         }
     }
 
@@ -275,16 +381,55 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         case failure(Error)
     }
 
-    static func event(from line: String, provider: ProviderID) -> StreamEvent? {
+    /// The first call of each reply, as far as Claude Code has written it.
+    struct WrittenCalls {
+        let names: [String: String]
+        private var first: (id: String, name: String?, index: Int)?
+
+        init(names: [String: String]) { self.names = names }
+
+        /// Nothing more comes of this call: the tool was either run already, or never will be.
+        fileprivate mutating func drop(_ id: String? = nil) -> ModelEvent? {
+            guard let first, id == nil || id == first.id else { return nil }
+            self.first = nil
+            return .toolCallDropped(id: first.id)
+        }
+
+        fileprivate mutating func read(_ event: JSONValue) -> ModelEvent? {
+            let index = event["index"]?.doubleValue.map(Int.init)
+            switch event["type"]?.stringValue {
+            case "message_start":
+                return drop()
+            case "content_block_start":
+                let block = event["content_block"]
+                guard first == nil, block?["type"]?.stringValue == "tool_use", let id = block?["id"]?.stringValue,
+                      let wire = block?["name"]?.stringValue, let index else { return nil }
+                first = (id, names[wire.replacing("mcp__perry__", with: "")], index)
+            case "content_block_delta":
+                guard let first, first.index == index, let name = first.name, event["delta"]?["type"]?.stringValue == "input_json_delta",
+                      let json = event["delta"]?["partial_json"]?.stringValue, !json.isEmpty else { return nil }
+                return .toolCallPart(id: first.id, name: name, json: json)
+            default: break
+            }
+            return nil
+        }
+    }
+
+    static func event(from line: String, provider: ProviderID, calls: inout WrittenCalls) -> StreamEvent? {
         guard let payload = try? JSONValue(parsing: Data(line.utf8)) else { return nil }
         switch payload["type"]?.stringValue {
         case "stream_event":
-            guard payload["parent_tool_use_id"]?.stringValue == nil,
-                  let event = payload["event"],
-                  event["type"]?.stringValue == "content_block_delta",
-                  event["delta"]?["type"]?.stringValue == "text_delta",
-                  let text = event["delta"]?["text"]?.stringValue else { return nil }
-            return .model(.textDelta(text))
+            guard payload["parent_tool_use_id"]?.stringValue == nil, let event = payload["event"] else { return nil }
+            if event["type"]?.stringValue == "content_block_delta", event["delta"]?["type"]?.stringValue == "text_delta",
+               let text = event["delta"]?["text"]?.stringValue {
+                return .model(.textDelta(text))
+            }
+            return calls.read(event).map(StreamEvent.model)
+        case "user":
+            for block in payload["message"]?["content"]?.arrayValue ?? [] where block["type"]?.stringValue == "tool_result" {
+                if let dropped = calls.drop(block["tool_use_id"]?.stringValue) { return .model(dropped) }
+            }
+            return nil
         case "result":
             if payload["is_error"]?.boolValue == true || payload["subtype"]?.stringValue != "success" {
                 let detail = payload["result"]?.stringValue ?? payload["subtype"]?.stringValue ?? "unknown error"
