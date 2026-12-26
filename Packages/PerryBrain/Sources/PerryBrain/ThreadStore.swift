@@ -138,7 +138,10 @@ public actor ThreadStore {
     private let directory: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private var cache: [UUID: PerryThread]?
+    private var sortedThreads: [PerryThread]?
+    private var cache: [UUID: PerryThread]? {
+        didSet { sortedThreads = nil }
+    }
     private var issues: [ReadIssue] = []
     private var directoryReadFailed = false
     private var lastWrite: (id: UUID, bytes: Data)?
@@ -190,7 +193,13 @@ public actor ThreadStore {
 
     public func list() -> [PerryThread] {
         loadAll()
-        return (cache ?? [:]).values.sorted { $0.updatedAt > $1.updatedAt }
+        if let sortedThreads { return sortedThreads }
+        guard let cache else { return [] }
+        let threads = Array(cache.values)
+        let order = threads.indices.sorted { threads[$0].updatedAt > threads[$1].updatedAt }
+        let result = order.map { threads[$0] }
+        sortedThreads = result
+        return result
     }
 
     public func thread(id: UUID) -> PerryThread? {
