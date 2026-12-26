@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import type { NotchAnswer, NotchCard } from "../../../contract.ts";
   import { onUi } from "../../lib/bridge.svelte.ts";
-  import { riskLabel } from "../../lib/tint.ts";
+  import { riskLabel, tierColor } from "../../lib/tint.ts";
   import { pcKeys } from "../../lib/gesture.ts";
   import { isSubmit, onControl } from "../../lib/keys.ts";
   import InkButton from "../../components/InkButton.svelte";
@@ -16,7 +16,7 @@
   const red = $derived(card.tier === "red");
   const required = $derived(card.required_phrase ?? "");
   const valid = $derived(!red || typed.trim() === required);
-  const color = $derived(card.tier === "green" ? "var(--success)" : card.tier === "red" ? "var(--danger)" : "var(--caution)");
+  const color = $derived(tierColor(card.tier));
   const approveTitle = $derived.by(() => {
     const label = card.approve_label?.trim();
     return label ? pcKeys(label[0].toUpperCase() + label.slice(1)) : "Approve";
