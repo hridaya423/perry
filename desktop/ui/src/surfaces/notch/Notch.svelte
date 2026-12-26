@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app, dispatch, invoke, notice } from "../../lib/bridge.svelte.ts";
   import { CAMERA_INSET, CLOSED, CONTENT_INSET, BOTTOM_INSET, INTERACTION_BAR, SHAPE_CLOSED, SHAPE_OPEN, cap, drawn, shapePath, size, type Surface } from "../../lib/notch.ts";
+  import { measureWorkspace } from "../../lib/measure.ts";
   import { pcKeys } from "../../lib/gesture.ts";
   import { reducedMotion } from "../../lib/platform.ts";
   import { SpringGroup, motion } from "../../lib/spring.ts";
@@ -25,7 +26,25 @@
   let pixelRatio = $state(devicePixelRatio);
   let measured = $state<{ surface: Surface; height: number } | null>(null);
   const surface = $derived<Surface>(peeking ? "peek" : showsInteraction ? "focused" : onboarding ? "onboarding" : "workspace");
-  const target = $derived(size(drawn(surface, notch.layout_mode, measured), null, cap(windowWidth, windowHeight)));
+  let content: HTMLDivElement;
+  let workspaceHeight = $state<number | null>(null);
+  const selection = $derived(state.home.sidebar_selection);
+  const workspace = $derived(selection === null ? "home" : selection.kind === "settings" ? "settings" : null);
+  const target = $derived(size(drawn(surface, notch.layout_mode, measured),
+    surface === "workspace" ? workspaceHeight : null, cap(windowWidth, windowHeight, surface === "workspace" && workspace !== null), workspace));
+
+  $effect(() => {
+    if (surface !== "workspace" || !notch.open) return;
+    workspaceHeight = null;
+    if (!workspace) {
+      dispatch({ type: "measure_workspace", height: null });
+      return;
+    }
+    return measureWorkspace(content, (height) => {
+      workspaceHeight = height;
+      dispatch({ type: "measure_workspace", height });
+    });
+  });
   const reduced = reducedMotion();
   const grown = $derived(notch.open || reduced);
 
@@ -124,6 +143,7 @@
   </svg>
 
   <div
+    bind:this={content}
     class="content"
     class:shown={notch.content_shown}
     class:reduced

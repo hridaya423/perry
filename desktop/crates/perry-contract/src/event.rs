@@ -70,6 +70,9 @@ pub enum ShellEvent {
     MeasurePeek {
         height: f64,
     },
+    MeasureWorkspace {
+        height: Option<f64>,
+    },
     /// The onboarding notch view's measured height, or `None` once it disappears.
     MeasureOnboarding {
         height: Option<f64>,

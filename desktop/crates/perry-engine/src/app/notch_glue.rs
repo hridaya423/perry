@@ -349,6 +349,16 @@ impl Engine {
                 self.inner.panel.borrow_mut().expansion.peek_thread = None;
                 self.write_panel();
             }
+            ShellEvent::MeasureWorkspace { height } => {
+                use perry_overlay::notch_layout::Workspace;
+                let workspace = match (&self.inner.home.model().state().sidebar_selection, height) {
+                    (None, Some(h)) => Workspace::Home(*h),
+                    (Some(Selection::Settings), Some(h)) => Workspace::Settings(*h),
+                    _ => Workspace::Other,
+                };
+                self.inner.panel.borrow_mut().expansion.workspace = workspace;
+                self.refresh_notch_layout();
+            }
             ShellEvent::MeasurePeek { height } => {
                 self.inner.panel.borrow_mut().expansion.peek_height = Some(*height);
                 self.refresh_notch_layout();
