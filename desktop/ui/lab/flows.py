@@ -561,7 +561,7 @@ def onboarding(lab: Lab) -> dict:
             time.sleep(1)
             lab.post({"type": "onb_skip"})
         elif current == "interview":
-            lab.post({"type": "onb_skip"})
+            raise AssertionError("Setup must go straight from Access to the first request")
         elif current == "first_goal":
             lab.post({"type": "onb_begin_first_task", "goal": "Say hello"})
         lab.wait(lambda s, was=current: beat(s) != was, 20)

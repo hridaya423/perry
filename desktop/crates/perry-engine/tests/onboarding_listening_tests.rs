@@ -86,7 +86,7 @@ fn spoken_final(text: &str) -> Recognition {
     Recognition::Final { text: text.to_owned(), words: Vec::new() }
 }
 
-fn rig(saved_goal: &str) -> Rig {
+async fn rig(saved_goal: &str) -> Rig {
     let recognizer = Arc::new(HeldRecognizer::default());
     let input = Arc::new(ScriptedAudioInput::default());
     let audio = DictationAudio {
@@ -115,8 +115,9 @@ fn rig(saved_goal: &str) -> Rig {
         microphone: PermissionState::Granted,
         input_monitoring: true,
     };
+    let defaults = Arc::new(MemoryDefaults::default());
     let coordinator = OnboardingCoordinator::new(OnboardingServices {
-        defaults: Arc::new(MemoryDefaults::default()),
+        defaults: defaults.clone(),
         show_notch: Rc::new(|| {}),
         collapse_notch: Rc::new(|| {}),
         set_home_onboarding: Rc::new(|_| {}),
@@ -147,10 +148,20 @@ fn rig(saved_goal: &str) -> Rig {
         registers_login_item: false,
     });
     coordinator.run(true);
+    let director = coordinator.director().unwrap();
+    perry_engine::preferences::ONBOARDING_BEAT.set(defaults.as_ref(), Some("interview".into()));
+    director.start(true);
+    assert_eq!(director.beat(), Some(Beat::FirstGoal));
+    tokio::task::yield_now().await;
+    assert!(input.started.lock().unwrap().is_empty());
+    assert!(spoken.borrow().is_empty());
+    assert!(director.interview().is_none());
+    director.go_back();
+    assert_eq!(director.beat(), Some(Beat::Access));
+    director.start(false);
     let interview = coordinator.interview().unwrap();
     interview.set_facts(Facts { goal: saved_goal.to_owned(), ..interview.facts() });
-    let director = coordinator.director().unwrap();
-    for _ in 0..4 {
+    for _ in 0..3 {
         director.skip();
     }
     assert_eq!(director.beat(), Some(Beat::FirstGoal));
@@ -171,7 +182,7 @@ async fn eventually(mut condition: impl FnMut() -> bool) -> bool {
 async fn test_first_goal_beat_speaks_its_title_then_shows_partials_and_a_yes_begins_the_saved_goal() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let rig = rig("spreadsheets");
+            let rig = rig("spreadsheets").await;
             assert!(eventually(|| rig.slice.borrow().listening).await, "the beat never started listening");
             assert_eq!(rig.spoken.borrow().as_slice(), ["Shall we start with spreadsheets?"]);
             assert_eq!(rig.input.started.lock().unwrap().len(), 1);
@@ -200,7 +211,7 @@ async fn test_first_goal_beat_speaks_its_title_then_shows_partials_and_a_yes_beg
 async fn test_a_short_no_clears_the_saved_goal_and_asks_again() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let rig = rig("spreadsheets");
+            let rig = rig("spreadsheets").await;
             assert!(eventually(|| rig.slice.borrow().listening).await);
             rig.recognizer.say(spoken_final("no"));
             rig.recognizer.end();
@@ -222,7 +233,7 @@ async fn test_a_short_no_clears_the_saved_goal_and_asks_again() {
 async fn test_typing_stops_the_listener_and_clears_what_was_heard() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let rig = rig("");
+            let rig = rig("").await;
             assert!(eventually(|| rig.slice.borrow().listening).await);
             assert_eq!(rig.spoken.borrow().as_slice(), ["What do you want to learn first?"]);
             rig.recognizer.say(partial("learn sq"));

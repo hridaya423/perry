@@ -15,15 +15,14 @@ impl Drop for SetOnDrop {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn test_skipping_the_interview_beat_stops_an_import_in_progress() {
+async fn test_leaving_access_stops_an_import_in_progress() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let director = OnboardingDirector::new(DirectorEffects::default(), None);
             director.start(false);
             director.skip();
             director.skip();
-            director.skip();
-            assert_eq!(director.beat(), Some(Beat::Interview));
+            assert_eq!(director.beat(), Some(Beat::Access));
 
             let cancelled = Rc::new(Cell::new(false));
             let started = Rc::new(Cell::new(false));
