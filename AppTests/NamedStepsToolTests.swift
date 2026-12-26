@@ -1,3 +1,4 @@
+import AppKit
 import PerryBrain
 @testable import Perry
 import XCTest
@@ -117,5 +118,20 @@ final class NamedStepsToolTests: XCTestCase {
         XCTAssertEqual(OnePlan.control("New Document", for: "press New Document", in: [file, button, row])?.id, "b")
         XCTAssertNil(OnePlan.control("New Document", for: "press New Document", in: [file, row]))
         XCTAssertNil(OnePlan.control("New Document", for: "press New Document", in: [button, control("AXButton", "c")]))
+    }
+
+    func testAWaitReadsAPictureThatHasChanged() {
+        func window(_ line: String) -> CGImage {
+            let context = CGContext(data: nil, width: 400, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+            context.setFillColor(.white)
+            context.fill(CGRect(x: 0, y: 0, width: 400, height: 100))
+            context.textPosition = CGPoint(x: 20, y: 40)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: [.font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.black])), context)
+            return context.makeImage()!
+        }
+        let size = CGSize(width: 400, height: 100), before = NamedStepsTool.Reading(window("Exporting"), size: size, after: nil)
+        let after = NamedStepsTool.Reading(window("Finished"), size: size, after: before)
+        XCTAssertTrue(after.text.contains { $0.text.contains("Finished") }, "\(after.text)")
     }
 }

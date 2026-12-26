@@ -36,15 +36,23 @@ enum WindowEyes {
 
     /// Small print is read far better from half a window at a time, so a wide window is read in two overlapping bands.
     static func readText(_ image: CGImage, size: CGSize, isQuick: Bool = false) -> [SeenText] {
-        guard image.width > lookEdge, !isQuick else { return readBand(image, 0...1, size: size, isQuick: isQuick) }
+        reading(image, size: size, isQuick: isQuick).text
+    }
+
+    static func reading(_ image: CGImage, size: CGSize, isQuick: Bool = false) -> (text: [SeenText], complete: Bool) {
+        guard image.width > lookEdge, !isQuick else {
+            let text = readBand(image, 0...1, size: size, isQuick: isQuick)
+            return (text ?? [], text != nil)
+        }
         let bands = [0.44...1.0, 0.0...0.56]
-        nonisolated(unsafe) var read = [[SeenText]](repeating: [], count: 2)
+        nonisolated(unsafe) var read = [[SeenText]?](repeating: nil, count: 2)
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: 2) { index in
             let text = readBand(image, bands[index], size: size, isQuick: false)
             lock.withLock { read[index] = text }
         }
-        return joined(read[0], endingAt: size.height * (1 - bands[0].lowerBound), read[1], startingAt: size.height * (1 - bands[1].upperBound))
+        let text = joined(read[0] ?? [], endingAt: size.height * (1 - bands[0].lowerBound), read[1] ?? [], startingAt: size.height * (1 - bands[1].upperBound))
+        return (text, read[0] != nil && read[1] != nil)
     }
 
     /// A line that a band's edge cuts through is read as other letters, so the band that has all of it is believed.
@@ -82,13 +90,13 @@ enum WindowEyes {
         return request
     }
 
-    private static func readBand(_ image: CGImage, _ band: ClosedRange<Double>, size: CGSize, isQuick: Bool) -> [SeenText] {
+    private static func readBand(_ image: CGImage, _ band: ClosedRange<Double>, size: CGSize, isQuick: Bool) -> [SeenText]? {
         let isQuick = isQuick || !carefulReaderWorks.withLock { $0 }
         let request = reader(isQuick: isQuick)
         let tall = band.upperBound - band.lowerBound
         request.regionOfInterest = CGRect(x: 0, y: band.lowerBound, width: 1, height: tall)
         do { try VNImageRequestHandler(cgImage: isQuick ? enlarged(image) : image).perform([request]) } catch {
-            guard !isQuick else { return [] }
+            guard !isQuick else { return nil }
             carefulReaderWorks.withLock { $0 = false }
             return readBand(image, band, size: size, isQuick: true)
         }
