@@ -236,10 +236,10 @@ final class AppSubsystems {
                     let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
                     return await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
                 },
-                askAhead: { [unowned self] goal, observation in
+                askAhead: { [unowned self] goal, done, observation in
                     guard PerryPreferences.actsWhileTalking else { return }
                     let threadID = self.homeController.spokenThread(for: .init(observation.processID, observation.windowID))
-                    await self.agentCoordinator.askAhead(goal, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
+                    await self.agentCoordinator.askAhead(goal, after: done, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
                 },
                 lookFor: { step, hint in
                     guard VerifiedPlanTool.enabled else { return }
@@ -271,14 +271,67 @@ final class AppSubsystems {
         return session
     }()
 
+    let voiceStatus = VoiceMode.Status()
+
+    lazy var voiceMode = VoiceMode(talk: talkSession, hooks: VoiceMode.Hooks(
+        makeInput: { [unowned self] in
+#if DEBUG
+            if let lab = TalkLabInput.makeInput(arguments: ProcessInfo.processInfo.arguments) { return lab }
+#endif
+            return self.talkSpeechInput
+        },
+        canListen: { [unowned self, weak app = app] in
+            guard let app, !app.maintenance.isUnderMaintenance, self.talkSession.clickState == .idle, !self.voice.isTakingDictation else { return false }
+            switch app.sessionState {
+            case .idle, .talking, .reporting, .failed, .invoking, .asking, .executing: return true
+            // A guide listens for its own words.
+            case .guiding: return false
+            }
+        },
+        pin: { [unowned self] in self.probe.pinInvocationTarget() },
+        isSpeaking: { [unowned self] in self.voice.isSpeaking },
+        hush: { [unowned self] in self.talkOutput.shutUp() },
+        steer: { [unowned self, weak app = app] text in
+            guard case .talking(let talk)? = app?.sessionState, let id = talk.threadID, self.agentCoordinator.runningThreads.contains(id) else { return false }
+            self.agentCoordinator.steer(text, threadID: id)
+            return true
+        },
+        direct: { [weak app = app] in
+            guard let app else { return nil }
+            switch app.sessionState {
+            case .asking: return { app.commandRouter.route(commandText: $0) }
+            case .executing(let execution): return { app.commandRouter.route(commandText: $0, voiceTaskScope: execution.taskID) }
+            default: return nil
+            }
+        },
+        changed: { [unowned self] isOn in
+            self.isInVoiceMode = isOn
+            PerryPreferences.keepsListening = isOn
+            self.voice.refreshWakeWordListener()
+        },
+        cue: { SoundPlayer.play($0 ? .wake : .done) },
+        failed: { [weak app = app] error in
+            let isDenied = if case DictationController.DictationError.permissionDenied = error { true } else { false }
+            app?.guideBridge.guideReportFailure(
+                (error as? LocalizedError)?.errorDescription ?? "I couldn’t start listening. Check your microphone.",
+                recovery: isDenied ? .privacy(.microphone) : .settings(.voice)
+            )
+        }
+    ), status: voiceStatus)
+
+    private var isPressedInVoiceMode = false
+    private var isInVoiceMode = false
 
     lazy var modifierHoldMonitor = ModifierHoldMonitor(
         onHoldStart: { [weak app = app] in
+            self.isPressedInVoiceMode = false
             guard let app, !app.maintenance.isUnderMaintenance else { return }
             if self.talkSession.clickState == .listening {
                 self.talkSession.sendNow()
                 return
             }
+            self.isPressedInVoiceMode = self.voiceStatus.isOn
+            if self.isPressedInVoiceMode { return self.voiceMode.pressed() }
             self.talkSession.cancelClick()
             self.probe.pinInvocationTarget()
             if app.isTaskActive {
@@ -289,12 +342,13 @@ final class AppSubsystems {
             self.talkSession.keyDown()
         },
         onHoldCommit: { [weak app = app] in
-            guard app?.modifierHoldIsSteering == false else { return }
+            guard app?.modifierHoldIsSteering == false, !self.isPressedInVoiceMode else { return }
             self.talkSession.holdCommitted()
             if self.brain.modelChoice == .local { self.localBrain.prewarm() }
         },
         onHoldEnd: { [weak app = app] in
             guard let app else { return }
+            if self.isPressedInVoiceMode { return self.voiceMode.released() }
             if app.modifierHoldIsSteering {
                 app.modifierHoldIsSteering = false
                 self.voice.finishDictation()
@@ -303,7 +357,7 @@ final class AppSubsystems {
             }
         },
         onHoldCancel: { [weak app = app] in
-            guard let app else { return }
+            guard let app, !self.isPressedInVoiceMode else { return }
             if app.modifierHoldIsSteering {
                 app.modifierHoldIsSteering = false
                 self.voice.cancelInput()
@@ -312,13 +366,13 @@ final class AppSubsystems {
             }
         },
         onHoldTap: { [weak app = app] in
-            guard let app else { return }
+            guard let app, !self.isPressedInVoiceMode else { return }
             if app.modifierHoldIsSteering {
                 app.modifierHoldIsSteering = false
                 self.voice.cancelInput()
             } else if self.talkSession.phase == .listening {
                 self.talkSession.holdCancelled()
-                self.talkSession.startClick()
+                self.voiceMode.start()
             }
         },
         onComposer: { [weak app = app] in app?.toggleSession() }
@@ -334,7 +388,7 @@ final class AppSubsystems {
             setTranscriptPreview: { [weak app = app] text in app?.transcriptPreview = text },
             dispatch: { [weak app = app] text, taskScope in app?.commandRouter.route(commandText: text, voiceTaskScope: taskScope) },
             wake: { [weak app = app] in app?.wake(cue: false) },
-            sessionIsIdle: { [weak app = app] in app?.isIdle ?? false },
+            sessionIsIdle: { [unowned self, weak app = app] in app?.isIdle == true && !self.isInVoiceMode },
             wakeListeningChanged: { [unowned self] listening in self.notchStatus.setListeningForWake(listening) },
             executingTaskID: { [weak app = app] in app?.executingTaskID },
             observeForSteering: { [unowned self] in try? await self.talkCapture.capture() }
@@ -403,6 +457,8 @@ final class AppSubsystems {
     lazy var notchStatus: NotchStatusController = {
         let controller = NotchStatusController()
         controller.onOpenConversation = { [weak app = app] in app?.showPanel() }
+        controller.onStopListening = { [unowned self] in self.voiceMode.stop() }
+        controller.follow(self.voiceStatus)
         return controller
     }()
 

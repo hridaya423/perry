@@ -3,7 +3,7 @@ import CoreML
 import FluidAudio
 import os
 
-/// One decoder processes one utterance at a time. Apple keeps running if the decoder is busy.
+/// One decoder processes one utterance at a time, and the next one waits its turn. Apple keeps running meanwhile.
 final class StreamingSpeech: Sendable {
     private static let busy = OSAllocatedUnfairLock(initialState: false)
     private static let loading = OSAllocatedUnfairLock<Task<StreamingEouAsrManager?, Never>?>(initialState: nil)
@@ -74,26 +74,32 @@ final class StreamingSpeech: Sendable {
         case pause
     }
 
-    private static let maximumSeconds = 30.0
+    private static let maximumSeconds = 60.0
+    private static let turnLimit: Duration = .seconds(2)
+
+    private static func takeTurn() async -> Bool {
+        let deadline = ContinuousClock.now + turnLimit
+        while !busy.withLock({ busy in defer { busy = true }; return !busy }) {
+            guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(5), tolerance: .zero)) != nil else { return false }
+        }
+        return true
+    }
 
     private let audio: AsyncStream<Heard>.Continuation
+    private let onset = OSAllocatedUnfairLock(uncheckedState: SpeechOnset())
     private let worker: Task<String?, Never>
 
     func final() async -> String? { await worker.value }
 
     init?(onPartial: @escaping @Sendable (String) -> Void = { _ in }) {
-        guard let model = Self.model, Self.busy.withLock({ busy in
-            guard !busy else { return false }
-            busy = true
-            return true
-        }) else { return nil }
-        let (heard, continuation) = AsyncStream<Heard>.makeStream(bufferingPolicy: .bufferingOldest(64))
+        guard let model = Self.model else { return nil }
+        let (heard, continuation) = AsyncStream<Heard>.makeStream(bufferingPolicy: .bufferingOldest(256))
         audio = continuation
         worker = Task.detached(priority: .userInitiated) { () -> String? in
-            defer {
-                continuation.finish()
-                Self.busy.withLock { $0 = false }
-            }
+            defer { continuation.finish() }
+            var parts = heard.makeAsyncIterator()
+            guard var part = await parts.next(), await Self.takeTurn() else { return nil }
+            defer { Self.busy.withLock { $0 = false } }
             guard let decoder = await model.value, !Task.isCancelled else { return nil }
             await decoder.reset()
             await decoder.setPartialCallback(onPartial)
@@ -103,7 +109,7 @@ final class StreamingSpeech: Sendable {
             await decoder.injectSilence(shift)
             do {
                 var seconds = 0.0
-                for await part in heard {
+                while true {
                     try Task.checkCancellation()
                     switch part {
                     case .sound(let buffer):
@@ -115,6 +121,8 @@ final class StreamingSpeech: Sendable {
                         await decoder.injectSilence(shift * 2)
                     }
                     try await decoder.processBufferedAudio()
+                    guard let next = await parts.next() else { break }
+                    part = next
                 }
                 guard seconds <= DictationController.maximumOverlapSeconds else { return nil }
                 try Task.checkCancellation()
@@ -134,10 +142,12 @@ final class StreamingSpeech: Sendable {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        if case .dropped = audio.yield(.sound(buffer)) { cancel() }
+        for buffer in onset.withLockUnchecked({ $0.take(buffer) }) {
+            if case .dropped = audio.yield(.sound(buffer)) { return cancel() }
+        }
     }
 
-    func pause() { audio.yield(.pause) }
+    func pause() { if onset.withLockUnchecked(\.hasCome) { audio.yield(.pause) } }
 
     func finish() { audio.finish() }
 
@@ -147,6 +157,33 @@ final class StreamingSpeech: Sendable {
     }
 
     deinit { cancel() }
+}
+
+/// Holds back the quiet before the first word. A microphone that is always on hears mostly that, and the decoder has a limit.
+struct SpeechOnset {
+    private static let lead = 0.6, quietest = 0.001
+    private var held: [AVAudioPCMBuffer] = []
+    private var room: Double?
+    private(set) var hasCome = false
+
+    mutating func take(_ buffer: AVAudioPCMBuffer) -> [AVAudioPCMBuffer] {
+        guard !hasCome else { return [buffer] }
+        held.append(buffer)
+        let rms = MicCapture.rms(buffer)
+        if rms.isFinite, rms <= max(room ?? rms, Self.quietest) * 3 {
+            // One that has just started sends zeros, which say nothing about the room.
+            if rms > 0 { room = min(room ?? rms, rms) }
+            var length = held.reduce(0) { $0 + Double($1.frameLength) / $1.format.sampleRate }
+            while let first = held.first, length - Double(first.frameLength) / first.format.sampleRate >= Self.lead {
+                length -= Double(first.frameLength) / first.format.sampleRate
+                held.removeFirst()
+            }
+            return []
+        }
+        hasCome = true
+        defer { held = [] }
+        return held
+    }
 }
 
 /// Notices when the user stops for a moment, measured against how loud they were. A room is never silent.

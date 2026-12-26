@@ -245,9 +245,10 @@ final class NotchPresence {
         let notch = geometry.housing
         let height = notch?.height ?? max(24, screen.frame.maxY - screen.visibleFrame.maxY)
         let pad = NotchMarkView.padding
-        let width = (notch?.width ?? 150) + 4 + NotchMarkView.wing * 2 + NotchShape.closed.topRadius * 2 + pad * 2
+        let width = NotchMarkView.width(over: notch) + pad * 2
         let frame = CGRect(x: geometry.centerX - width / 2, y: screen.frame.maxY - height - pad, width: width, height: height + pad)
-        let panel = PerryPanel(frame: frame)
+        // Above the pill, which is the same black shape continued downwards.
+        let panel = PerryPanel(frame: frame, level: NSWindow.Level(NSWindow.Level.statusBar.rawValue + 1))
         panel.ignoresMouseEvents = true
         let host = NSHostingView(rootView: NotchMarkView(model: mark, notch: notch, height: height))
         host.sizingOptions = []

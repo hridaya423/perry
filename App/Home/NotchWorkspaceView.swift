@@ -143,7 +143,7 @@ struct NotchWorkspaceView: View {
                     .headingType()
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                GestureHint()
+                if let voice = model.deps.controller?.subsystems.voiceStatus { TalkHint(voice: voice) } else { GestureHint() }
             }
             Spacer(minLength: 8)
             HStack(spacing: 2) {
@@ -253,6 +253,9 @@ struct NotchWorkspaceView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 Spacer(minLength: 8)
+                if model.sidebarSelection != .settings, let voice = model.deps.controller?.subsystems.voiceStatus {
+                    VoiceModeLine(voice: voice).frame(maxWidth: 200, alignment: .trailing)
+                }
                 if case .thread = model.sidebarSelection {
                     WindowControlButton(systemImage: "square.and.pencil", label: "New chat", help: "New chat (⌘N)", action: newConversation)
                 }
@@ -398,6 +401,35 @@ private struct HomeTaskRow: View {
             .help(record.goal)
             WindowControlButton(systemImage: "stop.fill", label: "Stop \(record.goal)", help: "Stop", action: stop)
         }
+    }
+}
+
+/// The words as Perry hears them, wherever the notch pill is covered.
+struct VoiceModeLine: View {
+    @ObservedObject var voice: VoiceMode.Status
+
+    var body: some View {
+        if voice.isOn {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(PerryTheme.Colors.accent)
+                    .symbolEffect(.variableColor.iterative, isActive: voice.isHearing)
+                Text(voice.line ?? "Listening")
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            .font(PerryTheme.Scale.secondary)
+            .foregroundStyle(PerryTheme.Colors.textSecondary)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct TalkHint: View {
+    @ObservedObject var voice: VoiceMode.Status
+
+    var body: some View {
+        if voice.isOn { VoiceModeLine(voice: voice) } else { GestureHint() }
     }
 }
 
