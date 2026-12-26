@@ -101,11 +101,26 @@ public enum WorkspaceActionJournal: Codable, Sendable {
         }
     }
 
+    struct ValidationPlan {
+        let plan: PerryRuntimes.ExecutionPlan
+        let digest: String
+
+        init(_ plan: PerryRuntimes.ExecutionPlan) throws {
+            self.plan = plan
+            digest = try plan.approvalDigest()
+        }
+    }
+
     func validate(plan: PerryRuntimes.ExecutionPlan, checkpoint: TaskCheckpoint) throws {
+        try validate(plan: ValidationPlan(plan), checkpoint: checkpoint)
+    }
+
+    func validate(plan validation: ValidationPlan, checkpoint: TaskCheckpoint) throws {
+        let plan = validation.plan
         let attempt = attempt
         guard plan.actions.indices.contains(attempt.actionIndex),
               attempt.grant.taskID == plan.taskID, attempt.grant.planID == plan.planID,
-              try attempt.grant.planDigest == plan.approvalDigest() else {
+              attempt.grant.planDigest == validation.digest else {
             throw ExecutionError(message: "workspace journal does not match its plan")
         }
         let action = plan.actions[attempt.actionIndex]

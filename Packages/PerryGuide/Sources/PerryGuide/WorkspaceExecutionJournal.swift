@@ -177,6 +177,7 @@ public struct WorkspaceExecutionJournal: Codable, Sendable {
             )
         }
 
+        lazy var validationPlan = Result { try WorkspaceActionJournal.ValidationPlan(plan) }
         var attemptIDs: Set<UUID> = []
         var grantIDs: Set<UUID> = []
         for (index, completedAction) in completed.enumerated() {
@@ -195,7 +196,7 @@ public struct WorkspaceExecutionJournal: Codable, Sendable {
             }
             do {
                 try WorkspaceActionJournal.verified(attempt, completedAction.receipt).validate(
-                    plan: plan,
+                    plan: validationPlan.get(),
                     checkpoint: TaskCheckpoint(nextStepIndex: index + 1)
                 )
             } catch {
@@ -224,12 +225,12 @@ public struct WorkspaceExecutionJournal: Codable, Sendable {
                 switch current {
                 case .prepared:
                     try WorkspaceActionJournal.prepared(attempt).validate(
-                        plan: plan,
+                        plan: validationPlan.get(),
                         checkpoint: TaskCheckpoint(nextStepIndex: completed.count)
                     )
                 case .dispatched:
                     try WorkspaceActionJournal.dispatched(attempt).validate(
-                        plan: plan,
+                        plan: validationPlan.get(),
                         checkpoint: TaskCheckpoint(
                             nextStepIndex: completed.count,
                             inFlightStepID: plan.actions[completed.count].id.rawValue
