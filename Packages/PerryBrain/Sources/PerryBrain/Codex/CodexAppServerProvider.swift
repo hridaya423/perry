@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 
@@ -783,15 +784,26 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         let temp = FileManager.default.temporaryDirectory
         let prefix = "perry-brain-images-"
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let stale = (try? FileManager.default.contentsOfDirectory(atPath: temp.path))?
-            .filter { name in
-                guard name.hasPrefix(prefix),
-                      let pidText = name.dropFirst(prefix.count).split(separator: "-").first,
-                      let pid = Int32(pidText), pid != ownPID else { return false }
-                return kill(pid, 0) != 0 && errno == ESRCH
-            } ?? []
-        for name in stale {
-            try? FileManager.default.removeItem(at: temp.appendingPathComponent(name, isDirectory: true))
+        guard let directory = opendir(temp.path) else { return }
+        defer { closedir(directory) }
+        var stale: [URL] = []
+        while let entry = readdir(directory) {
+            guard entry.pointee.d_namlen > prefix.utf8.count else { continue }
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { bytes -> String? in
+                guard let base = bytes.baseAddress, memcmp(base, prefix, prefix.utf8.count) == 0 else { return nil }
+                return String(validatingCString: base.assumingMemoryBound(to: CChar.self))
+            }
+            guard let name, let pidText = name.dropFirst(prefix.count).split(separator: "-").first,
+                  let pid = Int32(pidText), pid != ownPID,
+                  kill(pid, 0) != 0, errno == ESRCH else { continue }
+            let path = temp.appendingPathComponent(name, isDirectory: true)
+            var info = stat()
+            if lstat(path.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                stale.append(path)
+            }
+        }
+        for path in stale {
+            try? FileManager.default.removeItem(at: path)
         }
     }
 
