@@ -819,6 +819,7 @@ final class TalkSession: ObservableObject {
         var chunker = SentenceChunker()
         var completed = false
         let speaks = !SpokenSteps.onlyActs(request)
+        var remark = "", isActing = false
         answerText = ""
         let preview = AnswerPreview { [weak self] text in
             self?.sessionController.updateTalk { $0.answerText = text }
@@ -831,13 +832,13 @@ final class TalkSession: ObservableObject {
             try Task.checkCancellation()
             switch event {
             case .textDelta(let delta):
-                answerText += delta
+                answerText += answerText.isEmpty ? String(delta.drop(while: \.isWhitespace)) : delta
                 preview.submit(answerText)
                 if !firstTextMarked {
                     firstTextMarked = true
                     PerfMark.mark("answer.first_text")
                 }
-                if speaks { chunker.feed(delta).forEach(speak) }
+                if speaks, !isActing { chunker.feed(delta).forEach(speak) }
             case .draw(let command):
                 marks.draw(command, observation: observation)
             case .finished(.completed):
@@ -847,6 +848,9 @@ final class TalkSession: ObservableObject {
             case .finished(let outcome):
                 throw ResponseError(message: outcome.failureReason ?? "I couldn’t finish that answer. Try again.")
             case .toolCallStarted(let call):
+                isActing = true
+                if !answerText.isEmpty { (remark, answerText) = (answerText, "") }
+                chunker = SentenceChunker()
                 if ToolGate.observeTools.contains(call.name) {
                     marks.clearForNewObservation()
                 }
@@ -855,12 +859,17 @@ final class TalkSession: ObservableObject {
             }
         }
         try Task.checkCancellation()
+        let endedActing = answerText.isEmpty
+        if endedActing { answerText = remark }
+        preview.submit(answerText)
         preview.flush()
         guard completed else {
             throw ResponseError(message: "The spoken answer ended unexpectedly. Your question and partial answer are still shown.")
         }
         if speaks {
-            if let remainder = chunker.finish() { speak(remainder) }
+            if isActing {
+                if !endedActing || !firstAudioMarked, !answerText.isEmpty { speak(answerText) }
+            } else if let remainder = chunker.finish() { speak(remainder) }
         } else if Self.needsHearing(answerText) {
             speak(answerText)
         } else {

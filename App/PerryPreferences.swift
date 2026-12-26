@@ -56,6 +56,7 @@ enum PerryPreferences {
     @Preference("perry.lastSeenVersion") static var lastSeenVersion: String? = nil
 
     @Preference("perry.wakeWord.enabled") static var wakeWordEnabled = false
+    @Preference("perry.voiceMode.enabled") static var keepsListening = false
     @Preference("perry.gesture.type") static var typeGesture = Gesture.defaultType
     @Preference("perry.gesture.dictate") static var storedDictateGesture: String? = nil
     @Preference("perry.gesture.wake") static var storedWakeGesture: String? = nil

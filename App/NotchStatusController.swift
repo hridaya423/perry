@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import PerryOverlay
 
 @MainActor
@@ -11,15 +12,19 @@ final class NotchStatusController {
     private var awaitingApproval = 0
     private var conversationVisible = false
     private var listeningForWake = false
-    private var isInVoiceMode = false
+    private var voice: VoiceMode.Status?
+    private var voiceObservation: AnyCancellable?
+    private var voiceLine: String? { voice?.line ?? (voice?.isOn == true ? "Listening" : nil) }
     private var line: (text: String, open: () -> Void)?
     private var lineExpiry: DispatchWorkItem?
 
     var onOpenConversation: (() -> Void)?
+    var onStopListening: (() -> Void)?
 
     private let wakeIcon = NSImageView()
     private let wakeLabel = NSTextField(labelWithString: "")
     private let wakeSeparator = NSTextField(labelWithString: "·")
+    private let stopIcon = NSImageView()
     private let dot = NSView()
     private let recordingLabel = NSTextField(labelWithString: "Recording")
     private let separator = NSTextField(labelWithString: "·")
@@ -42,9 +47,11 @@ final class NotchStatusController {
         present()
     }
 
-    func setVoiceMode(_ isOn: Bool) {
-        isInVoiceMode = isOn
-        present()
+    func follow(_ voice: VoiceMode.Status) {
+        self.voice = voice
+        voiceObservation = voice.$isOn.combineLatest(voice.$line).dropFirst().removeDuplicates { $0 == $1 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.present() }
     }
 
     /// An answer nobody would see otherwise, up for as long as it takes to read.
@@ -87,7 +94,16 @@ final class NotchStatusController {
         present()
     }
 
-    @objc private func openConversation() -> Bool {
+    @objc private func clicked(_ click: NSClickGestureRecognizer) {
+        if !stopIcon.isHidden, stopIcon.bounds.insetBy(dx: -8, dy: -8).contains(click.location(in: stopIcon)) {
+            onStopListening?()
+        } else {
+            openConversation()
+        }
+    }
+
+    @discardableResult
+    private func openConversation() -> Bool {
         if let line {
             line.open()
             return true
@@ -110,7 +126,7 @@ final class NotchStatusController {
             isRecording: isRecording,
             backgroundCount: backgroundCount,
             awaitingApproval: awaitingApproval,
-            listeningForWake: listeningForWake || isInVoiceMode
+            listeningForWake: listeningForWake || voiceLine != nil
         ), let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else {
             hide()
             return
@@ -123,12 +139,14 @@ final class NotchStatusController {
         let recording = line == nil && isRecording
         let tasks = line == nil ? backgroundCount : 0
         let reviews = line == nil ? awaitingApproval : 0
-        let waking = line == nil && (listeningForWake || isInVoiceMode)
+        let waking = line == nil && (listeningForWake || voiceLine != nil)
         lineLabel.isHidden = line == nil
         lineLabel.stringValue = line?.text ?? ""
         wakeIcon.isHidden = !waking
         wakeLabel.isHidden = !waking
-        wakeLabel.stringValue = isInVoiceMode ? "Listening" : "Listening for “Hey Perry”"
+        wakeLabel.stringValue = voiceLine ?? "Listening for “Hey Perry”"
+        stopIcon.isHidden = !waking || voice?.isOn != true
+        wakeIcon.contentTintColor = voiceLine != nil && voice?.isOn != true ? .secondaryLabelColor : NSColor(PerryTheme.Colors.accent)
         wakeSeparator.isHidden = !(waking && (recording || tasks > 0 || reviews > 0))
         dot.isHidden = !recording
         recordingLabel.isHidden = !recording
@@ -142,7 +160,7 @@ final class NotchStatusController {
         reviewLabel.stringValue = reviews == 1 ? "1 needs review" : "\(reviews) need review"
         var parts: [String] = []
         if let line { parts.append(line.text) }
-        if waking { parts.append(isInVoiceMode ? "Listening" : "Listening for Hey Perry") }
+        if waking { parts.append(voiceLine ?? "Listening for Hey Perry") }
         if recording { parts.append("Recording a demonstration") }
         if tasks > 0 { parts.append("\(tasks) background \(tasks == 1 ? "task" : "tasks")") }
         if reviews > 0 { parts.append("\(reviews) awaiting approval") }
@@ -191,7 +209,12 @@ final class NotchStatusController {
         controller.wakeSeparator.textColor = .secondaryLabelColor
         controller.wakeIcon.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-        controller.wakeIcon.contentTintColor = NSColor(PerryTheme.Colors.accent)
+        controller.wakeLabel.lineBreakMode = .byTruncatingHead
+        controller.wakeLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+        controller.stopIcon.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Stop listening")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        controller.stopIcon.contentTintColor = .secondaryLabelColor
+        controller.stopIcon.toolTip = "Stop listening"
         controller.separator2.textColor = .secondaryLabelColor
         controller.gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
@@ -203,7 +226,7 @@ final class NotchStatusController {
         let stack = NSStackView(views: [
             controller.wakeIcon, controller.wakeLabel, controller.wakeSeparator,
             controller.dot, controller.recordingLabel, controller.separator, controller.gear, controller.countLabel,
-            controller.separator2, controller.reviewIcon, controller.reviewLabel, controller.lineLabel
+            controller.separator2, controller.reviewIcon, controller.reviewLabel, controller.stopIcon, controller.lineLabel
         ])
         stack.orientation = .horizontal
         stack.spacing = 6
@@ -221,9 +244,13 @@ final class NotchStatusController {
         capsule.setAccessibilityCustomActions([
             NSAccessibilityCustomAction(name: "Open conversation") { [weak controller] in
                 controller?.openConversation() ?? false
+            },
+            NSAccessibilityCustomAction(name: "Stop listening") { [weak controller] in
+                controller?.onStopListening?()
+                return controller?.onStopListening != nil
             }
         ])
-        capsule.addGestureRecognizer(NSClickGestureRecognizer(target: controller, action: #selector(NotchStatusController.openConversation)))
+        capsule.addGestureRecognizer(NSClickGestureRecognizer(target: controller, action: #selector(NotchStatusController.clicked)))
         capsule.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: capsule.topAnchor),

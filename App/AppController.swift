@@ -237,6 +237,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
                 await decision.provider.warm()
             }
         }
+        if PerryPreferences.keepsListening { subsystems.voiceMode.start(quietly: true) }
         subsystems.voice.refreshWakeWordListener()
         Task(priority: .utility) { @MainActor [weak self] in
             guard let self, !maintenance.isUnderMaintenance else { return }

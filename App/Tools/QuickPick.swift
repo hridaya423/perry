@@ -68,7 +68,7 @@ enum QuickPick {
         }
     }
 
-    private static let request = #/^\s*(?:(?:u+h+m*|u+m+|and|then|so|ok|okay|please|(?:hey )?perry)\b[, ]*)*(?:(?:can|could|would|will) you |(?:open|scroll|(?:go|switch|jump)(?: back)? to|(?:take|bring) me(?: back)? to) ?)/#
+    private static let request = #/^\s*(?:(?:u+h+m*|u+m+|a+h+|o+h+|and|then|so|ok|okay|right|well|now|please|just|like|also|basically|i mean|you know|let's|(?:hey )?perry)\b[, ]*)*(?:i (?:want|need) you to |(?:can|could|would|will) you |(?:open|scroll|click|tap|press|select|choose|pull up|bring up|head|visit|find|show me|(?:go|switch|jump|hop)(?: back)?(?: over)? (?:to|on)|(?:take|bring) me(?: back)? to)\b ?)/#
 
     /// The word lists below are English, so a risky word in another language would slip past them.
     static var languageSupported: Bool { Locale.preferredLanguages.first?.hasPrefix("en") == true }
@@ -156,6 +156,7 @@ enum QuickPick {
 
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
     static func appToLaunch(_ goal: String, installed: @autoclosure () -> [URL]) -> URL? {
+        if goal.hasPrefix("go to "), let browser = AppTools.browser(called: String(goal.dropFirst(6))) { return browser }
         guard let wanted = appName(in: goal) else { return nil }
         if let browser = AppTools.browser(called: wanted) { return browser }
         let installed = installed()

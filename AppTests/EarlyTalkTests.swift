@@ -42,7 +42,7 @@ final class EarlyTalkTests: XCTestCase {
     private var planned: [String] = [], askedAhead: [String] = [], canPlan = true
     private var cut: [String] = [], planningTakes: Duration = .zero, runTakes: Duration = .zero
     private var hasWindow = true
-    private var gate: (() async -> Void)?, answers: [String: EarlySteps.Outcome] = [:], steerable = false, reply = "Done."
+    private var gate: (() async -> Void)?, answers: [String: EarlySteps.Outcome] = [:], steerable = false, reply = "Done.", remark = ""
     /// The session only holds these weakly.
     private var kept: TalkSession?
 
@@ -70,6 +70,10 @@ final class EarlyTalkTests: XCTestCase {
                 return (input.threadID, AsyncStream { stream in
                     Task {
                         if takes > .zero { try? await Task.sleep(for: takes) }
+                        if !self.remark.isEmpty {
+                            let look = ToolCall(id: "1", name: "look", arguments: .object([:]))
+                            for event in [.toolCallStarted(look), .textDelta(self.remark), .toolCallStarted(look), .textDelta("\n\n")] as [AgentLoopEvent] { stream.yield(event) }
+                        }
                         stream.yield(.textDelta(self.reply)); stream.yield(.finished(.completed)); stream.finish()
                     }
                 }, nil)
@@ -154,6 +158,11 @@ final class EarlyTalkTests: XCTestCase {
             await finish(talk(), saying: request)
             XCTAssertEqual(voice.spoken, spoken, request)
         }
+        voice.spoken = []
+        remark = "Nothing of yours yet, still scrolling."
+        let talk = talk()
+        await finish(talk, saying: "Find my post about webgpu")
+        XCTAssertEqual([talk.answerText] + voice.spoken, ["About 5.8 GB.", "About 5.8 GB."], "What Perry says between steps is no answer")
     }
 
     func testARiskyLastStepGoesThroughTheOrdinaryTurn() async {
@@ -211,9 +220,10 @@ final class EarlyTalkTests: XCTestCase {
 
     func testVoiceModeTakesOneRequestAfterAnotherUntilToldToStop() async {
         let talk = idleTalk()
-        var steered: [String] = [], isSpeaking = false
+        var steered: [String] = [], directed: [String] = [], isSpeaking = false, isBusy = false
         let mode = VoiceMode(talk: talk, hooks: .init(
-            makeInput: { self.input }, isSpeaking: { isSpeaking }, steer: { steered.append($0); return true }, requestPermission: { true }
+            makeInput: { self.input }, isSpeaking: { isSpeaking }, steer: { steered.append($0); return true },
+            direct: { isBusy ? { directed.append($0) } : nil }, requestPermission: { true }
         ))
         mode.start()
         await say("Um")
@@ -233,6 +243,11 @@ final class EarlyTalkTests: XCTestCase {
         XCTAssertEqual(talk.phase, .idle)
         XCTAssertEqual(ran.count, 2)
 
+        isBusy = true
+        await say("Use the blue one")
+        XCTAssertEqual(directed, ["Use the blue one"], "A running task is steered without a key")
+        isBusy = false
+
         reply = "It is noon in Rome."
         runTakes = .zero
         await say("What time is it in Rome?")
@@ -249,6 +264,17 @@ final class EarlyTalkTests: XCTestCase {
         XCTAssertFalse(input.isOn, "The microphone must be off")
         await pause(150)
         XCTAssertFalse(input.isOn)
+    }
+
+    func testTheTalkKeysDoNotEndVoiceMode() throws {
+        let app = AppController.testing(directory: try makeTemporaryDirectory()), mode = app.subsystems.voiceMode
+        mode.start(quietly: true)
+        for length in [0.1, 0.6] {
+            app.subsystems.modifierHoldMonitor.handle(timestamp: 0, modifiers: [.control, .option], isFlagsChanged: true, tapDisabled: false)
+            app.subsystems.modifierHoldMonitor.handle(timestamp: length, modifiers: [], isFlagsChanged: true, tapDisabled: false)
+            XCTAssertTrue(mode.isOn, "\(length)")
+        }
+        mode.stop(quietly: true)
     }
 
     func testTakingItBackOrSteeringATaskActsOnNothing() async {

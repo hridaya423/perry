@@ -1113,6 +1113,8 @@ final class AgentCoordinator: ObservableObject {
         }
         var firstCall = true
         var firstSuccess = true
+        // What Perry says between steps is about the step. Only what it says last answers the request.
+        var remark = ""
         PerfMark.write("agent.run", runID: runID)
         let doubt: AgentLoop.Doubt? = context.unattended ? nil : { answer in
             let doubt = observations.doubt(answer, runID: runID)
@@ -1134,6 +1136,7 @@ final class AgentCoordinator: ObservableObject {
                 if !parsed.text.isEmpty { sink(.textDelta(parsed.text)) }
                 for command in parsed.commands { sink(.draw(resolved(command))) }
             case .toolCallStarted(let call):
+                if context.surface == .talk, turn.answer.contains(where: { !$0.isWhitespace }) { (remark, turn.answer) = (turn.answer, "") }
                 if firstCall {
                     firstCall = false
                     PerfMark.write("agent.first_call", runID: runID)
@@ -1168,6 +1171,10 @@ final class AgentCoordinator: ObservableObject {
             turn.answer += tail.text
             if !tail.text.isEmpty { sink(.textDelta(tail.text)) }
             for command in tail.commands { sink(.draw(resolved(command))) }
+        }
+        if !remark.isEmpty {
+            turn.answer = String(turn.answer.drop(while: \.isWhitespace))
+            if turn.answer.isEmpty { turn.answer = remark }
         }
     }
 

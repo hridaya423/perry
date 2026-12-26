@@ -271,6 +271,8 @@ final class AppSubsystems {
         return session
     }()
 
+    let voiceStatus = VoiceMode.Status()
+
     lazy var voiceMode = VoiceMode(talk: talkSession, hooks: VoiceMode.Hooks(
         makeInput: { [unowned self] in
 #if DEBUG
@@ -281,8 +283,9 @@ final class AppSubsystems {
         canListen: { [unowned self, weak app = app] in
             guard let app, !app.maintenance.isUnderMaintenance, self.talkSession.clickState == .idle, !self.voice.isTakingDictation else { return false }
             switch app.sessionState {
-            case .idle, .talking, .reporting, .failed: return true
-            case .invoking, .asking, .guiding, .executing: return false
+            case .idle, .talking, .reporting, .failed, .invoking, .asking, .executing: return true
+            // A guide listens for its own words.
+            case .guiding: return false
             }
         },
         pin: { [unowned self] in self.probe.pinInvocationTarget() },
@@ -293,9 +296,17 @@ final class AppSubsystems {
             self.agentCoordinator.steer(text, threadID: id)
             return true
         },
+        direct: { [weak app = app] in
+            guard let app else { return nil }
+            switch app.sessionState {
+            case .asking: return { app.commandRouter.route(commandText: $0) }
+            case .executing(let execution): return { app.commandRouter.route(commandText: $0, voiceTaskScope: execution.taskID) }
+            default: return nil
+            }
+        },
         changed: { [unowned self] isOn in
             self.isInVoiceMode = isOn
-            self.notchStatus.setVoiceMode(isOn)
+            PerryPreferences.keepsListening = isOn
             self.voice.refreshWakeWordListener()
         },
         cue: { SoundPlayer.play($0 ? .wake : .done) },
@@ -306,22 +317,22 @@ final class AppSubsystems {
                 recovery: isDenied ? .privacy(.microphone) : .settings(.voice)
             )
         }
-    ))
+    ), status: voiceStatus)
 
-    /// A hold during voice mode is an ordinary request, and voice mode goes on after it. A tap ends it.
-    private var voiceModeWaits = false
+    private var isPressedInVoiceMode = false
     private var isInVoiceMode = false
 
     lazy var modifierHoldMonitor = ModifierHoldMonitor(
         onHoldStart: { [weak app = app] in
+            self.isPressedInVoiceMode = false
             guard let app, !app.maintenance.isUnderMaintenance else { return }
             if self.talkSession.clickState == .listening {
                 self.talkSession.sendNow()
                 return
             }
+            self.isPressedInVoiceMode = self.voiceStatus.isOn
+            if self.isPressedInVoiceMode { return self.voiceMode.pressed() }
             self.talkSession.cancelClick()
-            self.voiceModeWaits = self.voiceMode.isOn
-            self.voiceMode.stop(quietly: true)
             self.probe.pinInvocationTarget()
             if app.isTaskActive {
                 app.modifierHoldIsSteering = true
@@ -331,38 +342,37 @@ final class AppSubsystems {
             self.talkSession.keyDown()
         },
         onHoldCommit: { [weak app = app] in
-            guard app?.modifierHoldIsSteering == false else { return }
+            guard app?.modifierHoldIsSteering == false, !self.isPressedInVoiceMode else { return }
             self.talkSession.holdCommitted()
             if self.brain.modelChoice == .local { self.localBrain.prewarm() }
         },
         onHoldEnd: { [weak app = app] in
             guard let app else { return }
+            if self.isPressedInVoiceMode { return self.voiceMode.released() }
             if app.modifierHoldIsSteering {
                 app.modifierHoldIsSteering = false
                 self.voice.finishDictation()
             } else {
                 self.talkSession.keyUp()
             }
-            if self.voiceModeWaits { self.voiceMode.start(quietly: true) }
         },
         onHoldCancel: { [weak app = app] in
-            guard let app else { return }
+            guard let app, !self.isPressedInVoiceMode else { return }
             if app.modifierHoldIsSteering {
                 app.modifierHoldIsSteering = false
                 self.voice.cancelInput()
             } else {
                 self.talkSession.holdCancelled()
             }
-            if self.voiceModeWaits { self.voiceMode.start(quietly: true) }
         },
         onHoldTap: { [weak app = app] in
-            guard let app else { return }
+            guard let app, !self.isPressedInVoiceMode else { return }
             if app.modifierHoldIsSteering {
                 app.modifierHoldIsSteering = false
                 self.voice.cancelInput()
             } else if self.talkSession.phase == .listening {
                 self.talkSession.holdCancelled()
-                self.voiceModeWaits ? SoundPlayer.play(.done) : self.voiceMode.start()
+                self.voiceMode.start()
             }
         },
         onComposer: { [weak app = app] in app?.toggleSession() }
@@ -447,6 +457,8 @@ final class AppSubsystems {
     lazy var notchStatus: NotchStatusController = {
         let controller = NotchStatusController()
         controller.onOpenConversation = { [weak app = app] in app?.showPanel() }
+        controller.onStopListening = { [unowned self] in self.voiceMode.stop() }
+        controller.follow(self.voiceStatus)
         return controller
     }()
 

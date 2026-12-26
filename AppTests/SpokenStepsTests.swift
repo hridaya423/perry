@@ -30,6 +30,30 @@ final class SpokenStepsTests: XCTestCase {
         XCTAssertFalse(SpokenSteps.takesBack("Can you open Clock and start the stopwatch?"))
     }
 
+    func testPeopleSayTheSameStepsManyWays() {
+        let find = "find a post by me"
+        let heard: [(String, [String])] = [
+            ("I mean. Can you go to my browser, open X? Uh, go to history and scroll down until you have found the post by me.", ["go to my browser", "open x", "go to history", "scroll down", "find the post by me"]),
+            ("I mean, can you go to my browser? Open X? Ah, go to history and scroll down until you have found the post by me.", ["go to my browser", "open x", "go to history", "scroll down", "find the post by me"]),
+            ("i mean can you go to my browser open x uh go to history and scroll down until you find a post by me", ["go to my browser", "open x", "go to history", "scroll down", find]),
+            ("Okay so, I want you to open up my browser and then head over to YouTube, and once you're there, go to history", ["open my browser", "go to youtube", "go to history"]),
+            ("Hey Perry, so basically can you just pull up Spotify and, like, go to my library", ["open spotify", "go to my library"]),
+            ("Right, let's go to Reddit and after that click saved for me", ["go to reddit", "click saved"]),
+            ("Open X or something, go on to bookmarks, keep scrolling until you see a post by me", ["open x", "go to bookmarks", "scroll down", find]),
+            ("Yeah, can you hop on YouTube real quick. When it loads, go into subscriptions", ["go to youtube", "go to subscriptions"]),
+            ("Go to, go to X, then visit bookmarks and scroll up until you reach the top", ["go to x", "go to bookmarks", "scroll up", "scroll to the top"]),
+            ("Open X and find the post where I said what I want to do", ["open x", "find the post where i said what i want to do"]),
+            ("Open Notes and type I mean let's head to the beach", ["open notes", "type i mean let's head to the beach"]),
+        ]
+        for (text, steps) in heard {
+            XCTAssertEqual(SpokenSteps(text).steps, steps, text)
+            XCTAssertEqual(SpokenSteps.ready(text) { QuickPick.launch($0) != nil }, Array(steps.dropLast()), text)
+        }
+        for text in ["Open X, actually open YouTube, go to history", "Open X and find my post, no wait", "Open Clock until it's late then go to Calendar"] {
+            XCTAssertEqual(SpokenSteps.ready(text), [], text)
+        }
+    }
+
     func testAChangedMindStartsOver() {
         XCTAssertEqual(SpokenSteps("Open Clock, go to the stop watch and start it").remaining(after: ["open clock", "go to the stopwatch"]), ["start it"])
         XCTAssertEqual(SpokenSteps("Open Calendar and go to today").remaining(after: ["open clock"]), ["open calendar", "go to today"])

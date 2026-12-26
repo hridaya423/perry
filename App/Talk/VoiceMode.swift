@@ -4,7 +4,16 @@ import PerryCore
 /// Keeps listening until the user turns it off. Each thing they say becomes a turn of its own, and what they say during a turn
 /// steers it. Everything heard stays on this Mac until it is a request.
 @MainActor
-final class VoiceMode: ObservableObject {
+final class VoiceMode {
+    /// What the notch, the panel and Settings show. Someone who can't see that Perry is listening reaches for the keys.
+    @MainActor
+    final class Status: ObservableObject {
+        @Published fileprivate(set) var isOn = false
+        /// The words as they are heard, or how to begin.
+        @Published fileprivate(set) var line: String?
+        @Published fileprivate(set) var isHearing = false
+    }
+
     struct Hooks {
         var makeInput: () -> any TalkSpeechInput
         /// False while something else has the microphone or the session.
@@ -15,6 +24,8 @@ final class VoiceMode: ObservableObject {
         var hush: () -> Void = {}
         /// False when nothing is running yet that could take it.
         var steer: (String) -> Bool = { _ in false }
+        /// A task or a typed chat is under way, and what is said goes to it.
+        var direct: (() -> ((String) -> Void)?) = { nil }
         var changed: (Bool) -> Void = { _ in }
         var cue: (Bool) -> Void = { _ in }
         var failed: (Error) -> Void = { _ in }
@@ -30,7 +41,8 @@ final class VoiceMode: ObservableObject {
         var hasEnded = false
     }
 
-    @Published private(set) var isOn = false
+    let status: Status
+    var isOn: Bool { status.isOn }
     private let talk: TalkSession
     private let hooks: Hooks
     private let parameters: EndOfTurnDetector.Parameters
@@ -38,11 +50,14 @@ final class VoiceMode: ObservableObject {
     private var ear: Ear?
     private var generation = 0
     private var failures = 0
+    private var listensAgainAt = -TimeInterval.infinity
+    private var isLocked = false
+    private var lineEnds: Task<Void, Never>?
     private var tending: Task<Void, Never>?
     private var spokeAt = -TimeInterval.infinity
-    private var locking: (any NSObjectProtocol)?
+    private var locking: [any NSObjectProtocol] = []
 
-    private static let maxFailures = 3
+    private static let maxFailures = 6
     private static let echoTime: TimeInterval = 1.5
 
     static let parameters: EndOfTurnDetector.Parameters = {
@@ -52,20 +67,24 @@ final class VoiceMode: ObservableObject {
         return parameters
     }()
 
-    init(talk: TalkSession, hooks: Hooks, parameters: EndOfTurnDetector.Parameters = VoiceMode.parameters) {
+    init(talk: TalkSession, hooks: Hooks, status: Status? = nil, parameters: EndOfTurnDetector.Parameters = VoiceMode.parameters) {
         self.talk = talk
+        self.status = status ?? Status()
         self.hooks = hooks
         self.parameters = parameters
     }
 
     func start(quietly: Bool = false) {
         guard !isOn else { return }
-        (isOn, failures, talk.isAlwaysOn) = (true, 0, true)
+        (status.isOn, failures, listensAgainAt, isLocked, talk.isAlwaysOn) = (true, 0, -.infinity, false, true)
         talk.onWords = { [weak self] in self?.note($0) }
         hooks.changed(true)
         if !quietly { hooks.cue(true) }
-        locking = DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.stop() }
+        show(Self.invitation)
+        locking = [true, false].map { locks in
+            DistributedNotificationCenter.default().addObserver(forName: Notification.Name(locks ? "com.apple.screenIsLocked" : "com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.lock(locks) }
+            }
         }
         tending = Task { [weak self] in
             guard await self?.hooks.requestPermission() == true else {
@@ -83,13 +102,45 @@ final class VoiceMode: ObservableObject {
         guard isOn else { return }
         tending?.cancel()
         tending = nil
-        if let locking { DistributedNotificationCenter.default().removeObserver(locking) }
-        locking = nil
+        locking.forEach(DistributedNotificationCenter.default().removeObserver)
+        locking = []
         if ear?.isTaken == true { talk.holdCancelled() }
         drop()
-        (isOn, talk.isAlwaysOn, talk.onWords) = (false, false, nil)
+        (status.isOn, talk.isAlwaysOn, talk.onWords) = (false, false, nil)
         hooks.changed(false)
         if !quietly { hooks.cue(false) }
+        show(quietly ? nil : "Not listening", for: .milliseconds(1600))
+    }
+
+    private func lock(_ locks: Bool) {
+        isLocked = locks
+        guard locks else { return }
+        if ear?.isTaken == true { talk.holdCancelled() }
+        drop()
+    }
+
+    /// The talk keys, pressed out of habit. The microphone is already on, so letting go only ends the sentence sooner.
+    func pressed() {
+        if talk.phase == .speaking { hooks.hush() }
+        if ear?.heard.isEmpty != false { show(Self.invitation) }
+    }
+
+    func released() {
+        if ear?.isTaken == true { release() }
+    }
+
+    // MARK: What the user sees
+
+    static let invitation = "Listening. Just talk."
+
+    private func show(_ line: String?, isHearing: Bool = false, for time: Duration? = .seconds(5)) {
+        lineEnds?.cancel()
+        (status.line, status.isHearing) = (line, isHearing)
+        guard line != nil, let time else { return }
+        lineEnds = Task { [weak self] in
+            guard (try? await Task.sleep(for: time)) != nil, let self else { return }
+            (status.line, status.isHearing) = (isOn ? "Listening" : nil, false)
+        }
     }
 
     private func fail(_ error: Error) {
@@ -99,14 +150,14 @@ final class VoiceMode: ObservableObject {
 
     private func tend() {
         if hooks.isSpeaking() { spokeAt = ProcessInfo.processInfo.systemUptime }
-        guard hooks.canListen() else { return drop() }
+        guard !isLocked, hooks.canListen() else { return drop() }
         guard let ear else {
-            if !talk.isHearing { listen() }
+            if !talk.isHearing, ProcessInfo.processInfo.systemUptime >= listensAgainAt { listen() }
             return
         }
         if ear.isTaken {
             if talk.phase != .listening { drop() }
-        } else if !ear.heard.isEmpty, talk.phase == .idle {
+        } else if !ear.heard.isEmpty, talk.phase == .idle, hooks.direct() == nil {
             take()
             if ear.hasEnded { release() }
         }
@@ -136,6 +187,7 @@ final class VoiceMode: ObservableObject {
         guard ear?.generation == generation else { return }
         drop()
         failures += 1
+        listensAgainAt = ProcessInfo.processInfo.systemUptime + 0.25 * pow(2, Double(failures))
         if failures >= Self.maxFailures { fail(error) }
     }
 
@@ -154,7 +206,7 @@ final class VoiceMode: ObservableObject {
         guard !said.isEmpty else { return }
         ear?.heard = said
         switch talk.phase {
-        case .idle: take()
+        case .idle: if hooks.direct() == nil { take() }
         case .speaking where said.split(separator: " ").count > 1: hooks.hush()
         default: break
         }
@@ -163,6 +215,8 @@ final class VoiceMode: ObservableObject {
     private func note(_ text: String) {
         guard let ear else { return }
         if ear.isTaken { self.ear?.heard = text }
+        let said = withoutEcho(text)
+        if !said.isEmpty { show(said, isHearing: true, for: .seconds(3)) }
         _ = endpointer.transcript(text, at: ProcessInfo.processInfo.systemUptime, generation: ear.generation)
     }
 
@@ -186,6 +240,12 @@ final class VoiceMode: ObservableObject {
         guard let ear, ear.generation == generation else { return }
         let said = ear.heard
         if Self.turnsOff(said) { return stop() }
+        if !ear.isTaken, let direct = hooks.direct() {
+            drop()
+            // Perry may be talking about the task, and must not steer it with its own words.
+            if Self.isStop(said) || !Self.isNothing(said) && !isPerrysVoice { direct(Self.isStop(said) ? "stop" : said) }
+            return
+        }
         if Self.isNothing(said) || Self.isStop(said) {
             if ear.isTaken { talk.holdCancelled() } else if Self.isStop(said), talk.phase != .idle { talk.stopTurn() }
             return drop()
@@ -203,6 +263,7 @@ final class VoiceMode: ObservableObject {
 
     // MARK: What was heard
 
+    private var isPerrysVoice: Bool { hooks.isSpeaking() || ProcessInfo.processInfo.systemUptime - spokeAt < 0.5 }
     private var isNearSpeech: Bool { hooks.isSpeaking() || ProcessInfo.processInfo.systemUptime - spokeAt < Self.echoTime }
 
     private func withoutEcho(_ text: String) -> String { isNearSpeech ? Self.dropping(talk.answerText, from: text) : text }

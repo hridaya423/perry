@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// "Open Clock, go to the stopwatch and start it" is three presses. This finds them, and says which ones are safe to do
 /// before the user has finished talking.
@@ -16,6 +17,10 @@ struct SpokenSteps: Equatable {
         "download", "figure", "give", "put", "change", "ask", "draft", "summarize", "summarise", "explain", "fill", "draw", "see",
     ]
     private static let joiners: Set<String> = ["and", "then", "next"]
+    private static let chatter: Set<String> = [
+        "i", "mean", "hey", "hi", "hello", "perry", "so", "ok", "okay", "right", "alright", "well", "yo", "yeah", "yes", "please", "listen",
+        "now", "basically", "like", "just", "you", "know", "cool", "great", "nice", "thanks", "thank", "man", "bro", "dude", "me", "think", "let",
+    ]
     private static let articles: Set<String> = ["the", "a", "an", "my", "on", "to", "up", "me"]
     /// The user may be taking back what they just said.
     private static let vetoes: Set<String> = [
@@ -32,16 +37,48 @@ struct SpokenSteps: Equatable {
     ]
 
     init(_ said: String) {
-        steps = Self.clauses(Self.stepText(Self.withoutFillers(said))) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
+        steps = Self.clauses(Self.stepText(Self.withoutFillers(said))) { $0.hasPrefix("open ") ? QuickPick.launch($0) != nil : $0.hasPrefix("go to ") && (QuickPick.site(in: $0) != nil || AppTools.isBrowserName($0.dropFirst(6))) }
     }
 
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
 
-    /// "Go to X, uh, click bookmarks" has no "uh" in it. "While you're scrolling" and a second "can you" only join two steps.
+    /// People wrap a request in words that ask for nothing, and say one step many ways. "I mean, can you go to my browser, uh, pull up X"
+    /// is "go to my browser, open X". Words to type or search for stay as they were said.
     private static func withoutFillers(_ said: String) -> String {
-        said.replacing(#/(?i)\b(?:u+h+m*|u+m+|e+rm+|hm+)\b[,.]*\s*/#, with: "")
-            .replacing(#/(?i)[,.]?\s*\b(?:and )?while (?:you(?:['’]?re| are)|ur|your|it(?:['’]s| is)) \w+ing(?: (?:down|up|through|it|that|this))*\b[,.]*/#, with: ", then")
-            .replacing(#/(?i)\b(?:can|could|would|will) you (?:please |also )?/#, with: "")
+        if let known = known.withLock({ $0.last { $0.said == said } }) { return known.asked }
+        let asked = words(said.replacingOccurrences(of: "\u{2019}", with: "'")).contains { reworded.contains($0) || $0.allSatisfy("uhmaer".contains) } ? reword(said) : said
+        known.withLock { $0 = $0.suffix(15) + [(said, asked)] }
+        return asked
+    }
+
+    /// Every partial is read several times over, and the next one repeats most of it.
+    private static let known = OSAllocatedUnfairLock<[(said: String, asked: String)]>(initialState: [])
+
+    /// Every rewording has one of these in it, and looking for them costs far less than trying each.
+    private static let reworded: Set<String> = [
+        "while", "until", "till", "til", "after", "when", "once", "there", "can", "could", "would", "will", "i", "i'd", "you", "let's", "let", "ahead", "on",
+        "basically", "first", "now", "okay", "ok", "alright", "right", "well", "yeah", "please", "just", "like", "also", "or", "if", "real", "me", "head", "hop",
+        "jump", "navigate", "back", "over", "in", "into", "onto", "inside", "get", "visit", "up", "keep", "scrolling",
+    ]
+
+    private static func reword(_ said: String) -> String {
+        let said = said.replacing(#/(?i)\b(?:u+h+m*|u+m+|a+h+|e+rm+|hm+)\b[,.]*\s*/#, with: "").replacingOccurrences(of: "\u{2019}", with: "'")
+        let words = said.firstMatch(of: #/(?i)\b(?:type|write|enter|reply|send|message|draft|say|tell|text|tweet|email|note|remind|search|translate|call it|name it)\b/#)?.range.lowerBound ?? said.endIndex
+        let asked = String(said[..<words])
+            .replacing(#/(?i)\b(?:keep(?: on)?|start) scrolling\b/#, with: "scroll")
+            .replacing(#/(?i)\bscroll( up)?(?: down)?(?: (?!until|till|til|and|then)\w+){0,4},? (?:and )?(?:until|till|til)\b(?: (?:you|we|u|i|it)(?:'ve| have)?\b)?(?: (?:(find|found|see|seen|spot|come across)|get to|got to|reach|hit)\b)?/#) {
+                "scroll\($0.1 ?? " down"), then \($0.2 == nil ? "scroll to" : "find")"
+            }
+            .replacing(#/(?i)[,.]?\s*\b(?:and )?while (?:you(?:'?re| are)|ur|your|it(?:'s| is)) \w+ing(?: (?:down|up|through|it|that|this))*\b[,.]*/#, with: ", then")
+            .replacing(#/(?i)[,.]?\s*\b(?:and )?(?:after that|(?:once|when|after) (?:you|that|it)(?:'re|'s|'ve| are| is| have| has)? (?:there|in|done|open|opens|opened|loads|loaded|up)|from there)\b[,.]*/#, with: ", then")
+            .replacing(#/(?i)\b(?:can|could|would|will) you (?:(?:please|also|just) )*/#, with: "")
+            .replacing(#/(?i)(^\s*|[,.;:?!]\s*|\b(?:and|then|so) )(?:(?:i mean|you know|i(?:'d| would) like (?:you )?to|i (?:want|need) (?:you )?to|i wanna|let's|let us|go ahead and|go on(?=,)|basically|first of all|first|now|okay|ok|alright|right|well|yeah|please|just|like|also)\b[,.]*\s*)+(?=\w)/#) { $0.1 }
+            .replacing(#/(?i),? (?:or something(?: like that)?|or whatever|if you can|if possible|real quick|for me)(?=\s*(?:[,.;?!]|$|\band\b|\bthen\b))/#, with: "")
+            .replacing(#/(?i)\b(?:head|hop|jump|navigate|go|get)(?: (?:back|on|over|in))* to (?=\w)/#, with: "go to ")
+            .replacing(#/(?i)\b(?:go|hop|jump|get|head)(?: back)? (?:on|onto|into|inside) (?!(?:and|then|with|a|to)\b)(?=\w)/#, with: "go to ")
+            .replacing(#/(?i)\bvisit (?=\w)/#, with: "go to ")
+            .replacing(#/(?i)\b(?:pull|bring|load|open) up (?=\w)/#, with: "open ")
+        return asked + said[words...]
     }
 
     static func isPress(_ step: String) -> Bool {
@@ -102,7 +139,7 @@ struct SpokenSteps: Equatable {
     /// "Look up laconic and tell me what it means" ends in a question. Perry does the steps, and a model answers from what they show.
     var endsInAQuestion: Bool {
         guard steps.count > 1, let last = steps.last, Self.isQuestion(last), !Self.takesBack(Self.joined(steps.dropLast())) else { return false }
-        return Set(Self.words(last)).isDisjoint(with: ["actually", "wait", "no", "never", "instead", "cancel", "undo", "sorry", "scratch"])
+        return Self.regrets.isDisjoint(with: Self.words(last))
     }
 
     /// All that is left is to answer something, so nothing Perry does next will change the window.
@@ -128,8 +165,14 @@ struct SpokenSteps: Equatable {
     }
 
     static func takesBack(_ heard: String) -> Bool {
-        QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: words(QuickPick.spokenGoal(withoutFillers(heard))))
+        let said = words(QuickPick.spokenGoal(withoutFillers(heard)))
+        let sought = said.firstIndex(where: seeking.contains) ?? said.endIndex
+        return QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: said[..<sought]) || !regrets.isDisjoint(with: said[sought...])
     }
+
+    /// "Find the post where I said why" has only described what to find.
+    private static let seeking: Set<String> = ["find", "look", "search", "check", "see", "tell", "figure", "read", "summarize", "summarise"]
+    private static let regrets: Set<String> = ["actually", "wait", "no", "don't", "dont", "never", "instead", "cancel", "undo", "sorry", "scratch"]
 
     /// Whether a name the user said, or the control it found, could do more than change what is on screen.
     static func isConsequential(_ text: String) -> Bool {
@@ -169,7 +212,7 @@ struct SpokenSteps: Equatable {
     }
 
     private static func isUnfinished(_ step: String) -> Bool {
-        words(step).last.map(articles.contains) ?? true
+        QuickPick.scroll(step) == nil && words(step).last.map(articles.contains) ?? true
     }
 
     private static func words(_ text: some StringProtocol) -> [String] {
@@ -200,7 +243,9 @@ struct SpokenSteps: Equatable {
             if let last = clauses.last, isPress(last), let first = words(clause).first, words(clause).count <= 3, !presses.contains(first), !otherVerbs.contains(first) {
                 clause = "click " + clause
             }
-            if !clause.isEmpty { clauses.append(clause) }
+            // "Go to, go to X" is one step, begun twice.
+            if clauses.last == "go to" { clauses.removeLast() }
+            if !words(clause).allSatisfy(chatter.contains) { clauses.append(clause) }
             current = []
             hasName = false
         }
