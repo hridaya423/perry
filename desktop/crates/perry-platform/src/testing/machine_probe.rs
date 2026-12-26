@@ -3,6 +3,7 @@ use crate::machine_probe::{MachineProbe, ThermalState};
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FixedMachineProbe {
     pub total_memory: u64,
+    pub available_memory: Option<u64>,
     pub gpu_memory: Option<u64>,
     pub on_battery: bool,
     pub cpu_brand: Option<&'static str>,
@@ -12,6 +13,10 @@ pub struct FixedMachineProbe {
 impl MachineProbe for FixedMachineProbe {
     fn total_memory(&self) -> u64 {
         self.total_memory
+    }
+
+    fn available_memory(&self) -> Option<u64> {
+        self.available_memory
     }
 
     fn gpu_memory(&self) -> Option<u64> {

@@ -98,6 +98,7 @@ pub struct KokoroSetup {
     pub models: PathBuf,
     pub file_system: Arc<dyn perry_platform::FileSystem>,
     pub downloading: Rc<std::cell::Cell<bool>>,
+    pub machine: Arc<dyn perry_platform::machine_probe::MachineProbe>,
 }
 
 /// Everything the controller reads or drives outside the engine.

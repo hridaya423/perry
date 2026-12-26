@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use perry_core::keychain_store::KeychainStore;
-use perry_engine::voice::controller::{Hooks, OutputRoute, VoiceController, VoiceEnvironment};
+use perry_engine::voice::controller::{KokoroSetup, Hooks, OutputRoute, VoiceController, VoiceEnvironment};
 use perry_engine::voice::dictation::DictationAudio;
 use perry_platform::PermissionStatus;
 use perry_platform::defaults::MemoryDefaults;
@@ -98,6 +98,7 @@ pub struct Options {
     pub insertion: RecordingTextInsertion,
     pub voices: Vec<Voice>,
     pub engine: Option<Arc<dyn SpeechToText>>,
+    pub kokoro: Option<KokoroSetup>,
     pub platform: PlatformPermissions,
 }
 
@@ -110,6 +111,7 @@ impl Default for Options {
             insertion: RecordingTextInsertion::default(),
             voices: Vec::new(),
             engine: None,
+            kokoro: None,
             platform: PlatformPermissions::default(),
         }
     }
@@ -194,7 +196,7 @@ pub fn harness(options: Options) -> Harness {
             supported_languages: vec!["en-US".into(), "fr-FR".into()],
             preferred_languages: vec!["en-US".into()],
         },
-        kokoro: None,
+        kokoro: options.kokoro,
         region: Some("US".into()),
     };
     let controller = VoiceController::new(overlay.clone(), environment, hooks);

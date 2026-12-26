@@ -114,6 +114,7 @@ pub(crate) fn kokoro_setup(
         models: paths.models.clone(),
         file_system: Arc::new(perry_platform::StdFileSystem),
         downloading,
+        machine: Arc::new(perry_platform::machine_probe::SystemMachineProbe),
     }
 }
 
