@@ -8,6 +8,8 @@
   import Toggle from "./Toggle.svelte";
 
   const memory = $derived(app.state!.settings.memory);
+  const count = $derived(memory.records.length);
+  let showingNotes = $state(false);
   let confirming = $state(false);
 </script>
 
@@ -16,23 +18,22 @@
   {#each memory.categories as row (row.category)}
     <Toggle title={row.title} on={row.enabled} disabled={!memory.enabled} onchange={(enabled) => dispatch({ type: "set_memory_category", category: row.category, enabled })} />
   {/each}
-</Card>
-<Card title="What Perry remembers">
-  {#if memory.records.length === 0}
-    <p class="t-body secondary-text empty">{memory.enabled ? "Nothing yet. Perry adds notes as you use it." : "Nothing. Memory is off."}</p>
-  {:else}
-    {#each memory.records as record, index (record.id)}
-      <div class="record">
-        <div class="text">
-          <span class="t-body">{record.summary}</span>
-          <span class="t-secondary secondary-text">{memory.record_notes[index] ?? ""}</span>
+  {#if count > 0}
+    <Row title={count === 1 ? "1 note" : `${count} notes`}>
+      <InkButton tier="secondary" size="small" label={showingNotes ? "Hide" : "Show"} aria-expanded={showingNotes} onclick={() => (showingNotes = !showingNotes)} />
+    </Row>
+    {#if showingNotes}
+      {#each memory.records as record, index (record.id)}
+        <div class="record">
+          <div class="text">
+            <span class="t-body">{record.summary}</span>
+            <span class="t-secondary secondary-text">{memory.record_notes[index] ?? ""}</span>
+          </div>
+          <button class="pressable forget" title="Forget this" aria-label="Forget: {record.summary}" onclick={() => dispatch({ type: "forget_memory", id: record.id })}><Icon name="xmark" size={11} /></button>
         </div>
-        <button class="pressable forget" title="Forget this" aria-label="Forget: {record.summary}" onclick={() => dispatch({ type: "forget_memory", id: record.id })}><Icon name="xmark" size={11} /></button>
-      </div>
-    {/each}
+      {/each}
+    {/if}
   {/if}
-</Card>
-<Card>
   <Row title="Forget everything" detail="Forget your notes and profile. Keep settings and history.">
     <InkButton tier="secondary" size="small" destructiveText label="Forget everything…" onclick={() => (confirming = true)} />
   </Row>
@@ -50,8 +51,7 @@
 {/if}
 
 <style>
-  .empty { margin: 0; padding: var(--space-section) var(--space-panel); }
   .record { display: flex; align-items: center; gap: 10px; padding: var(--space-section) var(--space-panel); }
-  .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .text { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; }
   .forget { width: 28px; height: 28px; display: grid; place-items: center; color: var(--icon); }
 </style>
