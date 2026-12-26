@@ -199,7 +199,6 @@ impl ClaudeCodeProvider {
             scope.0 = Some(opened);
         }
 
-        let message = Self::input_line(&request.messages);
         let mut command = tokio::process::Command::new(&self.inner.executable);
         command
             .args(&arguments)
@@ -220,6 +219,7 @@ impl ClaudeCodeProvider {
         }
         let run = async {
             let mut stdin = child.stdin.take().expect("stdin is piped");
+            let message = Self::input_line(&request.messages);
             let delivered = watch_silence(&mut tools, stdin.write_all(&message)).await?.is_ok();
             drop(stdin);
             if !delivered {
