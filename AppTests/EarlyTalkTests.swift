@@ -28,12 +28,13 @@ final class EarlyTalkTests: XCTestCase {
     private final class Input: TalkSpeechInput {
         var onHeard: ((String) -> Void)?
         var onStreamed: ((String) -> Void)?
-        var final = "", allowsSpeechPlan = true, isPausing = false
-        func startIfReady() throws -> Bool { true }
+        var onLevel: (@Sendable (TimeInterval, Double) -> Void)?
+        var final = "", allowsSpeechPlan = true, isPausing = false, isOn = false
+        func startIfReady() throws -> Bool { isOn = true; return true }
         func start() async throws {}
         func drainAfterRelease() async throws {}
-        func finalize() async -> (transcript: String, words: [SpokenWord]) { (final, []) }
-        func cancel() {}
+        func finalize() async -> (transcript: String, words: [SpokenWord]) { isOn = false; return (final, []) }
+        func cancel() { isOn = false }
     }
 
     private let input = Input(), voice = Voice(), output = Output(), session = SessionController()
@@ -46,6 +47,13 @@ final class EarlyTalkTests: XCTestCase {
     private var kept: TalkSession?
 
     private func talk() -> TalkSession {
+        let talk = idleTalk()
+        talk.keyDown()
+        talk.holdCommitted()
+        return talk
+    }
+
+    private func idleTalk() -> TalkSession {
         var services = TalkSession.Services(
             makeInput: { self.input }, output: voice,
             capture: {
@@ -87,8 +95,6 @@ final class EarlyTalkTests: XCTestCase {
         services.hasSteerableTasks = { self.steerable }
         let talk = TalkSession(sessionController: session, overlayState: PerryCursorState(), output: output, services: services)
         kept = talk
-        talk.keyDown()
-        talk.holdCommitted()
         return talk
     }
 
@@ -102,10 +108,9 @@ final class EarlyTalkTests: XCTestCase {
 
     func testRequestsStartWhileTheUserIsStillTalking() async {
         let heard = [
-            ("Can you open my browser, and then go to X, uh, click bookmarks", ["open my browser", "go to x"]),
             ("Um, could you open System Settings", ["open system settings"]),
             ("Open my calculator and tell me how much", ["open my calculator"]),
-            ("Go to YouTube, scroll down and click Shorts", ["go to youtube", "scroll down"]),
+            ("Can you open my browser, go to X? Um, go to history. And then scroll down and while you're scrolling down, go find a post", ["open my browser", "go to x", "go to history", "scroll down"]),
         ]
         for (words, steps) in heard {
             asked = []
@@ -115,6 +120,16 @@ final class EarlyTalkTests: XCTestCase {
             XCTAssertEqual(asked, steps, words)
             talk.cancel()
         }
+    }
+
+    func testAPageStillDrawingIsLookedAtAgain() async {
+        let talk = talk()
+        gate = { if self.asked.filter({ $0 == "go to history" }).count > 1 { self.answers = [:] } }
+        answers = ["go to history": .notFound]
+        input.onHeard?("Go to X, go to history, then scroll down and find a post")
+        for _ in 0..<100 where asked.last != "scroll down" { await pause(10) }
+        XCTAssertEqual(asked, ["go to x", "go to history", "go to history", "scroll down"])
+        talk.cancel()
     }
 
     func testAnEmptyDesktopIsNoReasonToWaitForTheKey() async {
@@ -180,6 +195,60 @@ final class EarlyTalkTests: XCTestCase {
         talk.holdCommitted()
         await finish(talk, saying: "Open Calendar")
         XCTAssertEqual(ran.map(\.early), [["open calendar"]], "A new request must not inherit steps from a cancelled one")
+    }
+
+    /// Says each part of a request, and then nothing for long enough to end it.
+    private func say(_ parts: String...) async {
+        for _ in 0..<100 where !input.isOn { await pause(10) }
+        let clock = ProcessInfo.processInfo.systemUptime
+        for part in parts {
+            input.final = part
+            input.onHeard?(part)
+        }
+        for tick in 0...80 { input.onLevel?(clock + Double(tick) * 0.02, 0.0001) }
+        await pause(30)
+    }
+
+    func testVoiceModeTakesOneRequestAfterAnotherUntilToldToStop() async {
+        let talk = idleTalk()
+        var steered: [String] = [], isSpeaking = false
+        let mode = VoiceMode(talk: talk, hooks: .init(
+            makeInput: { self.input }, isSpeaking: { isSpeaking }, steer: { steered.append($0); return true }, requestPermission: { true }
+        ))
+        mode.start()
+        await say("Um")
+        XCTAssertEqual(ran.map(\.said), [], "A sound is no request")
+
+        await say("Open Clock, go to the timer")
+        for _ in 0..<100 where ran.isEmpty || talk.phase != .idle { await pause(10) }
+        XCTAssertEqual(ran.map(\.said), ["Open Clock, go to the timer"])
+
+        runTakes = .milliseconds(400)
+        await say("What time is it in Tokyo?")
+        for _ in 0..<100 where ran.count < 2 { await pause(10) }
+        await say("and in Paris")
+        XCTAssertEqual(steered, ["and in Paris"], "Words during a turn go to that turn")
+
+        await say("stop")
+        XCTAssertEqual(talk.phase, .idle)
+        XCTAssertEqual(ran.count, 2)
+
+        reply = "It is noon in Rome."
+        runTakes = .zero
+        await say("What time is it in Rome?")
+        for _ in 0..<100 where ran.count < 3 || talk.phase != .idle { await pause(10) }
+        isSpeaking = true
+        await pause(150)
+        await say("it is noon in Rome")
+        await pause(150)
+        XCTAssertEqual(ran.count, 3, "Perry must not answer itself")
+        isSpeaking = false
+
+        await say("Stop listening")
+        XCTAssertFalse(mode.isOn)
+        XCTAssertFalse(input.isOn, "The microphone must be off")
+        await pause(150)
+        XCTAssertFalse(input.isOn)
     }
 
     func testTakingItBackOrSteeringATaskActsOnNothing() async {

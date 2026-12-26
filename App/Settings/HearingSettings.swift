@@ -9,9 +9,22 @@ struct HearingSettings: View {
     @AppStorage(PerryPreferences.$wakeWordEnabled.key) private var wakeWordEnabled = false
     @State private var inputDevices: [DictationInputDevice] = []
     @ObservedObject private var speech = StreamingSpeechInstaller.shared
+    @ObservedObject private var voiceMode: VoiceMode
+
+    init(controller: AppController, onError: @escaping (String) -> Void) {
+        self.controller = controller
+        self.onError = onError
+        voiceMode = controller.subsystems.voiceMode
+    }
 
     var body: some View {
         SettingsCard(title: "Listening") {
+            Toggle(isOn: Binding(get: { voiceMode.isOn }, set: { $0 ? voiceMode.start() : voiceMode.stop() })) {
+                Text("Keep listening")
+                Text(TalkGesture.voiceMode).settingNote()
+            }
+            .settingsRowPadding()
+            SettingsDivider()
             Toggle(isOn: $wakeWordEnabled) {
                 Text("Answer to “hey Perry”")
                 Text("Listens on this Mac and keeps no transcript.").settingNote()

@@ -144,6 +144,7 @@ final class TalkSession: ObservableObject {
     private var early = TalkSession.noEarlySteps
     private var earlyTask: Task<Void, Never>?
     private var actingEarly = false
+    private var screenChangedAt: ContinuousClock.Instant?
     private var scannedClick: VerifiedAXSession.ClickScan?
     var turnTask: Task<Void, Never>?
     var presentationTask: Task<Void, Never>?
@@ -151,7 +152,12 @@ final class TalkSession: ObservableObject {
     var askInputSaveTask: Task<Bool, Never>?
     var activeAskID: UUID?
     let marks: TalkMarks
-    private var answerText = ""
+    private(set) var answerText = ""
+    /// The microphone stays on between turns, so silence is no failure and a question needs no new recording.
+    var isAlwaysOn = false
+    var onWords: ((String) -> Void)?
+    private var trim: (String) -> String = { $0 }
+    var isHearing: Bool { input != nil }
     private var firstTextMarked = false
     private var firstAudioMarked = false
 
@@ -213,12 +219,14 @@ final class TalkSession: ObservableObject {
         services.prepareInput()
     }
 
-    func holdCommitted() {
+    /// `speech` is already running when the microphone was on before the user began, and `heard` is what it has so far.
+    func holdCommitted(with running: (any TalkSpeechInput)? = nil, saying heard: String = "", trim: @escaping (String) -> String = { $0 }) {
         guard phase == .listening, input == nil else { return }
         PerfMark.mark("talk.hold_commit")
         tracer.start()
-        let speech = services.makeInput()
+        let speech = running ?? services.makeInput()
         input = speech
+        self.trim = trim
         (speech as? SFSpeechInput)?.onClickCandidate = { [weak self, weak speech] in
             guard let self, self.phase == .listening, self.input === speech else { return }
             self.probeClick()
@@ -227,6 +235,8 @@ final class TalkSession: ObservableObject {
         forgetEarlySteps()
         speech.onHeard = { [weak self, weak speech] text in
             guard let self, self.input === speech else { return }
+            let text = trim(text)
+            self.onWords?(text)
             self.rehearse(text)
             self.lookFor(text)
             self.actEarly(text, from: .recognizer)
@@ -234,13 +244,15 @@ final class TalkSession: ObservableObject {
         }
         speech.onStreamed = { [weak self, weak speech] text in
             guard let self, self.input === speech else { return }
+            let text = trim(text)
+            self.onWords?(text)
             self.lookFor(text)
             self.actEarly(text, from: .decoder)
             self.planAhead(text)
         }
         let startedSynchronously: Bool
         do {
-            startedSynchronously = try speech.startIfReady()
+            startedSynchronously = try running != nil || speech.startIfReady()
         } catch {
             inputFailed(error)
             startedSynchronously = true
@@ -263,6 +275,7 @@ final class TalkSession: ObservableObject {
             await glimpse
         }
         services.output.prewarm()
+        if !heard.isEmpty { speech.onHeard?(heard) }
     }
 
     private static func lookAhead(_ hint: ScreenTargetHint?) async {
@@ -301,6 +314,12 @@ final class TalkSession: ObservableObject {
         abortActiveWork()
         _ = tracer.stop()
         overlayState.buddyState = .idle
+        _ = sessionController.requestDismissal()
+    }
+
+    /// "Stop", said while Perry works.
+    func stopTurn() {
+        cancel()
         _ = sessionController.requestDismissal()
     }
 
@@ -418,23 +437,29 @@ final class TalkSession: ObservableObject {
     private static let steadyTime: Duration = .milliseconds(140)
     /// "Open Photo" may still become "open Photo Booth".
     private static let appSteadyTime: Duration = .milliseconds(300)
+    /// "Go to settings" may still become "go to settings and privacy".
+    private static let nameSteadyTime: Duration = .milliseconds(600)
+    /// A site goes on drawing itself after the browser says it has loaded.
+    private static let drawingTime: Duration = .seconds(6)
 
-    /// Does the steps the user has already moved on from. The one they are saying now always waits for the key to come up.
+    /// Does each step once the user has moved on from it, or paused after it.
     private func actEarly(_ heard: String, from source: EarlySteps.Source) {
         early.hear(heard, from: source)
         guard let act = services.actEarly, earlyTask == nil, early.hasCandidate, phase == .listening,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         earlyTask = Task { @MainActor [weak self] in
-            while self?.phase == .listening, let step = self?.early.next ?? self?.early.appBeingNamed {
-                let isCertain = self?.early.next != nil
-                guard (try? await Task.sleep(for: isCertain ? Self.steadyTime : Self.appSteadyTime, tolerance: .zero)) != nil, self?.phase == .listening else { break }
-                guard self?.early.next == step || self?.early.appBeingNamed == step else { continue }
+            while self?.phase == .listening, let step = self?.early.next ?? self?.early.beingSaid?.step {
+                let steady = self?.early.next != nil ? Self.steadyTime : self?.early.beingSaid?.isWhole == true ? Self.appSteadyTime : Self.nameSteadyTime
+                guard (try? await Task.sleep(for: steady, tolerance: .zero)) != nil, self?.phase == .listening else { break }
+                guard self?.early.next == step || self?.early.beingSaid?.step == step else { continue }
                 self?.actingEarly = true
                 let outcome = await act(step, self?.early.done.isEmpty == false)
                 guard !Task.isCancelled, let self else { return }
                 actingEarly = false
+                if outcome == .notFound, early.next == step, let changedAt = screenChangedAt, .now - changedAt < Self.drawingTime { continue }
                 early.finish(step, outcome)
                 guard case .done(let receipt) = outcome else { continue }
+                screenChangedAt = .now
                 PerfMark.mark("talk.early_step")
                 sessionController.updateTalk { $0.earlyReceipt = receipt }
                 lookAgain()
@@ -495,6 +520,7 @@ final class TalkSession: ObservableObject {
         earlyTask?.cancel()
         earlyTask = nil
         actingEarly = false
+        screenChangedAt = nil
         early = Self.noEarlySteps
     }
 
@@ -554,7 +580,8 @@ final class TalkSession: ObservableObject {
             try await speech.drainAfterRelease()
             let tailDone = DispatchTime.now().uptimeNanoseconds
             PerfMark.mark("talk.stt.tail_done")
-            let (transcript, words) = await speech.finalize()
+            let (heard, words) = await speech.finalize()
+            let transcript = trim(heard)
             let transcriptReady = DispatchTime.now().uptimeNanoseconds
             let lastVoice = speech.lastVoicedUptime
             let allowsSpeechPlan = speech.allowsSpeechPlan
@@ -574,7 +601,7 @@ final class TalkSession: ObservableObject {
             else if reading == nil { reading = readAhead(transcript) }
             sessionController.updateTalk { $0.transcript = transcript }
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                output?.guideReportFailure("I didn’t catch that. Hold ⌃⌥ and try again.", recovery: nil)
+                if !isAlwaysOn { output?.guideReportFailure("I didn’t catch that. Hold ⌃⌥ and try again.", recovery: nil) }
                 overlayState.voiceState = .idle
                 overlayState.buddyState = .idle
                 sessionController.updateTalk { $0.isWorking = false }
@@ -657,6 +684,7 @@ final class TalkSession: ObservableObject {
                 circledArea: services.circledArea()
             )
             spatial.early = early.done
+            spatial.isAlwaysOn = isAlwaysOn
             spatial.reading = reading
             if allowsSpeechPlan, let pinned = captureHint, accepted.request.text.utf8.elementsEqual(transcript.utf8),
                pinned.processID == observation.processID, pinned.windowID == observation.windowID {
@@ -704,7 +732,7 @@ final class TalkSession: ObservableObject {
             if answerText.count > Self.bubbleCapacity, !VoiceController.speechIsAudible() {
                 output?.guideReportFailure("Your sound is off, so the full answer is in our conversation.", recovery: .thread(run.threadID))
             }
-            if Self.asksForReply(answerText) {
+            if !isAlwaysOn, Self.asksForReply(answerText) {
                 await services.output.waitUntilFinished(limit: Self.speechWaitLimit)
                 try Task.checkCancellation()
                 startClick(forReply: true)

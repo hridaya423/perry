@@ -4,6 +4,10 @@ enum TalkGesture {
     static var keys: String { PerryPreferences.talkGesture.keys }
     static var talk: String { "\(PerryPreferences.talkGesture.spoken) to talk" }
     static var steer: String { "\(PerryPreferences.talkGesture.spoken) to steer" }
+    /// A tap works only where talking is a hold. The other gestures have no shorter form.
+    static var voiceMode: String {
+        PerryPreferences.talkGesture.holdModifiers == nil ? "Say “stop listening” to end." : "Tap \(keys) to start or stop, or say “stop listening”."
+    }
     static var type: String { "\(PerryPreferences.typeGesture.spoken) to type" }
 }
 

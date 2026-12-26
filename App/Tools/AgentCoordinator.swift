@@ -85,6 +85,8 @@ final class AgentCoordinator: ObservableObject {
         var preparedPlan: PreparedPlan?
         /// What Perry did while the user was still talking, in this window or on the way to it.
         var early: [EarlySteps.Done] = []
+        /// Nobody pressed a key to say this.
+        var isAlwaysOn = false
         /// What the window holds, already being read when all that is left is a question about it.
         var reading: Task<WindowLook.View, Never>?
 
@@ -889,6 +891,9 @@ final class AgentCoordinator: ObservableObject {
             contextParts.append("The user wants this looked up. Go to the place they name, or find one, and answer from what it says now, even if you know the answer already. Never give a place you haven't opened as your source.")
         }
         if BusyApps.isAskedAbout(goal), let busy = await BusyApps.now() { contextParts.append(busy) }
+        if spatial?.isAlwaysOn == true {
+            contextParts.append("The microphone is always on, so this may be talk between people, or a video. If it clearly isn’t meant for you, do nothing and answer only with …")
+        }
         if !earlyReceipts.isEmpty {
             let isJustAsking = SpokenSteps(goal).onlyAsks(after: spatial?.early.map(\.step) ?? [])
             contextParts.append("While the user was still speaking, you already did this: \(earlyReceipts.joined(separator: " ")) "

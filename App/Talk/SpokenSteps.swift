@@ -37,8 +37,12 @@ struct SpokenSteps: Equatable {
 
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
 
-    /// "Go to X, uh, click bookmarks" has no "uh" in it.
-    private static func withoutFillers(_ said: String) -> String { said.replacing(#/(?i)\b(?:u+h+m*|u+m+|e+rm+|hm+)\b[,.]*\s*/#, with: "") }
+    /// "Go to X, uh, click bookmarks" has no "uh" in it. "While you're scrolling" and a second "can you" only join two steps.
+    private static func withoutFillers(_ said: String) -> String {
+        said.replacing(#/(?i)\b(?:u+h+m*|u+m+|e+rm+|hm+)\b[,.]*\s*/#, with: "")
+            .replacing(#/(?i)[,.]?\s*\b(?:and )?while (?:you(?:['’]?re| are)|ur|your|it(?:['’]s| is)) \w+ing(?: (?:down|up|through|it|that|this))*\b[,.]*/#, with: ", then")
+            .replacing(#/(?i)\b(?:can|could|would|will) you (?:please |also )?/#, with: "")
+    }
 
     static func isPress(_ step: String) -> Bool {
         QuickPick.scroll(step) != nil || words(step).first.map(presses.contains) == true
@@ -66,13 +70,16 @@ struct SpokenSteps: Equatable {
         return Array(clauses.dropLast().prefix { isPress($0) && !isUnfinished($0) })
     }
 
-    /// The app being named right now, with every step before it certain. Opening it is harmless even if more words follow.
-    static func appBeingNamed(_ heard: String, opensApp: (String) -> Bool) -> (step: String, before: Int)? {
+    /// The step being said right now, with every step before it certain. Only moving around, which is harmless even if more
+    /// words follow. `isWhole` when the name is a real app's, or needs none.
+    static func beingSaid(_ heard: String, opensApp: (String) -> Bool) -> (step: String, before: Int, isWhole: Bool)? {
         guard !heard.contains(where: \.isNewline), !isTakenBack(heard) else { return nil }
         let clauses = clauses(stepText(withoutFillers(heard)), opensApp: opensApp)
-        guard let last = clauses.last, last.hasPrefix("open "), opensApp(last), QuickPick.launch(last)?.call.name == AppTools.launchName,
-              ready(heard, opensApp: opensApp).count == clauses.count - 1 else { return nil }
-        return (last, clauses.count - 1)
+        guard let last = clauses.last, ready(heard, opensApp: opensApp).count == clauses.count - 1 else { return nil }
+        if last.hasPrefix("open "), opensApp(last), QuickPick.launch(last)?.call.name == AppTools.launchName { return (last, clauses.count - 1, true) }
+        if QuickPick.scroll(last) != nil { return (last, clauses.count - 1, true) }
+        guard movesBetweenScreens(last), !last.hasPrefix("open "), isPress(last), !isUnfinished(last), !isConsequential(last) else { return nil }
+        return (last, clauses.count - 1, false)
     }
 
     /// The "how" in "open Settings and tell me how much storage is left" asks something, and takes nothing back.
@@ -121,7 +128,7 @@ struct SpokenSteps: Equatable {
     }
 
     static func takesBack(_ heard: String) -> Bool {
-        QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: words(QuickPick.spokenGoal(heard)))
+        QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: words(QuickPick.spokenGoal(withoutFillers(heard))))
     }
 
     /// Whether a name the user said, or the control it found, could do more than change what is on screen.
@@ -245,6 +252,8 @@ struct EarlySteps {
     private let opensApp: (String) -> Bool
     private var heard: [Source: String] = [:]
     private var notFound: Set<String> = []
+    /// Looked for before the user had finished naming it.
+    private var notFoundYet: Set<String> = []
     private(set) var isClosed = false
 
     init(opensApp: @escaping (String) -> Bool = { _ in false }) { self.opensApp = opensApp }
@@ -269,25 +278,24 @@ struct EarlySteps {
 
     var hasCandidate: Bool {
         // Corrections can resolve app names while checking for a trailing question.
-        if heard.values.contains(where: SpokenSteps.takesBack) { return next != nil || appBeingNamed != nil }
+        if heard.values.contains(where: SpokenSteps.takesBack) { return next != nil || beingSaid != nil }
         var lookedUpApp = false
         let step = next { goal in
             lookedUpApp = true
             return opensApp(goal)
         }
         // An app lookup can change between reads. Keep the second check in that case.
-        return step != nil || (lookedUpApp ? appBeingNamed : pendingApp) != nil
+        return step != nil || (lookedUpApp ? beingSaid : pending) != nil
     }
 
     /// Nobody has to finish the sentence to see the app open.
-    var appBeingNamed: String? {
-        next == nil ? pendingApp : nil
-    }
+    var beingSaid: (step: String, isWhole: Bool)? { next == nil ? pending : nil }
 
-    private var pendingApp: String? {
+    private var pending: (step: String, isWhole: Bool)? {
         guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
         for source in Source.allCases {
-            if let app = SpokenSteps.appBeingNamed(heard[source] ?? "", opensApp: opensApp), app.before == done.count, !notFound.contains(app.step) { return app.step }
+            if let said = SpokenSteps.beingSaid(heard[source] ?? "", opensApp: opensApp), said.before == done.count,
+               !notFound.contains(said.step), !notFoundYet.contains(said.step) { return (said.step, said.isWhole) }
         }
         return nil
     }
@@ -295,7 +303,7 @@ struct EarlySteps {
     mutating func finish(_ step: String, _ outcome: Outcome) {
         switch outcome {
         case .done(let receipt): done.append(Done(step: step, receipt: receipt))
-        case .notFound: notFound.insert(step)
+        case .notFound: if next == step { notFound.insert(step) } else { notFoundYet.insert(step) }
         case .unsure: isClosed = true
         }
     }

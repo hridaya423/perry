@@ -14,6 +14,9 @@ final class SpokenStepsTests: XCTestCase {
         XCTAssertEqual(SpokenSteps.ready("Click Save and close") { $0 == "open clock" }, [])
         XCTAssertEqual(SpokenSteps.ready("open clock work out 9") { $0 == "open clock" }, ["open clock"])
         XCTAssertEqual(SpokenSteps.ready("open clock work out 9"), [])
+        XCTAssertEqual(SpokenSteps.ready("can you open clock go to x um go to history and then scroll down and while ur scrolling down can you go find a post"),
+                       ["open clock", "go to x", "go to history", "scroll down"])
+        XCTAssertEqual(SpokenSteps.ready("Go to X? Go to history"), ["go to x"])
         XCTAssertEqual(SpokenSteps("Open Calculator work out 9 times 9 then open Clock").remaining(after: ["open calculator"]), ["work out 9 times 9", "open clock"])
         XCTAssertEqual(SpokenSteps("Click Disk, then Energy").steps, ["click disk", "click energy"])
         XCTAssertEqual(SpokenSteps("Open Notes, then a poem about rain and the sea").steps, ["open notes", "a poem about rain and the sea"])

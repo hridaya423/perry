@@ -60,10 +60,15 @@ enum QuickPick {
         return lowered.replacing(courtesy, with: "").replacing(closingCourtesy, with: "")
     }
 
-    /// "Can you open Clock?" is a request, not a question.
+    /// "Can you open Clock?" is a request, not a question. So is "Go to X?", which is how a recognizer writes a rising voice.
     static func asksSomething(_ goal: String) -> Bool {
-        goal.contains("?") && goal.lowercased().firstMatch(of: #/^\s*(?:(?:hey )?perry,? )?(?:can|could|would|will) you [^?]+\?\s*$/#) == nil
+        guard goal.contains("?") else { return false }
+        return goal.lowercased().matches(of: #/[^.!?]*(?:[.!](?=\S)[^.!?]*)*[.!?]*/#).contains { sentence in
+            sentence.output.hasSuffix("?") && sentence.output.contains(where: \.isLetter) && sentence.output.firstMatch(of: request) == nil
+        }
     }
+
+    private static let request = #/^\s*(?:(?:u+h+m*|u+m+|and|then|so|ok|okay|please|(?:hey )?perry)\b[, ]*)*(?:(?:can|could|would|will) you |(?:open|scroll|(?:go|switch|jump)(?: back)? to|(?:take|bring) me(?: back)? to) ?)/#
 
     /// The word lists below are English, so a risky word in another language would slip past them.
     static var languageSupported: Bool { Locale.preferredLanguages.first?.hasPrefix("en") == true }

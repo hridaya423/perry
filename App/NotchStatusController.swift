@@ -11,13 +11,14 @@ final class NotchStatusController {
     private var awaitingApproval = 0
     private var conversationVisible = false
     private var listeningForWake = false
+    private var isInVoiceMode = false
     private var line: (text: String, open: () -> Void)?
     private var lineExpiry: DispatchWorkItem?
 
     var onOpenConversation: (() -> Void)?
 
     private let wakeIcon = NSImageView()
-    private let wakeLabel = NSTextField(labelWithString: "Listening for “Hey Perry”")
+    private let wakeLabel = NSTextField(labelWithString: "")
     private let wakeSeparator = NSTextField(labelWithString: "·")
     private let dot = NSView()
     private let recordingLabel = NSTextField(labelWithString: "Recording")
@@ -38,6 +39,11 @@ final class NotchStatusController {
 
     func setListeningForWake(_ listening: Bool) {
         listeningForWake = listening
+        present()
+    }
+
+    func setVoiceMode(_ isOn: Bool) {
+        isInVoiceMode = isOn
         present()
     }
 
@@ -104,7 +110,7 @@ final class NotchStatusController {
             isRecording: isRecording,
             backgroundCount: backgroundCount,
             awaitingApproval: awaitingApproval,
-            listeningForWake: listeningForWake
+            listeningForWake: listeningForWake || isInVoiceMode
         ), let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else {
             hide()
             return
@@ -117,11 +123,12 @@ final class NotchStatusController {
         let recording = line == nil && isRecording
         let tasks = line == nil ? backgroundCount : 0
         let reviews = line == nil ? awaitingApproval : 0
-        let waking = line == nil && listeningForWake
+        let waking = line == nil && (listeningForWake || isInVoiceMode)
         lineLabel.isHidden = line == nil
         lineLabel.stringValue = line?.text ?? ""
         wakeIcon.isHidden = !waking
         wakeLabel.isHidden = !waking
+        wakeLabel.stringValue = isInVoiceMode ? "Listening" : "Listening for “Hey Perry”"
         wakeSeparator.isHidden = !(waking && (recording || tasks > 0 || reviews > 0))
         dot.isHidden = !recording
         recordingLabel.isHidden = !recording
@@ -135,7 +142,7 @@ final class NotchStatusController {
         reviewLabel.stringValue = reviews == 1 ? "1 needs review" : "\(reviews) need review"
         var parts: [String] = []
         if let line { parts.append(line.text) }
-        if waking { parts.append("Listening for Hey Perry") }
+        if waking { parts.append(isInVoiceMode ? "Listening" : "Listening for Hey Perry") }
         if recording { parts.append("Recording a demonstration") }
         if tasks > 0 { parts.append("\(tasks) background \(tasks == 1 ? "task" : "tasks")") }
         if reviews > 0 { parts.append("\(reviews) awaiting approval") }

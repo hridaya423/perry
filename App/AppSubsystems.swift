@@ -271,6 +271,46 @@ final class AppSubsystems {
         return session
     }()
 
+    lazy var voiceMode = VoiceMode(talk: talkSession, hooks: VoiceMode.Hooks(
+        makeInput: { [unowned self] in
+#if DEBUG
+            if let lab = TalkLabInput.makeInput(arguments: ProcessInfo.processInfo.arguments) { return lab }
+#endif
+            return self.talkSpeechInput
+        },
+        canListen: { [unowned self, weak app = app] in
+            guard let app, !app.maintenance.isUnderMaintenance, self.talkSession.clickState == .idle, !self.voice.isTakingDictation else { return false }
+            switch app.sessionState {
+            case .idle, .talking, .reporting, .failed: return true
+            case .invoking, .asking, .guiding, .executing: return false
+            }
+        },
+        pin: { [unowned self] in self.probe.pinInvocationTarget() },
+        isSpeaking: { [unowned self] in self.voice.isSpeaking },
+        hush: { [unowned self] in self.talkOutput.shutUp() },
+        steer: { [unowned self, weak app = app] text in
+            guard case .talking(let talk)? = app?.sessionState, let id = talk.threadID, self.agentCoordinator.runningThreads.contains(id) else { return false }
+            self.agentCoordinator.steer(text, threadID: id)
+            return true
+        },
+        changed: { [unowned self] isOn in
+            self.isInVoiceMode = isOn
+            self.notchStatus.setVoiceMode(isOn)
+            self.voice.refreshWakeWordListener()
+        },
+        cue: { SoundPlayer.play($0 ? .wake : .done) },
+        failed: { [weak app = app] error in
+            let isDenied = if case DictationController.DictationError.permissionDenied = error { true } else { false }
+            app?.guideBridge.guideReportFailure(
+                (error as? LocalizedError)?.errorDescription ?? "I couldn’t start listening. Check your microphone.",
+                recovery: isDenied ? .privacy(.microphone) : .settings(.voice)
+            )
+        }
+    ))
+
+    /// A hold during voice mode is an ordinary request, and voice mode goes on after it. A tap ends it.
+    private var voiceModeWaits = false
+    private var isInVoiceMode = false
 
     lazy var modifierHoldMonitor = ModifierHoldMonitor(
         onHoldStart: { [weak app = app] in
@@ -280,6 +320,8 @@ final class AppSubsystems {
                 return
             }
             self.talkSession.cancelClick()
+            self.voiceModeWaits = self.voiceMode.isOn
+            self.voiceMode.stop(quietly: true)
             self.probe.pinInvocationTarget()
             if app.isTaskActive {
                 app.modifierHoldIsSteering = true
@@ -301,6 +343,7 @@ final class AppSubsystems {
             } else {
                 self.talkSession.keyUp()
             }
+            if self.voiceModeWaits { self.voiceMode.start(quietly: true) }
         },
         onHoldCancel: { [weak app = app] in
             guard let app else { return }
@@ -310,6 +353,7 @@ final class AppSubsystems {
             } else {
                 self.talkSession.holdCancelled()
             }
+            if self.voiceModeWaits { self.voiceMode.start(quietly: true) }
         },
         onHoldTap: { [weak app = app] in
             guard let app else { return }
@@ -318,7 +362,7 @@ final class AppSubsystems {
                 self.voice.cancelInput()
             } else if self.talkSession.phase == .listening {
                 self.talkSession.holdCancelled()
-                self.talkSession.startClick()
+                self.voiceModeWaits ? SoundPlayer.play(.done) : self.voiceMode.start()
             }
         },
         onComposer: { [weak app = app] in app?.toggleSession() }
@@ -334,7 +378,7 @@ final class AppSubsystems {
             setTranscriptPreview: { [weak app = app] text in app?.transcriptPreview = text },
             dispatch: { [weak app = app] text, taskScope in app?.commandRouter.route(commandText: text, voiceTaskScope: taskScope) },
             wake: { [weak app = app] in app?.wake(cue: false) },
-            sessionIsIdle: { [weak app = app] in app?.isIdle ?? false },
+            sessionIsIdle: { [unowned self, weak app = app] in app?.isIdle == true && !self.isInVoiceMode },
             wakeListeningChanged: { [unowned self] listening in self.notchStatus.setListeningForWake(listening) },
             executingTaskID: { [weak app = app] in app?.executingTaskID },
             observeForSteering: { [unowned self] in try? await self.talkCapture.capture() }

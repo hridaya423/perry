@@ -48,6 +48,7 @@ final class VoiceController: NSObject, ObservableObject {
     var dictationInsertionID: UUID?
     var dictationLearnCheckTask: Task<Void, Never>?
     private var voiceInvocation = VoiceInvocationGate()
+    var isTakingDictation: Bool { voiceInvocation.id != nil }
     var dictationTargetApplication: NSRunningApplication?
     var lastDictationLanguageIdentifier: String?
     var pasteboard = NSPasteboard.general
