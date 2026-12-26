@@ -103,6 +103,7 @@
   let saving = $state<string | null>(null);
   let moreAgents = $state(false);
 
+  const activeAgent = $derived(brain.selected_model === "acp" ? brain.acp_agent : null);
   const saved = untrack(() => brain.acp_agent);
   const savedCustom = saved && !knownAgents.some((agent) => agent.id === saved.id) ? saved : null;
   let agentId = $state(savedCustom ? "custom" : (saved?.id ?? (knownAgents.find((agent) => untrack(() => installed(agent))) ?? knownAgents[0]).id));
@@ -198,58 +199,6 @@
         {#if setup("claudeCode")?.kind !== "ready"}<InkButton tier="secondary" size="small" label="Check again" onclick={() => dispatch({ type: "refresh_setup_states" })} />{/if}
       </Row>
       {#if setup("claudeCode")?.kind !== "not_installed"}{@render modelPicker(claudeCodeModels, preferences.claude_code_model ?? null, "perry.brain.claudeCodeModel")}{/if}
-    </Card>
-  {:else if brain.selected_model === "acp"}
-    <Card title="Coding agent">
-      <div class="block">
-        <label class="field"><span class="t-body">Agent</span>
-          <select class="t-body popup" aria-label="Agent" bind:value={agentId}>
-            {#each knownAgents as agent (agent.id)}<option value={agent.id}>{installed(agent) ? agent.name : `${agent.name} (not installed)`}</option>{/each}
-            <option value="custom">Custom command</option>
-          </select>
-        </label>
-        {#if agentId === "custom"}
-          <input class="t-body text-field" placeholder="Name" aria-label="Name" bind:value={agentName} />
-          <input class="t-body text-field" placeholder="Command, for example /usr/local/bin/my-agent acp" aria-label="Command" bind:value={agentCommand} />
-        {/if}
-        <div class="field">
-          <span class="t-secondary secondary-text">{brain.acp_agent ? (setup("acp")?.kind === "not_installed" ? `${brain.acp_agent.name} isn’t installed.` : `Using ${brain.acp_agent.name}.`) : ""}</span>
-          <InkButton tier="secondary" size="small" label="Use this agent" disabled={!pickedAgent || (agentId !== "custom" && !installed(pickedAgent)) || sameAgent(pickedAgent, brain.acp_agent)} onclick={() => pickedAgent && dispatch({ type: "set_acp_agent", agent: pickedAgent })} />
-        </div>
-        <span class="t-secondary secondary-text">Perry starts the agent in its read-only mode when it has one and refuses the agent’s own requests to run commands or edit files. The agent can still read files without asking.</span>
-        <div class="disclosure-group">
-          <button class="pressable disclosure t-body" aria-expanded={moreAgents} onclick={() => (moreAgents = !moreAgents)}>
-            <span class="chevron" class:expanded={moreAgents}><Icon name="chevron.right" size={10} /></span>More coding agents
-          </button>
-          {#if moreAgents}
-            <div class="nested">
-              {#if registry.entries}
-                {#each registry.entries as entry (entry.id)}
-                  <div class="registry">
-                    <span class="text"><span class="t-secondary strong">{entry.name}</span><span class="t-secondary secondary-text clamp">{entry.summary}</span>{#if entry.availability.kind === "unavailable"}<span class="t-secondary secondary-text">{entry.availability.reason}</span>{/if}</span>
-                    {#if entry.availability.kind === "ready"}
-                      {@const agent = entry.availability.agent}
-                      <InkButton tier="secondary" size="small" label={sameAgent(agent, brain.acp_agent) ? "In use" : "Use"} disabled={sameAgent(agent, brain.acp_agent)} onclick={() => dispatch({ type: "set_acp_agent", agent })} />
-                    {:else if entry.availability.kind === "download"}
-                      {#if registry.installing === entry.id}
-                        <span class="spinner" role="status" aria-label="Installing"></span>
-                      {:else}
-                        <InkButton tier="secondary" size="small" label="Download and use" disabled={registry.installing != null} onclick={() => dispatch({ type: "install_acp_agent", id: entry.id })} />
-                      {/if}
-                    {/if}
-                  </div>
-                {/each}
-              {:else}
-                <div class="buttons">
-                  <InkButton tier="secondary" size="small" label={registry.loading ? "Loading the list…" : "Load the list"} disabled={registry.loading} onclick={() => dispatch({ type: "load_acp_registry" })} />
-                </div>
-                <span class="t-secondary secondary-text">Perry contacts agentclientprotocol.com only when you press this.</span>
-              {/if}
-              {#if registry.error}<span class="t-secondary secondary-text status"><StatusMark kind="attention" /> {pcKeys(registry.error)}</span>{/if}
-            </div>
-          {/if}
-        </div>
-      </div>
     </Card>
   {:else if brain.selected_model === "direct"}
     <Card title="API key">
@@ -391,6 +340,57 @@
       {/each}
       <Row title="Status"><InkButton tier="secondary" size="small" label="Check again" onclick={() => dispatch({ type: "refresh_setup_states" })} /></Row>
     </Card>
+    <Card title="Other coding agents">
+      <div class="block">
+        <label class="field agent-picker"><span class="t-body">Agent</span>
+          <select class="t-body popup" aria-label="Agent" bind:value={agentId}>
+            {#each knownAgents as agent (agent.id)}<option value={agent.id}>{installed(agent) ? agent.name : `${agent.name} (not installed)`}</option>{/each}
+            <option value="custom">Custom command</option>
+          </select>
+        </label>
+        {#if agentId === "custom"}
+          <input class="t-body text-field" placeholder="Name" aria-label="Name" bind:value={agentName} />
+          <input class="t-body text-field" placeholder="Command, for example /usr/local/bin/my-agent acp" aria-label="Command" bind:value={agentCommand} />
+        {/if}
+        <div class="field">
+          <span class="t-secondary secondary-text">{activeAgent ? (setup("acp")?.kind === "not_installed" ? `${activeAgent.name} isn’t installed.` : `Using ${activeAgent.name}.`) : ""}</span>
+          <InkButton tier="secondary" size="small" label="Use this agent" disabled={!pickedAgent || (agentId !== "custom" && !installed(pickedAgent)) || sameAgent(pickedAgent, activeAgent)} onclick={() => pickedAgent && dispatch({ type: "set_acp_agent", agent: pickedAgent })} />
+        </div>
+        <span class="t-secondary secondary-text">Perry starts the agent in its read-only mode when it has one and refuses the agent’s own requests to run commands or edit files. The agent can still read files without asking.</span>
+        <div class="disclosure-group">
+          <button class="pressable disclosure t-body" aria-expanded={moreAgents} onclick={() => (moreAgents = !moreAgents)}>
+            <span class="chevron" class:expanded={moreAgents}><Icon name="chevron.right" size={10} /></span>More coding agents
+          </button>
+          {#if moreAgents}
+            <div class="nested">
+              {#if registry.entries}
+                {#each registry.entries as entry (entry.id)}
+                  <div class="registry">
+                    <span class="text"><span class="t-secondary strong">{entry.name}</span><span class="t-secondary secondary-text clamp">{entry.summary}</span>{#if entry.availability.kind === "unavailable"}<span class="t-secondary secondary-text">{entry.availability.reason}</span>{/if}</span>
+                    {#if entry.availability.kind === "ready"}
+                      {@const agent = entry.availability.agent}
+                      <InkButton tier="secondary" size="small" label={sameAgent(agent, activeAgent) ? "In use" : "Use"} disabled={sameAgent(agent, activeAgent)} onclick={() => dispatch({ type: "set_acp_agent", agent })} />
+                    {:else if entry.availability.kind === "download"}
+                      {#if registry.installing === entry.id}
+                        <span class="spinner" role="status" aria-label="Installing"></span>
+                      {:else}
+                        <InkButton tier="secondary" size="small" label="Download and use" disabled={registry.installing != null} onclick={() => dispatch({ type: "install_acp_agent", id: entry.id })} />
+                      {/if}
+                    {/if}
+                  </div>
+                {/each}
+              {:else}
+                <div class="buttons">
+                  <InkButton tier="secondary" size="small" label={registry.loading ? "Loading the list…" : "Load the list"} disabled={registry.loading} onclick={() => dispatch({ type: "load_acp_registry" })} />
+                </div>
+                <span class="t-secondary secondary-text">Perry contacts agentclientprotocol.com only when you press this.</span>
+              {/if}
+              {#if registry.error}<span class="t-secondary secondary-text status"><StatusMark kind="attention" /> {pcKeys(registry.error)}</span>{/if}
+            </div>
+          {/if}
+        </div>
+      </div>
+    </Card>
     <Card title="Screen control" footer="Lets Perry see your screen and act in other apps.">
       <p class="t-body secondary-text screen" aria-label="Screen control status">{app.state!.settings.screen_status ?? "Checking…"}</p>
     </Card>
@@ -447,6 +447,8 @@
   .buttons, .inline { display: flex; align-items: center; gap: 8px; }
   .status { display: inline-flex; align-items: baseline; gap: 6px; }
   .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
+  .agent-picker { flex-wrap: wrap; }
+  .agent-picker select { min-width: 0; max-width: 100%; }
   .block input.text-field { width: 100%; }
   .profile { display: flex; flex-direction: column; gap: 6px; width: 100%; }
   .head { display: flex; align-items: center; gap: 8px; }
@@ -458,8 +460,8 @@
   .chevron.expanded { transform: rotate(90deg); }
   .nested { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-left: 16px; }
   .mono-small { font: 400 11px/13px var(--mono); }
-  .registry { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; }
-  .registry .text { flex: 1; min-width: 0; }
+  .registry { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; }
+  .registry .text { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
   .strong { font-weight: 500; color: var(--text); }
   .clamp { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .existing { display: flex; flex-direction: column; gap: 6px; padding: var(--space-section) var(--space-panel); }
