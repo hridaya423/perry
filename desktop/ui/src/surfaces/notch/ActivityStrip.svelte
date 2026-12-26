@@ -5,8 +5,7 @@
   import { pcKeys, spoken } from "../../lib/gesture.ts";
   import { riskLabel, tierColor } from "../../lib/tint.ts";
   import { isSubmit } from "../../lib/keys.ts";
-  import type { Face } from "../../lib/character.ts";
-  import FaceTile from "../../components/FaceTile.svelte";
+  import Character from "../../components/Character.svelte";
   import Chip from "../../components/Chip.svelte";
   import InkButton from "../../components/InkButton.svelte";
 
@@ -21,17 +20,10 @@
   let typing = $state(false);
   let field = $state<HTMLInputElement | null>(null);
 
-  const tint = $derived(
-    activity.phase === "failed" || activity.phase === "confirming" ? "var(--caution)" : activity.phase === "paused" ? "var(--icon)" : "var(--accent)",
-  );
-  const face = $derived<Face>(
-    activity.phase === "failed" || activity.phase === "confirming"
-      ? "wide"
-      : activity.phase === "paused"
-        ? "asleep"
-        : activity.phase === "reporting" || activity.phase === "verifying"
-          ? "happy"
-          : "focused",
+  const status = $derived(
+    activity.phase === "failed" || activity.phase === "confirming" ? "needs_you"
+      : activity.phase === "paused" ? "asleep"
+      : activity.phase === "idle" ? "none" : "working",
   );
   const phaseLabel = $derived(
     ({ idle: "Ready", starting: "Starting", working: "In progress", paused: "Paused", confirming: "Needs your OK", verifying: "Checking", reporting: "Saving", failed: "Failed" } as const)[activity.phase],
@@ -70,7 +62,7 @@
     title={headerValue}
     onclick={() => dispatch({ type: "toggle_strip_expanded" })}
   >
-    <FaceTile {tint} {face} />
+    <Character size={32} {status} />
     <span class="column">
       <span class="title-row">
         <span class="t-row-title title" class:clamp={!activity.is_expanded}>{pcKeys(activity.title)}</span>
@@ -165,7 +157,7 @@
 </div>
 
 <style>
-  .strip { display: flex; flex-direction: column; gap: 10px; }
+  .strip { padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
   .header { display: flex; align-items: flex-start; gap: 12px; text-align: left; width: 100%; }
   .column { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .title-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
@@ -175,7 +167,7 @@
   .progress { display: block; height: 4px; border-radius: 2px; background: var(--separator); margin-top: 4px; overflow: hidden; }
   .title-row .t-meta { font-variant-numeric: tabular-nums; }
   .progress span { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width var(--smooth); }
-  .controls { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 50px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 44px; }
   .details { display: flex; flex-direction: column; gap: 6px; max-height: 180px; padding-right: 2px; }
   .step { display: flex; gap: 6px; align-items: flex-start; }
   .dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 4px; flex: none; }
@@ -184,6 +176,6 @@
   .steer-row { display: flex; gap: 6px; align-items: center; }
   .type-link { color: var(--text); font: inherit; }
   .steer-field { display: flex; gap: 6px; align-items: center; }
-  .field { flex: 1; height: 24px; padding: 0 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--separator); }
+  .field { flex: 1; min-width: 0; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--separator); }
   .field:focus { border-color: var(--accent); }
 </style>

@@ -5,7 +5,6 @@
   import { isSubmit, onControl } from "../../lib/keys.ts";
   import { openLink } from "./links.ts";
   import Character from "../../components/Character.svelte";
-  import Icon from "../../components/Icon.svelte";
   import InkButton from "../../components/InkButton.svelte";
   import WindowControl from "../../components/WindowControl.svelte";
 
@@ -19,7 +18,7 @@
     switch (talk.click_state) {
       case "idle":
       case "requesting_permission":
-        return "Getting the microphone…";
+        return talk.answer || talk.transcript;
       case "listening":
         return heard || "Listening…";
       case "thinking":
@@ -49,24 +48,19 @@
 
 <div class="voice">
   <div class="row">
-    <button class="main" title={listening ? "Sends what you said" : undefined} onclick={() => dispatch({ type: "click_send_now" })}>
-      <span class="ring" style="background: color-mix(in srgb, var(--accent) {(listening ? 0.14 + 0.22 * talk.level : 0.12) * 100}%, transparent)">
-        <Character size={26} face={failed ? "worried" : listening ? "open" : "focused"} />
-      </span>
-      <span class="text">
-        <span class="t-title headline" class:full={failed} style="color: {failed ? 'var(--caution)' : 'var(--text)'}" role="presentation" onclick={rich ? openLink : undefined} onauxclick={rich ? openLink : undefined}>{#if rich}{@html formatAnswer(pcKeys(talk.answer))}{:else}{headline}{/if}</span>
+    <div class="main">
+      <Character size={32} status={failed ? "needs_you" : listening ? "listening" : talk.click_state === "thinking" ? "thinking" : "none"} />
+      <span class="text" role="status">
+        <span class="t-title headline" class:full={failed || rich} style="color: {failed ? 'var(--caution)' : 'var(--text)'}" role="presentation" onclick={rich ? openLink : undefined} onauxclick={rich ? openLink : undefined}>{#if rich}{@html formatAnswer(pcKeys(talk.answer))}{:else}{headline}{/if}</span>
         {#if detail}<span class="t-secondary secondary-text detail">{detail}</span>{/if}
       </span>
-    </button>
+    </div>
     {#if listening}
       <span class="meter" style="opacity: {1 - 0.6 * talk.end_progress}" aria-hidden="true">
         {#each weights as weight}
           <i style="height: {4 + 16 * Math.min(talk.level * 1.4, 1) * weight}px"></i>
         {/each}
       </span>
-      <button class="pressable send" aria-label="Send now" title="Send now (Enter)" onclick={() => dispatch({ type: "click_send_now" })}>
-        <Icon name="arrow.up" size={13} weight="semibold" />
-      </button>
     {/if}
     <WindowControl icon="xmark" label="Cancel" onclick={() => dispatch({ type: failed ? "click_reset" : "click_cancel" })} />
   </div>
@@ -76,17 +70,16 @@
 </div>
 
 <style>
-  .voice { display: flex; flex-direction: column; gap: 14px; }
+  .voice { padding-top: 14px; display: flex; flex-direction: column; gap: 14px; }
   .row { display: flex; align-items: center; gap: 14px; }
   .main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; text-align: left; }
-  .ring { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; flex: none; transition: background-color 0.08s var(--ease-out); }
   .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .headline { overflow-wrap: anywhere; }
   .headline:not(.full) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .headline :global(a) { color: var(--accent); }
   .headline :global(.link-failed) { color: var(--caution); }
-  .headline :global(code) { font-family: var(--mono); background: rgba(255, 255, 255, 0.08); border-radius: 3px; padding: 0 2px; }
+  .headline :global(code) { font-family: var(--mono); background: var(--chip); border-radius: 3px; padding: 0 2px; }
   .detail { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .meter { display: flex; align-items: center; gap: 3px; height: 20px; }
   .meter i { width: 3px; border-radius: 1.5px; background: var(--accent); transition: height 0.08s var(--ease-out); }
-  .send { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: var(--on-primary); flex: none; }
 </style>

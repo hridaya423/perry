@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { build, transform } from "esbuild";
 import { cp, mkdir, readFile, rm } from "node:fs/promises";
 import { compile, compileModule } from "svelte/compiler";
@@ -31,6 +32,6 @@ await build({
   plugins: [svelte],
   logLevel: "warning",
 });
-await build({ entryPoints: ["src/styles/app.css"], bundle: true, minify: true, outfile: "dist/app.css", logLevel: "warning", external: ["*.woff2"] });
+await build({ entryPoints: ["src/styles/app.css"], bundle: true, minify: true, outfile: "dist/app.css", logLevel: "warning" });
 await cp("index.html", "dist/index.html");
-await cp("public", "dist", { recursive: true });
+await cp("public", "dist", { recursive: true, filter: (path) => path !== join("public", "fonts") });

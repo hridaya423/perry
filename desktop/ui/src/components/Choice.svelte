@@ -18,7 +18,7 @@
     min-height: 40px;
     padding: 10px 14px;
     border-radius: var(--radius-control);
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--veil-hover);
     box-shadow: inset 0 0 0 1px var(--separator);
     font: 400 13px/1.35 var(--sans);
     color: var(--text);
@@ -26,8 +26,8 @@
     transition: background-color var(--snap);
   }
   .default { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); }
-  .choice:hover { background: rgba(255, 255, 255, 0.09); }
-  .choice:active { background: rgba(255, 255, 255, 0.12); }
+  .choice:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
+  .choice:active { background: color-mix(in srgb, var(--text) 12%, transparent); }
   .choice:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
   .label { flex: 1; }
   .return { opacity: 0.55; }

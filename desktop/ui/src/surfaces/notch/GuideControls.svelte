@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { MenuItem, ShellEvent } from "../../../contract.ts";
+  import type { MenuItem, ShellEvent } from "../../contract.ts";
   import { app, dispatch, invoke, showNotice } from "../../lib/bridge.svelte.ts";
   import { pcKeys } from "../../lib/gesture.ts";
   import { isSubmit, onControl } from "../../lib/keys.ts";
@@ -94,7 +94,7 @@
   .grow { flex: 1; min-width: 0; }
   .choices { display: flex; flex-direction: column; gap: 8px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 8px; }
-  .marker { width: 32px; height: 32px; border-radius: 50%; background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0 0 1px var(--separator); font: 600 12px/1 var(--sans); font-variant-numeric: tabular-nums; }
+  .marker { width: 32px; height: 32px; border-radius: 50%; background: var(--surface); box-shadow: inset 0 0 0 1px var(--separator); font: 600 12px/1 var(--sans); font-variant-numeric: tabular-nums; }
   .actions { display: flex; align-items: center; gap: 8px; }
   .more-button { width: 28px; height: 28px; display: grid; place-items: center; color: var(--icon); border-radius: 8px; }
 </style>

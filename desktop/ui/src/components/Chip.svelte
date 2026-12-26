@@ -23,7 +23,7 @@
     gap: 5px;
     padding: 5px 9px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--veil-hover);
     box-shadow: inset 0 0 0 1px var(--separator);
     font: 500 13px/1.25 var(--sans);
     color: var(--text-secondary);
@@ -31,8 +31,8 @@
     transition: background-color var(--snap);
   }
   .icon-only { padding: 5px 7px; }
-  .chip:hover { background: rgba(255, 255, 255, 0.11); }
-  .chip:active { background: rgba(255, 255, 255, 0.15); }
+  .chip:hover { background: color-mix(in srgb, var(--text) 11%, transparent); }
+  .chip:active { background: color-mix(in srgb, var(--text) 15%, transparent); }
   .chip:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
   .destructive { color: var(--text-secondary); }
 </style>
