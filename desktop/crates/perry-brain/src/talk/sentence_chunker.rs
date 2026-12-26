@@ -21,23 +21,39 @@ impl SentenceChunker {
     }
 
     pub fn feed(&mut self, text: &str) -> Vec<String> {
+        // Appending can extend the last grapheme and change what follows the preceding mark.
+        let tail = self.buffer.grapheme_indices(true).nth_back(1).map_or(0, |(offset, _)| offset);
         self.buffer += text;
-        let characters: Vec<(usize, &str)> = self.buffer.grapheme_indices(true).collect();
-        let Some(cut) = Self::last_boundary(&characters).or_else(|| self.first_clause_cut(&characters)) else {
-            return Vec::new();
-        };
-        self.started = true;
-        let end_of = |position: usize| characters.get(position).map_or(self.buffer.len(), |(offset, _)| *offset);
+        let mut characters = self.buffer[tail..].grapheme_indices(true).peekable();
         let mut sentences = Vec::new();
+        let mut clause = None;
         let mut start = 0;
-        for index in 0..cut {
-            if Self::is_boundary(&characters, index) {
-                Self::emit(&self.buffer[end_of(start)..end_of(index + 1)], &mut sentences);
-                start = index + 1;
+        while let Some((offset, character)) = characters.next() {
+            let end = tail + offset + character.len();
+            let followed_by_space = characters.peek().is_some_and(|(_, next)| is_whitespace(next));
+            if character == "\n" || (followed_by_space && TERMINATORS.contains(&character)) {
+                Self::emit(&self.buffer[start..end], &mut sentences);
+                start = end;
+            } else if !self.started
+                && start == 0
+                && clause.is_none()
+                && followed_by_space
+                && CLAUSE_MARKS.contains(&character)
+                && self.buffer[..end].graphemes(true).nth(FIRST_CLAUSE_MINIMUM - 1).is_some()
+            {
+                clause = Some(end);
             }
         }
-        Self::emit(&self.buffer[end_of(start)..end_of(cut)], &mut sentences);
-        self.buffer = self.buffer[end_of(cut)..].to_owned();
+        if start == 0
+            && let Some(end) = clause
+        {
+            Self::emit(&self.buffer[..end], &mut sentences);
+            start = end;
+        }
+        if start > 0 {
+            self.started = true;
+            self.buffer.drain(..start);
+        }
         sentences
     }
 
@@ -45,34 +61,6 @@ impl SentenceChunker {
         let rest = perry_core::text::trim(&self.buffer).to_owned();
         self.buffer.clear();
         (!rest.is_empty()).then_some(rest)
-    }
-
-    fn first_clause_cut(&self, characters: &[(usize, &str)]) -> Option<usize> {
-        if self.started {
-            return None;
-        }
-        for (index, (_, character)) in characters.iter().enumerate() {
-            let next = index + 1;
-            if next >= FIRST_CLAUSE_MINIMUM
-                && CLAUSE_MARKS.contains(character)
-                && characters.get(next).is_some_and(|(_, following)| is_whitespace(following))
-            {
-                return Some(next);
-            }
-        }
-        None
-    }
-
-    fn last_boundary(characters: &[(usize, &str)]) -> Option<usize> {
-        (0..characters.len()).filter(|index| Self::is_boundary(characters, *index)).map(|index| index + 1).next_back()
-    }
-
-    fn is_boundary(characters: &[(usize, &str)], index: usize) -> bool {
-        let character = characters[index].1;
-        if character == "\n" {
-            return true;
-        }
-        TERMINATORS.contains(&character) && characters.get(index + 1).is_some_and(|(_, next)| is_whitespace(next))
     }
 
     fn emit(slice: &str, sentences: &mut Vec<String>) {
