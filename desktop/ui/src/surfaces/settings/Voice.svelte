@@ -159,7 +159,7 @@
 </Scroll>
 
 <style>
-  .slider { width: 160px; }
+  .slider { min-width: 0; width: 160px; }
   .slider.wide { width: 180px; }
   .value { text-align: right; font-variant-numeric: tabular-nums; }
   .paste { display: flex; align-items: center; gap: 8px; padding: var(--space-section) var(--space-panel); }

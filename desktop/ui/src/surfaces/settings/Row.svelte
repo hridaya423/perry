@@ -13,7 +13,8 @@
 </div>
 
 <style>
-  .row { display: flex; align-items: center; gap: 12px; padding: var(--space-section) var(--space-panel); }
-  .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
-  .accessory { display: flex; align-items: center; gap: 8px; flex: none; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: var(--space-section) var(--space-panel); }
+  .text { flex: 1 0 120px; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+  .accessory { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
+  .accessory :global(select), .accessory :global(input) { min-width: 0; max-width: 100%; }
 </style>
