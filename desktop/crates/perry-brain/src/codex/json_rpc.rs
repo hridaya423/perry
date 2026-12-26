@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::Stream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 use crate::cancel;
 use crate::error::BrainError;
@@ -67,6 +67,9 @@ struct State {
 
 struct Inner {
     state: Mutex<State>,
+    starts: Arc<Semaphore>,
+    interrupts: Arc<Semaphore>,
+    closed: watch::Sender<bool>,
     writer: Arc<tokio::sync::Mutex<Writer>>,
     reader: Mutex<Option<Reader>>,
     reader_task: Mutex<Option<cancel::TaskHandle<()>>>,
@@ -114,12 +117,23 @@ impl JsonRpcConnection {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
+                starts: Arc::new(Semaphore::new(32)),
+                interrupts: Arc::new(Semaphore::new(32)),
+                closed: watch::Sender::new(false),
                 writer: Arc::new(tokio::sync::Mutex::new(Box::new(write))),
                 reader: Mutex::new(Some(Box::new(read))),
                 reader_task: Mutex::new(None),
                 stamps_version,
             }),
         }
+    }
+
+    pub(super) fn start_slot(&self) -> Option<OwnedSemaphorePermit> {
+        self.inner.starts.clone().try_acquire_owned().ok()
+    }
+
+    pub(super) fn interrupt_slot(&self) -> Option<OwnedSemaphorePermit> {
+        self.inner.interrupts.clone().try_acquire_owned().ok()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -236,6 +250,9 @@ impl JsonRpcConnection {
             if state.closed {
                 return Err(BrainError::JsonRpc(JsonRpcError::closed()));
             }
+            if state.pending.len() >= 128 {
+                return Err(BrainError::other("Too many pending JSON-RPC requests"));
+            }
             state.next_id += 1;
             let id = state.next_id;
             if cancel::is_cancelled() {
@@ -257,10 +274,10 @@ impl JsonRpcConnection {
             ("method", JsonValue::string(method)),
             ("params", params),
         ]);
-        let written = self.begin_write(message).await?;
+        // Write failure closes the connection and resolves every outstanding reply.
+        drop(self.begin_write(message).await?);
         Ok(async move {
             let _guard = pending;
-            written.await.map_err(std::io::Error::other)??;
             receiver.await.unwrap_or_else(|_| Err(BrainError::JsonRpc(JsonRpcError::closed())))
         })
     }
@@ -309,12 +326,15 @@ impl JsonRpcConnection {
         }
         // Once admitted, the entire frame owns the writer even if its caller stops.
         let connection = self.clone();
+        let mut closed = self.inner.closed.subscribe();
         Ok(tokio::spawn(async move {
-            let result = async {
-                writer.write_all(&data).await?;
-                writer.flush().await
-            }
-            .await;
+            let result = tokio::select! {
+                _ = closed.wait_for(|closed| *closed) => return Err(std::io::ErrorKind::BrokenPipe.into()),
+                result = async {
+                    writer.write_all(&data).await?;
+                    writer.flush().await
+                } => result,
+            };
             if result.is_err() {
                 connection.close();
             }
@@ -331,6 +351,7 @@ impl JsonRpcConnection {
             state.closed = true;
             (std::mem::take(&mut state.pending), std::mem::take(&mut state.subscribers))
         };
+        self.inner.closed.send_replace(true);
         for (_, sender) in pending {
             let _ = sender.send(Err(BrainError::JsonRpc(JsonRpcError::closed())));
         }

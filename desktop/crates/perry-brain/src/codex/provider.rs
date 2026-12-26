@@ -50,7 +50,7 @@ impl Drop for ToolJob {
 
 struct TurnContext {
     turn_id: watch::Sender<Option<String>>,
-    notes: mpsc::UnboundedSender<JsonRpcNotification>,
+    notes: mpsc::UnboundedSender<Option<JsonRpcNotification>>,
     owner: cancel::CancelToken,
     sink: Mutex<Option<EventSink>>,
     done: watch::Sender<bool>,
@@ -170,8 +170,11 @@ fn start_timeout(method: &str) -> BrainError {
 }
 
 fn interrupt(connection: JsonRpcConnection, thread_id: String, turn_id: String) {
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current()
+        && let Some(slot) = connection.interrupt_slot()
+    {
         runtime.spawn(async move {
+            let _slot = slot;
             let params =
                 JsonValue::object([("threadId", JsonValue::string(thread_id)), ("turnId", JsonValue::string(turn_id))]);
             let _ = connection.send_request("turn/interrupt", params).await;
@@ -405,6 +408,9 @@ impl Inner {
                             biased;
                             _ = finished.changed() => break,
                             Some(note) = notifications.recv() => {
+                                let Some(note) = note else {
+                                    return Err(provider_error(ModelProviderErrorKind::Unavailable, "codex app-server exited mid-turn"));
+                                };
                                 let id = match note.method.as_str() {
                                     "turn/completed" => note.params.at("turn").at("id").str(),
                                     _ => note.params.at("turnId").str(),
@@ -552,12 +558,18 @@ impl Inner {
         if request.tier == ModelTier::Fast {
             params.insert("effort".into(), JsonValue::string("none"));
         }
+        let slot = connection.start_slot().ok_or_else(|| {
+            provider_error(ModelProviderErrorKind::Unavailable, "Too many unacknowledged Codex turns")
+        })?;
         let deadline = tokio::time::Instant::now() + START_TIMEOUT;
         let reply = tokio::time::timeout_at(deadline, connection.send_request("turn/start", JsonValue::Object(params)))
             .await
             .map_err(|_| start_timeout("turn/start"))??;
         let mut pending = PendingTurn {
-            reply: Some(Box::pin(reply)),
+            reply: Some(Box::pin(async move {
+                let _slot = slot;
+                reply.await
+            })),
             connection: connection.clone(),
             thread_id: thread_id.to_owned(),
         };
@@ -620,7 +632,7 @@ impl Inner {
         match event {
             JsonRpcEvent::Notification(note) => {
                 if let Some(context) = note.params.at("threadId").str().and_then(|id| self.context(id)) {
-                    let _ = context.notes.send(note);
+                    let _ = context.notes.send(Some(note));
                 }
             }
             JsonRpcEvent::IncomingRequest(request) => self.handle_server_request(request, connection).await,
@@ -633,9 +645,7 @@ impl Inner {
                     std::mem::take(&mut state.turns)
                 };
                 for context in stranded.into_values() {
-                    context.cleanup();
-                    context
-                        .fail(provider_error(ModelProviderErrorKind::Unavailable, "codex app-server exited mid-turn"));
+                    let _ = context.notes.send(None);
                 }
             }
         }
