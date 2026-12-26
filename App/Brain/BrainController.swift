@@ -58,7 +58,8 @@ final class BrainController: ObservableObject {
     private let profileStore: ModelProfileStore
     private let transport: any HTTPLineStreaming
     private let defaults: UserDefaults
-    private let discoverLocalModels: () async -> [LocalModel]
+    private var discoveryID = UUID()
+    private let discoverLocalModels: (() async -> [LocalModel])?
     private let openAuthenticationURL: (URL) -> Bool
     private let codexFactory: () -> CodexAppServerProvider?
     private let installCodex: () async throws -> Void
@@ -107,7 +108,7 @@ final class BrainController: ObservableObject {
         deleteCredential: @escaping (String) throws -> Void = { try KeychainStore().deleteChecked(account: $0) },
         transport: any HTTPLineStreaming = URLSessionLineStreaming(),
         defaults: UserDefaults = .standard,
-        discoverLocalModels: @escaping () async -> [LocalModel] = { await LocalServerDiscovery().discover() },
+        discoverLocalModels: (() async -> [LocalModel])? = nil,
         codexFactory: (() -> CodexAppServerProvider?)? = nil,
         installCodex: @escaping () async throws -> Void = { try await CodexRuntime.install() },
         openAuthenticationURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
@@ -303,9 +304,24 @@ final class BrainController: ObservableObject {
         findInstalledBrains()
         let generation = setupGeneration
         async let accountRefresh: Void = refreshAccount(generation: generation)
-        let discovered = await discoverLocalModels()
-        guard acceptsSetup, setupGeneration == generation, !Task.isCancelled else { return }
-        localModels = discovered
+        let id = UUID()
+        discoveryID = id
+        let discovered: [LocalModel]
+        if let discoverLocalModels {
+            discovered = await discoverLocalModels()
+        } else {
+            discovered = await LocalServerDiscovery().discover { models in
+                await self.publishLocalModels(models, id: id, generation: generation, partial: true)
+            }
+        }
+        publishLocalModels(discovered, id: id, generation: generation, partial: false)
+        await accountRefresh
+    }
+
+    private func publishLocalModels(_ models: [LocalModel], id: UUID, generation: UUID, partial: Bool) {
+        guard acceptsSetup, setupGeneration == generation, discoveryID == id, !Task.isCancelled else { return }
+        guard !partial || localModels.isEmpty else { return }
+        localModels = models
         localChecks = localChecks.filter { id, state in
             guard localModels.contains(where: { $0.id == id }) else { return false }
             if case .checked(let model, _) = state { return localModels.contains(model) }
@@ -314,7 +330,6 @@ final class BrainController: ObservableObject {
         for check in savedLocalChecks where localChecks[check.model.id] == nil && localModels.contains(check.model) {
             localChecks[check.model.id] = .checked(check.model, check.result)
         }
-        await accountRefresh
     }
 
     func checkLocalModel(_ model: LocalModel) {
