@@ -297,13 +297,9 @@ impl Engine {
                     self.focus_without_activating();
                     return;
                 }
-                model.update(|state| state.sidebar_selection = Some(Selection::History));
+                model.update(|state| state.sidebar_selection = Some(Selection::Tasks));
             }
-            PeekRowKind::Perry => {
-                let id = uuid::Uuid::parse_str(&row.id).ok();
-                model.update(|state| state.sidebar_selection = Some(Selection::PerryEditor { id }));
-            }
-            PeekRowKind::Suggestion => model.update(|state| state.sidebar_selection = Some(Selection::Suggestions)),
+            PeekRowKind::Perry | PeekRowKind::Suggestion => return,
         }
         self.show_panel();
     }

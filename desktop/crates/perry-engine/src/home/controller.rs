@@ -1459,7 +1459,7 @@ fn target_choice((target, application): (ScreenTargetHint, String)) -> TargetCho
 }
 
 // SpokenSteps.onlyActs, restricted to unambiguous typed commands. Unknown clauses stay in Chat.
-fn only_acts(text: &str) -> bool {
+pub(super) fn only_acts(text: &str) -> bool {
     use perry_guide::guide_support::{GuideIntentParser, Intent};
     if text.contains(['?', '？'])
         || matches!(GuideIntentParser::parse(text), Intent::Guide { .. } | Intent::ShowEverything { .. })
