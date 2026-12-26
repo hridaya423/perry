@@ -642,16 +642,18 @@ fn test_compact_conversation_saves_before_home_opens_and_reopens_in_home() {
 }
 
 #[test]
-fn test_reopening_compact_workspace_preserves_draft_target_until_draft_is_cleared() {
+fn test_reopening_compact_workspace_refreshes_target_without_losing_draft() {
     main_actor(async {
         let directory = TempDir::new();
         let home = home_with(&store(directory.path()));
         let first = target("fixture.editor", 10, 20);
         let next = target("fixture.preview", 30, 40);
-        home.prepare_conversation(Some(first.clone()));
+        home.prepare_conversation(Some(first));
         home.model().update_new_draft("Summarize this document");
         home.prepare_conversation(Some(next.clone()));
-        assert_eq!(home.model().state().new_conversation_target, Some(first));
+        assert_eq!(home.model().state().new_conversation_target, Some(next.clone()));
+        home.prepare_conversation(None);
+        assert_eq!(home.model().state().new_conversation_target, None);
         assert_eq!(home.model().state().new_conversation_draft, "Summarize this document");
         home.model().update_new_draft("");
         home.prepare_conversation(Some(next.clone()));
@@ -660,7 +662,7 @@ fn test_reopening_compact_workspace_preserves_draft_target_until_draft_is_cleare
 }
 
 #[test]
-fn test_conversation_retains_its_invocation_target_across_follow_ups() {
+fn test_follow_ups_use_the_latest_open_without_retargeting_pending_input() {
     main_actor(async {
         let directory = TempDir::new();
         let home = home_with(&store(directory.path()));
@@ -686,9 +688,9 @@ fn test_conversation_retains_its_invocation_target_across_follow_ups() {
         let capture_next = next.clone();
         home.set_capture_target(move || Some(capture_next.clone()));
         home.open_home(Some(Selection::Settings));
-        assert_eq!(home.model().state().new_conversation_target, Some(first.clone()));
+        assert_eq!(home.model().state().new_conversation_target, Some(next.clone()));
         home.model().on_start_conversation("First question".into());
-        home.model().update(|state| state.new_conversation_target = Some(next.clone()));
+        home.prepare_conversation(Some(first.clone()));
         let first_finished =
             poll_until(|| delivered.borrow().len() == 1 && home.model().state().pending_questions().is_empty()).await;
         assert!(first_finished);
@@ -699,7 +701,13 @@ fn test_conversation_retains_its_invocation_target_across_follow_ups() {
         assert!(follow_up_finished);
         let targets: Vec<Option<ScreenTargetHint>> =
             delivered.borrow().iter().map(|(_, target)| target.clone()).collect();
-        assert_eq!(targets, [Some(first.clone()), Some(first)]);
+        assert_eq!(targets, [Some(next), Some(first)]);
+        assert!(poll_until(|| home.model().state().pending_questions().is_empty()).await);
+        home.set_capture_target(|| None);
+        home.open_home(None);
+        home.model().send(id, "Another follow-up");
+        assert!(poll_until(|| delivered.borrow().len() == 3).await);
+        assert_eq!(delivered.borrow()[2], (id, None));
     });
 }
 

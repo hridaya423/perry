@@ -686,7 +686,7 @@ impl Engine {
 
     fn start_guiding(&self, goal: &str) {
         let thread_id = self.guide_conversation_id();
-        let target = self.inner.home.model().state().conversation_targets.get(&thread_id).cloned();
+        let target = self.inner.home.model().state().new_conversation_target.clone();
         drop(self.features_ref().guide.start_guiding(goal, thread_id, target, false, None));
     }
 
@@ -1418,7 +1418,7 @@ impl Engine {
         let open = self.weak();
         home.set_on_open_conversation(move || {
             if let Some(this) = Self::upgrade(&open) {
-                this.show_panel();
+                this.present_prepared_panel(true, false);
             }
         });
         let close = self.weak();

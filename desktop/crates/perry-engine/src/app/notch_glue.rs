@@ -75,10 +75,24 @@ impl Engine {
 
     /// `showPanel(activate:peek:)`.
     pub fn show_panel_with(&self, activate: bool, peek: bool) {
+        self.inner.home.prepare_conversation(self.core_ref().probe.presentation_target());
+        self.present_prepared_panel(activate, peek);
+    }
+
+    pub(super) fn present_prepared_panel(&self, activate: bool, peek: bool) {
         self.inner.panel.borrow_mut().expansion.peeking = peek;
         let core = self.core_ref();
-        core.probe.pin_invocation_target_if_needed();
-        self.inner.home.prepare_conversation(core.probe.presentation_target());
+        if *self.inner.session.borrow().state() == crate::session::controller::SessionState::Idle
+            && !core.foreground.supervisor_active()
+            && !core.foreground.start_is_in_flight()
+        {
+            let target = self.inner.home.model().state().new_conversation_target.clone();
+            if let Some(target) = target {
+                core.probe.pin_invocation_target(Some(target));
+            } else {
+                core.probe.clear_invocation_target();
+            }
+        }
         self.inner.presence.borrow_mut().set_conversation_visible(true);
         self.write_presence();
         self.update_pill(|pill| pill.conversation_visible = true);
