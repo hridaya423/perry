@@ -97,7 +97,11 @@ struct DraftedList: Sendable {
             default: break
             }
         }
-        if isInString, isInList, depth == 2, state.partial != text { state.partial = text; changed = true }
+        // An open item only grows. Its closing quote clears the previous partial.
+        if isInString, isInList, depth == 2, state.partial?.utf8.count != text.utf8.count {
+            state.partial = text
+            changed = true
+        }
         return changed
     }
 
