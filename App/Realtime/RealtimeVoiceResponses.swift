@@ -342,7 +342,7 @@ final class RealtimeVoiceCommitBarrier {
         guard !failedInput.contains(tag) else { return .failed }
         guard !committedTranscript.contains(tag) else { return .duplicate }
         let normalizedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedText.isEmpty else { return .stale }
+        guard source == .realtime || !normalizedText.isEmpty else { return .stale }
         let candidate = RealtimeVoiceTranscriptCommit(tag: tag, text: normalizedText, source: source)
         if source == .realtime, !inputCommitComplete.contains(tag) {
             pendingTranscripts[tag] = pendingTranscripts[tag] ?? candidate
