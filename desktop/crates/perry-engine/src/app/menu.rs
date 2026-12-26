@@ -30,11 +30,9 @@ pub fn menu(state: MenuState) -> MenuModel {
             None,
         ));
     }
-    items.push(action(
-        &ShellEvent::RoutineToggleRecording,
-        if state.is_recording { "Stop recording" } else { "Record a routine…" },
-        None,
-    ));
+    if state.is_recording {
+        items.push(action(&ShellEvent::RoutineStopRecording, "Stop recording", None));
+    }
     items.push(MenuItem::Separator);
     items.push(action(&ShellEvent::OpenSettings { page: None }, "Settings…", Some(",")));
     items.push(MenuItem::Separator);

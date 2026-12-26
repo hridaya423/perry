@@ -1,7 +1,7 @@
 //! `RoutineLibraryController`: records a demonstration, reviews it, saves it and runs saved
 //! routines.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -54,6 +54,7 @@ pub struct RoutineLibraryHooks {
 struct Inner {
     services: RoutineLibraryServices,
     hooks: RoutineLibraryHooks,
+    recording_request: Cell<Option<Uuid>>,
     recorder: RefCell<Option<Rc<DemonstrationRecorder>>>,
     pending_routine: RefCell<Option<LearnedRoutine>>,
     pending_run: RefCell<Option<LearnedRoutine>>,
@@ -73,6 +74,7 @@ impl RoutineLibraryController {
             inner: Rc::new(Inner {
                 services,
                 hooks,
+                recording_request: Cell::new(None),
                 recorder: RefCell::new(None),
                 pending_routine: RefCell::new(None),
                 pending_run: RefCell::new(None),
@@ -165,22 +167,34 @@ impl RoutineLibraryController {
     }
 
     pub fn remove(&self, id: Uuid) {
-        let _ = self.inner.services.store.remove(id);
+        if let Err(error) = self.inner.services.store.remove(id) {
+            self.set_status(&format!("I couldn’t delete the routine: {error}"));
+        }
     }
 
-    pub fn toggle_recording(&self) {
+    pub(crate) fn toggle_recording(&self, available: impl Fn() -> bool + 'static) {
         let this = self.clone();
+        if self.is_recording() {
+            tokio::task::spawn_local(async move { this.stop_recording_for_review().await });
+            return;
+        }
+        let request = Uuid::new_v4();
+        self.inner.recording_request.set(Some(request));
         tokio::task::spawn_local(async move {
-            if this.is_recording() {
-                this.stop_recording_for_review().await;
-            } else {
-                this.begin_recording().await;
+            let current = || this.inner.recording_request.get() == Some(request);
+            this.begin_recording_if(|| current() && available()).await;
+            if current() {
+                this.inner.recording_request.set(None);
             }
         });
     }
 
     pub async fn begin_recording(&self) {
-        if self.is_recording() {
+        self.begin_recording_if(|| true).await;
+    }
+
+    async fn begin_recording_if(&self, available: impl Fn() -> bool) {
+        if self.is_recording() || !available() {
             return;
         }
         if !(self.inner.hooks.input_monitoring_granted)() {
@@ -198,7 +212,9 @@ impl RoutineLibraryController {
                 }
             }
         }
-        self.start_recording();
+        if available() && !self.is_recording() {
+            self.start_recording();
+        }
     }
 
     pub fn stop(&self) {
@@ -260,6 +276,7 @@ impl RoutineLibraryController {
     }
 
     pub async fn stop_recording_for_review(&self) {
+        self.inner.recording_request.set(None);
         let Some(recorder) = self.inner.recorder.borrow().clone() else { return };
         let demonstration = recorder.stop().await;
         *self.inner.recorder.borrow_mut() = None;
@@ -308,7 +325,7 @@ impl RoutineLibraryController {
         routine.provenance = RoutineProvenance::Reviewed;
         let saved = match self.inner.services.store.save(&routine) {
             Ok(()) => {
-                self.set_status(&format!("Saved routine “{}”. Run it from the menu.", routine.name));
+                self.set_status(&format!("Saved routine “{}”. Type “list my routines” to run it.", routine.name));
                 true
             }
             Err(error) => {
@@ -324,6 +341,7 @@ impl RoutineLibraryController {
     }
 
     pub fn discard_pending_review(&self) {
+        self.inner.recording_request.set(None);
         *self.inner.pending_routine.borrow_mut() = None;
         *self.inner.pending_run.borrow_mut() = None;
         let recorder = self.inner.recorder.borrow_mut().take();

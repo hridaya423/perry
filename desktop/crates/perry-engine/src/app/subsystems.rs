@@ -2188,6 +2188,16 @@ impl Engine {
         true
     }
 
+    fn can_start_routine(&self) -> bool {
+        let core = self.core_ref();
+        *self.inner.session.borrow().state() == SessionState::Idle
+            && !core.foreground.supervisor_active()
+            && !core.foreground.start_is_in_flight()
+            && !self.maintenance().is_erasure_in_progress()
+            && self.inner.store.read(|app| app.home.working_threads.is_empty())
+            && self.features().is_some_and(|features| !features.background.has_running_tasks())
+    }
+
     fn route_feature(&self, event: &ShellEvent) -> bool {
         let Some(features) = self.features() else { return false };
         let background = &features.background;
@@ -2226,15 +2236,29 @@ impl Engine {
                 tokio::task::spawn_local(async move { routines.stop_recording_for_review().await });
             }
             ShellEvent::RoutineDiscard => features.routines.discard_pending_review(),
-            ShellEvent::RoutineSave => features.routines.save_pending_routine(false),
-            ShellEvent::RoutineSaveAndTry => features.routines.save_pending_routine(true),
+            ShellEvent::RoutineSave | ShellEvent::RoutineSaveAndTry => {
+                features.routines.save_pending_routine(matches!(event, ShellEvent::RoutineSaveAndTry));
+                self.inner.home.refresh_routines();
+            }
             ShellEvent::RoutineRun => features.routines.run_pending_routine(),
             ShellEvent::RoutineEdit { name, parameterized, values } => {
                 features.routines.edit(name, parameterized, values)
             }
-            ShellEvent::RoutineToggleRecording => features.routines.toggle_recording(),
-            ShellEvent::RoutineRunLibrary { id } => features.routines.run_by_id(*id),
-            ShellEvent::RoutineRemove { id } => features.routines.remove(*id),
+            ShellEvent::RoutineToggleRecording => {
+                let weak = self.weak();
+                features.routines.toggle_recording(move || {
+                    Self::upgrade(&weak).is_some_and(|engine| engine.can_start_routine())
+                });
+            }
+            ShellEvent::RoutineRunLibrary { id } => {
+                if self.can_start_routine() && !features.routines.is_recording() {
+                    features.routines.run_by_id(*id);
+                }
+            }
+            ShellEvent::RoutineRemove { id } => {
+                features.routines.remove(*id);
+                self.inner.home.refresh_routines();
+            }
             ShellEvent::PermDragBegan
             | ShellEvent::PermDragEnded { .. }
             | ShellEvent::PermReopenSettings
