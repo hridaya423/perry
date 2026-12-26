@@ -45,6 +45,7 @@ impl AppointmentCalendar {
     }
 
     fn store() -> ServiceResult<AppointmentStore> {
+        crate::com::keep_open();
         AppointmentManager::RequestStoreAsync(AppointmentStoreAccessType::AllCalendarsReadOnly)
             .and_then(|operation| operation.join())
             .map_err(store_error)

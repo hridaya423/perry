@@ -135,9 +135,9 @@ fn sink_is_muted(line: &str) -> bool {
 fn system_route() -> Option<AudioRoute> {
     use ::windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use ::windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
-    use ::windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use ::windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    crate::com::keep_open();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
             return Some(AudioRoute { available: false, muted: false, bluetooth: false });
