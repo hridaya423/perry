@@ -58,7 +58,9 @@ fn load(models: &Path) -> Option<OfflineTts> {
                 lang: Some("en-us".into()),
                 ..Default::default()
             },
-            num_threads: 2,
+            // Four physical cores synthesize a sentence about a quarter sooner with four threads;
+            // eight logical CPUs is where four cores can be assumed.
+            num_threads: if std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() >= 8) { 4 } else { 2 },
             provider: Some("cpu".into()),
             ..Default::default()
         },
