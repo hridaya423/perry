@@ -75,10 +75,25 @@ impl LocalServerDiscovery {
     }
 
     pub async fn discover(&self) -> Vec<LocalModel> {
+        self.discover_with(|_| {}).await
+    }
+
+    pub async fn discover_with(&self, first: impl FnOnce(&[LocalModel])) -> Vec<LocalModel> {
         let ollama_url = Url::parse("http://127.0.0.1:11434").expect("valid URL");
         let lm_studio_url = Url::parse("http://127.0.0.1:1234").expect("valid URL");
-        let (mut ollama, lm_studio) =
-            tokio::join!(self.probe_ollama(&ollama_url), self.probe_lm_studio(&lm_studio_url));
+        let ollama = self.probe_ollama(&ollama_url);
+        let studio = self.probe_lm_studio(&lm_studio_url);
+        tokio::pin!(ollama, studio);
+        let (mut ollama, lm_studio) = tokio::select! {
+            models = &mut ollama => {
+                first(&models);
+                (models, studio.await)
+            }
+            models = &mut studio => {
+                first(&models);
+                (ollama.await, models)
+            }
+        };
         ollama.extend(lm_studio);
         ollama
     }

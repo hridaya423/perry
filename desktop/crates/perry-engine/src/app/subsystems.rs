@@ -2093,7 +2093,13 @@ impl Engine {
                 brain.refresh_profile_keys();
                 let weak = self.weak();
                 tokio::task::spawn_local(async move {
-                    brain.refresh().await;
+                    brain
+                        .refresh_with(|| {
+                            if let Some(this) = Self::upgrade(&weak) {
+                                this.write_brain();
+                            }
+                        })
+                        .await;
                     if let Some(this) = Self::upgrade(&weak) {
                         this.write_brain();
                     }

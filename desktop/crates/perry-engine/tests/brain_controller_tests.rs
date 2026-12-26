@@ -132,7 +132,7 @@ async fn test_maintenance_rejects_routes_and_drops_discovery_from_before_reset()
     let started = Arc::new(tokio::sync::Notify::new());
     let mut options = brain_support::options(brain_support::defaults());
     options.read_credential = Arc::new(|_| Ok(None));
-    options.discover_local_models = {
+    options.discover_local_models = Some({
         let (suspend, pending, started, model) = (suspend.clone(), pending.clone(), started.clone(), model.clone());
         Arc::new(move || {
             let (suspend, pending, started, model) = (suspend.clone(), pending.clone(), started.clone(), model.clone());
@@ -146,7 +146,7 @@ async fn test_maintenance_rejects_routes_and_drops_discovery_from_before_reset()
                 vec![model]
             })
         })
-    };
+    });
     let brain = BrainController::new(options);
     brain.set_model_choice(ModelChoice::Local);
     let old_router = brain.router(&[], None).unwrap();
@@ -459,7 +459,7 @@ fn dirs_support() -> Option<std::path::PathBuf> {
 async fn test_discovered_vision_name_cannot_enable_unverified_screen_access() {
     let mut options = brain_support::options(brain_support::defaults());
     options.read_credential = Arc::new(|_| Ok(None));
-    options.discover_local_models = Arc::new(|| Box::pin(async { vec![ollama("vision-model", None)] }));
+    options.discover_local_models = Some(Arc::new(|| Box::pin(async { vec![ollama("vision-model", None)] })));
     let brain = BrainController::new(options);
     brain.set_model_choice(ModelChoice::Local);
     brain.refresh().await;
@@ -473,13 +473,13 @@ async fn test_only_passed_local_capabilities_route_and_changed_revision_invalida
     let mut options = brain_support::options(brain_support::defaults());
     options.read_credential = Arc::new(|_| Ok(None));
     options.transport = Arc::new(CapabilityTestTransport);
-    options.discover_local_models = {
+    options.discover_local_models = Some({
         let revision = revision.clone();
         Arc::new(move || {
             let revision = revision.lock().unwrap().clone();
             Box::pin(async move { vec![ollama("test-model", Some(revision))] })
         })
-    };
+    });
     let brain = BrainController::new(options);
     brain.set_model_choice(ModelChoice::Local);
     brain.refresh().await;

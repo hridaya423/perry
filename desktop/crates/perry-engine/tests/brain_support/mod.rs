@@ -26,7 +26,7 @@ pub fn defaults() -> Arc<MemoryDefaults> {
 pub fn options(defaults: Arc<dyn Defaults>) -> BrainOptions {
     let mut options =
         BrainOptions::new(defaults, KeychainStore::new("dev.perry.keys", Arc::new(MemorySecretStore::default())));
-    options.discover_local_models = Arc::new(|| Box::pin(async { Vec::new() }));
+    options.discover_local_models = Some(Arc::new(|| Box::pin(async { Vec::new() })));
     options.codex_factory = Some(Arc::new(|| None));
     options
 }
