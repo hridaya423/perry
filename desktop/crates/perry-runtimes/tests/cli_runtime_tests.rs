@@ -256,3 +256,19 @@ async fn test_default_runner_returns_trimmed_stdout() {
     assert_eq!(output, "final answer");
     assert!(fixture.was_launched());
 }
+
+#[cfg(windows)]
+#[test]
+fn test_an_npm_install_is_run_as_the_program_its_shim_starts() {
+    let directory = tempfile::tempdir().unwrap();
+    let npm = directory.path().join("npm");
+    let native = npm.join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, "").unwrap();
+    std::fs::write(npm.join("claude.cmd"), "").unwrap();
+    let home = directory.path().to_string_lossy().into_owned();
+    let environment = [("HOME".to_owned(), home.clone()), ("APPDATA".to_owned(), home)].into();
+    assert_eq!(perry_runtimes::cli_runtime::locate_executable(&environment).unwrap(), native);
+    std::fs::remove_file(npm.join("claude.cmd")).unwrap();
+    assert!(perry_runtimes::cli_runtime::locate_executable(&environment).is_err(), "a leftover without its shim");
+}
