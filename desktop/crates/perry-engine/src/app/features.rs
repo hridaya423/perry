@@ -61,6 +61,7 @@ pub struct FeatureParts<'a> {
     pub core: Rc<Core>,
     pub set_status: Rc<dyn Fn(&str)>,
     pub is_erasing: Rc<dyn Fn() -> bool>,
+    pub background_finished: Rc<dyn Fn(&str)>,
     /// `statusCountsChanged(total, active, awaiting)`.
     pub status_counts_changed: Rc<dyn Fn(usize, usize, usize)>,
     pub request_onboarding: Rc<dyn Fn()>,
@@ -249,6 +250,7 @@ pub fn build(parts: FeatureParts<'_>) -> Features {
         core,
         set_status,
         is_erasing,
+        background_finished,
         status_counts_changed,
         request_onboarding,
         set_recording,
@@ -288,6 +290,7 @@ pub fn build(parts: FeatureParts<'_>) -> Features {
             set_status: set_status.clone(),
             is_erasure_in_progress: is_erasing,
             request_onboarding,
+            finished: background_finished,
             status_counts_changed,
             changed: Rc::new(move || {
                 if let Some(background) = changed_cell.borrow().as_ref() {

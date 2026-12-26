@@ -20,25 +20,28 @@
   bind:clientWidth={width}
   bind:clientHeight={height}
   aria-label={pcKeys(pill.accessibility_label)}
-  title="Open Perry"
+  aria-live="polite"
+  title={pill.line?.text ?? "Open Perry"}
   style:padding-top="{CAMERA_INSET + 7}px"
-  onclick={() => dispatch({ type: "open_conversation" })}
+  onclick={() => dispatch(pill.line ? { type: "open_status_line", id: pill.line.id } : { type: "open_conversation" })}
 >
-  {#if pill.listening_for_wake}
+  {#if pill.line}
+    <span class="reply">{pill.line.text}</span>
+  {:else if pill.listening_for_wake}
     <span class="accent"><Icon name="waveform" size={11} weight="semibold" /></span>
     <span>Listening for “Hey Perry”</span>
     {#if pill.is_recording || pill.count_label || pill.review_label}<span class="sep">·</span>{/if}
   {/if}
   {#if pill.is_recording}
-    <span class="dot"></span><span>Recording</span>
+    <span class="metric"><span class="dot"></span>Recording</span>
     {#if pill.count_label || pill.review_label}<span class="sep">·</span>{/if}
   {/if}
   {#if pill.count_label}
-    <Icon name="gearshape" size={11} weight="semibold" /><span>{pill.count_label}</span>
+    <span class="metric"><Icon name="gearshape" size={11} weight="semibold" />{pill.count_label}</span>
     {#if pill.review_label}<span class="sep">·</span>{/if}
   {/if}
   {#if pill.review_label}
-    <Icon name="exclamationmark.triangle" size={11} weight="semibold" /><span>{pill.review_label}</span>
+    <span class="metric"><Icon name="exclamationmark.triangle" size={11} weight="semibold" />{pill.review_label}</span>
   {/if}
 </button>
 
@@ -60,6 +63,12 @@
     color: #fff;
     border-radius: 0 0 14px 14px;
     animation: in 0.18s var(--ease-out);
+  }
+  .pill:has(.reply) { max-width: 100%; width: max-content; flex-wrap: wrap; }
+  .reply { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .metric { display: inline-flex; align-items: center; gap: 6px; }
+  @media (max-width: 480px) {
+    .reply { flex-basis: 100%; }
   }
   .pill.pill:not(:disabled):active { transform: translateX(-50%) scale(0.97); }
   .accent { color: var(--accent); display: inline-flex; }

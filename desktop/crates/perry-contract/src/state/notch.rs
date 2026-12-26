@@ -51,9 +51,17 @@ impl Default for NotchSlice {
     }
 }
 
-/// `NotchStatusController`'s pill, with its labels built by the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct StatusLine {
+    pub id: Uuid,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct StatusPill {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub line: Option<StatusLine>,
     pub listening_for_wake: bool,
     pub is_recording: bool,
     pub background_count: i64,

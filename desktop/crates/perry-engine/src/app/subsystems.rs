@@ -413,6 +413,14 @@ impl Engine {
                     .and_then(|this| this.inner.maintenance.borrow().clone())
                     .is_some_and(|maintenance| maintenance.is_erasure_in_progress())
             }),
+            background_finished: {
+                let weak = self.weak();
+                Rc::new(move |line| {
+                    if let Some(this) = Self::upgrade(&weak) {
+                        this.show_status_line(line, Selection::Tasks);
+                    }
+                })
+            },
             status_counts_changed: Rc::new(move |total, active, awaiting| {
                 if let Some(this) = Self::upgrade(&count) {
                     this.set_background_task_count(total);
@@ -1024,6 +1032,7 @@ impl Engine {
     }
 
     async fn stop_work_for_erasure(&self) {
+        self.update_pill(|pill| pill.line = None);
         let (core, features, interaction) = (self.core_ref(), self.features_ref(), self.interaction_ref());
         interaction.mcp.discard().await;
         core.brain.stop_setup().await;
@@ -1535,6 +1544,7 @@ impl Engine {
             Some(input.request.id),
         );
         let overlay = core.overlay.clone();
+        let weak = self.weak();
         async move {
             use futures::StreamExt;
             let mut events = events;
@@ -1562,6 +1572,13 @@ impl Engine {
                     voice.enqueue_speech(&rest);
                 }
                 features.onboarding.note_talk_turn_completed();
+            }
+            if !matches!(finish, AgentFinish::Interrupted | AgentFinish::Paused)
+                && !perry_brain::cancel::is_cancelled()
+                && let Some(this) = Self::upgrade(&weak)
+                && !this.inner.home.model().state().stopping_threads.contains(&input.thread_id)
+            {
+                this.return_answer(input.thread_id, (finish == AgentFinish::Completed).then_some(text.trim()));
             }
             finish
         }
@@ -1784,11 +1801,60 @@ impl Engine {
         self.inner.store.write(SliceId::Notch, |app| app.notch.peek_rows = rows);
     }
 
+    fn allows_status_line(&self) -> bool {
+        let defaults = self.inner.platform.defaults.as_ref();
+        crate::preferences::NOTCH_STATUS_ENABLED.get(defaults)
+            && !crate::preferences::HIDE_PERSONAL_DETAILS.get(defaults)
+            && !self.inner.panel.borrow().is_visible()
+            && !self.inner.maintenance.borrow().as_ref().is_some_and(|m| m.is_erasure_in_progress())
+    }
+
+    fn return_answer(&self, id: Uuid, answer: Option<&str>) {
+        use unicode_segmentation::UnicodeSegmentation;
+        if !self.allows_status_line() || answer == Some("") {
+            return;
+        }
+        let route = Selection::Thread { id };
+        if let Some(text) = answer
+            && text.graphemes(true).count() <= 140
+            && !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+            && !crate::talk::session::TalkSession::asks_for_reply(text)
+        {
+            self.show_status_line(text, route);
+        } else if !self.inner.pill.borrow().is_recording && self.inner.notch.current().is_none() {
+            self.inner.home.model().update(|state| state.sidebar_selection = Some(route));
+            self.show_panel_with(false, false);
+        }
+    }
+
+    fn show_status_line(&self, text: &str, route: Selection) {
+        use unicode_segmentation::UnicodeSegmentation;
+        if !self.allows_status_line() {
+            return;
+        }
+        let id = Uuid::new_v4();
+        let line = perry_contract::state::notch::StatusLine { id, text: text.to_owned() };
+        self.update_pill(|pill| pill.line = Some((line, route)));
+        let seconds = (2.5 + text.graphemes(true).count() as f64 * 0.06).min(12.0);
+        let weak = self.weak();
+        tokio::task::spawn_local(async move {
+            tokio::time::sleep(std::time::Duration::from_secs_f64(seconds)).await;
+            if let Some(this) = Self::upgrade(&weak)
+                && this.inner.pill.borrow().line.as_ref().is_some_and(|(line, _)| line.id == id)
+            {
+                this.update_pill(|pill| pill.line = None);
+            }
+        });
+    }
+
     fn update_pill(&self, edit: impl FnOnce(&mut StatusPillState)) {
         let (was_shown, pill, conversation_visible) = {
             let mut state = self.inner.pill.borrow_mut();
             let was_shown = state.pill().is_some();
             edit(&mut state);
+            if state.conversation_visible {
+                state.line = None;
+            }
             (was_shown, state.pill(), state.conversation_visible)
         };
         let shown = pill.is_some();
@@ -2124,6 +2190,9 @@ impl Engine {
                 } else if *key == perry_contract::state::settings::PreferenceKey::WakeWordEnabled {
                     let enabled = crate::preferences::WAKE_WORD_ENABLED.get(defaults);
                     self.interaction_ref().voice.update_wake_word_enabled(enabled);
+                }
+                if !self.allows_status_line() && self.inner.pill.borrow().line.is_some() {
+                    self.update_pill(|pill| pill.line = None);
                 }
                 let settings = crate::fixtures::settings(self.inner.platform.defaults.as_ref());
                 self.inner.store.write(SliceId::Settings, |app| {

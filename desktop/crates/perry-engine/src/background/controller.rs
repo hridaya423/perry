@@ -129,6 +129,7 @@ pub struct Hooks {
     pub set_status: Rc<dyn Fn(&str)>,
     pub is_erasure_in_progress: Rc<dyn Fn() -> bool>,
     pub request_onboarding: Rc<dyn Fn()>,
+    pub finished: Rc<dyn Fn(&str)>,
     pub status_counts_changed: Rc<dyn Fn(usize, usize, usize)>,
     /// Called after every change to what the `background_tasks` slice shows.
     pub changed: Rc<dyn Fn()>,
@@ -140,6 +141,7 @@ impl Default for Hooks {
             set_status: Rc::new(|_| {}),
             is_erasure_in_progress: Rc::new(|| false),
             request_onboarding: Rc::new(|| {}),
+            finished: Rc::new(|_| {}),
             status_counts_changed: Rc::new(|_, _, _| {}),
             changed: Rc::new(|| {}),
         }
@@ -1116,7 +1118,9 @@ impl BackgroundTaskController {
         }
         let message =
             self.message(&record.id).map(|message| message.to_lowercase()).unwrap_or_else(|| "updated".into());
-        self.set_status(&format!("Background task {} {message}.", record.goal()));
+        let line = format!("Background task {} {message}.", record.goal());
+        self.set_status(&line);
+        (self.inner.hooks.finished)(&line);
     }
 
     fn record_to_transcript(
