@@ -49,12 +49,19 @@ struct SheetTable: Equatable {
             }
             return points > 0 ? points : nil
         }
-        // A new sheet has a header row and column, so its first plain cell is B2.
-        var starts = (1...lowestColumn).flatMap { column in (1...lowestRow).map { (column, $0) } }
-        if lowestColumn > 1, lowestRow > 1 { starts.insert((2, 2), at: 0) }
+        // Even the furthest reference must fit inside the table's height and widest row.
+        let width = rows.lazy.map(\.count).max()!
+        let firstColumn = max(1, all.lazy.map(\.column).max()! - width + 1)
+        let firstRow = max(1, all.lazy.map(\.row).max()! - rows.count + 1)
+        guard firstColumn <= lowestColumn, firstRow <= lowestRow else { return nil }
+
         var best: (column: Int, row: Int, points: Int)?
-        for (column, row) in starts {
-            if let points = fit(column, row), points > best?.points ?? .min { best = (column, row, points) }
+        // A new sheet has a header row and column, so its first plain cell is B2.
+        if lowestColumn > 1, lowestRow > 1, let points = fit(2, 2) { best = (2, 2, points) }
+        for column in firstColumn...lowestColumn {
+            for row in firstRow...lowestRow {
+                if let points = fit(column, row), points > best?.points ?? .min { best = (column, row, points) }
+            }
         }
         guard let best else { return nil }
         for (y, x, found) in references {
