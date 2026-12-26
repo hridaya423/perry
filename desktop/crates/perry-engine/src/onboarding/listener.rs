@@ -25,14 +25,6 @@ pub struct InterviewListener {
     inner: Rc<Inner>,
 }
 
-fn ensure_permission(permissions: &dyn PermissionProbe) -> bool {
-    match permissions.check_microphone() {
-        PermissionStatus::Granted => true,
-        PermissionStatus::NotDetermined => permissions.request_microphone(),
-        PermissionStatus::Denied => false,
-    }
-}
-
 impl InterviewListener {
     pub fn new(
         audio: Option<DictationAudio>,
@@ -66,7 +58,7 @@ impl InterviewListener {
     }
 
     pub fn start(&self, on_partial: Rc<dyn Fn(&str)>, on_done: Rc<dyn Fn(&str)>) {
-        if self.is_listening() || !ensure_permission(self.inner.permissions.as_ref()) {
+        if self.is_listening() || self.inner.permissions.check_microphone() != PermissionStatus::Granted {
             return;
         }
         let weak = Rc::downgrade(&self.inner);
