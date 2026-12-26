@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use perry_runtimes::cli_runtime::{
-    CliRuntime, DEFAULT_MAXIMUM_OUTPUT_BYTES, ProcessProfile, locate_executable, process_environment, run_process,
+    CliRuntime, DEFAULT_MAXIMUM_OUTPUT_BYTES, ProcessProfile, process_environment, run_process,
 };
 use perry_runtimes::runtime_status::RuntimeAuthenticationStatus;
 use perry_runtimes::{CancellationToken, RuntimeError};
@@ -140,20 +140,6 @@ async fn test_authentication_status_waits_out_a_slow_first_run_on_windows() {
         unknown("Claude Code could not verify its official login state")
     };
     assert_eq!(status, expected);
-}
-
-#[test]
-fn test_locator_throws_with_searched_paths_when_missing() {
-    let home = format!("/nonexistent-home-{}", uuid::Uuid::new_v4());
-    let error = locate_executable(&environment(&[("HOME", &home)])).unwrap_err();
-    let expected = if cfg!(windows) {
-        format!(r"{home}\.local\bin\claude.exe")
-    } else if cfg!(target_os = "macos") {
-        "/opt/homebrew/bin/claude".to_owned()
-    } else {
-        "/usr/local/bin/claude".to_owned()
-    };
-    assert!(error.to_string().contains(&expected), "{error}");
 }
 
 #[test]

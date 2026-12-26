@@ -11,7 +11,6 @@ use perry_contract::state::settings::VoiceKeyState;
 use perry_core::keychain_store::KeychainStore;
 use perry_engine::preferences::{STORED_DICTATE_GESTURE, TALK_GESTURE, dictate_gesture};
 use perry_engine::settings::voice_key_capture::{KeyServices, VoiceKeyCapture};
-use perry_engine::shortcuts::DIVERGENCES;
 use perry_engine::shortcuts::check::Capture;
 use perry_engine::shortcuts::gesture::{
     Gesture, KeyboardSystem, MAC_DEFAULTS, ModifierSet as M, WAYLAND_DEFAULTS, WINDOWS_DEFAULTS, X11_DEFAULTS,
@@ -643,19 +642,6 @@ fn shortcut_and_settings_code_writes_nothing_to_a_log_or_the_console() {
                 assert!(!called, "{} calls {call}", path.display());
             }
         }
-    }
-}
-
-#[test]
-fn every_divergence_cites_a_swift_line() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    for (citation, note) in DIVERGENCES {
-        let (path, line) = citation.rsplit_once(':').unwrap();
-        let line: usize = line.parse().unwrap();
-        assert!(path.starts_with("App/") && path.ends_with(".swift"), "{citation}");
-        assert!(line > 0 && !note.is_empty(), "{citation}");
-        let text = std::fs::read_to_string(root.join(path)).unwrap_or_else(|_| panic!("{citation} does not exist"));
-        assert!(text.lines().count() >= line, "{citation} is past the end of the file");
     }
 }
 

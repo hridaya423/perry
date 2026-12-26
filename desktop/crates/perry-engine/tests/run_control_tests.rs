@@ -176,7 +176,7 @@ fn test_action_admitted_after_pause_is_reported() {
             },
         ));
         *slot.borrow_mut() = Some(harness.clone());
-        harness.controller.start_routine(routine(3), HashMap::new());
+        harness.controller.start_routine(routine(12), HashMap::new());
 
         let paused =
             wait_until(Duration::from_secs(5), || lifecycle(&harness) == Some(ExecutionLifecycle::Paused)).await;
