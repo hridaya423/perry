@@ -149,6 +149,7 @@ pub enum Status {
     None,
     Listening { level: f64, phase: f64 },
     Thinking { phase: f64 },
+    Speaking { level: f64 },
     Working { phase: f64 },
     Done { progress: f64 },
     NeedsYou { pulse: f64 },
@@ -165,6 +166,7 @@ impl Status {
             Self::Done { .. } => 4,
             Self::NeedsYou { .. } => 5,
             Self::Asleep { .. } => 6,
+            Self::Speaking { .. } => 7,
         }
     }
 }
@@ -172,6 +174,8 @@ impl Status {
 /// `PerryCharacterPose`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
+    pub pointing: bool,
+    pub wing: Wing,
     pub face: Face,
     pub gaze: Point,
     pub lean: f64,
@@ -190,6 +194,8 @@ pub struct Pose {
 impl Default for Pose {
     fn default() -> Self {
         Self {
+            pointing: false,
+            wing: Wing::for_face(Face::Open),
             face: Face::Open,
             gaze: Point::default(),
             lean: 0.0,
@@ -211,6 +217,7 @@ impl Pose {
     /// Setting `face` also sets the eye and mouth strokes, as its `didSet` does.
     pub fn set_face(&mut self, face: Face) {
         self.face = face;
+        self.wing = Wing::for_face(face);
         self.eye = face.eye();
         self.mouth = face.mouth();
     }
@@ -314,6 +321,8 @@ impl Rig {
                 let chatter =
                     if self.reduce_motion { 0.5 } else { 0.2 + 0.8 * (t * 10.5).sin().abs() * level.max(0.45) };
                 pose.set_face(Face::Speaking);
+                pose.status = Status::Speaking { level: chatter };
+                pose.wing.spread += 0.22 * (chatter - 0.5);
                 pose.mouth.width = 0.03 + 0.07 * chatter;
                 pose.hop = 0.18 * chatter;
             }
@@ -339,6 +348,11 @@ impl Rig {
                 pose.lean = if beat < 0.35 { 0.16 * (beat / 0.35 * 6.0 * PI).sin() * (1.0 - beat / 0.35) } else { 0.0 };
                 pose.stretch = 1.06;
             }
+        }
+        if !self.reduce_motion && !matches!(mood, Mood::Resting | Mood::Sleeping | Mood::Celebrating) {
+            let local = t - blink_start_in_cycle((t / BLINK_CYCLE).floor());
+            let beat = (local / 0.24 * 2.0 - 1.0).abs().clamp(0.3, 1.0);
+            pose.wing.spread *= 0.4 + 0.6 * beat;
         }
         if mood == Mood::Celebrating && !self.reduce_motion {
             let p = (age / CELEBRATION_LENGTH).min(1.0);
@@ -407,6 +421,12 @@ impl Rig {
 pub fn blend(a: &Pose, b: &Pose, progress: f64, reduce_motion: bool) -> Pose {
     let u = 1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3);
     let mut pose = *b;
+    pose.wing = Wing {
+        spread: a.wing.spread + (b.wing.spread - a.wing.spread) * u,
+        sweep: a.wing.sweep + (b.wing.sweep - a.wing.sweep) * u,
+        tilt: a.wing.tilt + (b.wing.tilt - a.wing.tilt) * u,
+        opacity: a.wing.opacity + (b.wing.opacity - a.wing.opacity) * u,
+    };
     pose.eye = a.eye.mixed(&b.eye, u);
     pose.mouth = a.mouth.mixed(&b.mouth, u);
     pose.gaze = Point::new(a.gaze.x + (b.gaze.x - a.gaze.x) * u, a.gaze.y + (b.gaze.y - a.gaze.y) * u);
@@ -538,36 +558,77 @@ pub fn frame_interval(mood: Mood, moving: bool, reduce_motion: bool) -> f64 {
     }
 }
 
-/// `PerryBodyShape`: the ink drop, its tip a pointer tip.
-pub mod body {
-    use super::*;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wing {
+    spread: f64,
+    sweep: f64,
+    tilt: f64,
+    opacity: f64,
+}
 
-    pub const TIP: Point = Point::new(-0.3, -0.4);
-    pub const CENTER: Point = Point::new(0.101, 0.124);
-    pub const RADIUS: f64 = 0.3;
-    pub const FACE_CENTER: Point = Point::new(0.096, 0.104);
+impl Wing {
+    fn for_face(face: Face) -> Self {
+        let (spread, sweep, tilt, opacity) = match face {
+            Face::Open => (1.0, 0.0, 0.0, 1.0),
+            Face::Wide => (1.25, 0.36, -0.06, 1.0),
+            Face::Focused => (0.74, -0.3, 0.12, 1.0),
+            Face::Speaking => (1.08, 0.1, -0.16, 1.0),
+            Face::Worried => (1.3, 0.7, -0.22, 1.0),
+            Face::Happy => (1.1, 0.06, -0.3, 1.0),
+            Face::Asleep => (0.55, -0.05, 0.2, 0.5),
+        };
+        Self { spread, sweep, tilt, opacity }
+    }
 
-    pub fn unit_path() -> Path {
-        let length = (CENTER.x - TIP.x).hypot(CENTER.y - TIP.y);
-        let angle = (CENTER.y - TIP.y).atan2(CENTER.x - TIP.x) - PI / 2.0;
-        let r = RADIUS;
-        let k = 0.5523 * r;
-        let p = Point::new;
-        let mut path = Path::new();
-        path.move_to(p(0.022, 0.03));
-        path.quad_to(p(0.0, -0.012), p(-0.022, 0.03));
-        path.cubic_to(p(-0.13, 0.17), p(-r, length - 0.24), p(-r, length));
-        path.cubic_to(p(-r, length + k), p(-k, length + r), p(0.0, length + r));
-        path.cubic_to(p(k, length + r), p(r, length + k), p(r, length));
-        path.cubic_to(p(r, length - 0.2), p(0.1, 0.14), p(0.022, 0.03));
-        path.close();
-        path.transformed(&Affine::rotate(angle).then(Affine::translate(TIP.x, TIP.y)))
+    fn point(self, x: f64, y: f64) -> Point {
+        let reach = y - 55.0;
+        Point::new((x + reach.abs() * self.sweep - 79.5) / 157.0, (6.5 + reach * self.spread) / 157.0)
     }
 }
 
-/// `PerryCharacterView.sage`, the default tint.
-pub const SAGE: Rgba = colors::ACCENT;
+pub mod body {
+    use super::*;
+    pub const TIP: Point = Point::new(-0.3, -0.4);
 
+    // The two endpoints of PerryBodyShape. The desktop has no intermediate fold frames.
+    pub fn unit_path() -> Path {
+        let angle = (-0.524_f64).atan2(-0.401) + 327_f64.atan2(363.0);
+        let place = Affine::scale(0.0021, 0.0021).then(Affine::rotate(angle)).then(Affine::translate(TIP.x, TIP.y));
+        let corners = [
+            (0., 0.),
+            (-84., 25.),
+            (-354., 106.),
+            (-247., 133.),
+            (-363., 327.),
+            (-181., 207.),
+            (-154., 291.),
+            (-41., 77.),
+        ];
+        let mut path = Path::polyline(&corners.map(|(x, y)| place.apply(Point::new(x, y))));
+        path.close();
+        path
+    }
+
+    pub(super) fn swift(wing: Wing) -> Path {
+        let p = |x, y| wing.point(x, y);
+        let mut path = Path::new();
+        path.move_to(p(158., 55.));
+        path.quad_to(p(143., 42.), p(123., 47.));
+        path.cubic_to(p(96., 18.), p(58., 1.), p(4., 3.));
+        path.cubic_to(p(40., 16.), p(65., 36.), p(73., 54.));
+        path.cubic_to(p(63., 67.), p(40., 82.), p(1., 94.));
+        path.cubic_to(p(46., 94.), p(86., 86.), p(118., 67.));
+        path.quad_to(p(139., 55.), p(158., 55.));
+        path.close();
+        path.move_to(p(65., 16.));
+        path.quad_to(p(92., 27.), p(112., 49.));
+        path.line_to(p(65., 16.));
+        path.close();
+        path
+    }
+}
+
+pub const SAGE: Rgba = colors::CARBON;
 /// How finely outlines are computed: the device pixels per point the list
 /// may be drawn at.
 const DEVICE_SCALE: f64 = 3.0;
@@ -575,19 +636,22 @@ const DEVICE_SCALE: f64 = 3.0;
 /// `PerryCharacterView` (`PerryCharacter.swift:318-453`): draws `pose` at
 /// `size` points, its unit square centred on `center`.
 pub fn draw(canvas: &mut Canvas, pose: &Pose, center: Point, size: f64, tint: Rgba) {
-    let device = Affine::scale(size, size).then(Affine::translate(center.x, center.y - pose.hop * size * 0.32));
+    let device = Affine::scale(size, size)
+        .then(Affine::translate(center.x, center.y - if pose.pointing { 0.0 } else { pose.hop * size * 0.32 }));
     draw_body(canvas, pose, &device, size, tint);
-    draw_status(canvas, pose, &device, size, tint);
+    draw_status(canvas, pose, &device, tint);
 }
 
 fn body_transform(pose: &Pose) -> Affine {
     let a = pose.stretch_angle;
     let k = pose.stretch;
-    Affine::translate(-body::TIP.x, -body::TIP.y)
+    let (pivot, flight) =
+        if pose.pointing { (body::TIP, 0.0) } else { (Point::default(), pose.wing.tilt + pose.gaze.y * 0.08) };
+    Affine::translate(-pivot.x, -pivot.y)
         .then(Affine::rotate(-a))
         .then(Affine::scale(k, 1.0 / k))
-        .then(Affine::rotate(a + pose.lean))
-        .then(Affine::translate(body::TIP.x, body::TIP.y))
+        .then(Affine::rotate(a + pose.lean + flight))
+        .then(Affine::translate(pivot.x, pivot.y))
 }
 
 fn stroke_into(canvas: &mut Canvas, path: &Path, local: &Affine, width: f64, cap: LineCap, join: Join, color: Rgba) {
@@ -596,111 +660,102 @@ fn stroke_into(canvas: &mut Canvas, path: &Path, local: &Affine, width: f64, cap
 }
 
 fn draw_body(canvas: &mut Canvas, pose: &Pose, device: &Affine, size: f64, tint: Rgba) {
-    let body_t = body_transform(pose);
-    let shape = body::unit_path().transformed(&body_t);
-    let rim = shape.stroked(0.14, LineCap::Butt, Join::Round, size * DEVICE_SCALE).transformed(device);
-    canvas.shadow(&rim, Rgba { alpha: 0.3, ..colors::BLACK }, 0.045 * size, Point::new(0.0, 0.025 * size));
-    canvas.fill(rim, colors::WHITE);
-    canvas.fill(shape.transformed(device), tint);
-    stroke_into(canvas, &shape, device, 0.055, LineCap::Butt, Join::Round, colors::CARBON);
-    let face = body::FACE_CENTER;
-    let look = Point::new(pose.gaze.x * 0.035, pose.gaze.y * 0.03);
-    for side in [-1.0, 1.0] {
-        let eye = Point::new(face.x + side * 0.085 + look.x, face.y - 0.03 + look.y);
-        draw_stroke(canvas, pose, &pose.eye, eye, pose.eye_open, &body_t, device, size);
-    }
-    let mouth = Point::new(face.x + look.x * 0.6, face.y + 0.18 + look.y * 0.6);
-    draw_stroke(canvas, pose, &pose.mouth, mouth, 1.0, &body_t, device, size);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_stroke(
-    canvas: &mut Canvas,
-    pose: &Pose,
-    stroke: &Stroke,
-    center: Point,
-    squash: f64,
-    body_t: &Affine,
-    device: &Affine,
-    size: f64,
-) {
-    if stroke.width <= 0.004 {
+    let transform = body_transform(pose).then(*device);
+    if pose.pointing {
+        let shape = body::unit_path().transformed(&transform);
+        let rim = shape.stroked(0.07 * size, LineCap::Butt, Join::Round, DEVICE_SCALE);
+        canvas.shadow(&rim, Rgba { alpha: 0.4, ..colors::BLACK }, 0.05 * size, Point::new(0., 0.03 * size));
+        canvas.fill(rim, colors::CARBON);
+        canvas.fill(shape, colors::ACCENT);
         return;
     }
-    let mut path = Path::new();
-    path.move_to(stroke.start);
-    path.quad_to(stroke.control, stroke.end);
-    let anchor = body_t.apply(center);
-    let place = Affine::scale(1.15, 1.15 * squash)
-        .then(Affine::rotate(pose.lean))
-        .then(Affine::translate(anchor.x, anchor.y))
-        .then(*device);
-    let outline = path.stroked(stroke.width, LineCap::Round, Join::Miter, size * DEVICE_SCALE * 1.15);
-    canvas.fill(outline.transformed(&place), colors::CARBON);
+    if matches!(pose.status, Status::Working { .. }) {
+        for (x, y, length, width) in [(34., 7., 0.62, 0.03), (74., 54., 0.72, 0.05), (34., 88., 0.52, 0.03)] {
+            let p = pose.wing.point(x, y);
+            let mut streak = Path::polyline(&[
+                Point::new(p.x, p.y - width / 2.),
+                Point::new(p.x - length, p.y),
+                Point::new(p.x, p.y + width / 2.),
+            ]);
+            streak.close();
+            canvas.fill(streak.transformed(&transform), colors::ACCENT);
+        }
+    }
+    let color = if matches!(pose.status, Status::Listening { .. }) { colors::ACCENT } else { tint };
+    canvas.with_opacity(pose.wing.opacity, |canvas| canvas.fill(body::swift(pose.wing).transformed(&transform), color));
 }
 
-fn plate(canvas: &mut Canvas, chip: &Affine, width: f64, height: f64, fill: Rgba, size: f64) {
+fn plate(canvas: &mut Canvas, chip: &Affine, width: f64, height: f64, fill: Rgba) {
     let r = perry_platform::geometry::Rect::new(-width / 2.0, -height / 2.0, width, height);
     let shape = Path::capsule(r);
-    let scale = chip.max_scale() / size;
-    let rim = shape.stroked(0.07, LineCap::Butt, Join::Miter, chip.max_scale() * DEVICE_SCALE).transformed(chip);
-    canvas.shadow(
-        &rim,
-        Rgba { alpha: 0.28, ..colors::BLACK },
-        0.035 * size * scale,
-        Point::new(0.0, 0.02 * size * scale),
-    );
-    canvas.fill(rim, colors::WHITE);
+    stroke_into(canvas, &shape, chip, 0.08, LineCap::Butt, Join::Miter, colors::CARBON);
+    if fill == colors::CARBON {
+        stroke_into(canvas, &shape, chip, 0.035, LineCap::Butt, Join::Miter, Rgba { alpha: 0.28, ..colors::EYE });
+    }
     canvas.fill(shape.transformed(chip), fill);
 }
 
-fn draw_status(canvas: &mut Canvas, pose: &Pose, device: &Affine, size: f64, tint: Rgba) {
+fn draw_status(canvas: &mut Canvas, pose: &Pose, device: &Affine, tint: Rgba) {
     if pose.status == Status::None || pose.status_presence <= 0.01 {
         return;
     }
-    let chip = Affine::scale(pose.status_scale * 1.4, pose.status_scale * 1.4)
-        .then(Affine::translate(0.44 + pose.trail.x, -0.33 + pose.trail.y))
+    let chip = Affine::scale(pose.status_scale * 1.2, pose.status_scale * 1.2)
+        .then(Affine::translate(0.47 + pose.trail.x, (if pose.pointing { -0.36 } else { -0.50 }) + pose.trail.y))
         .then(*device);
     let rect = perry_platform::geometry::Rect::new;
     canvas.with_opacity(pose.status_presence, |canvas| match pose.status {
         Status::None => {}
         Status::Listening { level, phase } => {
-            plate(canvas, &chip, 0.5, 0.36, colors::CARBON, size);
+            plate(canvas, &chip, 0.5, 0.36, colors::ACCENT);
             for i in 0..3 {
                 let wave = 0.5 + 0.5 * (phase * 9.0 + f64::from(i) * 2.1).sin();
                 let h = 0.08 + (0.06 + 0.12 * level) * if i == 1 { 1.0 } else { 0.7 } * (0.45 + 0.55 * wave);
                 let x = f64::from(i - 1) * 0.115;
-                canvas.fill(Path::rounded_rect(rect(x - 0.04, -h / 2.0, 0.08, h), 0.04).transformed(&chip), tint);
+                canvas.fill(
+                    Path::rounded_rect(rect(x - 0.04, -h / 2.0, 0.08, h), 0.04).transformed(&chip),
+                    colors::CARBON,
+                );
             }
         }
         Status::Thinking { phase } => {
-            let dots =
-                [(Point::new(-0.07, 0.06), 0.09), (Point::new(0.035, -0.05), 0.125), (Point::new(0.17, -0.19), 0.17)];
-            for (i, (center, diameter)) in dots.into_iter().enumerate() {
-                let pulse = ((phase - i as f64 * 0.22) * 2.0 * PI).sin().max(0.0);
-                let d = diameter * (1.0 + 0.18 * pulse);
-                let circle = Path::ellipse(rect(center.x - d / 2.0, center.y - d / 2.0, d, d));
-                stroke_into(canvas, &circle, &chip, 0.06, LineCap::Butt, Join::Miter, colors::WHITE);
-                canvas.fill(circle.transformed(&chip), colors::CARBON);
+            plate(canvas, &chip, 0.5, 0.3, colors::CARBON);
+            for i in 0..3 {
+                let pulse = ((phase - f64::from(i) * 0.22) * 2.0 * PI).sin().max(0.0);
+                let d = 0.075 * (1.0 + 0.35 * pulse);
+                let x = f64::from(i - 1) * 0.125;
+                canvas.fill(Path::ellipse(rect(x - d / 2., -d / 2., d, d)).transformed(&chip), colors::EYE);
+            }
+        }
+        Status::Speaking { level } => {
+            for i in 0..2 {
+                let arc = Path::arc(
+                    Point::new(-0.16, 0.16),
+                    0.17 + f64::from(i) * 0.15,
+                    (-78_f64).to_radians(),
+                    (-12_f64).to_radians(),
+                );
+                canvas.with_opacity(if i == 0 { 1.0 } else { 0.35 + 0.65 * level }, |canvas| {
+                    stroke_into(canvas, &arc, &chip, 0.07, LineCap::Round, Join::Miter, colors::ACCENT)
+                });
             }
         }
         Status::Working { phase } => {
-            plate(canvas, &chip, 0.42, 0.42, colors::CARBON, size);
+            plate(canvas, &chip, 0.42, 0.42, colors::CARBON);
             let arc = Path::arc(Point::default(), 0.105, phase * 2.0 * PI, phase * 2.0 * PI + 4.2);
-            stroke_into(canvas, &arc, &chip, 0.065, LineCap::Round, Join::Miter, tint);
+            stroke_into(canvas, &arc, &chip, 0.065, LineCap::Round, Join::Miter, colors::ACCENT);
         }
         Status::Done { progress } => {
-            plate(canvas, &chip, 0.42, 0.42, colors::CARBON, size);
+            plate(canvas, &chip, 0.42, 0.42, crate::theme::srgb(0.19, 0.82, 0.35));
             let tick = Path::trimmed_polyline(
                 &[Point::new(-0.09, 0.0), Point::new(-0.025, 0.065), Point::new(0.095, -0.075)],
                 (progress * 2.6).min(1.0),
             );
-            stroke_into(canvas, &tick, &chip, 0.075, LineCap::Round, Join::Round, tint);
+            stroke_into(canvas, &tick, &chip, 0.075, LineCap::Round, Join::Round, colors::CARBON);
         }
         Status::NeedsYou { pulse } => {
             let k = 1.0 + 0.07 * pulse;
             let pulsed = Affine::scale(k, k).then(chip);
-            plate(canvas, &pulsed, 0.42, 0.42, colors::CHARACTER_AMBER, size);
+            plate(canvas, &pulsed, 0.42, 0.42, colors::CAUTION);
             canvas
                 .fill(Path::rounded_rect(rect(-0.035, -0.13, 0.07, 0.15), 0.035).transformed(&pulsed), colors::CARBON);
             canvas.fill(Path::ellipse(rect(-0.038, 0.06, 0.076, 0.076)).transformed(&pulsed), colors::CARBON);
@@ -717,8 +772,18 @@ fn draw_status(canvas: &mut Canvas, pose: &Pose, device: &Affine, size: f64, tin
                 ]);
                 let placed = Affine::translate(-0.1 + 0.3 * p, 0.1 - 0.46 * p).then(chip);
                 canvas.with_opacity((p * PI).sin(), |canvas| {
-                    stroke_into(canvas, &z, &placed, 0.13, LineCap::Round, Join::Round, colors::WHITE);
-                    stroke_into(canvas, &z, &placed, 0.065, LineCap::Round, Join::Round, colors::CARBON);
+                    if pose.pointing {
+                        stroke_into(canvas, &z, &placed, 0.13, LineCap::Round, Join::Round, colors::CARBON);
+                    }
+                    stroke_into(
+                        canvas,
+                        &z,
+                        &placed,
+                        0.06,
+                        LineCap::Square,
+                        Join::Miter,
+                        if pose.pointing { colors::EYE } else { tint },
+                    );
                 });
             }
         }

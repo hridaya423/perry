@@ -40,7 +40,7 @@ pub fn pixel(pixmap: &Pixmap, x: u32, y: u32) -> [f64; 4] {
 
 /// `InkRenderTests.isInk`.
 pub fn is_ink(c: [f64; 4]) -> bool {
-    c[3] > 0.5 && c[1] > 0.6 && c[1] > c[0] + 0.1
+    c[3] > 0.5 && c[0] > 0.95 && (c[1] - 0.51).abs() < 0.05 && (c[2] - 0.17).abs() < 0.05
 }
 
 /// `InkRenderTests.isCaption`.

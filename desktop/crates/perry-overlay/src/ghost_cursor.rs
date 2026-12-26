@@ -33,11 +33,11 @@ pub fn draw(
     measure: MeasureText,
 ) {
     let color = accent_color(cursor.accent_hex.as_deref());
-    let pose = rig.pose();
-    let silhouette = character::body::unit_path().transformed(
-        &Affine::scale(SIZE, SIZE).then(Affine::translate(position.x, position.y - pose.hop * SIZE * 0.32)),
-    );
-    canvas.shadow(&silhouette, with_opacity(color, 0.90), 10.0, Point::default());
+    let mut pose = rig.pose();
+    pose.pointing = true;
+    let silhouette = character::body::unit_path()
+        .transformed(&Affine::scale(SIZE, SIZE).then(Affine::translate(position.x, position.y)));
+    canvas.shadow(&silhouette, with_opacity(color, 0.55), 8.0, Point::default());
     character::draw(canvas, &pose, position, SIZE, character::SAGE);
     if let Some(caption) = cursor.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         let anchor = Rect::new(position.x - 15.0, position.y - 15.0, 30.0, 30.0);

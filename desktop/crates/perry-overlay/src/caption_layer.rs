@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 
 use perry_platform::displays::Display;
 use perry_platform::geometry::{Point, Rect, Size};
+use perry_platform::overlay::LineCap;
 use uuid::Uuid;
 
 use crate::caption_placer;
 use crate::companion_follower::space;
 use crate::state::OverlayState;
-use crate::theme::paint::{Canvas, Path};
+use crate::theme::paint::{Canvas, Join, Path};
 use crate::theme::{colors, rect, with_opacity};
 
 /// Measures one line of text: `(text, point size, weight) -> width` in points.
@@ -200,9 +201,7 @@ pub fn draw_caption_bubble(
     let opacity = opacity.clamp(0.55, 1.0);
     let block = layout_text(caption, 11.0, SEMIBOLD, 340.0 - 18.0, 5, measure);
     let bubble = rect::from_center(position, Size::new(block.size.width + 18.0, block.size.height + 10.0));
-    let shape = Path::continuous_rounded_rect(bubble, 7.0);
-    canvas.shadow(&shape, with_opacity(colors::SHADOW, opacity), 8.0, Point::new(0.0, 2.0));
-    canvas.fill(shape, with_opacity(colors::CAPTION_SURFACE, opacity));
+    draw_background(canvas, bubble, opacity);
     draw_text(canvas, &block, Point::new(bubble.x + 9.0, bubble.y + 5.0), 11.0, SEMIBOLD, colors::CAPTION_TEXT);
     bubble
 }
@@ -216,9 +215,7 @@ pub fn task_bubble_size(text: &str, measure: MeasureText) -> (TextBlock, Size) {
 }
 
 pub fn draw_task_bubble(canvas: &mut Canvas, block: &TextBlock, bubble: Rect) {
-    let shape = Path::continuous_rounded_rect(bubble, 7.0);
-    canvas.shadow(&shape, colors::SHADOW, 8.0, Point::new(0.0, 2.0));
-    canvas.fill(shape, colors::CAPTION_SURFACE);
+    draw_background(canvas, bubble, 1.0);
     draw_text(canvas, block, Point::new(bubble.x + 9.0, bubble.y + 5.0), 11.0, SEMIBOLD, colors::CAPTION_TEXT);
 }
 
@@ -231,4 +228,12 @@ pub fn task_bubble_text(state: &OverlayState) -> Option<String> {
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
+}
+
+fn draw_background(canvas: &mut Canvas, bubble: Rect, opacity: f64) {
+    let shape = Path::continuous_rounded_rect(bubble, 7.0);
+    canvas.shadow(&shape, with_opacity(colors::SHADOW, opacity), 8.0, Point::new(0.0, 2.0));
+    canvas.fill(shape, with_opacity(colors::CAPTION_SURFACE, opacity));
+    let edge = Path::continuous_rounded_rect(rect::inset(bubble, 0.5, 0.5), 6.5);
+    canvas.fill(edge.stroked(1.0, LineCap::Butt, Join::Round, 3.0), colors::CAPTION_EDGE);
 }

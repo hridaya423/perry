@@ -263,6 +263,9 @@ impl OverlayScene {
             && (state.detected_element_frame.is_some_and(|f| rect::intersects(f, frame)) || frame.contains(location))
         {
             let local = space::local_point(location, frame);
+            if !self.calibration_box_active(state) {
+                return space::character_center(local, 24.0);
+            }
             return Point::new(
                 (local.x + 8.0).min(frame.width - 20.0).max(20.0),
                 (local.y + 12.0).min(frame.height - 20.0).max(20.0),
@@ -520,7 +523,9 @@ impl OverlayScene {
         let motion = self.companion.get_or_insert_with(Motion::new);
         let rig = motion.rig(now, target, mood, state.audio_power_level, self.reduce_motion);
         schedule_character(&rig, motion, now, wakes);
-        canvas.with_opacity(opacity, |canvas| character::draw(canvas, &rig.pose(), position, 24.0, character::SAGE));
+        let mut pose = rig.pose();
+        pose.pointing = true;
+        canvas.with_opacity(opacity, |canvas| character::draw(canvas, &pose, position, 24.0, character::SAGE));
     }
 }
 
