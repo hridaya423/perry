@@ -33,6 +33,7 @@ final class BrainController: ObservableObject {
                 warmSelectedCodex()
                 if newValue != .claudeCode { claudeCode?.dropSpares() }
             }
+            if newValue != .acp { antigravity?.stop() }
         }
     }
 
@@ -68,6 +69,7 @@ final class BrainController: ObservableObject {
     var toolScopes: (any MCPScopeHost)?
     var bundledLocal: () -> LocalEngineProvider? = { nil }
     private lazy var claudeCode: ClaudeCodeProvider? = Self.makeClaudeCodeProvider(scopes: toolScopes, defaults: defaults)
+    private var antigravity: AntigravityProvider?
     private var acceptsSetup = true
     private var setupGeneration = UUID()
     private var loginCleanupTask: Task<Void, Never>?
@@ -133,6 +135,7 @@ final class BrainController: ObservableObject {
         defaults.set(data, forKey: PerryPreferences.$acpAgent.key)
         acpAgent = agent
         modelChoice = .acp
+        if agent.id != AntigravityProvider.agentID { antigravity?.stop() }
     }
 
     var acpAgentAvailable: Bool { acpAgent?.executable() != nil }
@@ -162,6 +165,19 @@ final class BrainController: ObservableObject {
         ModelOption(id: "gpt-6-luna", title: "gpt-6-luna"),
         ModelOption(id: "gpt-5.6-terra", title: "gpt-5.6-terra"),
     ]
+
+    static let antigravityModels = [
+        ModelOption(id: nil, title: "Claude Sonnet 5.5"),
+        ModelOption(id: AntigravityProvider.geminiModel, title: "Gemini Helium"),
+    ]
+
+    var antigravityModel: String? {
+        get { defaults.string(forKey: PerryPreferences.$antigravityModel.key) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: PerryPreferences.$antigravityModel.key)
+        }
+    }
 
     var claudeCodeModel: String? {
         get { defaults.string(forKey: PerryPreferences.$claudeCodeModel.key) }
@@ -423,6 +439,7 @@ final class BrainController: ObservableObject {
         for task in tasks { await task.value }
         codex = nil
         claudeCode?.dropSpares()
+        antigravity?.stop()
         cachedRouting = nil
         account = .unknown
         localModels = []
@@ -807,7 +824,11 @@ final class BrainController: ObservableObject {
         if let codex { result.append(codex) }
         if let claudeCode { result.append(claudeCode) }
         if let agent = configuration.acpAgent, let executable = agent.executable() {
-            result.append(AcpAgentProvider(agent: agent, executable: executable, helper: Bundle.main.url(forAuxiliaryExecutable: "perry-mcp"), scopes: toolScopes))
+            if agent.id == AntigravityProvider.agentID, let provider = antigravityProvider(executable) {
+                result.append(provider)
+            } else {
+                result.append(AcpAgentProvider(agent: agent, executable: executable, helper: Bundle.main.url(forAuxiliaryExecutable: "perry-mcp"), scopes: toolScopes))
+            }
         }
         if let profile = configuration.profile {
             let key = configuration.profileKey?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -861,6 +882,20 @@ final class BrainController: ObservableObject {
                 return Self.models(chosen: defaults.string(forKey: key), otherwise: BrainModelCatalog.claudeCode)
             }
         )
+    }
+
+    private func antigravityProvider(_ executable: URL) -> AntigravityProvider? {
+        if let antigravity { return antigravity }
+        guard let support = AppController.supportDirectory else { return nil }
+        antigravity = AntigravityProvider(
+            executable: executable, home: support.appendingPathComponent("Antigravity", isDirectory: true),
+            helper: Bundle.main.url(forAuxiliaryExecutable: "perry-mcp"), scopes: toolScopes,
+            model: { [defaults, key = PerryPreferences.$antigravityModel.key] in
+                defaults.string(forKey: key) ?? AntigravityProvider.defaultModel
+            },
+            mark: { PerfMark.markDynamic($0) }
+        )
+        return antigravity
     }
 
     private static func makeCodexProvider(defaults: UserDefaults) -> CodexAppServerProvider? {
