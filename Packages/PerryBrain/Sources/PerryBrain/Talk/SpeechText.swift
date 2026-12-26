@@ -12,9 +12,15 @@ public enum SpeechText {
                 var line = raw.trimmingCharacters(in: .whitespaces)
                 if line.hasPrefix("```") { inFence.toggle(); continue }
                 if inFence || line.allSatisfy({ "-=*_|: ".contains($0) }) { continue }
-                line = line.replacing(#/^#{1,6}\s+/#, with: "")
-                line = line.replacing(#/^(?:[-*+•]|\d{1,2}[.)])\s+/#, with: "")
-                line = line.replacing(#/^>\s*/#, with: "")
+                if line.hasPrefix("#") {
+                    line = line.replacing(#/^#{1,6}\s+/#, with: "")
+                }
+                if let first = line.first, first.isNumber || "-*+•".contains(first) {
+                    line = line.replacing(#/^(?:[-*+•]|\d{1,2}[.)])\s+/#, with: "")
+                }
+                if line.hasPrefix(">") {
+                    line = line.replacing(#/^>\s*/#, with: "")
+                }
                 lines.append(line)
             }
             return SpeechText.speakable(lines, spellNumbers: spellNumbers)
@@ -23,14 +29,27 @@ public enum SpeechText {
 
     private static func speakable(_ lines: [String], spellNumbers: Bool) -> String {
         var spoken = lines.map(endSentence).joined(separator: " ")
-        spoken = spoken.replacing(#/!?\[([^\]]+)\]\([^)]*\)/#) { String($0.1) }
-        spoken = spoken.replacing(#/https?://(?:www\.)?([^/\s)]+)[^\s)]*/#) { spokenHost(String($0.1)) }
-        spoken = spoken.replacing(#/(?:~|/Users/[^/\s]+)?(?:/[\w.\- ]+)+/([\w.\-]+\.\w+)/#) { String($0.1) }
-        spoken = spoken.replacing(#/(\*\*|__|\*|`)(.+?)\1/#) { String($0.2) }
-        spoken = spoken.replacing("`", with: "")
+        if spoken.contains("[") {
+            spoken = spoken.replacing(#/!?\[([^\]]+)\]\([^)]*\)/#) { String($0.1) }
+        }
+        if spoken.contains("://") {
+            spoken = spoken.replacing(#/https?://(?:www\.)?([^/\s)]+)[^\s)]*/#) { spokenHost(String($0.1)) }
+        }
+        if spoken.contains("/") {
+            spoken = spoken.replacing(#/(?:~|/Users/[^/\s]+)?(?:/[\w.\- ]+)+/([\w.\-]+\.\w+)/#) { String($0.1) }
+        }
+        if spoken.contains("*") || spoken.contains("_") || spoken.contains("`") {
+            spoken = spoken.replacing(#/(\*\*|__|\*|`)(.+?)\1/#) { String($0.2) }
+        }
+        if spoken.contains("`") {
+            spoken = spoken.replacing("`", with: "")
+        }
         spoken = expandSymbols(spoken)
-        if spellNumbers { spoken = expandNumbers(spoken) }
-        return spoken.replacing(#/\s{2,}/#, with: " ").trimmingCharacters(in: .whitespaces)
+        if spellNumbers && spoken.contains(where: \.isNumber) { spoken = expandNumbers(spoken) }
+        if spoken.contains("  ") || spoken.utf8.contains(where: { $0 < 32 || $0 >= 128 }) {
+            spoken = spoken.replacing(#/\s{2,}/#, with: " ")
+        }
+        return spoken.trimmingCharacters(in: .whitespaces)
     }
 
     private static func endSentence(_ line: String) -> String {
@@ -50,16 +69,28 @@ public enum SpeechText {
 
     private static func expandSymbols(_ text: String) -> String {
         var text = text
-        for (symbol, word) in keys { text = text.replacing(symbol, with: word) }
-        text = text.replacing(#/(\d)\s?%/#) { "\($0.1) percent" }
-        text = text.replacing(#/\$(\d[\d,]*(?:\.\d+)?)([kKmMbB])?\b/#) { match in
-            let scale = match.2.map { ["k": " thousand", "m": " million", "b": " billion"][$0.lowercased()] ?? "" } ?? ""
-            return "\(match.1)\(scale) dollars"
+        for (symbol, word) in keys where text.contains(symbol) { text = text.replacing(symbol, with: word) }
+        if text.contains("%") {
+            text = text.replacing(#/(\d)\s?%/#) { "\($0.1) percent" }
         }
-        text = text.replacing(#/(\d)\s?–\s?(\d)/#) { "\($0.1) to \($0.2)" }
-        text = text.replacing(#/\be\.g\.\s?/#, with: "for example ")
-        text = text.replacing(#/\bi\.e\.\s?/#, with: "that is ")
-        text = text.replacing(#/\betc\./#, with: "and so on.")
+        if text.contains("$") {
+            text = text.replacing(#/\$(\d[\d,]*(?:\.\d+)?)([kKmMbB])?\b/#) { match in
+                let scale = match.2.map { ["k": " thousand", "m": " million", "b": " billion"][$0.lowercased()] ?? "" } ?? ""
+                return "\(match.1)\(scale) dollars"
+            }
+        }
+        if text.contains("–") {
+            text = text.replacing(#/(\d)\s?–\s?(\d)/#) { "\($0.1) to \($0.2)" }
+        }
+        if text.contains("e.g") {
+            text = text.replacing(#/\be\.g\.\s?/#, with: "for example ")
+        }
+        if text.contains("i.e") {
+            text = text.replacing(#/\bi\.e\.\s?/#, with: "that is ")
+        }
+        if text.contains("etc") {
+            text = text.replacing(#/\betc\./#, with: "and so on.")
+        }
         return text
     }
 
