@@ -36,7 +36,7 @@
         <div class="row">
           <span class="lead"><Icon name={icons[row.pane] ?? "lock.fill"} size={13} weight="semibold" /></span>
           <span class="text"><span class="name">{row.name}</span><span class="t-secondary secondary-text">{row.why}</span></span>
-          {#if row.granted}<span class="granted t-chip"><StatusMark kind="ok" />On</span>{:else if row.unavailable}<span class="t-secondary secondary-text unavailable">{row.unavailable}</span>{:else}<InkButton size="small" label="Turn on" onclick={() => dispatch({ type: "onb_grant", pane: row.pane })} />{/if}
+          {#if row.granted}<span class="granted t-chip"><StatusMark kind="ok" />On</span>{:else if row.unavailable}<span class="t-secondary secondary-text unavailable">{row.unavailable}</span>{:else}<InkButton size="small" label="Turn on" aria-label={`Turn on ${row.name}`} onclick={() => dispatch({ type: "onb_grant", pane: row.pane })} />{/if}
         </div>
       {/each}
     </div>
@@ -67,4 +67,10 @@
   .name { font: 500 14px/1.3 var(--sans); }
   .granted { display: inline-flex; align-items: center; gap: 5px; color: var(--success); flex: none; }
   .unavailable { flex: none; max-width: 140px; text-align: right; }
+  @media (max-width: 470px) {
+    .lead { display: none; }
+    .rows { gap: 6px; }
+    .row { gap: 8px; padding: 5px 10px; }
+    .unavailable { max-width: 35%; }
+  }
 </style>
