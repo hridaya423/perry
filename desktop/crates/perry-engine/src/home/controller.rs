@@ -1328,8 +1328,8 @@ impl HomeController {
     pub async fn refresh_threads(&self) {
         let store = self.store();
         let mut threads = match &store {
-            Some(store) => store.call(|store| store.list()).await,
-            None => Vec::new(),
+            Some(store) => store.call(|store| store.snapshot()).await,
+            None => Arc::default(),
         };
         let hidden: HashSet<Uuid> = {
             let state = self.inner.model.state();
@@ -1342,13 +1342,15 @@ impl HomeController {
                 .collect()
         };
         if !hidden.is_empty() {
-            for thread in &mut threads {
-                if let Some(inputs) = &mut thread.waiting_inputs {
+            for thread in Arc::make_mut(&mut threads) {
+                if thread.waiting_inputs.iter().flatten().any(|input| hidden.contains(&input.id))
+                    && let Some(inputs) = &mut Arc::make_mut(thread).waiting_inputs
+                {
                     inputs.retain(|input| !hidden.contains(&input.id));
                 }
             }
         }
-        self.inner.model.set_threads(threads);
+        self.inner.model.set_snapshot(threads);
         let issue = match &store {
             Some(store) => store.call(|store| store.read_issues().into_iter().next()).await,
             None => None,

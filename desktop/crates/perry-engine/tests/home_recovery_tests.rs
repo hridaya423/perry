@@ -39,7 +39,7 @@ fn unsaved_texts(home: &HomeController) -> Vec<String> {
 }
 
 fn first_thread(home: &HomeController) -> Option<PerryThread> {
-    home.model().state().threads().first().cloned()
+    home.model().state().threads().first().map(|thread| (**thread).clone())
 }
 
 fn target(bundle: &str, process: i32, window: i64) -> ScreenTargetHint {
