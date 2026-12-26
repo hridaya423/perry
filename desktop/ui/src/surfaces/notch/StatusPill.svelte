@@ -1,6 +1,6 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
-  import type { StatusPill } from "../../../contract.ts";
+  import type { StatusPill } from "../../contract.ts";
   import { dispatch } from "../../lib/bridge.svelte.ts";
   import { CAMERA_INSET } from "../../lib/notch.ts";
   import { pcKeys } from "../../lib/gesture.ts";

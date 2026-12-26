@@ -100,7 +100,7 @@
   const crown = CAMERA_INSET + 8;
 </script>
 
-<svelte:window {onresize} {onkeydown} onpointerdown={() => { if (shows && !document.hasFocus()) invoke("perry_notch_focus"); }} />
+<svelte:window {onresize} {onkeydown} onpointerdown={() => { if (shows && !document.hasFocus()) invoke("perry_notch_focus", {}); }} />
 
 {#if notch.status_pill && !shows}
   <StatusPill pill={notch.status_pill} bind:size={pill} />

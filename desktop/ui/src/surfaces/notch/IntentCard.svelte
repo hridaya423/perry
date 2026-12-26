@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import type { NotchAnswer, NotchCard } from "../../../contract.ts";
+  import type { NotchAnswer, NotchCard } from "../../contract.ts";
   import { onUi } from "../../lib/bridge.svelte.ts";
   import { riskLabel, tierColor } from "../../lib/tint.ts";
   import { pcKeys } from "../../lib/gesture.ts";
@@ -12,6 +12,7 @@
 
   let typed = $state("");
   let full = $state(false);
+  const descriptionId = $props.id();
   let phrase = $state<HTMLInputElement | null>(null);
   const red = $derived(card.tier === "red");
   const required = $derived(card.required_phrase ?? card.target_summary ?? "");
@@ -81,13 +82,14 @@
   {#if red}
     <div class="t-secondary secondary-text">Type this phrase to confirm. Voice can’t approve this.</div>
     <div class="t-code phrase">{required}</div>
+    <span hidden id={descriptionId}>Type the phrase shown to approve this action</span>
     <input
       bind:this={phrase}
       bind:value={typed}
       class="field t-secondary"
       placeholder="Type the phrase"
       aria-label="Confirmation phrase"
-      aria-description="Type the phrase shown to approve this action"
+      aria-describedby={descriptionId}
     />
   {/if}
   <div class="buttons">

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NotchAnswer, NotchCard } from "../../../contract.ts";
+  import type { NotchAnswer, NotchCard } from "../../contract.ts";
   import { app } from "../../lib/bridge.svelte.ts";
   import FileApproval from "../../components/FileApproval.svelte";
   import InkButton from "../../components/InkButton.svelte";

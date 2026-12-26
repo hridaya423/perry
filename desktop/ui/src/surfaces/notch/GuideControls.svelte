@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { MenuItem, ShellEvent } from "../../../contract.ts";
+  import type { MenuItem, ShellEvent } from "../../contract.ts";
   import { app, dispatch, invoke, showNotice } from "../../lib/bridge.svelte.ts";
   import { pcKeys } from "../../lib/gesture.ts";
   import { isSubmit, onControl } from "../../lib/keys.ts";
