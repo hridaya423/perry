@@ -15,13 +15,13 @@
   import Scroll from "./Scroll.svelte";
   import Toggle from "./Toggle.svelte";
 
-  const state = $derived(app.state!);
-  const checking = $derived(!state.settings.permissions);
-  const rows = $derived(permissions(state.settings.permissions ?? null, state.settings.wayland));
+  const appState = $derived(app.state!);
+  const checking = $derived(!appState.settings.permissions);
+  const rows = $derived(permissions(appState.settings.permissions ?? null, appState.settings.wayland));
   const footer = $derived(
     system === "windows"
       ? "Windows needs no extra permission for Perry to see and control apps."
-      : state.settings.wayland
+      : appState.settings.wayland
         ? "On Wayland Perry sees X11 apps only, and it hears shortcuts only through your desktop’s shortcut portal."
         : "X11 needs no extra permission for Perry to see the screen or notice shortcuts.",
   );
@@ -52,7 +52,7 @@
     pickerError = null;
     typed = "";
   }
-  const root = $derived(state.settings.preferences.workspace_root);
+  const root = $derived(appState.settings.preferences.workspace_root);
   const blocked = system === "windows" ? ["Bitwarden", "Credential Manager", "Dashlane", "Keeper", "LastPass", "1Password"] : ["Bitwarden", "Dashlane", "KeePassXC", "Keeper", "LastPass", "1Password", "Seahorse"];
   let reporting = $state(false);
 </script>
@@ -74,7 +74,7 @@
     </Card>
   {/if}
   <Card title="Cloud brains" footer="Screenshots are sent as they are. Brains on this PC always see the real details.">
-    <Toggle title="Hide personal details" detail="Before a message leaves this PC, Perry swaps names, emails, phone numbers, card numbers, addresses and keys for placeholders. Perry puts the real details back in the reply." on={state.settings.preferences.hide_personal_details} key="perry.privacy.hidePersonalDetails" />
+    <Toggle title="Hide personal details" detail="Before a message leaves this PC, Perry swaps names, emails, phone numbers, card numbers, addresses and keys for placeholders. Perry puts the real details back in the reply." on={appState.settings.preferences.hide_personal_details} key="perry.privacy.hidePersonalDetails" />
   </Card>
   <Memory />
   <Advanced>

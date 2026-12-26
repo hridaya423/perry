@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { app, dispatch, invoke } from "../../lib/bridge.svelte.ts";
-  import type { AcpAgentRow, CapabilityCheck, ModelChoice, ModelProfileRow, PreferenceKey, SetupState } from "../../../contract.ts";
+  import type { AcpAgentRow, CapabilityCheck, ModelChoice, ModelProfileRow, PreferenceKey, SetupState } from "../../contract.ts";
   import Icon from "../../components/Icon.svelte";
   import InkButton from "../../components/InkButton.svelte";
   import { chatGptModels, claudeCodeModels, customAgent, isLocal, knownAgents, presets, safeEndpoint, signInLabel } from "../../lib/providers.ts";
@@ -32,8 +32,6 @@
   const preferences = $derived(app.state!.settings.preferences);
   const setModel = (key: PreferenceKey, id: string) => dispatch({ type: "set_preference", key, value: id === "" ? null : id });
   const registry = $derived(brain.acp_registry ?? { entries: null, loading: false, installing: null, error: null });
-  const listed = $derived(brain.profile_models && brain.profile_models.preset_id === presetId && brain.profile_models.base_url === (endpoint ?? "") ? brain.profile_models : null);
-  const availableModels = $derived(listed?.models ?? []);
   let copied = $state<string | null>(null);
   const commands = $derived(brain.runtime_commands.filter((runtime) => runtime.sign_in || runtime.sign_out));
   const budgets = $derived<{ value: string; title: string; detail: string }[]>([
@@ -85,6 +83,8 @@
   let fastModel = $state(presets[0].fast);
   const preset = $derived(presets.find((entry) => entry.id === presetId) ?? presets[presets.length - 1]);
   const endpoint = $derived(safeEndpoint(baseUrl));
+  const listed = $derived(brain.profile_models && brain.profile_models.preset_id === presetId && brain.profile_models.base_url === (endpoint ?? "") ? brain.profile_models : null);
+  const availableModels = $derived(listed?.models ?? []);
   const canSave = $derived(endpoint !== null && model.trim() !== "" && (!preset.key_required || key.trim() !== ""));
   const presetName = (profile: ModelProfileRow) => presets.find((entry) => entry.id === profile.preset_id)?.name ?? profile.base_url;
   const modelLine = (profile: ModelProfileRow) => (profile.fast_model && profile.fast_model !== profile.model ? `${profile.model} · Talk uses ${profile.fast_model}` : profile.model);

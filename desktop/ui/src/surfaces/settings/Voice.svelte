@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app, dispatch } from "../../lib/bridge.svelte.ts";
-  import type { PreferenceKey, VoiceService } from "../../../contract.ts";
+  import type { PreferenceKey, VoiceService } from "../../contract.ts";
   import Dictation from "./Dictation.svelte";
   import InkButton from "../../components/InkButton.svelte";
   import Slider from "../../components/Slider.svelte";
@@ -13,9 +13,9 @@
   import { realtimeProtocols, realtimeProviders } from "../../lib/providers.ts";
   import { pcKeys } from "../../lib/gesture.ts";
 
-  const state = $derived(app.state!);
-  const preferences = $derived(state.settings.preferences);
-  const kokoro = $derived(state.brain.kokoro);
+  const appState = $derived(app.state!);
+  const preferences = $derived(appState.settings.preferences);
+  const kokoro = $derived(appState.brain.kokoro);
   const cloud: { id: VoiceService; name: string }[] = [
     { id: "elevenLabs", name: "ElevenLabs" },
     { id: "openAI", name: "OpenAI" },
@@ -24,9 +24,9 @@
   const service = $derived(cloud.find((entry) => entry.id === preferences.speech_engine) ?? null);
   const engine = $derived(service ? service.id : preferences.speech_engine === "kokoro" ? "kokoro" : "system");
   const natural = $derived(engine === "kokoro");
-  const capture = $derived(state.settings.voice_key_capture);
-  const keySaved = $derived(service !== null && ((state.settings.voice_keys ?? []).includes(service.id) || (capture.kind === "saved" && capture.service === service.id)));
-  const voices = $derived(state.settings.voices ?? []);
+  const capture = $derived(appState.settings.voice_key_capture);
+  const keySaved = $derived(service !== null && ((appState.settings.voice_keys ?? []).includes(service.id) || (capture.kind === "saved" && capture.service === service.id)));
+  const voices = $derived(appState.settings.voices ?? []);
   let realtimeKey = $state("");
   function saveRealtimeKey() {
     if (realtimeKey.trim() === "") return;
@@ -146,7 +146,7 @@
             <Row title="Model"><input class="t-body text-field field" aria-label="Model" placeholder={realtime.model} value={preferences.realtime_voice_model ?? ""} onchange={(event) => setPreference("perry.realtimeVoice.model", event.currentTarget.value)} /></Row>
           {/if}
           <form class="paste" onsubmit={(event) => { event.preventDefault(); saveRealtimeKey(); }}>
-            <input class="t-body text-field" type="password" autocomplete="off" placeholder={state.settings.realtime_key_saved ? "Saved. Paste a new key to replace it" : "Paste your key"} aria-label="API key" bind:value={realtimeKey} />
+            <input class="t-body text-field" type="password" autocomplete="off" placeholder={appState.settings.realtime_key_saved ? "Saved. Paste a new key to replace it" : "Paste your key"} aria-label="API key" bind:value={realtimeKey} />
             <InkButton tier="secondary" size="small" label="Save" type="submit" disabled={realtimeKey.trim() === ""} />
           </form>
           <Row title="Response speed">

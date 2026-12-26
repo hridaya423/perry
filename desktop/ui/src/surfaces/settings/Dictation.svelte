@@ -9,9 +9,9 @@
   import Row from "./Row.svelte";
 
   let { children }: { children: Snippet } = $props();
-  const state = $derived(app.state!);
-  const preferences = $derived(state.settings.preferences);
-  const replacements = $derived(state.settings.replacements);
+  const appState = $derived(app.state!);
+  const preferences = $derived(appState.settings.preferences);
+  const replacements = $derived(appState.settings.replacements);
   let spoken = $state("");
   let replacement = $state("");
   const ready = $derived(spoken.trim() !== "" && replacement.trim() !== "");
