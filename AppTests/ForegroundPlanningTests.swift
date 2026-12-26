@@ -22,6 +22,8 @@ final class ForegroundPlanningTests: XCTestCase {
             threads: store, consent: ToolConsentStore(directory: nil)
         )
         controller.subsystems.foreground.agentCoordinator = coordinator
+        controller.overlayRetirementDelay = .milliseconds(50)
+        controller.showOverlayForMarks()
         let run = Task { try await controller.subsystems.foreground.debugRun(goal: "Read the synthetic fixture") }
         await gate.waitForEntry()
         let displayed = await waitUntil { controller.transcriptPreview == "The fixture " }
@@ -39,34 +41,35 @@ final class ForegroundPlanningTests: XCTestCase {
         XCTAssertNil(conversations.first?.pendingTurn)
         XCTAssertTrue(coordinator.runningThreads.isEmpty)
         XCTAssertFalse(controller.subsystems.foreground.supervisorActive)
+        await assertBirdLeavesAndReturns(controller)
         controller.dismiss()
     }
 
-    func testBirdLeavesAfterAFinishedFailedOrStoppedTaskAndTheNextRequestBringsItBack() async throws {
-        for ending in ["finished", "failed", "stopped"] {
-            let directory = try makeTemporaryDirectory()
-            let controller = makeWakingController(directory: directory, session: SessionController())
-            controller.overlayRetirementDelay = .milliseconds(50)
-            let gate = FinalizationGate()
-            var provider = ForegroundAnswerProvider(reason: ending == "failed" ? nil : .endTurn)
-            if ending == "stopped" { provider.waitAfterFirstText = { await gate.pause() } }
-            installAgentRunner(on: controller, directory: directory, provider: provider)
-            controller.showOverlayForMarks()
-            let run = Task { try await controller.subsystems.foreground.debugRun(goal: "Read the synthetic fixture") }
-            if ending == "stopped" {
-                await gate.waitForEntry()
-                controller.subsystems.foreground.cancel()
-                await gate.release()
-            }
-            _ = try await run.value
-            controller.subsystems.voice.shutUp()
+    func testBirdLeavesAndReturnsAfterCompletion() async throws {
+        try await checkBirdAfterAnswer(reason: .endTurn)
+    }
 
-            let left = await waitUntil { !controller.subsystems.overlayManager.isShowingOverlay() }
-            XCTAssertTrue(left, ending)
-            XCTAssertTrue(controller.sessionController.beginInvokingIfNeeded())
-            XCTAssertTrue(controller.subsystems.overlayManager.isShowingOverlay(), ending)
-            controller.dismiss()
-        }
+    func testBirdLeavesAndReturnsAfterStreamFailure() async throws {
+        try await checkBirdAfterAnswer(reason: nil)
+    }
+
+    private func checkBirdAfterAnswer(reason: ModelStopReason?) async throws {
+        let directory = try makeTemporaryDirectory()
+        let controller = makeWakingController(directory: directory, session: SessionController())
+        installAgentRunner(on: controller, directory: directory, provider: ForegroundAnswerProvider(reason: reason))
+        controller.overlayRetirementDelay = .milliseconds(50)
+        controller.showOverlayForMarks()
+        _ = try await controller.subsystems.foreground.debugRun(goal: "Read the synthetic fixture")
+        await assertBirdLeavesAndReturns(controller)
+        controller.dismiss()
+    }
+
+    private func assertBirdLeavesAndReturns(_ controller: AppController) async {
+        controller.subsystems.voice.shutUp()
+        let left = await waitUntil { !controller.subsystems.overlayManager.isShowingOverlay() }
+        XCTAssertTrue(left)
+        XCTAssertTrue(controller.sessionController.beginInvokingIfNeeded())
+        XCTAssertTrue(controller.subsystems.overlayManager.isShowingOverlay())
     }
 
     func testBirdStaysAfterATaskWhileItIsStillNeeded() async throws {
