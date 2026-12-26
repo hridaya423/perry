@@ -5,10 +5,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
 use async_trait::async_trait;
-use perry_brain::cancel::{self, CancelToken};
+use perry_brain::cancel::CancelToken;
 use perry_brain::error::BrainError;
 use perry_brain::json_value::JsonValue;
 use perry_brain::mcp::scope::{McpScope, McpScopeHost};
@@ -394,13 +393,14 @@ impl McpScopeHost for McpScopeRelay {
 
 pub type MakeSocket = Box<dyn Fn(PathBuf) -> std::io::Result<PerryMcpSocket>>;
 
-/// `MCPSocketLifecycle`: starts the socket a second after launch and pauses it with the app. Main actor only.
+/// `MCPSocketLifecycle`: starts the socket at launch and pauses it with the app. Main actor only.
 pub struct McpSocketLifecycle {
     make_socket: MakeSocket,
     may_start: Box<dyn Fn() -> bool>,
     report_failure: Box<dyn Fn(String)>,
     scopes: Arc<McpScopeRelay>,
     socket: std::cell::RefCell<Option<PerryMcpSocket>>,
+    pending_directory: std::cell::RefCell<Option<PathBuf>>,
     startup: std::cell::RefCell<Option<Startup>>,
     startups: std::cell::Cell<u64>,
 }
@@ -424,6 +424,7 @@ impl McpSocketLifecycle {
             report_failure: Box::new(report_failure),
             scopes,
             socket: std::cell::RefCell::new(None),
+            pending_directory: std::cell::RefCell::new(None),
             startup: std::cell::RefCell::new(None),
             startups: std::cell::Cell::new(0),
         })
@@ -453,29 +454,22 @@ impl McpSocketLifecycle {
         }
     }
 
-    pub fn start_after_launch(self: &std::rc::Rc<Self>, directory: PathBuf) {
-        self.begin(|this, token, generation| {
-            Box::pin(async move {
-                let slept = token.scope(cancel::sleep(Duration::from_secs(1))).await;
-                let Some(this) = this.upgrade() else { return };
-                if slept.is_err() || token.is_cancelled() || !(this.may_start)() {
-                    return;
-                }
-                let started =
-                    (this.make_socket)(directory).map_err(|error| BrainError::io(&error)).and_then(|socket| {
-                        socket.start()?;
-                        Ok(socket)
-                    });
-                this.finish_startup(generation);
-                match started {
-                    Ok(socket) => {
-                        this.scopes.set(Some(socket.clone()));
-                        *this.socket.borrow_mut() = Some(socket);
-                    }
-                    Err(error) => (this.report_failure)(format!("Perry could not start its tool connection: {error}")),
-                }
-            })
+    pub fn start_after_launch(&self, directory: PathBuf) {
+        if !(self.may_start)() {
+            self.pending_directory.replace(Some(directory));
+            return;
+        }
+        let started = (self.make_socket)(directory).map_err(|error| BrainError::io(&error)).and_then(|socket| {
+            socket.start()?;
+            Ok(socket)
         });
+        match started {
+            Ok(socket) => {
+                self.scopes.set(Some(socket.clone()));
+                *self.socket.borrow_mut() = Some(socket);
+            }
+            Err(error) => (self.report_failure)(format!("Perry could not start its tool connection: {error}")),
+        }
     }
 
     pub fn suspend(&self) {
@@ -488,6 +482,11 @@ impl McpSocketLifecycle {
     }
 
     pub fn resume(self: &std::rc::Rc<Self>) {
+        let directory = self.pending_directory.take();
+        if let Some(directory) = directory {
+            self.start_after_launch(directory);
+            return;
+        }
         let Some(socket) = self.socket.borrow().clone() else { return };
         let previous = self.startup.borrow().as_ref().map(|startup| startup.done.clone());
         self.begin(|this, token, generation| {
@@ -523,6 +522,7 @@ impl McpSocketLifecycle {
         self.stop().await;
         *self.startup.borrow_mut() = None;
         *self.socket.borrow_mut() = None;
+        self.pending_directory.take();
         self.scopes.set(None);
     }
 }
