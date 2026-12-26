@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use perry_platform::audio_input::{AudioFormat, AudioFrames};
-use perry_platform::child_process::{SystemProcessLauncher, process_exists};
+use perry_platform::child_process::{
+    ChildProcess, LaunchRequest, ProcessLauncher, SystemProcessLauncher, process_exists,
+};
 use perry_platform::models::{self, STREAMING_ENGLISH};
 use perry_platform::service::ServiceError;
 use perry_platform::speech_to_text::helper::minimal_environment;
@@ -59,6 +61,30 @@ fn other_languages_are_refused_before_any_helper_starts() {
     assert_eq!(speech.process_id(), None);
 }
 
+/// A launcher that takes as long as a loaded machine can, then fails.
+struct SlowLauncher;
+
+impl ProcessLauncher for SlowLauncher {
+    fn launch(&self, _: &LaunchRequest) -> std::io::Result<Box<dyn ChildProcess>> {
+        std::thread::sleep(Duration::from_millis(500));
+        Err(std::io::Error::other("no helper"))
+    }
+}
+
+#[test]
+fn a_stream_is_ready_for_audio_before_the_helper_has_started() {
+    let root = tempfile::tempdir().unwrap();
+    broken_install(root.path());
+    let speech =
+        SpeechHelper::new(Arc::new(SlowLauncher), "perry-speech".into(), root.path().to_path_buf(), Default::default());
+    let engine = HelperSpeechToText { helper: speech };
+    let (_sender, audio) = tokio::sync::mpsc::unbounded_channel();
+    let started = Instant::now();
+    let mut results = engine.stream(audio, None).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(400), "the caller waited for the helper");
+    assert!(matches!(results.blocking_recv(), Some(Err(ServiceError::NotAvailable(_)))));
+}
+
 #[test]
 fn a_model_that_breaks_the_helper_fails_the_stream_and_the_helper_exits_when_idle() {
     let root = tempfile::tempdir().unwrap();
@@ -68,6 +94,7 @@ fn a_model_that_breaks_the_helper_fails_the_stream_and_the_helper_exits_when_idl
     let engine = HelperSpeechToText { helper: speech.clone() };
     let (sender, audio) = tokio::sync::mpsc::unbounded_channel();
     let mut results = engine.stream(audio, Some("en-US")).unwrap();
+    assert!(wait_until(Duration::from_secs(10), || speech.process_id().is_some()), "no helper started");
     let pid = speech.process_id().expect("the helper started for the stream");
     let _ = sender.send(AudioFrames {
         samples: vec![0.0; 1_600],

@@ -1,6 +1,6 @@
 //! Recognition in the `perry-speech` helper process, so a model crash cannot take Perry down.
 //!
-//! The helper starts on the first stream and exits [`SpeechHelper::idle_exit`] after the last
+//! The helper starts on the first stream, off the caller's thread, and exits [`SpeechHelper::idle_exit`] after the last
 //! one ends, so an idle Perry runs no recognizer. Audio goes over a [`HelperLink`] as frames;
 //! results come back as JSON events tagged with their stream.
 
@@ -201,6 +201,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn not_installed() -> ServiceError {
+    ServiceError::NotAvailable("The speech recognition model is not installed.".into())
+}
+
 const STOPPED: &str = "The speech recognizer stopped unexpectedly.";
 
 impl SpeechHelper {
@@ -282,7 +286,7 @@ impl SpeechHelper {
 
     fn open(&self, request: &StartRequest, route: Route) -> ServiceResult<(u32, Arc<Mutex<TcpStream>>)> {
         if !self.is_installed() {
-            return Err(ServiceError::NotAvailable("The speech recognition model is not installed.".into()));
+            return Err(not_installed());
         }
         let mut state = lock(&self.state);
         self.connect(&mut state)?;
@@ -341,7 +345,6 @@ impl SpeechHelper {
     }
 
     fn feed(
-        self: Arc<Self>,
         stream: u32,
         writer: Arc<Mutex<TcpStream>>,
         mut audio: Events<AudioFrames>,
@@ -489,9 +492,22 @@ impl SpeechToText for HelperSpeechToText {
             };
             route_sender.send(result).is_ok()
         });
+        if !self.helper.is_installed() {
+            return Err(not_installed());
+        }
         let request = StartRequest { stream: 0, hotwords: context.to_vec(), phrase: None };
-        let (stream, writer) = self.helper.open(&request, route)?;
-        self.helper.clone().feed(stream, writer, audio, move || sender.is_closed());
+        let helper = self.helper.clone();
+        // The caller opens the microphone next, so the launch must not hold it up. `audio` keeps
+        // everything said meanwhile.
+        std::thread::Builder::new()
+            .name("perry-speech-open".into())
+            .spawn(move || match helper.open(&request, route) {
+                Ok((stream, writer)) => SpeechHelper::feed(stream, writer, audio, move || sender.is_closed()),
+                Err(error) => {
+                    let _ = sender.send(Err(error));
+                }
+            })
+            .map_err(|error| ServiceError::Failed(error.to_string()))?;
         Ok(receiver)
     }
 }
@@ -512,7 +528,7 @@ impl KeywordSpotter for HelperKeywordSpotter {
         });
         let request = StartRequest { stream: 0, hotwords: vec![phrase.to_owned()], phrase: Some(phrase.to_owned()) };
         let (stream, writer) = self.helper.open(&request, route)?;
-        self.helper.clone().feed(stream, writer, audio, move || sender.is_closed());
+        SpeechHelper::feed(stream, writer, audio, move || sender.is_closed());
         Ok(receiver)
     }
 }
