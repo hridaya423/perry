@@ -45,8 +45,8 @@ struct LocalEngineProvider: ModelProvider {
     func prepare(for request: ModelRequest) async {
         var request = request
         request.maxOutputTokens = 1
-        try? await engine.withUseIfFree { [request] in
-            for try await _ in try await server().stream(request) {}
+        await engine.useIfFree { [request] in
+            _ = try? await server().stream(request).reduce(into: ()) { _, _ in }
         }
     }
 

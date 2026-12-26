@@ -66,6 +66,7 @@ final class LocalEngine {
     private var deferredEviction: Task<Void, Never>?
     private var lastUse = ContinuousClock.now
     private var leases = 0
+    private var spare: Task<Void, Never>?
     private(set) var endpoint: Endpoint?
     private(set) var lane: Lane?
     private(set) var loaded: Model?
@@ -210,16 +211,21 @@ final class LocalEngine {
         return try await body()
     }
 
-    /// For work worth doing only while nothing else is using the server.
-    func withUseIfFree(_ body: @Sendable () async throws -> Void) async rethrows {
-        guard leases == 0 else { return }
-        try await withUse(body)
+    /// Runs work that only saves time later, unless the server is in use. Critical pressure cancels it, because llama-server
+    /// told to quit keeps its weights until a request it is still reading is answered or hung up on.
+    func useIfFree(_ body: @escaping @Sendable () async -> Void) async {
+        guard leases == 0, spare == nil else { return }
+        let task = Task { await withUse(body) }
+        spare = task
+        await task.value
+        spare = nil
     }
 
     /// Critical pressure frees the weights now. A warning waits for the server to go quiet, so a running request is never cut off.
     func memoryPressure(_ pressure: Pressure = .critical) {
         switch pressure {
         case .critical:
+            spare?.cancel()
             stop()
         case .warning:
             guard process != nil || starting != nil else { return }
