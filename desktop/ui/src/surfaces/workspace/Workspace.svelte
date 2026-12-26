@@ -23,18 +23,18 @@
   import UnsavedInputs from "./UnsavedInputs.svelte";
   import Settings from "../settings/Settings.svelte";
 
-  const state = $derived(app.state!);
-  const home = $derived(state.home);
+  const snapshot = $derived(app.state!);
+  const home = $derived(snapshot.home);
   const selection = $derived.by(() => {
     const current = home.sidebar_selection;
     if (current?.kind === "files" || current?.kind === "suggestions" || current?.kind === "routines") return null;
     return current;
   });
-  const tasks = $derived(state.background_tasks);
+  const tasks = $derived(snapshot.background_tasks);
   const unfinished = $derived(tasks.records.filter(task =>
     task.is_running || task.can_resume || task.needs_ok || task.file_to_approve || task.recovery
   ));
-  const preferences = $derived(state.settings.preferences);
+  const preferences = $derived(snapshot.settings.preferences);
   let shell = $state<HTMLDivElement | null>(null);
   let sidebar = $state<HTMLDivElement>();
   let drawer = $state(false);
@@ -224,7 +224,7 @@
               <div class="hello">
                 <Character size={46} face={home.new_conversation_draft.trim() ? "focused" : "happy"} gaze={[0, 1]} />
                 <div class="greeting">
-                  <div class="t-display">{greeting(state.onboarding.interview?.facts.name ?? "")}</div>
+                  <div class="t-display">{greeting(snapshot.onboarding.interview?.facts.name ?? "")}</div>
                   <div class="hint t-body secondary-text">{gestureVerb(preferences.talk_gesture)} <Keycap keys={keys(preferences.talk_gesture)} /> to talk</div>
                 </div>
                 <div class="controls">{@render navigation()}</div>
@@ -254,7 +254,10 @@
                 {#if home.composer_notice}<div class="notice t-body" role="status"><StatusMark kind="attention" /> {pcKeys(home.composer_notice)}</div>{/if}
               </div>
               {#if tasks.persistence_error}
-                <button class="rail thread t-body" onclick={() => select({ kind: "tasks" })}>Couldn’t read saved tasks. View details</button>
+                <div class="notice t-body">
+                  <span role="status">Couldn’t read saved tasks.</span>
+                  <button class="link-text" onclick={() => select({ kind: "tasks" })}>View details</button>
+                </div>
               {:else if unfinished.length}
                 <div class="group" aria-label="Unfinished tasks" role="group">
                   {#each unfinished.slice(0, 3) as task (task.id)}
