@@ -271,7 +271,6 @@ final class AppSubsystems {
         return session
     }()
 
-    let shortcutCheck = ShortcutCheck()
 
     lazy var modifierHoldMonitor = ModifierHoldMonitor(
         onHoldStart: { [weak app = app] in

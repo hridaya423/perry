@@ -179,12 +179,14 @@ final class BrainController: ObservableObject {
         chosen.map { BrainModelDefaults(fast: $0, deep: $0) } ?? catalog
     }
 
-    func refreshSetupStates(using catalog: RuntimeCatalog) async {
+    @discardableResult
+    func refreshSetupStates(using catalog: RuntimeCatalog) async -> RuntimeSetupSnapshot {
         let snapshot = await catalog.currentSetup()
-        guard acceptsSetup else { return }
+        guard acceptsSetup else { return snapshot }
         let email: String?
         if case .signedIn(let signedInEmail, _) = account { email = signedInEmail } else { email = nil }
         setupStates = snapshot.setupStates(chatGPTEmail: email, acpInstalled: acpAgentAvailable)
+        return snapshot
     }
 
     var activeProfile: ModelProfile? {
@@ -462,7 +464,7 @@ final class BrainController: ObservableObject {
             requirement.providerID = ProviderID(rawValue: "acp.\(acpAgent.id)")
         case .claudeCode:
             guard claudeCode != nil else {
-                throw ModelProviderError(kind: .notConfigured, provider: .claudeCode, message: "Install Claude Code and sign in with `claude`, then choose it again in Settings.")
+                throw ModelProviderError(kind: .notConfigured, provider: .claudeCode, message: "Install Claude Code and sign in, then choose it again in Settings.")
             }
             requirement.providerID = .claudeCode
         case .direct:

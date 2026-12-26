@@ -7,7 +7,6 @@ enum NotchLayout {
         case onboarding(content: CGFloat?)
         case home(content: CGFloat?, returns: Bool)
         case page(content: CGFloat?, returns: Bool)
-        case settings
     }
 
     struct Metrics: Equatable {
@@ -56,7 +55,6 @@ enum NotchLayout {
         if showsPeek { return .peek(content: expansion.peekHeight) }
         return switch selection {
         case nil: .home(content: expansion.homeHeight, returns: presentation.current != nil)
-        case .settings: .settings
         default: .page(content: expansion.pageHeight, returns: presentation.current != nil)
         }
     }
@@ -84,9 +82,6 @@ enum NotchLayout {
         case .page(let content, let returns):
             width = 620
             height = content.map { min(max(cameraInset + $0 + (returns ? returnBar + bottomInset : 0), 220), 520) } ?? 520
-        case .settings:
-            width = 780
-            height = 520
         }
         return CGSize(width: min(width, cap.width), height: min(height, cap.height))
     }

@@ -10,8 +10,6 @@ struct RealtimeVoiceSection: View {
     @AppStorage(PerryPreferences.$realtimeVoiceEndpoint.key) private var endpoint = ""
     @AppStorage(PerryPreferences.$realtimeVoiceModel.key) private var model = ""
     @AppStorage(PerryPreferences.$realtimeVoiceVoice.key) private var voice = "marin"
-    @AppStorage(PerryPreferences.$realtimeVoiceSpeed.key) private var speed = 1.0
-    @AppStorage(PerryPreferences.$realtimeVoiceInstructions.key) private var instructions = PerryPreferences.$realtimeVoiceInstructions.fallback
     @AppStorage(PerryPreferences.$realtimeVoiceProtocol.key) private var protocolRaw = RealtimeVoiceProtocolMode.automatic.rawValue
     @State private var key = ""
     @State private var keySaved = false
@@ -19,7 +17,7 @@ struct RealtimeVoiceSection: View {
     private var provider: RealtimeProvider? { RealtimeProvider.current }
 
     var body: some View {
-        SettingsCard(footer: footer) {
+        SettingsCard(title: "Live voice service", footer: footer) {
             SettingsPicker(title: "Provider", selection: Binding(
                 get: { provider?.id.rawValue ?? Self.off },
                 set: { providerRaw = $0 }
@@ -68,19 +66,6 @@ struct RealtimeVoiceSection: View {
                 } else {
                     field("Model", text: $model, prompt: provider.model)
                 }
-                SettingsDivider()
-                SettingsRow(title: "Response speed") {
-                    InkSlider(value: $speed, range: 0.25...1.5, step: 0.05, label: "Response speed")
-                        .frame(width: 160)
-                    Text("\(speed, specifier: "%.2f")×")
-                        .font(PerryTheme.Scale.value)
-                        .frame(width: PerryTheme.Sizing.realtimeRateValueWidth, alignment: .trailing)
-                }
-                SettingsDivider()
-                TextField("Voice instructions", text: $instructions, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(2...4)
-                    .settingsRowPadding()
             }
         }
         .onAppear(perform: refreshKey)

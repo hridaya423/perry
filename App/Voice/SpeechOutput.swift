@@ -38,6 +38,10 @@ final class PronunciationCache: @unchecked Sendable {
     }
 }
 
+extension Notification.Name {
+    static let perryVoicesLoaded = Notification.Name("perry.voicesLoaded")
+}
+
 extension VoiceController {
     private static let pronunciations = PronunciationCache()
 
@@ -71,15 +75,23 @@ extension VoiceController {
                 MainActor.assumeIsolated {
                     catalogWarming = false
                     guard generation == catalogGeneration else { return warmVoiceCatalog() }
-                    if allVoicesCache == nil { allVoicesCache = voices }
+                    if allVoicesCache == nil {
+                        allVoicesCache = voices
+                        voiceCache.removeAll()
+                    }
+                    NotificationCenter.default.post(name: .perryVoicesLoaded, object: nil)
                 }
             }
         }
     }
 
+    static var voicesAreLoaded: Bool { allVoicesCache != nil }
+
     static func availableSpeechVoices() -> [AVSpeechSynthesisVoice] {
         _ = voiceCacheInvalidation
         if let cached = allVoicesCache { return cached }
+        // macOS can take a minute to answer on a new Mac, and this runs on the main thread.
+        if catalogWarming { return [] }
         let voices = AVSpeechSynthesisVoice.speechVoices()
         allVoicesCache = voices
         return voices

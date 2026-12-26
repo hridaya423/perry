@@ -35,19 +35,6 @@ enum ShortcutRole: String, CaseIterable, Identifiable {
         }
     }
 
-    var presets: [Gesture] {
-        switch self {
-        case .talk:
-            [.hold([.function]), .hold([.option, .rightOption]), .defaultTalk]
-        case .type:
-            [.defaultType, .doubleTap([.option]), .doubleTap([.command])]
-        case .dictate:
-            [.defaultDictate, .chord([.option, .command], keyCode: 49), .doubleTap([.capsLock]), .hold([.control, .option, .command])]
-        case .wake:
-            [.defaultWake, .chord([.option, .command], keyCode: 31), .chord([.control, .command], keyCode: 35), .chord([.control, .command], keyCode: 31)]
-        }
-    }
-
     var saved: Gesture {
         get {
             switch self {
@@ -69,11 +56,6 @@ enum ShortcutRole: String, CaseIterable, Identifiable {
 
     static var current: [ShortcutRole: Gesture] {
         Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.saved) })
-    }
-
-    func label(for gesture: Gesture) -> String {
-        if self == .dictate, case .chord = gesture { return "Hold \(gesture.keys)" }
-        return gesture.spoken
     }
 
     func owners(gestures: [ShortcutRole: Gesture]) -> [ShortcutCapture.Owner] {

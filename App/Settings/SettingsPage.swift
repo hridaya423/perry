@@ -4,54 +4,29 @@ import SwiftUI
 
 enum SettingsPage: String, CaseIterable {
     case general
-    case you
     case voice
-    case dictation
-    case shortcuts
     case brain
     case privacy
 
+    /// The last page someone had open may be one that has since moved into another.
     init(stored: String) {
         switch stored {
+        case "shortcuts": self = .general
+        case "dictation": self = .voice
         case "runtimes": self = .brain
-        case "memory": self = .you
-        case "safety": self = .privacy
+        case "memory", "you", "safety": self = .privacy
         default: self = SettingsPage(rawValue: stored) ?? .general
-        }
-    }
-
-    init(perryPage page: String?) {
-        switch page {
-        case "perrys": self = .brain
-        default: self = SettingsPage(stored: page ?? "")
         }
     }
 
     var title: String {
         switch self {
         case .general: "General"
-        case .you: "Memory"
         case .voice: "Voice"
-        case .dictation: "Dictation"
-        case .shortcuts: "Shortcuts"
         case .brain: "Brain"
         case .privacy: "Privacy"
         }
     }
-
-    var systemImage: String {
-        switch self {
-        case .general: "gearshape.fill"
-        case .you: "person.crop.circle.fill"
-        case .voice: "waveform"
-        case .dictation: "mic.fill"
-        case .shortcuts: "command"
-        case .brain: "sparkles"
-        case .privacy: "lock.fill"
-        }
-    }
-
-    static let ordered: [SettingsPage] = [.general, .brain, .voice, .dictation, .shortcuts, .you, .privacy]
 }
 
 struct SettingsView: View {
@@ -62,10 +37,7 @@ struct SettingsView: View {
         Group {
             switch SettingsPage(stored: stored) {
             case .general: GeneralSettingsPage(controller: controller)
-            case .you: YouSettingsPage(controller: controller)
             case .voice: VoiceSettingsPage(controller: controller)
-            case .dictation: DictationSettingsPage(controller: controller)
-            case .shortcuts: ShortcutsSettingsPage(controller: controller)
             case .brain: BrainSettingsPage(controller: controller)
             case .privacy: PrivacySettingsPage(controller: controller)
             }
@@ -82,64 +54,17 @@ struct SettingsView: View {
     }
 }
 
-struct SettingsSidebar: View {
-    let onBack: () -> Void
+struct SettingsTabs: View {
     @AppStorage(PerryPreferences.$settingsTab.key) private var stored = SettingsPage.general.rawValue
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button(action: onBack) {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .imageScale(.small)
-                    Text("Back")
-                        .font(PerryTheme.Scale.body)
-                }
-                .foregroundStyle(PerryTheme.Colors.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.pressable)
-            .help("Back (⌘[)")
-            .padding(.horizontal, 6)
-            .padding(.top, 12)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(SettingsPage.ordered, id: \.self, content: link)
-                }
-                .padding(.horizontal, 8)
-                .padding(.top, 8)
-                .padding(.bottom, NotchLayout.bottomInset)
+        HStack(spacing: 2) {
+            ForEach(SettingsPage.allCases, id: \.self) { page in
+                ChoiceChip(title: page.title, selected: SettingsPage(stored: stored) == page) { stored = page.rawValue }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Settings")
-    }
-
-    private func link(_ page: SettingsPage) -> some View {
-        let selected = SettingsPage(stored: stored) == page
-        return Button {
-            stored = page.rawValue
-        } label: {
-            HStack(spacing: 10) {
-                SymbolTile(systemImage: page.systemImage, selected: selected)
-                Text(page.title)
-                    .font(PerryTheme.Scale.body)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous)
-                    .fill(PerryTheme.Colors.veil(selected ? 0.1 : 0))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: PerryTheme.Radius.control, style: .continuous))
-        }
-        .buttonStyle(.pressable)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -148,13 +73,13 @@ struct SettingsScroll<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 20) {
                 content
             }
-            .frame(maxWidth: 560, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
+            .countsTowardPageHeight()
         }
     }
 }
@@ -266,7 +191,7 @@ struct SettingsAdvanced<Content: View>: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if expanded {
-                VStack(alignment: .leading, spacing: 24) { content }
+                VStack(alignment: .leading, spacing: 20) { content }
                     .padding(.top, 4)
             }
         }
@@ -333,7 +258,8 @@ extension AppController {
     }
 
     func eraseMemory() async -> Bool {
-        guard !maintenance.isErasureInProgress, await subsystems.memoryStore.wipe() else { return false }
+        guard !maintenance.isErasureInProgress, await subsystems.memoryStore.wipe(),
+              (try? subsystems.planMemory.forgetEverything()) != nil else { return false }
         guard let memory = subsystems.storageDirectory?.appendingPathComponent("memory", isDirectory: true) else { return true }
         for name in ["PROFILE.md", "CONTEXT.md"] {
             try? FileManager.default.removeItem(at: memory.appendingPathComponent(name))
@@ -350,24 +276,6 @@ extension AppController {
         let current = await subsystems.memoryStore.currentConfiguration()
         await subsystems.memoryStore.setConfiguration(
             MemoryConfiguration(enabled: enabled, categoryToggles: current.categoryToggles)
-        )
-    }
-
-    func saveImportedFacts(_ facts: [LearnedFact]) async {
-        guard !facts.isEmpty else { return }
-        await setMemoryEnabled(true)
-        for fact in facts {
-            _ = await subsystems.memoryStore.remember(MemoryRecord(category: .aboutYou, summary: fact.text, subject: fact.subject))
-        }
-    }
-
-    func setMemoryCategoryEnabled(_ category: MemoryRecord.Category, enabled: Bool) async {
-        guard !maintenance.isErasureInProgress else { return }
-        let current = await subsystems.memoryStore.currentConfiguration()
-        var toggles = current.categoryToggles
-        toggles[category] = enabled
-        await subsystems.memoryStore.setConfiguration(
-            MemoryConfiguration(enabled: current.enabled, categoryToggles: toggles)
         )
     }
 }

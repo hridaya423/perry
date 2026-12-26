@@ -93,8 +93,6 @@ enum PerryTheme {
         static let onboardingContentWidth = CGFloat(560)
         static let statusDot = CGFloat(7)
         static let speechRateValueWidth = CGFloat(40)
-        static let realtimeRateValueWidth = CGFloat(48)
-        static let captionOpacityValueWidth = CGFloat(44)
         static let filePreviewMinimumHeight = CGFloat(140)
     }
 

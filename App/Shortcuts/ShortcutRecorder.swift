@@ -163,8 +163,6 @@ private extension ModifierSet {
 struct ShortcutRecorder: View {
     let title: String
     @Binding var capture: ShortcutCapture
-    var presets: [Gesture] = []
-    var presetLabel: (Gesture) -> String = \.spoken
     var onSave: (Gesture) -> Void = { _ in }
     @MainActor static var recording = false
     @State private var monitor: Any?
@@ -173,7 +171,7 @@ struct ShortcutRecorder: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Text(title)
-                    .font(PerryTheme.Scale.rowTitle)
+                    .font(PerryTheme.Scale.body)
                     .foregroundStyle(PerryTheme.Colors.text)
                 Spacer(minLength: 8)
                 Button(action: toggle) {
@@ -220,16 +218,6 @@ struct ShortcutRecorder: View {
             case .idle, .recording, .captured:
                 EmptyView()
             }
-            if !presets.isEmpty {
-                WrappingRow(spacing: 6) {
-                    ForEach(presets, id: \.self) { preset in
-                        Button(presetLabel(preset)) { choose(preset) }
-                            .buttonStyle(PresetChipStyle(selected: capture.saved == preset))
-                    }
-                    Button("Custom…", action: toggle)
-                        .buttonStyle(PresetChipStyle(selected: !presets.contains(capture.saved)))
-                }
-            }
         }
         .onDisappear(perform: stopListening)
         .onChange(of: capture.state) { _, state in
@@ -252,12 +240,6 @@ struct ShortcutRecorder: View {
         case .conflict(let gesture, _), .rejected(let gesture, _), .refused(let gesture, _): gesture.keys
         case .idle, .captured: capture.saved.keys
         }
-    }
-
-    private func choose(_ gesture: Gesture) {
-        stopListening()
-        capture.choose(gesture)
-        if case .captured(let saved) = capture.state { onSave(saved) }
     }
 
     private func toggle() {
@@ -287,58 +269,5 @@ struct ShortcutRecorder: View {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         Self.recording = false
-    }
-}
-
-private struct WrappingRow: Layout {
-    var spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(width: proposal.width ?? .infinity, subviews).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let origins = arrange(width: bounds.width, subviews).origins
-        for (subview, origin) in zip(subviews, origins) {
-            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
-        }
-    }
-
-    private func arrange(width: CGFloat, _ subviews: Subviews) -> (origins: [CGPoint], size: CGSize) {
-        var origins: [CGPoint] = []
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var widest: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            origins.append(CGPoint(x: x, y: y))
-            x += size.width
-            widest = max(widest, x)
-            x += spacing
-            rowHeight = max(rowHeight, size.height)
-        }
-        return (origins, CGSize(width: widest, height: y + rowHeight))
-    }
-}
-
-private struct PresetChipStyle: ButtonStyle {
-    let selected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(PerryTheme.Scale.meta)
-            .lineLimit(1)
-            .fixedSize()
-            .foregroundStyle(selected ? PerryTheme.Colors.onAccent : PerryTheme.Colors.textSecondary)
-            .padding(.horizontal, 10)
-            .frame(height: 24)
-            .background(Capsule().fill(selected ? PerryTheme.Colors.accent : PerryTheme.Colors.chip.opacity(configuration.isPressed ? 0.7 : 1)))
-            .controlFeedback(Capsule())
     }
 }

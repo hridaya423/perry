@@ -78,6 +78,6 @@ struct ComputerUseAccessError: LocalizedError {
 
     var errorDescription: String? {
         "Perry can’t see or use other apps because \(missing.joined(separator: " and ")) is off for Perry. "
-            + "Tell the user to turn it on in Settings › General › Permissions, then try again."
+            + "Tell the user to turn it on in Settings > Privacy, then try again."
     }
 }

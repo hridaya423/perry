@@ -11,7 +11,6 @@ struct VoiceSettingsPage: View {
     @AppStorage(PerryPreferences.$speechRate.key) private var speechRate = 1.0
     @AppStorage(PerryPreferences.$speechVoiceIdentifier.key) private var speechVoiceIdentifier = ""
     @AppStorage(PerryPreferences.$speechEngine.key) private var engineRaw = ""
-    @AppStorage(PerryPreferences.$voiceResponseCaptionOpacity.key) private var captionOpacity = PerryBundleConfig.defaultVoiceResponseCaptionOpacity
     @StateObject private var keyCapture = VoiceKeyCapture()
     @State private var cloudVoices: [VoiceService: Result<[CloudVoiceOption], Error>] = [:]
     @State private var pastedKey = ""
@@ -30,47 +29,15 @@ struct VoiceSettingsPage: View {
 
     var body: some View {
         SettingsScroll {
-            SettingsCard(title: "Spoken replies") {
+            SettingsCard {
                 Toggle("Speak replies", isOn: $speechOutputEnabled)
                     .settingsRowPadding()
                     .onChange(of: speechOutputEnabled) { _, _ in save() }
-                SettingsDivider()
-                SettingsPicker(title: "Voice", detail: engineDetail, selection: Binding(get: { engine.rawValue }, set: { engineRaw = $0 })) {
-                    Text("Natural voice on this Mac").tag(SpeechEngineChoice.kokoro.rawValue)
-                    Text("Apple voice").tag(SpeechEngineChoice.system.rawValue)
-                    Divider()
-                    ForEach(VoiceService.allCases) { service in
-                        Text(service.name).tag(SpeechEngineChoice.cloud(service).rawValue)
-                    }
-                }
-                if let failure = trial.failure {
-                    SettingsDivider()
-                    StatusLabel(failure, .attention)
-                        .font(PerryTheme.Scale.body)
-                        .settingsRowPadding()
-                }
-                engineRows
-                SettingsDivider()
-                SettingsRow(title: "Speed") {
-                    InkSlider(value: $speechRate, range: 0.5...1.5, step: 0.1, label: "Speech speed")
-                        .frame(width: 180)
-                        .onChange(of: speechRate) { _, _ in save() }
-                    Text("\(speechRate, specifier: "%.1f")×")
-                        .font(PerryTheme.Scale.value)
-                        .frame(width: PerryTheme.Sizing.speechRateValueWidth, alignment: .trailing)
-                }
+                if speechOutputEnabled { speaking }
             }
+            HearingSettings(controller: controller, onError: { error = $0 })
             SettingsAdvanced {
-                PronunciationsCard(controller: controller)
-                SettingsCard(title: "Captions") {
-                    SettingsRow(title: "Caption opacity") {
-                        InkSlider(value: $captionOpacity, range: 0.55...1.0, step: 0.05, label: "Caption opacity")
-                            .frame(width: 180)
-                        Text("\(captionOpacity * 100, specifier: "%.0f")%")
-                            .font(PerryTheme.Scale.value)
-                            .frame(width: PerryTheme.Sizing.captionOpacityValueWidth, alignment: .trailing)
-                    }
-                }
+                ReplacementsCard(controller: controller, onError: { error = $0 })
                 RealtimeVoiceSection(onError: { error = $0 })
             }
         }
@@ -94,14 +61,43 @@ struct VoiceSettingsPage: View {
             if let failure = installer.failure { error = failure } else { controller.subsystems.voice.preview(sample, engine: .kokoro) }
             refresh += 1
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)) { _ in refresh += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: .perryVoicesLoaded)) { _ in refresh += 1 }
+    }
+
+    @ViewBuilder
+    private var speaking: some View {
+        SettingsDivider()
+        SettingsPicker(title: "Voice", detail: engineDetail, selection: Binding(get: { engine.rawValue }, set: { engineRaw = $0 })) {
+            Text("Natural voice on this Mac").tag(SpeechEngineChoice.kokoro.rawValue)
+            Text("Apple voice").tag(SpeechEngineChoice.system.rawValue)
+            Divider()
+            ForEach(VoiceService.allCases) { service in
+                Text(service.name).tag(SpeechEngineChoice.cloud(service).rawValue)
+            }
+        }
+        if let failure = trial.failure {
+            SettingsDivider()
+            StatusLabel(failure, .attention)
+                .font(PerryTheme.Scale.body)
+                .settingsRowPadding()
+        }
+        engineRows
+        SettingsDivider()
+        SettingsRow(title: "Speed") {
+            InkSlider(value: $speechRate, range: 0.5...1.5, step: 0.1, label: "Speech speed")
+                .frame(width: 180)
+                .onChange(of: speechRate) { _, _ in save() }
+            Text("\(speechRate, specifier: "%.1f")×")
+                .font(PerryTheme.Scale.value)
+                .frame(width: PerryTheme.Sizing.speechRateValueWidth, alignment: .trailing)
+        }
     }
 
     private var engineDetail: String {
         switch engine {
-        case .kokoro: "Private and free. Runs on this Mac."
-        case .system: "Private and free. Premium voices sound best."
-        case .cloud(let service): "\(service.name) speaks your replies. Uses your own key."
+        case .kokoro: "Private and free."
+        case .system: "Private and free."
+        case .cloud(let service): "Uses your own \(service.name) key."
         }
     }
 
@@ -110,7 +106,8 @@ struct VoiceSettingsPage: View {
         switch engine {
         case .kokoro:
             if KokoroVoice.isInstalled {
-                VoiceChoices(voices: KokoroVoice.voices, preference: PerryPreferences.$kokoroVoice, fallback: KokoroVoice.defaultVoice, waiting: trial.waiting?.voiceID) { id in
+                SettingsDivider()
+                VoiceMenu(voices: KokoroVoice.voices, preference: PerryPreferences.$kokoroVoice, fallback: KokoroVoice.defaultVoice, waiting: trial.waiting?.voiceID) { id in
                     controller.subsystems.voice.preview(sample, engine: .kokoro, voiceID: id)
                 }
             } else {
@@ -132,15 +129,12 @@ struct VoiceSettingsPage: View {
                     Button("Open…", action: openVoiceManager)
                 }
             } else {
-                ForEach(voices, id: \.identifier) { voice in
-                    SettingsDivider()
-                    VoiceOptionRow(name: voice.name, detail: voice.quality == .premium ? "Premium" : "Enhanced",
-                                   isSelected: voice.identifier == (speechVoiceIdentifier.isEmpty ? VoiceController.speakingVoice?.identifier : speechVoiceIdentifier),
-                                   select: {
-                                       speechVoiceIdentifier = voice.identifier
-                                       save()
-                                   },
-                                   preview: { controller.subsystems.voice.previewSpeechVoice(voice, text: sample) })
+                SettingsDivider()
+                VoiceMenu(voices: voices.map { CloudVoiceOption(id: $0.identifier, name: $0.name, detail: nil) }, preference: PerryPreferences.$speechVoiceIdentifier,
+                          fallback: VoiceController.speakingVoice?.identifier ?? "", waiting: nil) { id in
+                    speechVoiceIdentifier = id
+                    save()
+                    if let voice = voices.first(where: { $0.identifier == id }) { controller.subsystems.voice.previewSpeechVoice(voice, text: sample) }
                 }
                 .id(refresh)
                 SettingsDivider()
@@ -152,7 +146,8 @@ struct VoiceSettingsPage: View {
             if let key = service.storedKey() {
                 switch cloudVoices[service] {
                 case .success(let voices) where !voices.isEmpty:
-                    VoiceChoices(voices: voices, preference: PerryPreferences.cloudVoice(for: service), fallback: service.defaultVoice.id, waiting: trial.waiting?.voiceID) { id in
+                    SettingsDivider()
+                    VoiceMenu(voices: voices, preference: PerryPreferences.cloudVoice(for: service), fallback: service.defaultVoice.id, waiting: trial.waiting?.voiceID) { id in
                         controller.subsystems.voice.preview(sample, engine: .cloud(service), voiceID: id)
                     }
                     .id(service)
@@ -243,13 +238,11 @@ struct VoiceSettingsPage: View {
     }
 }
 
-private struct VoiceChoices: View {
+private struct VoiceMenu: View {
     let voices: [CloudVoiceOption]
     let waiting: String?
     let preview: (String) -> Void
     @AppStorage private var selected: String
-    @State private var query = ""
-    @State private var expanded = false
 
     init(voices: [CloudVoiceOption], preference: Preference<String?>, fallback: String, waiting: String?, preview: @escaping (String) -> Void) {
         self.voices = voices
@@ -258,157 +251,31 @@ private struct VoiceChoices: View {
         _selected = AppStorage(wrappedValue: fallback, preference.key)
     }
 
-    private var visible: [CloudVoiceOption] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !term.isEmpty {
-            return voices.filter { $0.name.localizedStandardContains(term) || $0.detail?.localizedStandardContains(term) == true }
-        }
-        guard voices.count > 6, !expanded else { return voices }
-        let rows = voices.prefix(4)
-        if let chosen = voices.dropFirst(rows.count).first(where: { $0.id == selected }) {
-            return Array(rows.dropLast()) + [chosen]
-        }
-        return Array(rows)
-    }
-
     var body: some View {
-        let matches = visible
-        if voices.count > 6 {
-            SettingsDivider()
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                TextField("Find a voice or accent", text: $query)
-                    .textFieldStyle(.plain)
-                    .onSubmit {
-                        if matches.count == 1 { selected = matches[0].id }
-                    }
-                    .onExitCommand { query = "" }
-                if query.isEmpty {
-                    Button(expanded ? "Show fewer" : "Show all \(voices.count)") { expanded.toggle() }
-                        .foregroundStyle(PerryTheme.Colors.accent)
-                } else {
-                    Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
-                        .labelStyle(.iconOnly)
-                }
-            }
-            .buttonStyle(.plain)
-            .font(PerryTheme.Scale.body)
-            .foregroundStyle(PerryTheme.Colors.textSecondary)
-            .settingsRowPadding()
-        }
-        if matches.isEmpty {
-            Text("No matching voices").settingNote().settingsRowPadding()
-        }
-        ForEach(matches) { option in
-            SettingsDivider()
-            VoiceOptionRow(name: option.name, detail: option.detail,
-                           isSelected: selected == option.id, isWaiting: waiting == option.id,
-                           select: { selected = option.id },
-                           preview: { preview(option.id) })
-        }
-    }
-}
-
-private struct VoiceOptionRow: View {
-    let name: String
-    let detail: String?
-    let isSelected: Bool
-    var isWaiting = false
-    let select: () -> Void
-    let preview: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button(action: preview) {
+        let choice = Binding(get: { selected }, set: { selected = $0; preview($0) })
+        SettingsRow(title: "Sounds like") {
+            Button { preview(selected) } label: {
                 Group {
-                    if isWaiting {
-                        ProgressView().controlSize(.mini)
+                    if waiting == nil {
+                        Image(systemName: "play.fill").font(PerryTheme.Icon.utility).imageScale(.small)
                     } else {
-                        Image(systemName: "play.fill")
-                            .font(PerryTheme.Icon.utility).imageScale(.small)
+                        ProgressView().controlSize(.mini)
                     }
                 }
                 .frame(width: 24, height: 24)
                 .background(PerryTheme.Colors.chip, in: Circle())
             }
             .buttonStyle(.pressable)
-            .disabled(isWaiting)
-            .accessibilityLabel(isWaiting ? "Getting \(name) ready" : "Preview \(name)")
-            Button(action: select) {
-                HStack(spacing: 8) {
-                    Text(name)
-                        .font(PerryTheme.Scale.body)
-                        .foregroundStyle(PerryTheme.Colors.text)
-                    if let detail {
-                        Text(detail)
-                            .font(PerryTheme.Scale.body)
-                            .foregroundStyle(PerryTheme.Colors.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    if isSelected { StatusMark(.ok) }
+            .disabled(waiting != nil)
+            .accessibilityLabel(waiting == nil ? "Play this voice" : "Getting the voice ready")
+            Picker("Sounds like", selection: choice) {
+                if !voices.contains(where: { $0.id == selected }) { Text("Choose a voice").tag(selected) }
+                ForEach(voices) { voice in
+                    Text([voice.name, voice.detail].compactMap { $0 }.joined(separator: ", ")).tag(voice.id)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.pressable)
-            .accessibilityLabel(detail.map { "\(name), \($0)" } ?? name)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .labelsHidden()
+            .fixedSize()
         }
-        .settingsRowPadding()
-    }
-}
-
-private struct PronunciationsCard: View {
-    let controller: AppController
-    @State private var entries: [Pronunciation] = []
-    @State private var written = ""
-    @State private var spoken = ""
-
-    private var store: PronunciationStore { PronunciationStore(directory: controller.subsystems.storageDirectory) }
-
-    var body: some View {
-        SettingsCard(title: "Pronunciations", footer: "Perry says these names your way and hears them better too.") {
-            ForEach(entries) { entry in
-                HStack(spacing: 10) {
-                    Button { controller.subsystems.voice.speak(entry.written) } label: {
-                        Image(systemName: "play.fill")
-                            .font(PerryTheme.Icon.utility).imageScale(.small)
-                            .frame(width: 24, height: 24)
-                            .background(PerryTheme.Colors.chip, in: Circle())
-                    }
-                    .buttonStyle(.pressable)
-                    .accessibilityLabel("Say \(entry.written)")
-                    Text(entry.written).font(PerryTheme.Scale.body)
-                    Text("says “\(entry.spoken)”").font(PerryTheme.Scale.body).foregroundStyle(PerryTheme.Colors.textSecondary)
-                    Spacer()
-                    Button {
-                        try? store.remove(written: entry.written)
-                        entries = store.entries()
-                    } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.pressable)
-                    .foregroundStyle(PerryTheme.Colors.icon)
-                    .accessibilityLabel("Remove \(entry.written)")
-                }
-                .settingsRowPadding()
-                SettingsDivider()
-            }
-            HStack(spacing: 8) {
-                TextField("Name", text: $written).textFieldStyle(.roundedBorder)
-                TextField("Say it like", text: $spoken).textFieldStyle(.roundedBorder)
-                    .onSubmit(add)
-                Button("Add", action: add)
-                    .disabled(written.isEmpty || spoken.isEmpty)
-            }
-            .settingsRowPadding()
-        }
-        .onAppear { entries = store.entries() }
-    }
-
-    private func add() {
-        try? store.set(Pronunciation(written: written, spoken: spoken))
-        entries = store.entries()
-        controller.subsystems.voice.speak(written)
-        written = ""
-        spoken = ""
     }
 }

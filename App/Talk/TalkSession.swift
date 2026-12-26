@@ -736,7 +736,7 @@ final class TalkSession: ObservableObject {
     private static func recovery(forInput error: Error) -> FailureRecovery? {
         switch error as? DictationController.DictationError {
         case .permissionDenied?: .privacy(.microphone)
-        case .deviceUnavailable?: .settings(.dictation)
+        case .deviceUnavailable?: .settings(.voice)
         default: nil
         }
     }
