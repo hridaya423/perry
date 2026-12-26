@@ -371,6 +371,19 @@ impl Engine {
             ShellEvent::CollapseNotch => self.collapse_notch(),
             ShellEvent::ShowWorkspace => self.show_workspace(),
             ShellEvent::OpenConversation => self.show_panel(),
+            ShellEvent::OpenStatusLine { id } => {
+                let route = self
+                    .inner
+                    .pill
+                    .borrow()
+                    .line
+                    .as_ref()
+                    .filter(|(line, _)| line.id == *id)
+                    .map(|(_, route)| route.clone());
+                if let Some(route) = route {
+                    self.inner.home.open_home(Some(route));
+                }
+            }
             ShellEvent::DismissCurrent => {
                 self.inner.notch.dismiss_current();
                 self.refresh_notch_layout();

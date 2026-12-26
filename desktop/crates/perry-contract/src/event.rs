@@ -62,6 +62,9 @@ pub enum ShellEvent {
     ShowWorkspace,
     /// `NotchStatusController.openConversation`: a click on the status pill shows the panel.
     OpenConversation,
+    OpenStatusLine {
+        id: Uuid,
+    },
     MeasureEntry {
         id: Uuid,
         height: f64,
