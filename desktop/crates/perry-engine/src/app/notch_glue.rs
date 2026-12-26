@@ -354,7 +354,10 @@ impl Engine {
                 let effect = self.inner.presence.borrow().toggle_home();
                 self.run_presence(vec![effect]);
             }
-            ShellEvent::OpenHotkey => self.inner.home.open_home(None),
+            ShellEvent::OpenHotkey | ShellEvent::TypeGesture => self.inner.home.open_home(None),
+            ShellEvent::Select { selection: Some(Selection::Tasks) } => {
+                self.inner.home.open_home(Some(Selection::Tasks))
+            }
             ShellEvent::ToggleSession => self.toggle_session(),
             ShellEvent::PeekOpen { row } => {
                 self.inner.presence.borrow_mut().engaged();
