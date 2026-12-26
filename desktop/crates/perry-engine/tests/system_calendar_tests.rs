@@ -112,12 +112,14 @@ async fn test_backend_offers_calendar_as_a_read_only_service() {
 
 #[tokio::test]
 async fn test_backend_says_how_to_connect_when_calendar_is_off() {
-    for access in [CalendarAccess::Denied, CalendarAccess::Unavailable] {
+    for access in [CalendarAccess::NotAsked, CalendarAccess::Denied, CalendarAccess::Unavailable] {
         let calendar = SystemCalendar::new(source(access, true, Vec::new()));
 
+        assert!(calendar.service().connected, "an agent refuses an unconnected service before asking it");
         let result = calendar.perform("upcoming", &JsonValue::empty_object()).await;
 
         let error = result.expect_err("expected a refusal");
-        assert!(error.to_string().contains("calendar"), "{error}");
+        let can_turn_on = access != CalendarAccess::Unavailable;
+        assert_eq!(error.to_string().contains("Settings, choose Privacy"), can_turn_on, "{error}");
     }
 }
