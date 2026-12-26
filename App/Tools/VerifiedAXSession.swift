@@ -386,11 +386,38 @@ actor VerifiedAXSession {
     }
 
     /// Everything this shows, as copying it would give it. Safari and Chrome both answer that for a whole page within a millisecond or two.
-    private static func said(by element: AXUIElement) -> String? {
+    private static func said(by element: AXUIElement, maxBytes: Int) -> [String]? {
         var range: CFTypeRef?, text: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(element, "AXTextMarkerRangeForUIElement" as CFString, element, &range) == .success, let range,
               AXUIElementCopyParameterizedAttributeValue(element, "AXStringForTextMarkerRange" as CFString, range, &text) == .success else { return nil }
-        return (text as? String)?.replacing("\u{fffc}", with: "")
+        guard let raw = text as? String else { return nil }
+
+        var remaining = raw[...]
+        var lines: [String] = []
+        var bytes = 0
+        var hasContent = false
+        while !remaining.isEmpty {
+            // Keep marker removal and trimming on complete lines, even across a byte boundary.
+            var end = remaining.endIndex
+            if var cut = remaining.utf8.index(remaining.startIndex, offsetBy: max(4096, maxBytes), limitedBy: end) {
+                while String.Index(cut, within: remaining) == nil { remaining.utf8.formIndex(after: &cut) }
+                if let newline = remaining[cut...].firstIndex(where: \.isNewline) {
+                    end = remaining.index(after: newline)
+                }
+            }
+            let chunk = remaining[..<end].replacing("\u{fffc}", with: "")
+            remaining = remaining[end...]
+            if !hasContent { hasContent = !chunk.allSatisfy(\.isWhitespace) }
+            for line in chunk.split(whereSeparator: \.isNewline) {
+                let text = line.trimmingCharacters(in: .whitespaces).replacing("\t", with: " | ")
+                guard text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+                let shown = PreparedText.shown(text)
+                bytes += shown.utf8.count + 1
+                guard bytes <= maxBytes else { return lines }
+                lines.append(shown)
+            }
+        }
+        return hasContent ? lines : nil
     }
 
     /// Presses a control that something of the same window lies over, such as a cookie notice, so that a click would go to that instead. Nil when nothing does.
@@ -468,11 +495,7 @@ actor VerifiedAXSession {
 
     /// Everything the web page of the last read says, from top to bottom.
     func pageText(maxBytes: Int, budget: Duration = .milliseconds(500)) -> [String] {
-        if let page, let said = Self.said(by: page), !said.allSatisfy(\.isWhitespace) {
-            let lines = said.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces).replacing("\t", with: " | ") }.filter { $0.contains { $0.isLetter || $0.isNumber } }.map(PreparedText.shown)
-            var bytes = 0
-            return Array(lines.prefix { bytes += $0.utf8.count + 1; return bytes <= maxBytes })
-        }
+        if let page, let lines = Self.said(by: page, maxBytes: maxBytes) { return lines }
         guard let page, let pieces = Self.pieces(of: page, ["AXSearchKey": ["AXStaticTextSearchKey"], "AXResultsLimit": 4000]) else { return [] }
         let deadline = ContinuousClock.now + budget
         var said: [String] = [], bytes = 0
