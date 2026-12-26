@@ -344,7 +344,7 @@ impl OnboardingCoordinator {
             }
             None => return,
         };
-        services.listener.stop();
+        self.stop_first_goal_listening();
         let goal = words.map(str::to_owned).unwrap_or_else(|| saved.to_owned());
         let weak = self.weak();
         tokio::task::spawn_local(async move {
@@ -417,6 +417,9 @@ impl OnboardingCoordinator {
         let speak = self.inner.services.speak_and_wait.clone();
         let weak = self.weak();
         tokio::task::spawn_local(async move {
+            if weak.upgrade().is_none_or(|inner| inner.generation.get() != generation) {
+                return;
+            }
             speak(&title).await;
             let Some(this) = Self::upgrade(&weak) else { return };
             if this.inner.generation.get() != generation {
