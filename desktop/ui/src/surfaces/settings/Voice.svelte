@@ -82,6 +82,8 @@
             {/each}
           </select>
         </Row>
+      {:else if engine === "system"}
+        <p class="note t-secondary secondary-text">No matching system voices. Choose “Natural voice on this PC” to download one.</p>
       {/if}
       {#if service}
         {#if keySaved}

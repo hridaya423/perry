@@ -3,6 +3,7 @@
   import { gestureVerb, keys } from "../../lib/gesture.ts";
   import { system } from "../../lib/platform.ts";
   import InkButton from "../../components/InkButton.svelte";
+  import Advanced from "./Advanced.svelte";
   import Shortcuts from "./Shortcuts.svelte";
   import Card from "./Card.svelte";
   import Row from "./Row.svelte";
@@ -20,23 +21,26 @@
 </script>
 
 <Scroll>
-  <Card title="Top of the screen">
-    <Toggle title="Show Perry at the top of the screen" detail={reach} on={preferences.notch_status_enabled} key="perry.notchStatus.enabled" />
-    <Toggle title="Sounds" detail="A soft cue when Perry starts listening and when a task is done." on={preferences.sounds_enabled} key="perry.sounds.enabled" />
-  </Card>
-  <Card title="Startup">
+  <Card>
     <Toggle title="Open at login" on={preferences.open_at_login} key="perry.onboarding.openAtLogin" />
-    <Row title="Replay the intro" detail="Walk through setup again. Your settings stay as they are.">
-      <InkButton tier="secondary" size="small" label="Replay" onclick={() => dispatch({ type: "run_onboarding", force: true })} />
-    </Row>
+    <Toggle title="Show Perry at the top of the screen" detail={preferences.notch_status_enabled ? null : reach} on={preferences.notch_status_enabled} key="perry.notchStatus.enabled" />
+    <Toggle title="Sounds" on={preferences.sounds_enabled} key="perry.sounds.enabled" />
   </Card>
   <Shortcuts />
-  <Card title={preferences.last_seen_version ? `Perry ${preferences.last_seen_version}` : "Perry"}>
-    <Row title="Updates">
+  <Card>
+    <Row title={preferences.last_seen_version ? `Perry ${preferences.last_seen_version}` : "Perry"}>
       <InkButton tier="secondary" size="small" label="Check for updates" onclick={() => dispatch({ type: "check_for_updates" })} />
-    </Row>
-    <Row title="What’s new">
-      <InkButton tier="secondary" size="small" label="Show" onclick={() => dispatch({ type: "show_whats_new" })} />
+      <InkButton tier="secondary" size="small" label="Quit" onclick={() => dispatch({ type: "quit" })} />
     </Row>
   </Card>
+  <Advanced>
+    <Card>
+      <Row title="Replay the intro" detail="Walk through setup again. Your settings stay as they are.">
+        <InkButton tier="secondary" size="small" label="Replay" onclick={() => dispatch({ type: "run_onboarding", force: true })} />
+      </Row>
+      <Row title="What’s new">
+        <InkButton tier="secondary" size="small" label="Show" onclick={() => dispatch({ type: "show_whats_new" })} />
+      </Row>
+    </Card>
+  </Advanced>
 </Scroll>
