@@ -210,6 +210,12 @@ final class LocalEngine {
         return try await body()
     }
 
+    /// For work worth doing only while nothing else is using the server.
+    func withUseIfFree(_ body: @Sendable () async throws -> Void) async rethrows {
+        guard leases == 0 else { return }
+        try await withUse(body)
+    }
+
     /// Critical pressure frees the weights now. A warning waits for the server to go quiet, so a running request is never cut off.
     func memoryPressure(_ pressure: Pressure = .critical) {
         switch pressure {

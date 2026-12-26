@@ -41,6 +41,15 @@ struct LocalEngineProvider: ModelProvider {
         _ = try? await endpoint()
     }
 
+    /// Reads the instructions and tools now, so that the question only adds its own words.
+    func prepare(for request: ModelRequest) async {
+        var request = request
+        request.maxOutputTokens = 1
+        try? await engine.withUseIfFree { [request] in
+            for try await _ in try await server().stream(request) {}
+        }
+    }
+
     func contextWindow(for tier: ModelTier) async throws -> Int? {
         LocalEngine.contextTokens
     }
