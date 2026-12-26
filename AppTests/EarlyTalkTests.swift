@@ -110,7 +110,7 @@ final class EarlyTalkTests: XCTestCase {
         let heard = [
             ("Um, could you open System Settings", ["open system settings"]),
             ("Open my calculator and tell me how much", ["open my calculator"]),
-            ("Can you open my browser, go to X? Um, go to history. And then scroll down and while you're scrolling down, go find a post", ["open my browser", "go to x", "go to history", "scroll down"]),
+            ("Can you open my browser, go to X? Um, click bookmarks", ["open my browser", "go to x"]),
         ]
         for (words, steps) in heard {
             asked = []
