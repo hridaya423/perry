@@ -11,6 +11,13 @@ struct BrowserTools {
     static let connectName = "browser.connect"
     private static let textLimit = 20_000
 
+    private static func clippedText(_ text: String) -> String {
+        guard text.utf8.count > textLimit,
+              let end = text.index(text.startIndex, offsetBy: textLimit, limitedBy: text.endIndex),
+              end != text.endIndex else { return text }
+        return String(text[..<end]) + "\n…truncated"
+    }
+
     var executors: [any ToolExecutor] {
         let lane = lane
         let worker = worker
@@ -68,7 +75,7 @@ struct BrowserTools {
                 let selector = arguments["selector"]?.stringValue
                 let target = selector.map { "document.querySelector(\(Self.literal($0)))" } ?? "document.body"
                 let text = try await Self.evaluate("(\(target)||{innerText:''}).innerText", lane: lane, run: run).stringValue ?? ""
-                return [.text(text.count > Self.textLimit ? String(text.prefix(Self.textLimit)) + "\n…truncated" : text)]
+                return [.text(Self.clippedText(text))]
             },
             BrowserTool(
                 name: "browser.tabs",
@@ -189,7 +196,7 @@ struct BrowserTools {
             ) { arguments, run in
                 let value = try await Self.evaluate(arguments["expression"]?.stringValue ?? "", frame: arguments["frame"]?.stringValue, lane: lane, run: run)
                 let text = value.stringValue ?? Self.json(value)
-                return [.text(text.count > Self.textLimit ? String(text.prefix(Self.textLimit)) + "\n…truncated" : text)]
+                return [.text(Self.clippedText(text))]
             },
             BrowserTool(
                 name: "browser.wait",
