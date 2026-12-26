@@ -972,26 +972,40 @@ fn test_a_busy_conversation_refuses_a_second_run_before_it_is_saved() {
 #[test]
 fn test_what_is_prepared_while_typing_is_what_the_typed_run_sends() {
     main_actor(async {
-        let provider =
-            Arc::new(ConversationTestProvider { id: ProviderId::CLAUDE_CODE, ..ConversationTestProvider::default() });
-        let threads = store(&directory());
-        let tools = PerryToolHost::new(vec![RecordingTool::new("files.read", TrustTier::Green)]);
-        let coordinator = AgentCoordinator::builder(
-            source(&provider),
-            Arc::new(tools),
-            threads,
-            Arc::new(ToolConsentStore::new(None)),
-        )
-        .build();
-        coordinator.prepare_while_typing(None, "Sum");
-        while provider.prepared.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
+        for task in [false, true] {
+            let provider = Arc::new(ConversationTestProvider {
+                id: ProviderId::CLAUDE_CODE,
+                ..ConversationTestProvider::default()
+            });
+            let threads = store(&directory());
+            let tools = PerryToolHost::new(vec![RecordingTool::new("files.read", TrustTier::Green)]);
+            let coordinator = AgentCoordinator::builder(
+                source(&provider),
+                Arc::new(tools),
+                threads,
+                Arc::new(ToolConsentStore::new(None)),
+            )
+            .build();
+            coordinator.prepare_while_typing(None, "Sum", task);
+            while provider.prepared.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let (thread, goal) = (Uuid::new_v4(), "Summarise my week");
+            let events = if task {
+                coordinator.run(thread, goal, RunKind::DoTask, Uuid::new_v4(), None, None)
+            } else {
+                chat(&coordinator, thread, goal)
+            };
+            collect(events).await;
+            let prepared = provider.prepared.lock().unwrap()[0].clone();
+            let sent = provider.requests()[0].clone();
+            assert!(!sent.tools.is_empty());
+            assert_eq!(
+                (prepared.system, prepared.tools, prepared.tier),
+                (sent.system, sent.tools, sent.tier),
+                "{task}"
+            );
+            assert!(prepared.messages.is_empty());
         }
-        collect(chat(&coordinator, Uuid::new_v4(), "Summarise my week")).await;
-        let prepared = provider.prepared.lock().unwrap()[0].clone();
-        let sent = provider.requests()[0].clone();
-        assert!(!sent.tools.is_empty());
-        assert_eq!((prepared.system, prepared.tools, prepared.tier), (sent.system, sent.tools, sent.tier));
-        assert!(prepared.messages.is_empty());
     });
 }

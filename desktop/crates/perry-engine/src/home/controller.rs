@@ -141,7 +141,7 @@ struct Work {
 
 type Slot<F> = RefCell<Option<Rc<F>>>;
 
-type Typing = dyn Fn(Option<Uuid>, &str);
+type Typing = dyn Fn(Option<Uuid>, &str, bool);
 
 #[derive(Default)]
 struct Hooks {
@@ -258,14 +258,14 @@ impl HomeController {
     }
 
     /// A question is being typed, in the conversation given or a new one.
-    pub fn set_on_typing(&self, on_typing: impl Fn(Option<Uuid>, &str) + 'static) {
+    pub fn set_on_typing(&self, on_typing: impl Fn(Option<Uuid>, &str, bool) + 'static) {
         *self.inner.hooks.on_typing.borrow_mut() = Some(Rc::new(on_typing));
     }
 
-    fn typing(&self, thread_id: Option<Uuid>, draft: &str) {
+    fn typing(&self, thread_id: Option<Uuid>, draft: &str, task: bool) {
         let on_typing = self.inner.hooks.on_typing.borrow().clone();
         if let Some(on_typing) = on_typing {
-            on_typing(thread_id, draft);
+            on_typing(thread_id, draft, task);
         }
     }
 
@@ -512,14 +512,7 @@ impl HomeController {
                 if !draft.is_empty() && draft != *text {
                     return true;
                 }
-                let mode = if *background {
-                    ComposerMode::Background
-                } else if only_acts(text) {
-                    ComposerMode::Task
-                } else {
-                    ComposerMode::Ask
-                };
-                self.start_conversation(text, mode);
+                self.start_conversation(text, composer_mode(text, *background));
             }
             ShellEvent::StartConversation { text } => model.on_start_conversation(text.clone()),
             ShellEvent::Send { thread, text } => model.send(*thread, text),
@@ -621,9 +614,7 @@ impl HomeController {
             if !this.accepts_input() {
                 return;
             }
-            if this.inner.model.state().composer_mode == ComposerMode::Ask {
-                this.typing(None, &text);
-            }
+            this.typing(None, &text, composer_mode(&text, false) == ComposerMode::Task);
             this.inner.welcome_draft_edited.set(true);
             if let Some(previous) = this.inner.welcome_draft_save_task.borrow().as_ref() {
                 previous.token.cancel();
@@ -813,7 +804,8 @@ impl HomeController {
             if !this.accepts_input() {
                 return;
             }
-            this.typing(Some(id), &draft);
+            // A follow-up in a conversation is always asked, never run as a task.
+            this.typing(Some(id), &draft, false);
             let saving = this.clone();
             let task = this.perform_work(false, async move {
                 let saved = match saving.store() {
@@ -1466,6 +1458,17 @@ fn target_choice((target, application): (ScreenTargetHint, String)) -> TargetCho
         },
         name,
         detail,
+    }
+}
+
+/// What submitting `text` from the composer does.
+fn composer_mode(text: &str, background: bool) -> ComposerMode {
+    if background {
+        ComposerMode::Background
+    } else if only_acts(text) {
+        ComposerMode::Task
+    } else {
+        ComposerMode::Ask
     }
 }
 

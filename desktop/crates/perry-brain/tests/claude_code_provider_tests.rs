@@ -126,6 +126,13 @@ async fn test_a_prepared_process_answers_only_a_request_that_matches_it() {
     let provider = ClaudeCodeProvider::new(&ok.path, None, None);
     let request = ModelRequest::new(vec![ModelMessage::user_text("hi")]).system("Be brief.");
     provider.prepare(&request);
+    provider.drop_spare();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!provider.is_ready(), "one dropped while still starting must not be kept");
+    provider.prepare(&request);
+    while !provider.is_ready() {
+        tokio::task::yield_now().await;
+    }
     // With the program moved away, only the process already started can answer.
     std::fs::rename(&ok.path, ok.path.with_extension("moved")).unwrap();
     assert!(drain(provider.stream(request.clone().system("Be long."))).await.is_err());

@@ -326,7 +326,8 @@ struct Inner {
     support_directory: Option<PathBuf>,
     running_threads: RefCell<BTreeSet<Uuid>>,
     accepts_runs: Cell<bool>,
-    typing: Cell<Option<(Option<Uuid>, Instant)>>,
+    typing: Cell<Option<(Option<Uuid>, bool, Instant)>>,
+    keystroke: Cell<u64>,
     loops: RefCell<HashMap<Uuid, AgentLoop>>,
     tasks: RefCell<HashMap<Uuid, Running>>,
     paused_threads: RefCell<HashSet<Uuid>>,
@@ -423,6 +424,7 @@ impl AgentCoordinatorBuilder {
                 running_threads: RefCell::default(),
                 accepts_runs: Cell::new(true),
                 typing: Cell::default(),
+                keystroke: Cell::default(),
                 loops: RefCell::default(),
                 tasks: RefCell::default(),
                 paused_threads: RefCell::default(),
@@ -577,20 +579,37 @@ impl AgentCoordinator {
         RunEvents { receiver, token: started.map(|(token, _)| token), finished: false }
     }
 
-    /// Starts Claude Code once a question is being typed, and again every 15 seconds of typing so
-    /// that the start stays ready. `thread_id` is `None` for a new conversation.
-    pub fn prepare_while_typing(&self, thread_id: Option<Uuid>, draft: &str) {
+    /// Starts Claude Code once a draft is being typed, and again every 15 seconds of typing so
+    /// that the start stays ready. `thread_id` is `None` for a new conversation; `task` says the
+    /// draft would run as one, which is told something else than a question. Changing between the
+    /// two starts a new process at most once every 2 seconds.
+    pub fn prepare_while_typing(&self, thread_id: Option<Uuid>, draft: &str, task: bool) {
+        let keystroke = self.inner.keystroke.get() + 1;
+        self.inner.keystroke.set(keystroke);
         if draft.is_empty() {
             return self.inner.typing.set(None);
         }
         let now = Instant::now();
-        if self.inner.typing.get().is_some_and(|(last, at)| last == thread_id && now - at < Duration::from_secs(15)) {
-            return;
+        if let Some((last, was_task, at)) = self.inner.typing.get() {
+            if last == thread_id && was_task == task && now - at < Duration::from_secs(15) {
+                return;
+            }
+            let wait = (at + Duration::from_secs(2)).saturating_duration_since(now);
+            if was_task != task && !wait.is_zero() {
+                let (this, draft) = (self.clone(), draft.to_owned());
+                tokio::task::spawn_local(async move {
+                    tokio::time::sleep(wait).await;
+                    if this.inner.keystroke.get() == keystroke {
+                        this.prepare_while_typing(thread_id, &draft, task);
+                    }
+                });
+                return;
+            }
         }
-        self.inner.typing.set(Some((thread_id, now)));
+        self.inner.typing.set(Some((thread_id, task, now)));
         let (this, draft) = (self.clone(), draft.to_owned());
         tokio::task::spawn_local(async move {
-            let kind = RunKind::Chat;
+            let kind = if task { RunKind::DoTask } else { RunKind::Chat };
             let thread = thread_id.and_then(|id| this.inner.threads.thread(id));
             let mode = kind.prompt_mode(thread.as_ref().is_some_and(|thread| thread.perry_id.is_some()));
             let requirement = RouteRequirement::new(kind.capabilities(), kind.tier(), None);

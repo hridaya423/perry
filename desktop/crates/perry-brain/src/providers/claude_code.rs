@@ -38,7 +38,7 @@ struct Inner {
 const SPARE_LIFE: Duration = Duration::from_secs(45);
 
 /// Everything a process is told before it knows the request. Only a request that would tell it the same may use it.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Start {
     arguments: Vec<String>,
     tools: Vec<ToolSpec>,
@@ -65,7 +65,9 @@ impl Running {
 
 struct Spare {
     start: Start,
-    running: Running,
+    /// `None` while another thread is still starting it.
+    running: Option<Running>,
+    ticket: Uuid,
     expires: Instant,
 }
 
@@ -217,7 +219,8 @@ impl ClaudeCodeProvider {
     ) -> Result<(), BrainError> {
         let id = ProviderId::new(ProviderId::CLAUDE_CODE);
         let start = self.start(&request);
-        let spare = self.spare().take_if(|spare| spare.start == start).map(|spare| spare.running);
+        // One still starting is given up: taking it here makes the starting thread end it.
+        let spare = self.spare().take_if(|spare| spare.start == start).and_then(|spare| spare.running);
         let mut running = match spare.and_then(|mut running| running.is_alive().then_some(running)) {
             Some(running) => running,
             None => self.spawn(&start)?,
@@ -307,6 +310,11 @@ impl ClaudeCodeProvider {
 
     fn spare(&self) -> MutexGuard<'_, Option<Spare>> {
         self.inner.spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether the process [`ModelProvider::prepare`] asked for has started and is being kept.
+    pub fn is_ready(&self) -> bool {
+        self.spare().as_ref().is_some_and(|spare| spare.running.is_some())
     }
 
     /// Ends the process kept ready by [`ModelProvider::prepare`].
@@ -564,18 +572,31 @@ impl ModelProvider for ClaudeCodeProvider {
 
     fn prepare(&self, request: &ModelRequest) {
         let start = self.start(request);
-        let mut slot = self.spare();
-        let kept = slot.take().filter(|spare| spare.start == start).map(|spare| spare.running);
-        let running = match kept.and_then(|mut running| running.is_alive().then_some(running)) {
-            Some(running) => running,
-            // A start that fails here fails again, with its reason shown, when the request is sent.
-            None => match self.spawn(&start) {
-                Ok(running) => running,
-                Err(_) => return,
-            },
-        };
         let expires = Instant::now() + SPARE_LIFE;
-        *slot = Some(Spare { start, running, expires });
+        let mut slot = self.spare();
+        let kept = slot.take().filter(|spare| spare.start == start);
+        let kept = kept.and_then(|mut spare| spare.running.as_mut().is_none_or(Running::is_alive).then_some(spare));
+        match kept {
+            Some(spare) => *slot = Some(Spare { expires, ..spare }),
+            None => {
+                let ticket = Uuid::new_v4();
+                *slot = Some(Spare { start: start.clone(), running: None, ticket, expires });
+                let provider = self.clone();
+                // Starting a process can take tens of milliseconds, too long for the caller's thread.
+                tokio::task::spawn_blocking(move || {
+                    let running = provider.spawn(&start);
+                    let mut slot = provider.spare();
+                    if slot.as_ref().is_some_and(|spare| spare.ticket == ticket) {
+                        match (running, slot.as_mut()) {
+                            (Ok(running), Some(spare)) => spare.running = Some(running),
+                            // A start that fails here fails again, with its reason shown, when the request is sent.
+                            _ => *slot = None,
+                        }
+                    }
+                });
+            }
+        }
+        drop(slot);
         let inner = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             tokio::time::sleep_until(expires).await;

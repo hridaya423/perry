@@ -1440,9 +1440,9 @@ impl Engine {
         let probe = core.probe.clone();
         home.set_available_targets(move || probe.available_targets());
         let (agent, brain) = (core.agent.clone(), core.brain.clone());
-        home.set_on_typing(move |thread_id, draft| {
+        home.set_on_typing(move |thread_id, draft, task| {
             if brain.model_choice() == perry_contract::state::brain::ModelChoice::ClaudeCode {
-                agent.prepare_while_typing(thread_id, draft);
+                agent.prepare_while_typing(thread_id, draft, task);
             }
         });
         let weak = self.weak();
