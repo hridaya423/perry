@@ -259,6 +259,7 @@ struct State {
     runtime_commands: Vec<perry_contract::state::brain::RuntimeCommandRow>,
     runtime_summary: String,
     setup_refresh: u64,
+    discovery_id: u64,
     codex: Lazy<CodexAppServerProvider>,
     claude_code: Lazy<ClaudeCodeProvider>,
     claude_code_checked: Option<ClaudeCheck>,
@@ -292,7 +293,7 @@ pub struct BrainOptions {
     pub data_loader: Arc<dyn HttpDataLoading>,
     pub acp_search_paths: Vec<String>,
     pub defaults: Arc<dyn Defaults>,
-    pub discover_local_models: DiscoverLocalModels,
+    pub discover_local_models: Option<DiscoverLocalModels>,
     pub codex_factory: Option<CodexFactory>,
     pub open_authentication_url: OpenUrl,
     /// The system language model; `None` answers on-device requests with the bundled local brain.
@@ -334,7 +335,7 @@ impl BrainOptions {
             data_loader: Arc::new(perry_brain::http::ReqwestLineStreaming::shared()),
             acp_search_paths: AcpAgent::search_paths(),
             defaults,
-            discover_local_models: Arc::new(|| Box::pin(async { LocalServerDiscovery::default().discover().await })),
+            discover_local_models: None,
             codex_factory: None,
             open_authentication_url: Arc::new(|_| false),
             on_device_model: None,
@@ -412,6 +413,7 @@ impl BrainController {
             acp_agent,
             setup_states: MODEL_CHOICES.into_iter().map(|choice| (choice, SetupState::Unchecked)).collect(),
             setup_refresh: 0,
+            discovery_id: 0,
             runtime_commands: Vec::new(),
             runtime_summary: String::new(),
             codex: Lazy::Unset,
@@ -1033,17 +1035,38 @@ impl BrainController {
     }
 
     pub async fn refresh(&self) {
-        let generation = {
-            let state = self.state();
+        self.refresh_with(|| {}).await;
+    }
+
+    pub(crate) async fn refresh_with(&self, publish: impl FnOnce()) {
+        let id = {
+            let mut state = self.state();
             if !state.accepts_setup {
                 return;
             }
-            state.setup_generation
+            state.discovery_id += 1;
+            (state.discovery_id, state.setup_generation)
         };
-        let discovered = (self.inner.options.discover_local_models)().await;
+        let current = |state: &State| {
+            state.accepts_setup && (state.discovery_id, state.setup_generation) == id && !cancel::is_cancelled()
+        };
+        let discovered = if let Some(discover) = &self.inner.options.discover_local_models {
+            discover().await
+        } else {
+            LocalServerDiscovery::default()
+                .discover_with(|models| {
+                    let mut state = self.state();
+                    if current(&state) && state.local_models.is_empty() && !models.is_empty() {
+                        state.local_models = models.to_vec();
+                        drop(state);
+                        publish();
+                    }
+                })
+                .await
+        };
         let codex = {
             let mut state = self.state();
-            if !state.accepts_setup || state.setup_generation != generation || cancel::is_cancelled() {
+            if !current(&state) {
                 return;
             }
             state.local_models = discovered;
@@ -1067,7 +1090,7 @@ impl BrainController {
             None => CodexAccountStatus::Unknown,
         };
         let mut state = self.state();
-        if !state.accepts_setup || state.setup_generation != generation || cancel::is_cancelled() {
+        if !current(&state) {
             return;
         }
         state.account = status;
