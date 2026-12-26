@@ -33,9 +33,11 @@
 
   type Request = { action: "record" | "list" } | { action: "run" | "delete"; id: string };
   let request = $state<Request | null>(null);
-  const state = $derived(app.state!);
-  const busy = $derived(state.session.state.kind !== "idle" || state.home.working_threads.length > 0 ||
-    state.background_tasks.running_count > 0 || state.notch.entries.some(entry => entry.card.kind === "routine_review"));
+  const snapshot = $derived(app.state!);
+  const busy = $derived(snapshot.session.state.kind !== "idle" || snapshot.home.working_threads.length > 0 ||
+    snapshot.background_tasks.running_count > 0 ||
+    snapshot.background_tasks.records.some(task => task.needs_ok !== null || task.file_to_approve !== null) ||
+    snapshot.notch.entries.some(entry => entry.priority === "approval" || entry.card.kind === "routine_review"));
   const command = $derived(draft.trim().match(/^(?:please +)?(record (?:a (?:new )?)?routine|(?:list|show) (?:my )?routines)[.!]?$/i)?.[1]);
 
   function confirm() {
@@ -157,10 +159,10 @@
   <div class="routines scroll t-body" role="group" aria-label="Routines">
     {#if request.action === "list"}
       <div class="row">
-        <strong>{state.home.routines.length ? "Saved routines" : "No saved routines yet."}</strong>
+        <strong>{snapshot.home.routines.length ? "Saved routines" : "No saved routines yet."}</strong>
         <InkButton size="small" tier="secondary" label="Close" onclick={() => request = null} />
       </div>
-      {#each state.home.routines as routine (routine.id)}
+      {#each snapshot.home.routines as routine (routine.id)}
         <div class="row">
           <span>{routine.name}</span>
           <InkButton size="small" tier="secondary" label="Run" disabled={busy} onclick={() => request = { action: "run", id: routine.id }} />
@@ -169,7 +171,7 @@
       {/each}
     {:else}
       {@const pending = request}
-      {@const selected = state.home.routines.find(entry => "id" in pending && entry.id === pending.id)}
+      {@const selected = snapshot.home.routines.find(entry => "id" in pending && entry.id === pending.id)}
       {#if request.action === "record"}
         <strong>Record a routine?</strong>
         <div>Perry will capture your clicks and typing. You can review the steps before saving.</div>

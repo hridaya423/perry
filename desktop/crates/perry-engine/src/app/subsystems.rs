@@ -661,8 +661,7 @@ impl Engine {
                         let Some(this) = Self::upgrade(&answer) else { return };
                         this.inner.notch.remove(id);
                         if reply == perry_contract::card::NotchAnswer::ShowMe {
-                            let routines = this.features_ref().routines.clone();
-                            tokio::task::spawn_local(async move { routines.begin_recording().await });
+                            this.request_recording();
                         }
                     }),
                 );
@@ -1830,6 +1829,7 @@ impl Engine {
     /// `AppController.dismiss`.
     pub fn dismiss(&self) {
         let (core, features, interaction) = (self.core_ref(), self.features_ref(), self.interaction_ref());
+        features.routines.cancel_recording_request();
         if features.guide.dismiss_if_active() {
             return;
         }
@@ -2188,14 +2188,47 @@ impl Engine {
         true
     }
 
-    fn can_start_routine(&self) -> bool {
+    fn request_recording(&self) {
+        if self.routine_available(false) {
+            let weak = self.weak();
+            self.features_ref()
+                .routines
+                .request_recording(move || Self::upgrade(&weak).is_some_and(|engine| engine.routine_available(false)));
+        }
+    }
+
+    fn routine_available(&self, continuing_review: bool) -> bool {
+        use perry_contract::card::{NotchCard, NotchPriority};
         let core = self.core_ref();
-        *self.inner.session.borrow().state() == SessionState::Idle
+        let features = self.features_ref();
+        let available = *self.inner.session.borrow().state() == SessionState::Idle
             && !core.foreground.supervisor_active()
             && !core.foreground.start_is_in_flight()
             && !self.maintenance().is_erasure_in_progress()
-            && self.inner.store.read(|app| app.home.working_threads.is_empty())
-            && self.features().is_some_and(|features| !features.background.has_running_tasks())
+            && self.inner.store.read(|app| {
+                app.home.working_threads.is_empty()
+                    && !app.notch.entries.iter().any(|entry| {
+                        entry.priority == NotchPriority::Approval
+                            || (!continuing_review && matches!(entry.card, NotchCard::RoutineReview))
+                    })
+            })
+            && !features.background.has_running_tasks()
+            && features.background.awaiting_approval_count() == 0
+            && !features.routines.is_recording();
+        if !available {
+            let message = "Finish the current task, approval or recording before changing or running a routine.";
+            self.set_status(message);
+            if continuing_review {
+                use crate::notch::dialog::{DialogSpec, NotchDialog};
+                let mut dialog = DialogSpec::new(message, vec![]);
+                dialog.cancel_title = "Dismiss".into();
+                dialog.priority = NotchPriority::Routine;
+                NotchDialog::new(dialog, &self.inner.notch).present();
+            } else {
+                self.present_failure(message, None);
+            }
+        }
+        available
     }
 
     fn route_feature(&self, event: &ShellEvent) -> bool {
@@ -2231,7 +2264,14 @@ impl Engine {
             ShellEvent::GuideStop => {
                 features.guide.dismiss_if_active();
             }
+            ShellEvent::RoutineRun | ShellEvent::RoutineSaveAndTry if !self.routine_available(true) => {}
+            ShellEvent::RoutineRunLibrary { .. } | ShellEvent::RoutineRemove { .. }
+                if !self.routine_available(false) => {}
             ShellEvent::RoutineStopRecording => {
+                features.routines.cancel_recording_request();
+                if !features.routines.is_recording() {
+                    return true;
+                }
                 let routines = features.routines.clone();
                 tokio::task::spawn_local(async move { routines.stop_recording_for_review().await });
             }
@@ -2244,17 +2284,8 @@ impl Engine {
             ShellEvent::RoutineEdit { name, parameterized, values } => {
                 features.routines.edit(name, parameterized, values)
             }
-            ShellEvent::RoutineToggleRecording => {
-                let weak = self.weak();
-                features.routines.toggle_recording(move || {
-                    Self::upgrade(&weak).is_some_and(|engine| engine.can_start_routine())
-                });
-            }
-            ShellEvent::RoutineRunLibrary { id } => {
-                if self.can_start_routine() && !features.routines.is_recording() {
-                    features.routines.run_by_id(*id);
-                }
-            }
+            ShellEvent::RoutineToggleRecording => self.request_recording(),
+            ShellEvent::RoutineRunLibrary { id } => features.routines.run_by_id(*id),
             ShellEvent::RoutineRemove { id } => {
                 features.routines.remove(*id);
                 self.inner.home.refresh_routines();
@@ -2270,7 +2301,10 @@ impl Engine {
                     ShellEvent::PermDragEnded { accepted } => guide.drag_ended(*accepted),
                     ShellEvent::PermReopenSettings => guide.reopen_settings(),
                     ShellEvent::PermRestart => guide.restart(),
-                    _ => guide.close(),
+                    _ => {
+                        features.routines.cancel_recording_request();
+                        guide.close();
+                    }
                 }
             }
             event => return self.route_onboarding(&features.onboarding, event),
@@ -2377,7 +2411,10 @@ impl Engine {
                 match event {
                     ShellEvent::TaskPause => core.foreground.pause(),
                     ShellEvent::TaskResume => core.foreground.resume(),
-                    _ => core.foreground.cancel(),
+                    _ => {
+                        self.features_ref().routines.cancel_recording_request();
+                        core.foreground.cancel();
+                    }
                 }
                 true
             }

@@ -172,49 +172,54 @@ impl RoutineLibraryController {
         }
     }
 
-    pub(crate) fn toggle_recording(&self, available: impl Fn() -> bool + 'static) {
-        let this = self.clone();
-        if self.is_recording() {
-            tokio::task::spawn_local(async move { this.stop_recording_for_review().await });
+    pub(crate) fn cancel_recording_request(&self) {
+        if let Some(id) = self.inner.recording_request.take() {
+            self.inner.services.notch.remove(id);
+        }
+    }
+
+    pub(crate) fn request_recording(&self, available: impl Fn() -> bool + 'static) {
+        if (self.inner.hooks.input_monitoring_granted)() {
+            self.start_recording();
             return;
         }
-        let request = Uuid::new_v4();
+        use crate::notch::dialog::{DialogSpec, NotchDialog};
+        let mut dialog = DialogSpec::new("Waiting for Input Monitoring permission to start recording.", vec![]);
+        let request = dialog.id;
         self.inner.recording_request.set(Some(request));
-        tokio::task::spawn_local(async move {
-            let current = || this.inner.recording_request.get() == Some(request);
-            this.begin_recording_if(|| current() && available()).await;
-            if current() {
-                this.inner.recording_request.set(None);
+        let weak = self.weak();
+        dialog.on_clear_source = Rc::new(move || {
+            if let Some(inner) = weak.upgrade()
+                && inner.recording_request.get() == Some(request)
+            {
+                inner.recording_request.set(None);
             }
         });
-    }
-
-    pub async fn begin_recording(&self) {
-        self.begin_recording_if(|| true).await;
-    }
-
-    async fn begin_recording_if(&self, available: impl Fn() -> bool) {
-        if self.is_recording() || !available() {
-            return;
-        }
-        if !(self.inner.hooks.input_monitoring_granted)() {
-            match (self.inner.hooks.guide_input_monitoring)().await {
+        NotchDialog::new(dialog, &self.inner.services.notch).present();
+        let this = self.clone();
+        tokio::task::spawn_local(async move {
+            let current = || this.inner.recording_request.get() == Some(request);
+            if !current() {
+                return;
+            }
+            let grant = (this.inner.hooks.guide_input_monitoring)().await;
+            if !current() {
+                return;
+            }
+            this.cancel_recording_request();
+            match grant {
+                GrantStatus::Granted if available() => this.start_recording(),
                 GrantStatus::Granted => {}
                 GrantStatus::NeedsRelaunch => {
                     let message = "Input Monitoring is on. Restart Perry, then start the recording again.";
-                    self.set_status(message);
-                    self.speak(message);
-                    return;
+                    this.set_status(message);
+                    this.speak(message);
                 }
                 GrantStatus::NotGranted => {
-                    self.set_status("I need Input Monitoring to see your typing, so I have not started recording.");
-                    return;
+                    this.set_status("I need Input Monitoring to see your typing, so I have not started recording.");
                 }
             }
-        }
-        if available() && !self.is_recording() {
-            self.start_recording();
-        }
+        });
     }
 
     pub fn stop(&self) {
@@ -276,7 +281,6 @@ impl RoutineLibraryController {
     }
 
     pub async fn stop_recording_for_review(&self) {
-        self.inner.recording_request.set(None);
         let Some(recorder) = self.inner.recorder.borrow().clone() else { return };
         let demonstration = recorder.stop().await;
         *self.inner.recorder.borrow_mut() = None;
@@ -341,7 +345,7 @@ impl RoutineLibraryController {
     }
 
     pub fn discard_pending_review(&self) {
-        self.inner.recording_request.set(None);
+        self.cancel_recording_request();
         *self.inner.pending_routine.borrow_mut() = None;
         *self.inner.pending_run.borrow_mut() = None;
         let recorder = self.inner.recorder.borrow_mut().take();
