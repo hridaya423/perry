@@ -55,6 +55,13 @@
   const root = $derived(appState.settings.preferences.workspace_root);
   const blocked = system === "windows" ? ["Bitwarden", "Credential Manager", "Dashlane", "Keeper", "LastPass", "1Password"] : ["Bitwarden", "Dashlane", "KeePassXC", "Keeper", "LastPass", "1Password", "Seahorse"];
   let reporting = $state(false);
+  const calendar = $derived(appState.settings.calendar);
+  const calendarDetail = $derived(
+    calendar.failure ? pcKeys(calendar.failure)
+      : calendar.access === "unavailable"
+        ? system === "linux" ? "Perry reads GNOME Calendar and Evolution, and neither is running." : "Windows isn’t sharing a calendar with Perry on this PC."
+        : system === "linux" ? "Lets Perry read your events in GNOME Calendar and Evolution." : "Lets Perry read the events on this PC.",
+  );
 </script>
 
 <Scroll>
@@ -73,6 +80,15 @@
       {/each}
     </Card>
   {/if}
+  <Card>
+    <Row title="Calendar" detail={calendarDetail}>
+      {#if calendar.access === "granted"}
+        <StatusMark kind="ok" />
+      {:else if calendar.access !== "unavailable"}
+        <InkButton tier="secondary" size="small" label={calendar.asking ? "Turning on…" : "Turn on"} aria-label="Turn on Calendar" disabled={calendar.asking} onclick={() => dispatch({ type: "connect_calendar" })} />
+      {/if}
+    </Row>
+  </Card>
   <Card title="Cloud brains" footer="Screenshots are sent as they are. Brains on this PC always see the real details.">
     <Toggle title="Hide personal details" detail="Before a message leaves this PC, Perry swaps names, emails, phone numbers, card numbers, addresses and keys for placeholders. Perry puts the real details back in the reply." on={appState.settings.preferences.hide_personal_details} key="perry.privacy.hidePersonalDetails" />
   </Card>
