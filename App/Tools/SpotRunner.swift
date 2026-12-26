@@ -472,10 +472,25 @@ struct SpotRunner {
         func follows(_ one: WindowEyes.SeenText, _ next: WindowEyes.SeenText) -> Bool {
             abs(one.box.midX - next.box.midX) <= 4 && (-2..<min(one.box.height, next.box.height) * 0.5).contains(next.box.minY - one.box.maxY) && abs(one.box.height - next.box.height) < 6
         }
+        // Keep OCR order across neighboring columns so the first matching continuation still wins.
+        var columns: [Int: [WindowEyes.SeenText]] = [:]
+        func column(_ text: WindowEyes.SeenText) -> Int? {
+            Int(exactly: (text.box.midX / 8).rounded(.down))
+        }
+        if texts.count >= 128 {
+            for text in texts {
+                guard let x = column(text) else { continue }
+                for key in [x &- 1, x, x &+ 1] { columns[key, default: []].append(text) }
+            }
+        }
+        func nearby(_ text: WindowEyes.SeenText) -> [WindowEyes.SeenText] {
+            guard !columns.isEmpty, let x = column(text) else { return texts }
+            return columns[x] ?? []
+        }
         func saying(_ name: String) -> [CGRect] {
             let wanted = PreparedText.key(name), exact = texts.filter { PreparedText.key($0.text) == wanted }
-            let alone = exact.filter { text in !texts.contains { follows($0, text) || follows(text, $0) } }
-            let wrapped = texts.compactMap { first in texts.first { follows(first, $0) && PreparedText.key("\(first.text) \($0.text)") == wanted }.map { first.box.union($0.box) } }
+            let alone = exact.filter { text in !nearby(text).contains { follows($0, text) || follows(text, $0) } }
+            let wrapped = texts.compactMap { first in nearby(first).first { follows(first, $0) && PreparedText.key("\(first.text) \($0.text)") == wanted }.map { first.box.union($0.box) } }
             return (wrapped + (alone.isEmpty ? exact : alone).map(\.box)).map { $0.offsetBy(dx: origin.x, dy: origin.y) }
                 .sorted { abs($0.midY - $1.midY) > 4 ? $0.midY < $1.midY : $0.minX < $1.minX }
         }
