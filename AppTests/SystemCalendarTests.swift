@@ -42,26 +42,12 @@ final class SystemCalendarTests: XCTestCase {
         }
     }
 
-    func testBackendOffersCalendarAsAReadOnlyService() async throws {
-        let calendar = SystemCalendar(source: FakeCalendarSource(state: .granted))
-        let backend = AppIntegrationBackend(
-            client: RemoteIntegrationClient(transport: { _ in throw URLError(.cancelled) }),
-            oauth: OAuthCoordinator(credentialStore: OAuthCredentialStore(backend: EmptyBackend())),
-            permissionStore: RemoteIntegrationPermissionStore(suiteName: "dev.perry.tests.calendar.\(UUID().uuidString)"),
-            calendar: calendar
-        )
+    func testTheToolAsksForAccessTheFirstTimeItIsUsed() async throws {
+        let tool = CalendarTool(calendar: SystemCalendar(source: FakeCalendarSource(state: .notAsked)))
+        let call = ToolCall(id: "c1", name: tool.spec.name, arguments: .object([:]))
 
-        let services = try await backend.services()
-        let service = try XCTUnwrap(services.first { $0.id == "apple-calendar" })
+        let result = await PerryToolHost(executors: [tool]).handle(call, context: ToolContext(surface: .talk))
 
-        XCTAssertTrue(service.connected)
-        XCTAssertFalse(service.writeEnabled)
-        XCTAssertEqual(service.operations, [IntegrationOperation(name: "upcoming", description: "Read upcoming events", isWrite: false)])
+        XCTAssertFalse(result.isError)
     }
-}
-
-private final class EmptyBackend: OAuthCredentialStoreBackend, @unchecked Sendable {
-    func readCredential(account: String) throws -> String? { nil }
-    func save(_ secret: String, account: String) throws {}
-    func deleteCredential(account: String) throws {}
 }

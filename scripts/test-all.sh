@@ -58,15 +58,18 @@ case "$LANE" in all | quick) rm -rf "$LOGS" ;; esac
 mkdir -p "$LOGS"
 rm -f "$LOGS"/*.failed "$LOGS"/*.summary
 
+# Every suite counts as failed until it passes, so a run that can't write (a full disk) is never green.
+expect() { touch "$LOGS/$1.failed" || { echo "test-all: can't write to $LOGS" >&2; exit 2; }; }
+
 # Each suite writes its own summary, so suites that run at the same time don't mix their lines.
 run() {
     local name="$1" started=$SECONDS
     shift
     if "$@" > "$LOGS/$name.log" 2>&1; then
-        { echo "== $name ($((SECONDS - started))s) =="; grep -E "Executed [0-9]+ tests|^ok |^CHANGED |^app-tests: " "$LOGS/$name.log" | tail -3; } > "$LOGS/$name.summary"
+        { echo "== $name ($((SECONDS - started))s) =="; grep -E "Executed [0-9]+ tests?|^ok |^CHANGED |^app-tests: " "$LOGS/$name.log" | tail -3; } > "$LOGS/$name.summary"
+        [ ! -s "$LOGS/$name.summary" ] || rm -f "$LOGS/$name.failed"
     else
-        { echo "== $name ($((SECONDS - started))s) FAILED =="; grep -E "error: -\[|error:|Executed [0-9]+ tests|^CHANGED |^app-tests: |^failed: " "$LOGS/$name.log" | tail -20; } > "$LOGS/$name.summary"
-        touch "$LOGS/$name.failed"
+        { echo "== $name ($((SECONDS - started))s) FAILED =="; grep -E "error: -\[|error:|Executed [0-9]+ tests?|^CHANGED |^app-tests: |^failed: " "$LOGS/$name.log" | tail -20; } > "$LOGS/$name.summary"
     fi
     cat "$LOGS/$name.summary"
 }
@@ -170,6 +173,11 @@ lane_packages() {
     wait
 }
 
+[ "$checks" = 0 ] || expect agent-run-controls
+for package in $packages; do expect "$package"; done
+[ "$app" = 0 ] || expect PerryTests
+[ -z "${packages// /}" ] && [ "$app" = 0 ] || expect test-budget
+
 started=$SECONDS
 [ "$checks" = 0 ] || run agent-run-controls verification/agent-run-controls/check.sh &
 [ -z "${packages// /}" ] || lane_packages &
@@ -180,7 +188,7 @@ timed=()
 for package in $packages; do timed+=("$LOGS/$package.log"); done
 [ "$app" = 0 ] || timed+=("$LOGS/PerryTests.log")
 if [ "${#timed[@]}" -gt 0 ]; then
-    check_budget "${timed[@]}" || touch "$LOGS/test-budget.failed"
+    check_budget "${timed[@]}" && rm -f "$LOGS/test-budget.failed"
 fi
 
 failed="$(cd "$LOGS" && ls *.failed 2>/dev/null | sed 's/\.failed$//' | tr '\n' ' ')"

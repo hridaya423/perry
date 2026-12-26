@@ -5,6 +5,12 @@ import os
 import PerryBrain
 import PerryCore
 
+protocol KeyDeleting {
+    func deleteChecked(account: String) throws
+}
+
+extension KeychainStore: KeyDeleting {}
+
 protocol NeuralVoice: Sendable {
     var spellsNumbers: Bool { get }
     func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error>
@@ -106,6 +112,7 @@ final class NeuralSpeechPlayer {
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
     var onIdle: () -> Void = {}
+    var onAudible: () -> Void = {}
     var onError: (String) -> Void = { _ in }
     var onFailure: (String, Error) -> Void = { _, _ in }
 
@@ -262,7 +269,10 @@ final class NeuralSpeechPlayer {
         if !engine.isRunning {
             do { try engine.start() } catch { return onError(error.localizedDescription) }
         }
-        if pendingBuffers == 0 { PerfMark.mark("talk.speak.audible") }
+        if pendingBuffers == 0 {
+            PerfMark.mark("talk.speak.audible")
+            onAudible()
+        }
         for start in stride(from: 0, to: pcm.count, by: Self.pieceBytes) {
             let piece = pcm.dropFirst(start).prefix(Self.pieceBytes)
             let frames = AVAudioFrameCount(piece.count / 2)
@@ -523,8 +533,8 @@ extension VoiceService: Identifiable {
         return try? keychain.readChecked(account: RealtimeProvider(.openAI).keychainAccount)
     }
 
-    func removeStoredKey(keychain: any OAuthCredentialStoreBackend = KeychainStore()) throws {
-        try keychain.deleteCredential(account: keyAccount)
+    func removeStoredKey(keychain: any KeyDeleting = KeychainStore()) throws {
+        try keychain.deleteChecked(account: keyAccount)
         Self.noteKeyChanged()
     }
 

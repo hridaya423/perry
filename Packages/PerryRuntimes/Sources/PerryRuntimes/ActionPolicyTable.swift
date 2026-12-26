@@ -4,7 +4,6 @@ import PerryCore
 public enum ResourceClaim: Hashable, Sendable {
     case workspace(URL)
     case application(bundleID: String)
-    case integration(accountID: String)
 }
 
 public struct ActionPolicy: Sendable, Equatable {
@@ -34,13 +33,6 @@ extension ExecutableAction.Operation {
                 minimumApproval: .plan,
                 reversible: false,
                 claims: [.application(bundleID: window.bundleID.lowercased())]
-            )
-        case .integration(let accountID, _):
-            return ActionPolicy(
-                trustTier: .orange,
-                minimumApproval: .action,
-                reversible: false,
-                claims: [.integration(accountID: accountID)]
             )
         case .shell(let workspace, _, _, _):
             return ActionPolicy(
@@ -74,13 +66,12 @@ extension ExecutableAction.Operation {
 
 extension ExecutableAction.Operation {
     public enum Kind: String, Sendable, Hashable, CaseIterable {
-        case computer, integration, shell, transform, askUser
+        case computer, shell, transform, askUser
     }
 
     public var kind: Kind {
         switch self {
         case .computer: return .computer
-        case .integration: return .integration
         case .shell: return .shell
         case .transform: return .transform
         case .askUser: return .askUser
@@ -92,18 +83,15 @@ public enum ExecutionPlanValidator {
     public struct Capabilities: Sendable {
         public var supportedOperations: Set<ExecutableAction.Operation.Kind>
         public var workspace: URL?
-        public var integrationAccounts: Set<String>
         public var maxActionTimeout: TimeInterval
 
         public init(
             supportedOperations: Set<ExecutableAction.Operation.Kind>,
             workspace: URL? = nil,
-            integrationAccounts: Set<String> = [],
             maxActionTimeout: TimeInterval = 600
         ) {
             self.supportedOperations = supportedOperations
             self.workspace = workspace
-            self.integrationAccounts = integrationAccounts
             self.maxActionTimeout = maxActionTimeout
         }
     }
@@ -128,10 +116,6 @@ public enum ExecutionPlanValidator {
                 case .workspace(let workspace):
                     guard workspace.resolvingSymlinksInPath().standardizedFileURL.path == allowedWorkspace else {
                         throw ExecutablePlanError.invalid("action claims a workspace outside this executor's binding")
-                    }
-                case .integration(let accountID):
-                    guard capabilities.integrationAccounts.contains(accountID) else {
-                        throw ExecutablePlanError.invalid("action writes through an unconfigured integration account")
                     }
                 case .application:
                     break

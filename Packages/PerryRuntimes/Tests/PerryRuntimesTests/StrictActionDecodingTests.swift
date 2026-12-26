@@ -11,10 +11,6 @@ final class StrictActionDecodingTests: XCTestCase {
                 window: .init(bundleID: "com.apple.TextEdit", processID: 11, windowID: 22),
                 command: .hotkey(key: "s", modifiers: [.command, .shift], target: nil)
             ),
-            .integration(
-                accountID: "slack-account",
-                command: .slackSendMessage(channelID: "C123", text: "Keep this exact text")
-            ),
             .shell(
                 workspace: workspace,
                 executable: .init(
