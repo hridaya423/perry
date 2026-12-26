@@ -590,7 +590,7 @@ public struct PerryBodyShape: Shape {
 final class PerryCharacterMotion {
     private var lastPosition: CGPoint?
     private var lastSampleTime: TimeInterval = 0
-    private var lastMoveTime: TimeInterval = 0
+    private(set) var lastMoveTime: TimeInterval = 0
     private var velocity: CGVector = .zero
     private var acceleration: CGVector = .zero
     private var mood: PerryMood?
@@ -633,6 +633,49 @@ final class PerryCharacterMotion {
     var isMoving: Bool { hypot(velocity.dx, velocity.dy) > 4 }
 }
 
+/// Frame times for a resting bird: every frame for a second after it moves, then only the times
+/// its pose changes until it falls asleep.
+struct PerryRestingSchedule: TimelineSchedule {
+    static let settleLength: TimeInterval = 1
+    static let frame: TimeInterval = 1.0 / 15
+
+    let position: CGPoint
+    let motion: PerryCharacterMotion
+    let reduceMotion: Bool
+    let paused: Bool
+
+    func entries(from start: Date, mode: TimelineScheduleMode) -> Entries {
+        Entries(schedule: self, start: start.timeIntervalSinceReferenceDate)
+    }
+
+    struct Entries: Sequence, IteratorProtocol {
+        let schedule: PerryRestingSchedule
+        let start: TimeInterval
+        var last: TimeInterval?
+
+        mutating func next() -> Date? {
+            if last != nil, schedule.paused { return nil }
+            last = last.map { schedule.time(after: $0, start: start) } ?? start
+            return last.map(Date.init(timeIntervalSinceReferenceDate:))
+        }
+    }
+
+    private func time(after previous: TimeInterval, start: TimeInterval) -> TimeInterval {
+        if previous < start + Self.settleLength {
+            return previous + (reduceMotion ? 1.0 / 8 : 1.0 / 60)
+        }
+        let sleep = motion.lastMoveTime + PerryCharacterRig.sleepAfter
+        guard previous < sleep else { return previous + (reduceMotion ? 1.0 / 8 : Self.frame) }
+        guard !reduceMotion else { return sleep }
+        let shown = PerryCharacterRig.wingbeat(at: previous)
+        var tick = (previous / Self.frame).rounded(.down) + 1
+        while tick * Self.frame < sleep, PerryCharacterRig.wingbeat(at: tick * Self.frame) == shown { tick += 1 }
+        // SwiftUI can deliver a date seconds late after a long gap, which would delay falling asleep.
+        let step = previous > sleep - 8 ? previous + 0.25 : sleep
+        return min(tick * Self.frame, sleep, step)
+    }
+}
+
 private struct PerryCharacterPausedKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -664,16 +707,27 @@ public struct PerryCharacter: View {
     }
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: frameInterval, paused: paused)) { context in
-            let rig = motion.rig(
-                at: context.date.timeIntervalSinceReferenceDate,
-                position: position,
-                mood: mood,
-                micLevel: micLevel,
-                reduceMotion: reduceMotion
-            )
-            PerryCharacterView(pose: pose(rig), size: size)
+        if mood == .resting {
+            TimelineView(PerryRestingSchedule(position: position, motion: motion, reduceMotion: reduceMotion, paused: paused)) { context in
+                // A move can redraw before the new schedule supplies its date.
+                frame(at: max(context.date, Date()))
+            }
+        } else {
+            TimelineView(.animation(minimumInterval: frameInterval, paused: paused)) { context in
+                frame(at: context.date)
+            }
         }
+    }
+
+    private func frame(at date: Date) -> PerryCharacterView {
+        let rig = motion.rig(
+            at: date.timeIntervalSinceReferenceDate,
+            position: position,
+            mood: mood,
+            micLevel: micLevel,
+            reduceMotion: reduceMotion
+        )
+        return PerryCharacterView(pose: pose(rig), size: size)
     }
 
     private func pose(_ rig: PerryCharacterRig) -> PerryCharacterPose {
@@ -685,7 +739,7 @@ public struct PerryCharacter: View {
     private var frameInterval: TimeInterval {
         if reduceMotion { return 1.0 / 8 }
         switch mood {
-        case .resting, .sleeping: return motion.isMoving ? 1.0 / 60 : 1.0 / 15
+        case .resting, .sleeping: return motion.isMoving ? 1.0 / 60 : PerryRestingSchedule.frame
         // Every frame has macOS put the whole screen together again, which costs the app being worked on a fifth of the GPU at 60 a second.
         case .thinking, .working, .needsYou: return motion.isMoving ? 1.0 / 60 : 1.0 / 20
         case .listening, .speaking: return 1.0 / 30

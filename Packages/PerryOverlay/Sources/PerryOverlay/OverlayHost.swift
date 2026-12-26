@@ -155,6 +155,11 @@ public class OverlayWindowManager {
     /// later state deltas only redraw a warm window.
     private func present(_ host: OverlayHost) {
         host.attachContent()
+        // Replaces a fade out that is still running.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            host.window.animator().alphaValue = 1
+        }
         guard !host.hasPresented else {
             host.window.orderFrontRegardless()
             return
@@ -197,7 +202,8 @@ public class OverlayWindowManager {
             for window in windowsToFade {
                 window.animator().alphaValue = 0
             }
-        }, completionHandler: {
+        }, completionHandler: { [weak self] in
+            guard self?.supervisorState?.overlayVisible != true else { return }
             for window in windowsToFade {
                 window.orderOut(nil)
                 window.alphaValue = 1
@@ -206,7 +212,7 @@ public class OverlayWindowManager {
     }
 
     public func isShowingOverlay() -> Bool {
-        return hosts.values.contains { $0.window.isVisible }
+        return supervisorState?.overlayVisible == true
     }
 
     private func refreshOverlayWindowsForCurrentScreens() {
@@ -217,7 +223,7 @@ public class OverlayWindowManager {
             hosts[key] = nil
             presented.remove(key)
         }
-        guard let state = supervisorState else { return }
+        guard let state = supervisorState, state.overlayVisible else { return }
         showOverlay(onScreens: NSScreen.screens, state: state)
     }
 }

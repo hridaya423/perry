@@ -370,7 +370,8 @@ final class AppSubsystems {
             stopSpatialMonitoring: { [unowned self] in self.spatial.stopMonitoring() },
             stopGuideObservation: { [unowned self] in self.guideCoordinator.stopClickObservation() },
             makeConfirmer: { [weak app = app] in app?.makeConfirmer() ?? InteractiveConfirmer(controller: nil) },
-            routineVerified: { [unowned self] id in self.routineLibrary.recordVerifiedRun(id) }
+            routineVerified: { [unowned self] id in self.routineLibrary.recordVerifiedRun(id) },
+            taskFinished: { [weak app = app] in app?.retireOverlayAfterTask() }
         )
         return ForegroundTaskController(
             sessionController: app.sessionController,
