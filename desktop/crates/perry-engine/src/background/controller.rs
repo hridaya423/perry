@@ -474,6 +474,10 @@ impl BackgroundTaskController {
     }
 
     pub fn queue(&self, goal: &str) {
+        self.queue_with_receipt(goal, None);
+    }
+
+    pub(crate) fn queue_with_receipt(&self, goal: &str, queued: Option<tokio::sync::oneshot::Sender<()>>) {
         if self.erasing() {
             self.set_status("I’m finishing a data erase.");
             return;
@@ -510,6 +514,9 @@ impl BackgroundTaskController {
                         return;
                     }
                     this.start(&record, None);
+                    if let Some(queued) = queued {
+                        let _ = queued.send(());
+                    }
                     this.set_status(&format!("Queued {trimmed} as a background task."));
                     this.refresh_records();
                 }

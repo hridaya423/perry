@@ -60,7 +60,7 @@ pub struct ComposerStarts {
     /// `AppController.startGuiding(goal:)`.
     pub start_guiding: Rc<dyn Fn(String)>,
     /// `BackgroundTaskController.queue(goal:)`.
-    pub queue_background: Rc<dyn Fn(String)>,
+    pub queue_background: Rc<dyn Fn(String, tokio::sync::oneshot::Sender<()>)>,
 }
 
 impl ComposerStarts {
@@ -498,6 +498,16 @@ impl HomeController {
         let model = &self.inner.model;
         match event {
             ShellEvent::NewDraftChanged { text } => model.update_new_draft(text),
+            ShellEvent::SubmitComposer { text, background } => {
+                let mode = if *background {
+                    ComposerMode::Background
+                } else if only_acts(text) {
+                    ComposerMode::Task
+                } else {
+                    ComposerMode::Ask
+                };
+                self.start_conversation(text, mode);
+            }
             ShellEvent::StartConversation { text } => model.on_start_conversation(text.clone()),
             ShellEvent::Send { thread, text } => model.send(*thread, text),
             ShellEvent::DraftChanged { thread, text } => model.draft_changed(*thread, text),
@@ -756,7 +766,8 @@ impl HomeController {
         let weak = self.weak();
         model.set_on_start_conversation(move |text| {
             let Some(this) = Self::upgrade(&weak) else { return };
-            this.start_conversation(&text);
+            let mode = this.inner.model.state().composer_mode;
+            this.start_conversation(&text, mode);
         });
 
         let weak = self.weak();
@@ -925,29 +936,49 @@ impl HomeController {
         });
     }
 
-    fn start_conversation(&self, text: &str) {
+    fn start_conversation(&self, text: &str, mode: ComposerMode) {
         let model = &self.inner.model;
         if !self.accepts_input() || model.state().is_creating_conversation || perry_core::text::trim(text).is_empty() {
             return;
         }
-        let mode = model.state().composer_mode;
-        let composer = self.inner.composer.borrow().clone();
-        if mode != ComposerMode::Ask
-            && let Some(composer) = composer
-        {
+        if mode != ComposerMode::Ask {
+            let Some(composer) = self.inner.composer.borrow().clone() else {
+                model.set_composer_notice(Some("I couldn’t start this task. Try again.".into()));
+                return;
+            };
             let goal = perry_core::text::trim(text).to_owned();
-            if mode != ComposerMode::Background && composer.start_is_blocked() {
+            if mode == ComposerMode::Background {
+                let (queued, receipt) = tokio::sync::oneshot::channel();
+                model.update(|state| state.is_creating_conversation = true);
+                (composer.queue_background)(goal, queued);
+                let draft = text.to_owned();
+                let weak = self.weak();
+                tokio::task::spawn_local(async move {
+                    let success = receipt.await.is_ok();
+                    let Some(this) = Self::upgrade(&weak) else { return };
+                    let model = &this.inner.model;
+                    model.update(|state| state.is_creating_conversation = false);
+                    if !success {
+                        model.set_composer_notice(Some("I couldn’t queue this background task. Try again.".into()));
+                    } else if model.state().new_conversation_draft == draft {
+                        model.update(|state| state.composer_mode = ComposerMode::Ask);
+                        model.update_new_draft("");
+                    }
+                });
+                return;
+            }
+            if composer.start_is_blocked() {
                 model.set_composer_notice(Some("I’m still working on something. Stop it first, or wait.".into()));
                 return;
             }
+            let target = model.state().new_conversation_target.clone();
             model.set_composer_notice(None);
             model.update(|state| state.composer_mode = ComposerMode::Ask);
             model.update_new_draft("");
-            match mode {
-                ComposerMode::Guide => (composer.start_guiding)(goal),
-                ComposerMode::Task => composer.foreground.start(&goal, None, None),
-                ComposerMode::Background => (composer.queue_background)(goal),
-                ComposerMode::Ask => {}
+            if mode == ComposerMode::Guide {
+                (composer.start_guiding)(goal);
+            } else {
+                composer.foreground.start(&goal, None, target);
             }
             return;
         }
@@ -1425,4 +1456,47 @@ fn target_choice((target, application): (ScreenTargetHint, String)) -> TargetCho
         name,
         detail,
     }
+}
+
+// SpokenSteps.onlyActs, restricted to unambiguous typed commands. Unknown clauses stay in Chat.
+fn only_acts(text: &str) -> bool {
+    use perry_guide::guide_support::{GuideIntentParser, Intent};
+    if text.contains(['?', '？'])
+        || matches!(GuideIntentParser::parse(text), Intent::Guide { .. } | Intent::ShowEverything { .. })
+    {
+        return false;
+    }
+    let lower = text
+        .trim()
+        .trim_end_matches(['!', '.'])
+        .to_lowercase()
+        .replace('’', "'")
+        .replace([',', ';', ':', '!', '\n', '\r'], " then ");
+    let mut needs_action = true;
+    for word in lower.split_whitespace() {
+        let token = word.trim_matches(|c: char| !c.is_alphanumeric());
+        match token {
+            "and" | "then" | "next" => {
+                needs_action = true;
+                continue;
+            }
+            "please" if needs_action => continue,
+            "actually" | "wait" | "no" | "not" | "don't" | "dont" | "never" | "instead" | "cancel" | "undo"
+            | "sorry" | "scratch" | "if" | "unless" | "when" | "until" | "after" | "before" | "or" | "without"
+            | "except" | "maybe" | "but" | "how" | "what" | "what's" | "which" | "who" | "who's" | "whose" | "why"
+            | "where" | "should" | "could" | "would" | "tell" | "work" | "calculate" | "find" | "check" | "look"
+            | "read" | "figure" | "ask" | "summarize" | "summarise" | "explain" | "describe" | "see" | "say" | "is"
+            | "are" | "does" | "did" | "do" | "can" | "draw" | "highlight" | "circle" | "annotate" | "cannot"
+            | "whether" | "guide" | "teach" => return false,
+            "open" | "launch" | "start" | "click" | "tap" | "press" | "hit" | "choose" | "select" | "pick"
+            | "switch" | "go" | "jump" | "take" | "bring" | "stop" | "play" | "pause" | "resume" | "reset" | "type"
+            | "write" | "enter" | "search" | "turn" | "set" | "make" | "create" | "add" | "scroll" | "close"
+            | "send" | "reply" | "delete" | "remove" | "save" | "copy" | "paste" | "drag" | "move" | "rename"
+            | "download" | "give" | "put" | "change" | "draft" | "fill" => (),
+            _ if needs_action || token.ends_with("n't") => return false,
+            _ => (),
+        }
+        needs_action = word.ends_with('.');
+    }
+    !needs_action
 }

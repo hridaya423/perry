@@ -24,7 +24,7 @@ fn refused_start(harness: &Harness, directory: &TempDir) -> HomeController {
         session: harness.session.clone(),
         foreground: harness.controller.clone(),
         start_guiding: Rc::new(|_| panic!("A refused start must not guide")),
-        queue_background: Rc::new(|_| {}),
+        queue_background: Rc::new(|_, _| {}),
     }));
     harness.wake();
     common::start_ask(
@@ -48,6 +48,15 @@ fn test_refused_do_start_keeps_the_draft_and_mode() {
         assert_eq!(model.state().composer_mode, ComposerMode::Task);
         assert_eq!(model.state().new_conversation_draft, "tidy my desktop");
         assert!(model.state().composer_notice.is_some());
+        assert!(model.state().pending_questions().is_empty());
+        model.update(|state| state.composer_mode = ComposerMode::Ask);
+        model.update_new_draft("Open Settings");
+        home.handle(&perry_contract::event::ShellEvent::SubmitComposer {
+            text: "Open Settings".into(),
+            background: false,
+        });
+        assert!(model.state().composer_notice.is_some());
+        assert_eq!(model.state().new_conversation_draft, "Open Settings");
         assert!(model.state().pending_questions().is_empty());
         model.update_new_draft("tidy my desktop now");
         assert!(model.state().composer_notice.is_none());

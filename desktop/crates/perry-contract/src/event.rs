@@ -132,6 +132,10 @@ pub enum ShellEvent {
     NewDraftChanged {
         text: String,
     },
+    SubmitComposer {
+        text: String,
+        background: bool,
+    },
     StartConversation {
         text: String,
     },

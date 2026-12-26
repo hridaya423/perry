@@ -22,7 +22,7 @@ fn test_do_mode_chip_sends_the_composer_text_to_the_foreground_agent() {
             session: harness.session.clone(),
             foreground: harness.controller.clone(),
             start_guiding: Rc::new(|_| panic!("Do mode must not guide")),
-            queue_background: Rc::new(|_| panic!("Do mode must not queue")),
+            queue_background: Rc::new(|_, _| panic!("Do mode must not queue")),
         }));
         let model = home.model();
         harness.wake();

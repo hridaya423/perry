@@ -702,9 +702,9 @@ impl Engine {
                     this.start_guiding(&goal);
                 }
             }),
-            queue_background: Rc::new(move |goal| {
+            queue_background: Rc::new(move |goal, queued| {
                 if let Some(this) = Self::upgrade(&queueing) {
-                    this.features_ref().background.queue(&goal);
+                    this.features_ref().background.queue_with_receipt(&goal, Some(queued));
                 }
             }),
         }));
