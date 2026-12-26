@@ -32,6 +32,7 @@ pub struct SystemNotifier {
 impl SystemNotifier {
     pub fn new(app_user_model_id: &str, display_name: &str) -> ServiceResult<Self> {
         set_string(&format!(r"Software\Classes\AppUserModelId\{app_user_model_id}"), "DisplayName", display_name)?;
+        crate::com::keep_open();
         let notifier =
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_user_model_id)).map_err(failed)?;
         Ok(Self { notifier, toasts: Mutex::new(Vec::new()), subscribers: Arc::new(Subscribers::default()) })

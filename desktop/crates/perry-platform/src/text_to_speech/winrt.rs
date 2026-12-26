@@ -12,6 +12,7 @@ use crate::service::{Events, ServiceError, ServiceResult};
 pub struct WindowsTextToSpeech;
 
 fn synthesize(text: &str, voice: Option<&str>, rate: f64) -> ::windows::core::Result<Vec<u8>> {
+    crate::com::keep_open();
     let synthesizer = SpeechSynthesizer::new()?;
     if let Some(voice) = voice
         && let Some(found) = SpeechSynthesizer::AllVoices()?.into_iter().find(|info| info.Id().is_ok_and(|id| id == voice))
@@ -30,6 +31,7 @@ fn synthesize(text: &str, voice: Option<&str>, rate: f64) -> ::windows::core::Re
 
 impl TextToSpeech for WindowsTextToSpeech {
     fn voices(&self) -> Vec<Voice> {
+        crate::com::keep_open();
         let Ok(voices) = SpeechSynthesizer::AllVoices() else { return Vec::new() };
         voices
             .into_iter()
