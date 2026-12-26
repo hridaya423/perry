@@ -17,19 +17,23 @@
   import Conversation from "./Conversation.svelte";
   import MoreMenu from "./MoreMenu.svelte";
   import Tasks from "./Tasks.svelte";
-  import Routines from "./Routines.svelte";
-  import Files from "./Files.svelte";
-  import Suggestions from "./Suggestions.svelte";
   import History from "./History.svelte";
   import HelperEditor from "./HelperEditor.svelte";
   import WhatsNew from "./WhatsNew.svelte";
   import UnsavedInputs from "./UnsavedInputs.svelte";
   import Settings from "../settings/Settings.svelte";
-  import { pageTitle as settingsTitle } from "../settings/pages.ts";
 
   const state = $derived(app.state!);
   const home = $derived(state.home);
-  const selection = $derived(home.sidebar_selection);
+  const selection = $derived.by(() => {
+    const current = home.sidebar_selection;
+    if (current?.kind === "files" || current?.kind === "suggestions" || current?.kind === "routines") return null;
+    return current;
+  });
+  const tasks = $derived(state.background_tasks);
+  const unfinished = $derived(tasks.records.filter(task =>
+    task.is_running || task.can_resume || task.needs_ok || task.file_to_approve || task.recovery
+  ));
   const preferences = $derived(state.settings.preferences);
   let shell = $state<HTMLDivElement | null>(null);
   let sidebar = $state<HTMLDivElement>();
@@ -61,7 +65,9 @@
   async function closeDrawer() {
     drawer = false;
     await tick();
-    shell?.querySelector<HTMLButtonElement>(".search-trigger button")?.focus();
+    const trigger = shell?.querySelector<HTMLButtonElement>(".search-trigger button");
+    if (trigger) trigger.focus();
+    else composer?.focus();
   }
 
   async function focusSearch() {
@@ -69,11 +75,6 @@
     await tick();
     search?.focus();
     search?.select();
-  }
-
-  function send(text: string, mode: "ask" | "background") {
-    dispatch({ type: "composer_mode", mode });
-    dispatch({ type: "start_conversation", text });
   }
 
   let composer = $state<ReturnType<typeof Composer>>();
@@ -97,10 +98,7 @@
         return thread?.title || "New conversation";
       case "history": return "History";
       case "tasks": return "Tasks";
-      case "routines": return "Routines";
-      case "files": return "Files";
-      case "suggestions": return "Suggestions";
-      case "settings": return settingsTitle(preferences.settings_tab);
+      case "settings": return "Settings";
       case "whats_new": return "What’s new";
       case "perry_editor": return home.perrys.find((perry) => perry.id === selection.id)?.name ?? "New helper";
       default: return "Perry";
@@ -153,9 +151,12 @@
 <svelte:window {onkeydown} />
 
 {#snippet navigation()}
-  <div class="search-trigger"><WindowControl icon="magnifyingglass" label="Search conversations" title="Search conversations (Ctrl+F)" onclick={focusSearch} /></div>
-  <WindowControl icon="clock.fill" label="History" title="History (Ctrl+5)" onclick={() => select({ kind: "history" })} />
-  <WindowControl icon="gearshape" label="Settings" onclick={() => select({ kind: "settings" })} />
+  {#if home.threads.length || home.perrys.length || tasks.records.length}
+    <div class="search-trigger"><WindowControl icon="bubble.left" label="Chats" title="Chats (Ctrl+F)" onclick={focusSearch} /></div>
+  {/if}
+  <WindowControl icon="gearshape" label="Settings" title="Settings (Ctrl+,)" onclick={() => select({ kind: "settings" })} />
+  <MoreMenu />
+  <WindowControl icon="xmark" label="Close" onclick={() => dispatch({ type: "collapse_notch" })} />
 {/snippet}
 
 <div class="workspace" bind:this={shell}>
@@ -190,13 +191,11 @@
           </div>
         {/if}
         <div class="group">
-          <div class="group-head">
-            <span class="t-meta secondary-text">Helpers</span>
-            <button class="pressable plus" title="New helper: its own job, schedule, and memory" aria-label="New helper" onclick={() => select({ kind: "perry_editor", id: null })}><Icon name="plus" size={11} /></button>
-          </div>
-          {#if !home.perrys.length}
-            <button class="rail thread t-secondary secondary-text new-helper" title="Make a helper for a job you repeat" onclick={() => select({ kind: "perry_editor", id: null })}>New helper</button>
+          <button class="rail thread t-body" onclick={() => select({ kind: "history" })}>History</button>
+          {#if tasks.records.length || tasks.persistence_error}
+            <button class="rail thread t-body" onclick={() => select({ kind: "tasks" })}>Saved tasks</button>
           {/if}
+          {#if home.perrys.length}<div class="t-meta secondary-text group-title">Helpers</div>{/if}
           {#each home.perrys as perry (perry.id)}
             <button class="rail helper" title="{perry.name}&#10;{perry.job}" onclick={() => { drawer = false; dispatch({ type: "select_perry", id: perry.id }); }}>
               <Character size={22} />
@@ -221,7 +220,6 @@
       <div class="page" in:pageIn>
         {#if selection === null}
           <div class="resting">
-            <div class="controls">{@render navigation()}<MoreMenu /><WindowControl icon="xmark" label="Close" onclick={() => dispatch({ type: "collapse_notch" })} /></div>
             <div class="center">
               <div class="hello">
                 <Character size={46} face={home.new_conversation_draft.trim() ? "focused" : "happy"} gaze={[0, 1]} />
@@ -229,6 +227,7 @@
                   <div class="t-display">{greeting(state.onboarding.interview?.facts.name ?? "")}</div>
                   <div class="hint t-body secondary-text">{gestureVerb(preferences.talk_gesture)} <Keycap keys={keys(preferences.talk_gesture)} /> to talk</div>
                 </div>
+                <div class="controls">{@render navigation()}</div>
               </div>
               <div class="compose">
                 <Composer
@@ -238,8 +237,8 @@
                   focusOnAppear
                   talkGesture={preferences.talk_gesture}
                   onchange={(text) => dispatch({ type: "new_draft_changed", text })}
-                  onsend={(text) => send(text, "ask")}
-                  onbackground={(text) => send(text, "background")}
+                  onsend={(text) => dispatch({ type: "submit_composer", text, background: false })}
+                  onbackground={(text) => dispatch({ type: "submit_composer", text, background: true })}
                   onvoice={() => dispatch({ type: "click_start", for_reply: false })}
                 />
                 {#if !home.threads.length}
@@ -254,6 +253,26 @@
                 {/if}
                 {#if home.composer_notice}<div class="notice t-body" role="status"><StatusMark kind="attention" /> {pcKeys(home.composer_notice)}</div>{/if}
               </div>
+              {#if tasks.persistence_error}
+                <button class="rail thread t-body" onclick={() => select({ kind: "tasks" })}>Couldn’t read saved tasks. View details</button>
+              {:else if unfinished.length}
+                <div class="group" aria-label="Unfinished tasks" role="group">
+                  {#each unfinished.slice(0, 3) as task (task.id)}
+                    <div class="task">
+                      <button class="rail thread grow" onclick={() => select({ kind: "tasks" })}>
+                        <span class="t-body">{task.goal}</span>
+                        <span class="t-secondary secondary-text">{pcKeys(task.recovery?.title || task.needs_ok || task.message || task.state)}</span>
+                      </button>
+                      {#if task.is_running}
+                        <WindowControl icon="stop.fill" label="Stop task {task.goal}" onclick={() => dispatch({ type: "bg_cancel", id: task.id })} />
+                      {/if}
+                    </div>
+                  {/each}
+                  {#if unfinished.length > 3}
+                    <button class="rail thread t-secondary" onclick={() => select({ kind: "tasks" })}>{unfinished.length - 3} more</button>
+                  {/if}
+                </div>
+              {/if}
             </div>
             {#if home.unsaved_inputs.length}
               <div class="unsaved"><UnsavedInputs /></div>
@@ -262,9 +281,13 @@
         {:else}
           <div class="focused">
             <header class="page-head">
-              <WindowControl icon="square.and.pencil" label="New conversation" onclick={() => select(null)} />
+              <WindowControl icon="chevron.left" label="Back" title="Back (Ctrl+[)" onclick={() => select(null)} />
               <span class="t-title page-title" title={title}>{title}</span>
-              <div class="controls">{@render navigation()}<MoreMenu /><WindowControl icon="xmark" label="Close" onclick={() => dispatch({ type: "collapse_notch" })} /></div>
+              {#if selection.kind !== "settings"}
+                <WindowControl icon="square.and.pencil" label="New conversation" title="New conversation (Ctrl+N)" onclick={() => select(null)} />
+                <WindowControl icon="gearshape" label="Settings" onclick={() => select({ kind: "settings" })} />
+              {/if}
+              <WindowControl icon="xmark" label="Close" onclick={() => dispatch({ type: "collapse_notch" })} />
             </header>
             <div class="rule"></div>
             <div class="page-body">
@@ -275,9 +298,6 @@
                   <div class="placeholder secondary-text">Pick a conversation</div>
                 {/if}
               {:else if selection.kind === "tasks"}<Tasks />
-              {:else if selection.kind === "routines"}<Routines />
-              {:else if selection.kind === "files"}<Files />
-              {:else if selection.kind === "suggestions"}<Suggestions />
               {:else if selection.kind === "history"}<History />
               {:else if selection.kind === "perry_editor"}<HelperEditor id={selection.id} />
               {:else if selection.kind === "whats_new"}<WhatsNew />
@@ -296,7 +316,6 @@
   .workspace { flex: 1; min-height: 0; display: flex; position: relative; }
   .conversations { display: flex; flex-direction: column; position: absolute; inset: 0 auto 0 0; z-index: 2; width: min(300px, 90%); padding-block: 14px; background: var(--canvas); }
   .scrim { position: absolute; inset: 0; z-index: 1; background: #0006; }
-  .search-trigger { margin-right: auto; }
   .search input { outline: none; }
   .search:focus-within { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent); }
   .search-row { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
@@ -307,12 +326,9 @@
   .threads { flex: 1; min-height: 0; padding: 10px 4px; display: flex; flex-direction: column; gap: 14px; mask-image: linear-gradient(#000 calc(100% - 20px), transparent); -webkit-mask-image: linear-gradient(#000 calc(100% - 20px), transparent); }
   .group { display: flex; flex-direction: column; gap: 2px; }
   .group-title { padding: 0 8px 2px; }
-  .group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 2px; }
-  .plus { color: var(--icon); width: 20px; height: 20px; display: grid; place-items: center; }
   .thread { min-width: 0; text-align: left; padding: 5px 8px; border-radius: var(--radius-control); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .thread:focus-visible { outline-offset: -2px; }
   .active-dot { display: inline-block; vertical-align: 2px; margin-right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-  .new-helper { padding: 4px 8px; }
   .helper { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius-control); text-align: left; }
   .helper-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -321,10 +337,11 @@
   .storage-error { display: flex; gap: 8px; align-items: flex-start; margin: 8px 16px 0; padding: 10px; border-radius: var(--radius-control); background: var(--surface); }
   .page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .resting { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-  .controls { display: flex; gap: 2px; justify-content: flex-end; }
-  .resting > .controls { padding: 12px 14px 0; }
-  .center { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; justify-content: safe center; gap: 22px; width: 100%; max-width: 564px; margin: 0 auto; padding: 12px 32px 20px; box-sizing: border-box; }
+  .controls { display: flex; gap: 2px; justify-content: flex-end; margin-left: auto; align-self: flex-start; }
+  .center { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; justify-content: safe center; gap: 14px; width: 100%; max-width: 596px; margin: 0 auto; padding: 12px 24px 20px; box-sizing: border-box; }
   .hello { display: flex; align-items: center; gap: 16px; }
+  .task { display: flex; align-items: center; gap: 8px; }
+  .task span { display: block; overflow: hidden; text-overflow: ellipsis; }
   .hello :global(svg) { flex: none; }
   .greeting { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; }
   .hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -339,10 +356,12 @@
   .placeholder { margin: auto; }
   @container (max-width: 435px) {
     .center { padding-inline: 16px; }
+    .hello { gap: 8px; }
+    .greeting .t-display { font-size: 20px; }
   }
   @container (max-width: 371px) {
-    .hello { gap: 8px; }
-    .greeting .t-display { font-size: 22px; }
+    .hello { flex-wrap: wrap; }
+    .controls { order: -1; width: 100%; }
     .example { padding-inline: 4px; }
   }
 </style>
