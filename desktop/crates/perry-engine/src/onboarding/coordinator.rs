@@ -391,7 +391,8 @@ impl OnboardingCoordinator {
             self.inner.listening_stopped.set(false);
             return self.leave_first_goal();
         }
-        if self.inner.listening_stopped.get() {
+        // Only an explicitly opened interview uses hands-free follow-up.
+        if self.inner.listening_stopped.get() || self.director().and_then(|director| director.interview()).is_none() {
             return;
         }
         let saved = self.saved_goal();
