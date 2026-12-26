@@ -453,15 +453,9 @@ impl HomeController {
             return;
         }
         let model = &self.inner.model;
-        let capture = {
-            let state = model.state();
-            state.new_conversation_draft.is_empty() || state.new_conversation_target.is_none()
-        };
-        if capture {
-            let capture_target = self.inner.hooks.capture_target.borrow().clone();
-            let target = capture_target.and_then(|capture| capture());
-            model.update(|state| state.new_conversation_target = target);
-        }
+        let capture_target = self.inner.hooks.capture_target.borrow().clone();
+        let target = capture_target.and_then(|capture| capture());
+        model.update(|state| state.new_conversation_target = target);
         if let Some(selection) = selection {
             model.update(|state| state.sidebar_selection = Some(selection));
         }
@@ -773,7 +767,7 @@ impl HomeController {
             if !this.accepts_input() {
                 return false;
             }
-            let target = this.inner.model.state().conversation_targets.get(&thread_id).cloned();
+            let target = this.inner.model.state().new_conversation_target.clone();
             let input = this.accept_input(&text, Some(thread_id), None, waiting_input_id);
             this.set_conversation_target(input.thread_id, target.clone());
             this.submit_home_input(input, target, None);
@@ -1172,10 +1166,8 @@ impl HomeController {
             thread_id,
             Some(PendingQuestion { text: text.clone(), turn_index, input_id: Some(input.request.id) }),
         );
-        let target = spatial.as_ref().map(SpatialContext::target).or_else(|| {
-            let state = model.state();
-            state.conversation_targets.get(&thread_id).cloned().or_else(|| state.new_conversation_target.clone())
-        });
+        let target =
+            spatial.as_ref().map(SpatialContext::target).or_else(|| model.state().new_conversation_target.clone());
         model.update(|state| state.sidebar_selection = Some(Selection::Thread { id: thread_id }));
         self.set_conversation_target(thread_id, target.clone());
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -1303,13 +1295,7 @@ impl HomeController {
             return;
         }
         let model = &self.inner.model;
-        let replace = {
-            let state = model.state();
-            state.new_conversation_draft.is_empty() || state.new_conversation_target.is_none()
-        };
-        if replace {
-            model.update(|state| state.new_conversation_target = target);
-        }
+        model.update(|state| state.new_conversation_target = target);
         let this = self.clone();
         self.perform_work(false, async move {
             this.restore_welcome_draft().await;
