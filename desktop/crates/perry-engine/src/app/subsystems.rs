@@ -1778,6 +1778,7 @@ impl Engine {
             self.inner.home.model(),
             needs_you,
             &features.background.records(),
+            |id| features.background.is_running(id),
             parked,
             Date::now(),
         );

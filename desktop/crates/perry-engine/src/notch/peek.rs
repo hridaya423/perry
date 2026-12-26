@@ -3,8 +3,10 @@
 use perry_contract::card::{NotchEntry, NotchPriority};
 use perry_contract::state::notch::{PeekRow, PeekRowKind};
 use perry_core::date::Date;
-use perry_guide::task_record::TaskRecord;
+use perry_core::task_id::TaskId;
+use perry_guide::task_record::{TaskLifecycleState, TaskRecord};
 
+use crate::background::recovery_notice::BackgroundTaskRecoveryNotice;
 use crate::home::model::HomeModel;
 
 fn row(id: impl Into<String>, kind: PeekRowKind, title: impl Into<String>, status: impl Into<String>) -> PeekRow {
@@ -37,16 +39,39 @@ pub fn build(
     home: &HomeModel,
     needs_you: Option<PeekRow>,
     background: &[TaskRecord],
+    is_running: impl Fn(&TaskId) -> bool,
     setup_parked: bool,
     now: Date,
 ) -> Vec<PeekRow> {
-    let running = background.iter().filter(|record| !record.is_terminal()).map(|record| {
-        row(
-            record.id.to_string(),
-            PeekRowKind::Task { working: true },
-            record.goal().to_owned(),
-            "Working in the background",
-        )
-    });
-    home.peek_rows(needs_you, setup_parked, running.take(2).collect(), now)
+    let mut attention = Vec::new();
+    let mut ordinary = Vec::new();
+    for record in background {
+        let owned = is_running(&record.id);
+        let (rows, status, working) = if let Some(notice) = BackgroundTaskRecoveryNotice::new(record, owned) {
+            (&mut attention, notice.title(), false)
+        } else if record.is_terminal() {
+            continue;
+        } else if record.workspace_action_to_approve().is_some() || record.checkpoint.is_awaiting_approval() {
+            (&mut attention, "Needs your OK", false)
+        } else {
+            if ordinary.len() == 2 {
+                continue;
+            }
+            let status = match record.state {
+                TaskLifecycleState::Queued => "Queued",
+                TaskLifecycleState::Ready => "Ready",
+                TaskLifecycleState::Paused => "Paused",
+                TaskLifecycleState::Running if owned => "Working in the background",
+                TaskLifecycleState::Running => "Saved",
+                _ => continue,
+            };
+            (&mut ordinary, status, owned && record.state == TaskLifecycleState::Running)
+        };
+        rows.push(row(record.id.to_string(), PeekRowKind::Task { working }, record.goal(), status));
+        if attention.len() == 2 {
+            break;
+        }
+    }
+    attention.extend(ordinary.into_iter().take(2 - attention.len()));
+    home.peek_rows(needs_you, setup_parked, attention, now)
 }
