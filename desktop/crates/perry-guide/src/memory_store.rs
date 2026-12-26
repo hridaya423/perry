@@ -332,14 +332,12 @@ impl MemoryStore {
         };
         let is_standing = |record: &MemoryRecord| record.category == Category::AboutYou && record.expires_at.is_none();
         let standing: Vec<MemoryRecord> = recalled.iter().filter(|record| is_standing(record)).cloned().collect();
-        let rest = Self::ranked(
-            recalled.iter().filter(|record| !is_standing(record)).cloned().collect(),
-            query,
-            self.embedder.as_ref(),
-        );
         let mut chosen: Vec<MemoryRecord> = standing[standing.len().saturating_sub(limit)..].to_vec();
         let room = 8.min(limit as i64 - standing.len() as i64).max(0) as usize;
-        chosen.extend(rest.into_iter().take(room));
+        if room > 0 {
+            let rest = recalled.into_iter().filter(|record| !is_standing(record)).collect();
+            chosen.extend(Self::ranked(rest, query, self.embedder.as_ref()).into_iter().take(room));
+        }
         if chosen.is_empty() {
             return None;
         }
@@ -356,6 +354,9 @@ impl MemoryStore {
 
     /// Newest first; with a query and an embedder that answers, nearest in meaning first.
     pub fn ranked(records: Vec<MemoryRecord>, query: Option<&str>, embedder: &dyn TextEmbedder) -> Vec<MemoryRecord> {
+        if records.len() < 2 {
+            return records;
+        }
         let mut recent = records;
         recent.sort_by(|a, b| b.created_at.since_reference.total_cmp(&a.created_at.since_reference));
         let Some(query) = query.filter(|query| !query.is_empty()) else { return recent };
