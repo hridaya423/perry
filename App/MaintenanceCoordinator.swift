@@ -1,4 +1,5 @@
 import AppKit
+import PerryBrain
 import PerryGuide
 
 @MainActor
@@ -278,6 +279,7 @@ extension AppController {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        AntigravityProvider.stopAll()
         PerfMark.flush()
         subsystems.planMemory.flush()
         if GrantMonitor.reopensOnQuit { GrantMonitor.reopenAfterQuit() }

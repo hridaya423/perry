@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -33,10 +34,24 @@ struct Conversation {
     consumed: usize,
 }
 
-type ToolJob = (JsonRpcIncomingRequest, JsonRpcConnection);
+struct ToolJob(Option<(JsonRpcIncomingRequest, JsonRpcConnection)>);
+
+impl Drop for ToolJob {
+    fn drop(&mut self) {
+        if let Some((request, connection)) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = connection.respond_error(request.id, -32000, "The turn is no longer active").await;
+            });
+        }
+    }
+}
 
 struct TurnContext {
-    turn_id: Mutex<Option<String>>,
+    turn_id: watch::Sender<Option<String>>,
+    notes: mpsc::UnboundedSender<Option<JsonRpcNotification>>,
+    owner: cancel::CancelToken,
     sink: Mutex<Option<EventSink>>,
     done: watch::Sender<bool>,
     image_files: Mutex<Vec<PathBuf>>,
@@ -72,13 +87,23 @@ impl TurnContext {
         let mut tools = guard(&self.tools);
         if tools.is_none() {
             let (sender, mut receiver) = mpsc::unbounded_channel::<ToolJob>();
+            let mut started = self.turn_id.subscribe();
             let context = Arc::downgrade(self);
             let worker = cancel::spawn(async move {
-                while let Some((request, connection)) = receiver.recv().await {
+                let Ok(turn) = started.wait_for(Option::is_some).await.map(|id| id.clone()) else { return };
+                while let Some(mut job) = receiver.recv().await {
                     if cancel::is_cancelled() {
                         return;
                     }
                     let (Some(provider), Some(context)) = (provider.upgrade(), context.upgrade()) else { return };
+                    let (request, connection) = job.0.take().unwrap();
+                    let active = request.params.at("threadId").str().and_then(|id| provider.context(id));
+                    if !active.is_some_and(|active| Arc::ptr_eq(&active, &context))
+                        || request.params.at("turnId").str() != turn.as_deref()
+                    {
+                        let _ = connection.respond_error(request.id, -32000, "The turn is no longer active").await;
+                        continue;
+                    }
                     Inner::handle_tool_call(&provider, &context, request, connection).await;
                 }
             });
@@ -98,17 +123,11 @@ impl TurnContext {
 }
 
 #[derive(Default)]
-struct TurnIdentity {
-    thread_id: Option<String>,
-    turn_id: Option<String>,
-    connection: Option<JsonRpcConnection>,
-}
-
-#[derive(Default)]
 struct State {
     monitor_task: Option<TaskHandle<()>>,
     monitored: Option<JsonRpcConnection>,
     turns: HashMap<String, Arc<TurnContext>>,
+    busy: HashSet<String>,
     conversations: HashMap<String, Conversation>,
 }
 
@@ -141,39 +160,81 @@ fn wire_tool_name(index: usize, name: &str) -> String {
     format!("perry_{index}_{}", safe.chars().take(48).collect::<String>())
 }
 
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn start_timeout(method: &str) -> BrainError {
+    provider_error(
+        ModelProviderErrorKind::Unavailable,
+        format!("Codex did not acknowledge {method} within 10 seconds."),
+    )
+}
+
+fn interrupt(connection: JsonRpcConnection, thread_id: String, turn_id: String) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current()
+        && let Some(slot) = connection.interrupt_slot()
+    {
+        runtime.spawn(async move {
+            let _slot = slot;
+            let params =
+                JsonValue::object([("threadId", JsonValue::string(thread_id)), ("turnId", JsonValue::string(turn_id))]);
+            let _ = connection.send_request("turn/interrupt", params).await;
+        });
+    }
+}
+
+// Only the reply survives Stop or timeout. Never send the start again.
+struct PendingTurn {
+    reply: Option<futures::future::BoxFuture<'static, Result<JsonValue, BrainError>>>,
+    connection: JsonRpcConnection,
+    thread_id: String,
+}
+
+impl Drop for PendingTurn {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let connection = self.connection.clone();
+            let thread_id = self.thread_id.clone();
+            runtime.spawn(async move {
+                if let Ok(result) = reply.await
+                    && let Some(id) = result.at("turn").at("id").str()
+                {
+                    interrupt(connection, thread_id, id.to_owned());
+                }
+            });
+        }
+    }
+}
+
 struct TurnGuard {
     inner: Arc<Inner>,
-    identity: Arc<Mutex<TurnIdentity>>,
-    completed: bool,
+    key: Option<String>,
+    registered: Option<(String, Arc<TurnContext>)>,
+    interrupt: Option<(JsonRpcConnection, String)>,
+}
+
+impl TurnGuard {
+    fn unregister(&mut self) {
+        if let Some((thread_id, context)) = self.registered.take() {
+            let mut state = guard(&self.inner.state);
+            if state.turns.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &context)) {
+                state.turns.remove(&thread_id);
+            }
+            drop(state);
+            context.cleanup();
+            if let Some((connection, turn_id)) = self.interrupt.take() {
+                interrupt(connection, thread_id, turn_id);
+            }
+        }
+    }
 }
 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
-        let (thread_id, turn_id, connection) = {
-            let identity = guard(&self.identity);
-            (identity.thread_id.clone(), identity.turn_id.clone(), identity.connection.clone())
-        };
-        if !self.completed
-            && let (Some(thread_id), Some(turn_id), Some(connection)) = (thread_id.clone(), turn_id, connection)
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            runtime.spawn(async move {
-                let _ = connection
-                    .request(
-                        "turn/interrupt",
-                        JsonValue::object([
-                            ("threadId", JsonValue::string(thread_id)),
-                            ("turnId", JsonValue::string(turn_id)),
-                        ]),
-                    )
-                    .await;
-            });
-        }
-        if let Some(thread_id) = thread_id {
-            let context = guard(&self.inner.state).turns.remove(&thread_id);
-            if let Some(context) = context {
-                context.cleanup();
-            }
+        self.unregister();
+        if let Some(key) = &self.key {
+            guard(&self.inner.state).busy.remove(key);
         }
     }
 }
@@ -272,15 +333,14 @@ impl CodexAppServerProvider {
     fn make_stream(&self, request: ModelRequest, execute_tool: Option<ToolExecutionHandler>) -> EventStream {
         let inner = self.inner.clone();
         event_stream(move |sink| async move {
-            let identity = Arc::new(Mutex::new(TurnIdentity::default()));
-            let mut turn = TurnGuard { inner: inner.clone(), identity: identity.clone(), completed: false };
-            let (done, mut finished) = watch::channel(false);
-            let outcome = inner.run(request, &identity, execute_tool, sink, done).await;
-            if outcome.is_ok() {
-                let _ = finished.wait_for(|finished| *finished).await;
+            let key = request.conversation_key.clone();
+            if let Some(key) = &key
+                && !guard(&inner.state).busy.insert(key.clone())
+            {
+                return Err(provider_error(ModelProviderErrorKind::Unavailable, "Codex conversation is busy"));
             }
-            turn.completed = true;
-            outcome
+            let mut turn = TurnGuard { key, inner: inner.clone(), registered: None, interrupt: None };
+            inner.run(request, &mut turn, execute_tool, sink).await
         })
     }
 }
@@ -289,10 +349,9 @@ impl Inner {
     async fn run(
         self: &Arc<Self>,
         request: ModelRequest,
-        identity: &Mutex<TurnIdentity>,
+        turn: &mut TurnGuard,
         execute_tool: Option<ToolExecutionHandler>,
         sink: EventSink,
-        done: watch::Sender<bool>,
     ) -> Result<(), BrainError> {
         let connection = self.process.connection().await?;
         cancel::check()?;
@@ -304,8 +363,12 @@ impl Inner {
                 tool_names.insert(wire_tool_name(index, &tool.name), tool.name.clone());
             }
         }
+        let (done, mut finished) = watch::channel(false);
+        let (notes, mut notifications) = mpsc::unbounded_channel();
         let context = Arc::new(TurnContext {
-            turn_id: Mutex::new(None),
+            notes,
+            owner: cancel::current().unwrap_or_default(),
+            turn_id: watch::Sender::new(None),
             sink: Mutex::new(Some(sink)),
             done,
             image_files: Mutex::new(Vec::new()),
@@ -313,46 +376,52 @@ impl Inner {
             execute_tool,
             tools: Mutex::new(None),
         });
-        struct Unregistered(Option<Arc<TurnContext>>);
-        impl Drop for Unregistered {
-            fn drop(&mut self) {
-                if let Some(context) = self.0.take() {
-                    context.cleanup();
-                }
-            }
-        }
-        let mut unregistered = Unregistered(Some(context.clone()));
-
         let key = request.conversation_key.clone();
-        let mut conversation = key.as_ref().and_then(|key| {
-            guard(&self.state).conversations.get(key).map(|existing| {
-                (existing.thread_id.clone(), existing.system.clone(), existing.tools.clone(), existing.consumed)
-            })
-        });
-        let mut may_retry = true;
+        let mut conversation = key.as_ref().and_then(|key| guard(&self.state).conversations.remove(key));
         loop {
             let reuse = conversation
                 .as_ref()
-                .is_some_and(|(_, system, tools, _)| *system == request.system && *tools == request.tools);
+                .is_some_and(|previous| previous.system == request.system && previous.tools == request.tools);
             let (thread_id, consumed) = match &conversation {
-                Some((thread_id, _, _, consumed)) if reuse => {
-                    (thread_id.clone(), (*consumed).min(request.messages.len().saturating_sub(1)))
+                Some(previous) if reuse => {
+                    (previous.thread_id.clone(), previous.consumed.min(request.messages.len().saturating_sub(1)))
                 }
                 _ => (self.start_thread(&request, &connection).await?, 0),
             };
-            guard(&self.state).turns.insert(thread_id.clone(), context.clone());
+            {
+                let mut state = guard(&self.state);
+                if state.turns.contains_key(&thread_id) {
+                    return Err(provider_error(ModelProviderErrorKind::Unavailable, "Codex thread is busy"));
+                }
+                state.turns.insert(thread_id.clone(), context.clone());
+            }
+            turn.registered = Some((thread_id.clone(), context.clone()));
             let started = match cancel::check() {
                 Ok(()) => self.start_turn(&request, &thread_id, consumed, &context, &connection).await,
                 Err(error) => Err(error),
             };
             match started {
                 Ok(turn_id) => {
-                    {
-                        let mut identity = guard(identity);
-                        identity.thread_id = Some(thread_id.clone());
-                        identity.turn_id = Some(turn_id);
-                        identity.connection = Some(connection.clone());
+                    turn.interrupt = Some((connection.clone(), turn_id.clone()));
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = finished.changed() => break,
+                            Some(note) = notifications.recv() => {
+                                let Some(note) = note else {
+                                    return Err(provider_error(ModelProviderErrorKind::Unavailable, "codex app-server exited mid-turn"));
+                                };
+                                let id = match note.method.as_str() {
+                                    "turn/completed" => note.params.at("turn").at("id").str(),
+                                    _ => note.params.at("turnId").str(),
+                                };
+                                if id == Some(turn_id.as_str()) {
+                                    self.handle_notification(note, &context).await;
+                                }
+                            }
+                        }
                     }
+                    turn.interrupt = None;
                     if let Some(key) = &key {
                         guard(&self.state).conversations.insert(
                             key.clone(),
@@ -364,19 +433,17 @@ impl Inner {
                             },
                         );
                     }
-                    unregistered.0 = None;
                     return Ok(());
                 }
                 Err(error) => {
-                    guard(&self.state).turns.remove(&thread_id);
-                    if !reuse || !may_retry || cancel::is_cancelled() {
+                    turn.unregister();
+                    let unknown = matches!(&error, BrainError::JsonRpc(e)
+                        if e.message == format!("unknown thread {thread_id}")
+                            || e.message == format!("thread not found: {thread_id}"));
+                    if !reuse || cancel::is_cancelled() || !unknown {
                         return Err(error);
                     }
-                    may_retry = false;
                     conversation = None;
-                    if let Some(key) = &key {
-                        guard(&self.state).conversations.remove(key);
-                    }
                 }
             }
         }
@@ -416,7 +483,11 @@ impl Inner {
                 ),
             );
         }
-        let result = connection.request("thread/start", JsonValue::Object(params)).await?;
+        let reply = connection.request("thread/start", JsonValue::Object(params));
+        let result = tokio::select! {
+            _ = cancel::cancelled() => return Err(BrainError::Cancelled),
+            result = tokio::time::timeout(START_TIMEOUT, reply) => result.map_err(|_| start_timeout("thread/start"))??,
+        };
         result
             .at("thread")
             .at("id")
@@ -487,14 +558,34 @@ impl Inner {
         if request.tier == ModelTier::Fast {
             params.insert("effort".into(), JsonValue::string("none"));
         }
-        let result = connection.request("turn/start", JsonValue::Object(params)).await?;
+        let slot = connection.start_slot().ok_or_else(|| {
+            provider_error(ModelProviderErrorKind::Unavailable, "Too many unacknowledged Codex turns")
+        })?;
+        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        let reply = tokio::time::timeout_at(deadline, connection.send_request("turn/start", JsonValue::Object(params)))
+            .await
+            .map_err(|_| start_timeout("turn/start"))??;
+        let mut pending = PendingTurn {
+            reply: Some(Box::pin(async move {
+                let _slot = slot;
+                reply.await
+            })),
+            connection: connection.clone(),
+            thread_id: thread_id.to_owned(),
+        };
+        let result = tokio::select! {
+            _ = cancel::cancelled() => return Err(BrainError::Cancelled),
+            result = tokio::time::timeout_at(deadline, pending.reply.as_mut().unwrap()) => result.map_err(|_| start_timeout("turn/start"))?,
+        };
+        pending.reply = None;
+        let result = result?;
         let turn_id = result
             .at("turn")
             .at("id")
             .str()
             .map(str::to_owned)
             .ok_or_else(|| provider_error(ModelProviderErrorKind::Malformed, "turn/start returned no turn id"))?;
-        *guard(&context.turn_id) = Some(turn_id.clone());
+        context.turn_id.send_replace(Some(turn_id.clone()));
         Ok(turn_id)
     }
 
@@ -539,7 +630,11 @@ impl Inner {
 
     async fn handle(self: &Arc<Self>, event: JsonRpcEvent, connection: &JsonRpcConnection) {
         match event {
-            JsonRpcEvent::Notification(note) => self.handle_notification(note).await,
+            JsonRpcEvent::Notification(note) => {
+                if let Some(context) = note.params.at("threadId").str().and_then(|id| self.context(id)) {
+                    let _ = context.notes.send(Some(note));
+                }
+            }
             JsonRpcEvent::IncomingRequest(request) => self.handle_server_request(request, connection).await,
             JsonRpcEvent::Closed => {
                 let stranded = {
@@ -550,9 +645,7 @@ impl Inner {
                     std::mem::take(&mut state.turns)
                 };
                 for context in stranded.into_values() {
-                    context.cleanup();
-                    context
-                        .fail(provider_error(ModelProviderErrorKind::Unavailable, "codex app-server exited mid-turn"));
+                    let _ = context.notes.send(None);
                 }
             }
         }
@@ -576,26 +669,22 @@ impl Inner {
         provider_error(ModelProviderErrorKind::RateLimited { reset_at }, message)
     }
 
-    async fn handle_notification(&self, note: JsonRpcNotification) {
-        let Some(thread_id) = note.params.at("threadId").str() else { return };
+    async fn handle_notification(&self, note: JsonRpcNotification, context: &TurnContext) {
         match note.method.as_str() {
             "item/agentMessage/delta" => {
-                if let Some(delta) = note.params.at("delta").str()
-                    && let Some(context) = self.context(thread_id)
-                {
+                if let Some(delta) = note.params.at("delta").str() {
                     context.yield_event(ModelEvent::TextDelta(delta.to_owned()));
                 }
             }
             "thread/tokenUsage/updated" => {
                 if let Some(last) = note.params.at("tokenUsage").at("last").obj()
                     && let (Some(input), Some(output)) = (last.get("inputTokens").num(), last.get("outputTokens").num())
-                    && let Some(context) = self.context(thread_id)
                 {
                     context.yield_event(ModelEvent::Usage { input_tokens: input as i64, output_tokens: output as i64 });
                 }
             }
             "turn/completed" => {
-                let (Some(turn), Some(context)) = (note.params.at("turn").obj(), self.context(thread_id)) else {
+                let Some(turn) = note.params.at("turn").obj() else {
                     return;
                 };
                 match turn.get("status").str() {
@@ -620,9 +709,7 @@ impl Inner {
             "error" if !note.params.at("willRetry").flag().unwrap_or(false) => {
                 let message = note.params.at("error").at("message").str().unwrap_or("turn error");
                 let error = self.classify(message).await;
-                if let Some(context) = self.context(thread_id) {
-                    context.fail(error);
-                }
+                context.fail(error);
             }
             _ => {}
         }
@@ -640,7 +727,8 @@ impl Inner {
                 let context = request.params.at("threadId").str().and_then(|thread_id| self.context(thread_id));
                 match context {
                     Some(context) => {
-                        context.enqueue_tool(Arc::downgrade(self), (request.clone(), connection.clone()));
+                        context
+                            .enqueue_tool(Arc::downgrade(self), ToolJob(Some((request.clone(), connection.clone()))));
                         Ok(())
                     }
                     None => respond_error("The task is no longer active".into()).await,
@@ -689,29 +777,31 @@ impl Inner {
         let result = match &context.execute_tool {
             Some(execute) => {
                 let outcome = match cancel::check() {
-                    Ok(()) => execute(call).await,
+                    Ok(()) => context
+                        .owner
+                        .admit(
+                            || {
+                                !context.owner.is_cancelled()
+                                    && guard(&context.sink).as_ref().is_some_and(|sink| !sink.is_closed())
+                            },
+                            async { execute(call).await },
+                        )
+                        .await
+                        .unwrap_or(Err(BrainError::Cancelled)),
                     Err(error) => Err(error),
                 };
                 match outcome {
                     Ok(result) => result,
                     Err(error) => {
+                        let thread_id = thread_id.to_owned();
+                        let turn_id = context.turn_id.borrow().clone();
+                        tokio::spawn(async move {
+                            if let Some(turn_id) = turn_id {
+                                interrupt(connection.clone(), thread_id, turn_id);
+                            }
+                            let _ = connection.respond_error(request.id, -32000, "Perry stopped this task").await;
+                        });
                         context.fail(error);
-                        let _ = connection.respond_error(request.id.clone(), -32000, "Perry stopped this task").await;
-                        let turn_id = guard(&context.turn_id).clone();
-                        if let Some(turn_id) = turn_id {
-                            let thread_id = thread_id.to_owned();
-                            tokio::spawn(async move {
-                                let _ = connection
-                                    .request(
-                                        "turn/interrupt",
-                                        JsonValue::object([
-                                            ("threadId", JsonValue::string(thread_id)),
-                                            ("turnId", JsonValue::string(turn_id)),
-                                        ]),
-                                    )
-                                    .await;
-                            });
-                        }
                         return;
                     }
                 }

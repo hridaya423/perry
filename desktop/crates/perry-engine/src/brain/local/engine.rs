@@ -454,7 +454,7 @@ fn find_free_port_fn() -> FreePort {
     Arc::new(find_free_port)
 }
 
-/// `llama-server` b11927 (`scripts/llama-server.lock`). Windows and Linux carry the Vulkan
+/// `llama-server` b11927 (`App/Brain/LocalEngineInstaller.swift:5`). Windows and Linux carry the Vulkan
 /// build, which also runs on the CPU, as the Mac carries the Metal build. Archive digests
 /// match GitHub's published asset digests and were checked by download.
 pub const LLAMA_SERVER_VERSION: &str = "b11927";

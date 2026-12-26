@@ -9,7 +9,7 @@ display=:77
 rm -rf "$shots" && mkdir -p "$shots" && : > "$lab/perry.log"
 cp "$HOME/perry-desktop/target/debug/perry" "$lab/perry" || exit 1
 export DISPLAY=$display PERRY_UI_FIXTURES=$lab/surfaces GDK_BACKEND=x11 NO_AT_BRIDGE=1
-export WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 XDG_RUNTIME_DIR=$lab/runtime
+export LIBGL_ALWAYS_SOFTWARE=1 XDG_RUNTIME_DIR=$lab/runtime
 unset WAYLAND_DISPLAY
 mkdir -p "$XDG_RUNTIME_DIR" "$lab/config/gtk-3.0" && chmod 700 "$XDG_RUNTIME_DIR"
 printf '[Settings]\ngtk-enable-animations=0\n' > "$lab/config/gtk-3.0/settings.ini"

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import PerryBrain
 import PerryCore
@@ -118,6 +119,7 @@ final class AgentCoordinator: ObservableObject {
     private let onTurnCompleted: (UUID, String, String) -> Void
     private let promptEnvironment: () async -> PromptEnvironment
     private var acceptsRuns = true
+    private var typing: AnyCancellable?
     private var loops: [UUID: AgentLoop] = [:]
     private var runIDs: [UUID: UUID] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -304,10 +306,41 @@ final class AgentCoordinator: ObservableObject {
 
     /// Opens the conversation a spoken task will need while the user is still speaking.
     func prepareSpokenTask() async {
-        guard let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), [.codex, .claudeCode].contains(selected.id) else { return }
+        guard let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), [.codex, .claudeCode, .antigravity].contains(selected.id) else { return }
         let thread = PerryThread()
-        let system = assembleSystem(await promptInputs(for: thread), thread: thread, provider: selected, mode: .talk)
+        let system = assembleSystem(PromptInputs(environment: await promptEnvironment()), thread: thread, provider: selected, mode: .talk)
         await selected.prepare(for: AgentLoop.opening(system: system, host: host, surface: .talk, provider: selected, tier: .fast))
+    }
+
+    /// Starts Claude Code once a question is being typed, and again every 15 seconds of typing so that the start stays ready.
+    func prepareWhileTyping(in home: HomeModel, when isWanted: @escaping () -> Bool) {
+        var last: (thread: UUID?, at: ContinuousClock.Instant)?
+        typing = home.$drafts.scan((home.drafts, home.drafts)) { ($0.1, $1) }
+            .compactMap { old, new in new.first { old[$0.key] != $0.value }.map { (UUID?.some($0.key), $0.value) } }
+            .merge(with: home.$newConversationDraft.dropFirst().compactMap { [weak home] text in
+                home?.composerMode == .now ? (UUID?.none, text) : nil
+            })
+            .sink { [weak self] thread, text in
+                guard !text.isEmpty else { return last = nil }
+                let now = ContinuousClock.now
+                if let last, last.thread == thread, now - last.at < .seconds(15) { return }
+                guard isWanted() else { return }
+                last = (thread, now)
+                Task { await self?.prepareTypedQuestion(threadID: thread) }
+            }
+    }
+
+    /// The start is only used if it was told exactly what `run` will tell it.
+    func prepareTypedQuestion(threadID: UUID?) async {
+        guard acceptsRuns else { return }
+        let kind = RunKind.chat
+        guard let selected = try? await provider(RouteRequirement(capabilities: kind.capabilities, tier: kind.tier)), selected.id == .claudeCode else { return }
+        let stored: PerryThread? = if let threadID { await threads.thread(id: threadID) } else { nil }
+        let thread = stored ?? PerryThread(id: threadID ?? UUID())
+        let system = assembleSystem(await promptInputs(for: thread), thread: thread, provider: selected, mode: kind.promptMode(perryThread: thread.perryID != nil))
+        var request = AgentLoop.opening(system: system, host: host, surface: kind.surface, provider: selected, tier: kind.tier)
+        request.conversationKey = threadID?.uuidString
+        await selected.prepare(for: request)
     }
 
     func prepareGuideRequest(
@@ -767,7 +800,7 @@ final class AgentCoordinator: ObservableObject {
         guard !runningThreads.contains(threadID), pendingSteers[threadID] == nil,
               (try? GuideTargetValidator.requireUnprotected(observation)) != nil,
               let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)),
-              selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools || selected.id == .claudeCode else { return }
+              selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools || selected.id == .claudeCode || selected.id == .antigravity else { return }
         let thread = await threads.thread(id: threadID) ?? PerryThread(id: threadID)
         guard thread.perryID == nil, thread.turns.reduce(0, { $0 + $1.question.utf8.count + $1.answer.utf8.count }) < Self.earlyHistoryLimit else { return }
         await earlyTurns.ask(.init(goal: SpokenNumbers.rehearsalKey(goal), threadID: threadID, processID: observation.processID, windowID: observation.windowID)) { [weak self] in

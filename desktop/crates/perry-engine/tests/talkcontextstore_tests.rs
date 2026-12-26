@@ -45,8 +45,14 @@ fn test_accept_input_drops_mapped_thread_that_no_longer_exists() {
     main_actor(async {
         let home = HomeController::new();
         let first = home.accept_input("what is this", None, Some(KEY), None);
-        let remaining: Vec<PerryThread> =
-            home.model().state().threads().iter().filter(|thread| thread.id != first.thread_id).cloned().collect();
+        let remaining: Vec<PerryThread> = home
+            .model()
+            .state()
+            .threads()
+            .iter()
+            .filter(|thread| thread.id != first.thread_id)
+            .map(|thread| (**thread).clone())
+            .collect();
         home.model().set_threads(remaining);
         let next = home.accept_input("and this", None, Some(KEY), None);
         assert_ne!(first.thread_id, next.thread_id);

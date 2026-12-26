@@ -8,13 +8,16 @@ export function helperTint(id: string): string {
 
 export function tierColor(tier: string | null): string {
   switch (tier) {
+    case "green":
+      return "var(--success)";
     case "yellow":
-    case "orange":
       return "var(--caution)";
     case "red":
       return "var(--danger)";
-    default:
+    case "orange":
       return "var(--accent)";
+    default:
+      return "var(--text-secondary)";
   }
 }
 

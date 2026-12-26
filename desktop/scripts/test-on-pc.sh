@@ -175,7 +175,7 @@ fi
 COPYFILE_DISABLE=1 tar -C "$desktop" --no-xattrs --no-mac-metadata -cf "$stage/tree.tar" -T "$stage/files"
 (cd "$repo" && {
     find App AppTests Packages -name '*.swift' -type f
-    ls App/Info.plist scripts/llama-server.lock README.md
+    ls App/Info.plist README.md
 } | LC_ALL=C sort > "$stage/swift-files")
 COPYFILE_DISABLE=1 tar -C "$repo" --no-xattrs --no-mac-metadata -cf "$stage/swift.tar" -T "$stage/swift-files"
 rm "$stage/swift-files"

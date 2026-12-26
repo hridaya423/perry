@@ -4,10 +4,11 @@
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use perry_brain::perrys::perry_store::Perry;
 use perry_brain::perrys::suggestion_engine::SuggestionCard;
-use perry_brain::thread_store::{PerryThread, Turn, WaitingInput};
+use perry_brain::thread_store::{PerryThread, ThreadSnapshot, Turn, TurnOutcome, WaitingInput};
 use perry_brain::tools::agent_loop::AgentFinish;
 use perry_contract::state::home::{
     AnswerPart, ComposerMode, HomeSlice, MemoryRow, PendingQuestion, PerryRow, QueuedFollowUp, RoutineRow,
@@ -77,7 +78,7 @@ pub struct HomeState {
     pub remembered: HashMap<Uuid, Vec<MemoryRecord>>,
     pub file_piles: Vec<perry_contract::state::home::FilePile>,
     pending_questions: HashMap<Uuid, PendingQuestion>,
-    threads: Vec<PerryThread>,
+    threads: ThreadSnapshot,
     working_threads: HashSet<Uuid>,
     sending_now: HashSet<Uuid>,
 }
@@ -87,7 +88,7 @@ impl HomeState {
         &self.pending_questions
     }
 
-    pub fn threads(&self) -> &[PerryThread] {
+    pub fn threads(&self) -> &[Arc<PerryThread>] {
         &self.threads
     }
 
@@ -96,7 +97,7 @@ impl HomeState {
     }
 
     pub fn thread(&self, id: Uuid) -> Option<&PerryThread> {
-        self.threads.iter().find(|thread| thread.id == id)
+        self.threads.iter().map(Arc::as_ref).find(|thread| thread.id == id)
     }
 
     pub fn is_busy(&self, thread_id: Uuid) -> bool {
@@ -132,12 +133,20 @@ impl HomeState {
     /// `filteredThreads`.
     pub fn filtered_threads(&self) -> Vec<&PerryThread> {
         if self.search.is_empty() {
-            return self.threads.iter().collect();
+            return self.threads.iter().map(Arc::as_ref).collect();
         }
         let needle = self.search.to_lowercase();
-        let matches = |text: &str| perry_core::text::contains(&text.to_lowercase(), &needle);
+        let matches = |text: &str| {
+            let lower = text.to_lowercase();
+            if needle.is_ascii() && lower.is_ascii() {
+                lower.contains(&needle)
+            } else {
+                perry_core::text::contains(&lower, &needle)
+            }
+        };
         self.threads
             .iter()
+            .map(Arc::as_ref)
             .filter(|thread| {
                 matches(&thread.title)
                     || thread.turns.iter().any(|turn| matches(&turn.question) || matches(&turn.answer))
@@ -312,6 +321,10 @@ impl HomeModel {
     }
 
     pub fn set_threads(&self, threads: Vec<PerryThread>) {
+        self.set_snapshot(Arc::new(threads.into_iter().map(Arc::new).collect()));
+    }
+
+    pub(super) fn set_snapshot(&self, threads: ThreadSnapshot) {
         self.inner.state.borrow_mut().threads = threads;
         self.changed();
         self.send_queued_follow_ups();
@@ -319,7 +332,7 @@ impl HomeModel {
 
     /// Swift's `threads.insert(thread, at: 0)`.
     pub fn insert_thread(&self, thread: PerryThread) {
-        self.inner.state.borrow_mut().threads.insert(0, thread);
+        Arc::make_mut(&mut self.inner.state.borrow_mut().threads).insert(0, Arc::new(thread));
         self.changed();
         self.send_queued_follow_ups();
     }
@@ -631,19 +644,26 @@ impl HomeModel {
         now: Date,
     ) -> Vec<PeekRow> {
         let state = self.state();
+        let mut tasks: Vec<_> =
+            needs_you.into_iter().chain(setup_parked.then(setup_row)).chain(background).take(2).collect();
+        if tasks.len() == 2 {
+            return tasks;
+        }
         let working = |thread: &PerryThread| state.working_threads.contains(&thread.id);
         let mut threads: Vec<&PerryThread> = state
             .threads
             .iter()
-            .filter(|thread| working(thread) || now.seconds_since(thread.updated_at) < 86_400.0)
+            .map(Arc::as_ref)
+            .filter(|thread| {
+                working(thread) || (now.seconds_since(thread.updated_at) < 86_400.0 && !only_acted(thread))
+            })
             .collect();
         threads.sort_by(|a, b| {
             (working(b) as u8, b.updated_at.unix())
                 .partial_cmp(&(working(a) as u8, a.updated_at.unix()))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        let mut tasks = background;
-        tasks.extend(threads.into_iter().map(|thread| {
+        tasks.extend(threads.into_iter().take(2 - tasks.len()).map(|thread| {
             let busy = working(thread);
             let last = thread.turns.last();
             let status = if busy {
@@ -670,30 +690,20 @@ impl HomeModel {
                 brand: None,
             }
         }));
-        let perrys = state
-            .perrys
-            .iter()
-            .map(|perry| PeekRow {
-                id: perry_core::uuid_string(perry.id),
-                kind: PeekRowKind::Perry,
-                title: perry.name.clone(),
-                status: perry.job.clone(),
-                brand: None,
-            })
-            .collect();
-        let suggestions = state
-            .suggestions
-            .iter()
-            .map(|card| PeekRow {
-                id: perry_core::uuid_string(card.id),
-                kind: PeekRowKind::Suggestion,
-                title: card.title.clone(),
-                status: card.body.clone(),
-                brand: card.source_service_id.clone(),
-            })
-            .collect();
-        choose_peek_rows(needs_you, setup_parked.then(setup_row), tasks, perrys, suggestions)
+        tasks
     }
+}
+
+fn only_acted(thread: &PerryThread) -> bool {
+    let Some(last) = thread.turns.last() else { return false };
+    if thread.pending_turn.is_some()
+        || last.failure_reason.is_some()
+        || !matches!(last.outcome, None | Some(TurnOutcome::Completed))
+    {
+        return false;
+    }
+
+    super::controller::only_acts(&last.question)
 }
 
 /// `PeekRow.setup`.

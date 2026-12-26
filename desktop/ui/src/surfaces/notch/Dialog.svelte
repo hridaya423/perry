@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NotchAnswer, NotchCard } from "../../../contract.ts";
+  import type { NotchAnswer, NotchCard } from "../../contract.ts";
   import InkButton from "../../components/InkButton.svelte";
   import { pcKeys } from "../../lib/gesture.ts";
   import { isSubmit, onControl } from "../../lib/keys.ts";

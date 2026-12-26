@@ -248,6 +248,7 @@ public actor MemoryStore {
         _ records: [MemoryRecord], query: String?, limit: Int, vectors: inout RecordVectors
     ) -> [MemoryRecord] {
         guard !Task.isCancelled, limit > 0, !records.isEmpty else { return [] }
+        if records.count == 1 { return records }
         let recent = records.enumerated().sorted { left, right in
             left.element.createdAt == right.element.createdAt
                 ? left.offset < right.offset
@@ -262,14 +263,22 @@ public actor MemoryStore {
         if !useVectors { vectors = RecordVectors() }
         let norm = question.map { sqrt(vDSP.dot($0, $0)) } ?? 0
         var scores: [Scored] = []
+        // Distinct records can share text across categories and app scopes. Match exact model input bytes.
+        var distances: [Data: Double] = [:]
         scores.reserveCapacity(recent.count)
         for (offset, entry) in recent.enumerated() {
             guard !Task.isCancelled else { return [] }
             let record = entry.element
+            let key = Data(record.summary.utf8)
+            if let distance = distances[key] {
+                scores.append(Scored(record: record, distance: distance, offset: offset))
+                continue
+            }
             if let question, norm > 0, let vector = vectors.vector(for: record, embedding: embedding),
                vector.count == question.count {
                 let distance = 1 - vDSP.dot(question, vector) / (norm * sqrt(vDSP.dot(vector, vector)))
                 if distance.isFinite {
+                    distances[key] = distance
                     scores.append(Scored(record: record, distance: distance, offset: offset))
                     continue
                 }
@@ -289,10 +298,13 @@ public actor MemoryStore {
                 end += 1
             }
             if end > start + 1 {
+                var exact: [Data: Double] = [:]
                 for index in start..<end {
                     guard !Task.isCancelled else { return [] }
                     let score = scores[index]
-                    let distance = embedding.distance(between: query, and: score.record.summary)
+                    let key = Data(score.record.summary.utf8)
+                    let distance = exact[key] ?? embedding.distance(between: query, and: score.record.summary)
+                    exact[key] = distance
                     scores[index] = Scored(record: score.record, distance: distance, offset: score.offset)
                 }
                 scores[start..<end].sort(by: isBetter)

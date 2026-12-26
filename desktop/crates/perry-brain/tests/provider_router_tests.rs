@@ -302,17 +302,18 @@ fn test_local_sub_id_matches_local_order_entry() {
 }
 
 #[test]
-fn test_explicit_provider_cannot_fall_back_when_missing_incapable_or_unhealthy() {
+fn test_explicit_provider_cannot_fall_back_when_missing_or_incapable() {
     let router = Clock::new()
         .router(vec![stub("openai", VISION | TOOLS | STREAMING), stub("local.text", LOCAL | STREAMING)], &[]);
     let selected = router.route(&only("local.text", ModelCapabilities::NONE)).unwrap();
     assert_eq!(selected.provider.id(), "local.text");
     router.report_failure(&id("local.text"));
     router.report_failure(&id("local.text"));
+    let again = router.route(&only("local.text", ModelCapabilities::NONE)).unwrap();
+    assert_eq!(again.provider.id(), "local.text");
     for requirement in [
         only("missing", ModelCapabilities::NONE),
         only("local.text", VISION),
-        only("local.text", ModelCapabilities::NONE),
         RouteRequirement::new(LOCAL | VISION, ModelTier::Fast, None),
     ] {
         match router.route(&requirement) {

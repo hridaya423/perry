@@ -88,9 +88,11 @@ struct FileFinder {
         // The index can take seconds, so the whole Mac is asked along with the folder.
         let there = Task { await Self.within(folder) { _ in true } }, elsewhere = Task { [wants] in await FileFinder(wants).named() }, inside = Task { await holding() }
         let here = await named()
-        guard here.0.isEmpty, await best(there.value ?? []).0.isEmpty else { return await toldHere(here, in: there, holding: inside) }
+        guard here.0.isEmpty else { return await toldHere(here, in: there, holding: inside) }
+        let late = best(await there.value ?? []).0
+        guard late.isEmpty else { return await toldHere(here, in: there, ranked: late, holding: inside) }
         let (found, hasAll) = await elsewhere.value
-        guard !found.isEmpty, hasAll else { return await toldHere(here, in: there, holding: inside) }
+        guard !found.isEmpty, hasAll else { return await toldHere(here, in: there, ranked: late, holding: inside) }
         let isSeen = await there.value?.isEmpty == false
         return ("\(isSeen ? "Nothing in \(Self.short(folder)) is called that." : Self.unseen(folder)) Found elsewhere, best first: \(Self.list(found))", true)
     }
@@ -103,7 +105,7 @@ struct FileFinder {
     /// What was just saved there is there all the same, and a model that is told otherwise saves it again.
     private static func unseen(_ folder: URL) -> String { "Perry can't see into \(short(folder)), because it is empty or macOS doesn't allow it. This doesn't mean the file isn't there. A Finder window of it shows what is." }
 
-    private func toldHere(_ found: ([Found], hasAll: Bool), in listing: Task<[Found]?, Never>? = nil, holding inside: Task<[Found], Never>? = nil) async -> (told: String, isFound: Bool) {
+    private func toldHere(_ found: ([Found], hasAll: Bool), in listing: Task<[Found]?, Never>? = nil, ranked: [Found]? = nil, holding inside: Task<[Found], Never>? = nil) async -> (told: String, isFound: Bool) {
         let place = folder.map { "in \(Self.short($0))" } ?? "on this Mac", called = words.joined(separator: " ")
         let (named, hasAll) = found
         if !named.isEmpty, hasAll { return ("\(named.count == 1 ? "Found" : "Found, best first"): \(Self.list(named))", true) }
@@ -112,7 +114,7 @@ struct FileFinder {
         if !named.isEmpty { return ("No name \(place) has all of “\(called)” in it. Closest: \(Self.list(named))", false) }
         guard let folder else { return ("No file \(place) has \(wants) in its name or its text. Try fewer words, or one that would be in its name", false) }
         guard let there = if let listing { await listing.value } else { await Self.within(folder, where: { _ in true }) } else { return ("\(Self.short(folder)) didn't answer. It may be in a cloud, or macOS may be asking the user whether Perry may look in it. Look for it in Finder or in an Open window instead", true) }
-        let (late, _) = best(there)
+        let late = ranked ?? best(there).0
         guard late.isEmpty else { return ("Found, best first: \(Self.list(late))", true) }
         guard !there.isEmpty else { return (Self.isGuarded(folder) ? Self.unseen(folder) : "\(Self.short(folder)) is empty", true) }
         return ("\(words.isEmpty ? "Nothing of that kind is \(place)." : "Nothing \(place) is called \(called).") The newest there: \(Self.list(Self.newest(there)))", false)

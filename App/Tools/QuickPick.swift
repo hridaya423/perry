@@ -173,8 +173,30 @@ enum QuickPick {
 
     /// Consonants only, spelled one way. An R before another consonant is mostly heard as part of the vowel.
     static func sound(_ name: String) -> String {
-        let spelled = name.replacing("ck", with: "k").replacing("ph", with: "f").replacing("qu", with: "k").replacing("x", with: "ks")
-            .replacing(#/c(?=[eiy])/#, with: "s").replacing("c", with: "k").replacing("z", with: "s").replacing(#/r(?=[^aeiouy ]|$)/#, with: "")
+        let spelled: String
+        if name.utf8.allSatisfy({ (32...126).contains($0) }) {
+            var letters = name[...]
+            var spelling = ""
+            while let letter = letters.popFirst() {
+                switch (letter, letters.first) {
+                case ("c", "k"), ("q", "u"):
+                    letters.removeFirst()
+                    spelling.append("k")
+                case ("p", "h"):
+                    letters.removeFirst()
+                    spelling.append("f")
+                case ("x", _): spelling.append("ks")
+                case ("c", "e"), ("c", "i"), ("c", "y"), ("z", _): spelling.append("s")
+                case ("c", _): spelling.append("k")
+                case ("r", let next) where next.map({ !"aeiouy ".contains($0) }) ?? true: continue
+                default: spelling.append(letter)
+                }
+            }
+            spelled = spelling
+        } else {
+            spelled = name.replacing("ck", with: "k").replacing("ph", with: "f").replacing("qu", with: "k").replacing("x", with: "ks")
+                .replacing(#/c(?=[eiy])/#, with: "s").replacing("c", with: "k").replacing("z", with: "s").replacing(#/r(?=[^aeiouy ]|$)/#, with: "")
+        }
         var result = ""
         for letter in spelled where (letter.isLetter || letter.isNumber) && !"aeiouyhw".contains(letter) && result.last != letter { result.append(letter) }
         return (spelled.first.map { "aeiouy".contains($0) ? "a" : "" } ?? "") + result

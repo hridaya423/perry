@@ -1,6 +1,6 @@
 //! Colors, motion and drawing primitives for the native overlay:
 //! `PerryOverlayTheme` (`Packages/PerryOverlay/Sources/PerryOverlay/PerryTypes.swift:3-54`)
-//! plus the dark column of the `PerryTheme` colors the notch eyes and shape use
+//! plus the dark column of the `PerryTheme` colors the notch mark and shape use
 //! (`App/PerryTheme.swift:7-25`; the notch is always dark, `App/PerryPanel.swift:25`).
 
 pub mod motion;
@@ -35,29 +35,31 @@ pub fn with_opacity(color: Rgba, opacity: f64) -> Rgba {
 pub mod colors {
     use super::*;
 
-    pub const ACCENT_RGB: u32 = 0x9CCBB6;
+    pub const ACCENT_RGB: u32 = 0xFF812C;
     pub const ACCENT: Rgba = rgb(ACCENT_RGB);
-    pub const INK: Rgba = white(0.16, 1.0);
-    pub const SELECTION: Rgba = srgb(0.86, 0.28, 0.24);
-    pub const AMBER: Rgba = srgb(0.96, 0.62, 0.04);
-    pub const LABEL_FOREGROUND: Rgba = white(1.0, 1.0);
-    pub const LABEL_BACKGROUND: Rgba = white(0.0, 0.72);
-    pub const CAPTION_SURFACE: Rgba = white(1.0, 1.0);
-    pub const CAPTION_TEXT: Rgba = white(0.0, 1.0);
+    pub const INK: Rgba = BLACK;
+    pub const SELECTION: Rgba = ACCENT;
+    pub const AMBER: Rgba = CAUTION;
+    pub const LABEL_FOREGROUND: Rgba = CAPTION_TEXT;
+    pub const LABEL_BACKGROUND: Rgba = CAPTION_SURFACE;
+    pub const CAPTION_SURFACE: Rgba = BLACK;
+    pub const CAPTION_TEXT: Rgba = rgb(0xFFF9EF);
+    pub const CAPTION_EDGE: Rgba = white(1.0, 0.18);
+    pub const SUCCESS: Rgba = rgb(0x30D158);
     pub const SHADOW: Rgba = white(0.0, 0.22);
     pub const BLACK: Rgba = white(0.0, 1.0);
     pub const WHITE: Rgba = white(1.0, 1.0);
 
-    /// `PerryCharacterView.carbon` and `.amber` (`PerryCharacter.swift:330-331`).
-    pub const CARBON: Rgba = srgb(0.047, 0.051, 0.055);
-    pub const CHARACTER_AMBER: Rgba = srgb(0.98, 0.70, 0.20);
+    /// `PerryCharacterView.carbon` and the legacy warning tint.
+    pub const CARBON: Rgba = srgb(0.02, 0.018, 0.016);
+    pub const CHARACTER_AMBER: Rgba = CAUTION;
 
     /// `PerryTheme.Colors`, dark column (`App/PerryTheme.swift:7-25`).
     pub const CROWN: Rgba = BLACK;
-    pub const CANVAS: Rgba = rgb(0x1B1B1A);
-    pub const EYE: Rgba = rgb(0xF4F1E8);
-    pub const THEME_ACCENT: Rgba = rgb(ACCENT_RGB);
-    pub const CAUTION: Rgba = rgb(0xFF9F0A);
+    pub const CANVAS: Rgba = rgb(0x000000);
+    pub const EYE: Rgba = rgb(0xFFF7E8);
+    pub const THEME_ACCENT: Rgba = ACCENT;
+    pub const CAUTION: Rgba = rgb(0xFFD60A);
 
     /// `PerryTheme.Colors.veil` (`App/PerryTheme.swift:19`).
     pub fn veil(opacity: f64) -> Rgba {
@@ -80,7 +82,9 @@ pub fn color_from_hex(hex: Option<&str>) -> Option<Rgba> {
 /// `perryAccentColor` (`CaptionLayer.swift:11-18`).
 pub fn accent_color(hex: Option<&str>) -> Rgba {
     match hex.map(str::trim) {
-        Some(trimmed) if !trimmed.is_empty() => color_from_hex(Some(trimmed)).unwrap_or(colors::ACCENT),
+        Some(trimmed) if !trimmed.trim_start_matches('#').eq_ignore_ascii_case("9CCBB6") => {
+            color_from_hex(Some(trimmed)).unwrap_or(colors::ACCENT)
+        }
         _ => colors::ACCENT,
     }
 }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use perry_voice::tts::kokoro::{DEFAULT_VOICE, HelperPipes, KokoroHelper, KokoroVoice};
 use perry_voice::tts::neural::{NeuralAudio, NeuralSpeechError, NeuralVoice};
 use perry_voice::tts::player::NeuralSpeechPlayer;
 use tokio::sync::mpsc::unbounded_channel;
@@ -71,7 +72,12 @@ fn test_queued_sentences_play_then_report_idle() {
         let count = idle.clone();
         player.set_on_idle(move || count.set(count.get() + 1));
         player.set_on_error(|message| panic!("{message}"));
-        player.enqueue("One.", &ToneVoice);
+        let helper = KokoroHelper::new(|| {
+            let mut reply = b"{\"ready\":true}\n{\"bytes\":9600}\n".to_vec();
+            reply.extend([0; 9_600]);
+            Ok(HelperPipes { input: Box::new(std::io::sink()), output: Box::new(std::io::Cursor::new(reply)) })
+        });
+        player.enqueue("One.", &KokoroVoice { voice: DEFAULT_VOICE.into(), speed: 1.0, helper });
         player.enqueue("Two.", &ToneVoice);
         assert!(player.is_speaking());
         tokio::time::timeout(Duration::from_secs(5), async {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { dispatch } from "../../lib/bridge.svelte.ts";
-  import type { PreferenceKey } from "../../../contract.ts";
+  import type { PreferenceKey } from "../../contract.ts";
   import Switch from "../../components/Switch.svelte";
 
   let { title, detail, on, key, disabled = false, onchange }: { title: string; detail?: string | null; on: boolean; key?: PreferenceKey; disabled?: boolean; onchange?: (on: boolean) => void } = $props();

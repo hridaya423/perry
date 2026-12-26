@@ -397,9 +397,9 @@ async fn test_perry_create_list_schedule() {
     assert!(!cleared.is_error);
     assert!(store.list().first().and_then(|perry| perry.schedule.clone()).is_none());
 
-    let opened_result = host.handle(call("perry.settings.open", vec![("page", s("perrys"))]), agent()).await;
+    let opened_result = host.handle(call("perry.settings.open", vec![("page", s("brain"))]), agent()).await;
     assert!(!opened_result.is_error);
-    assert_eq!(opened.lock().unwrap().as_deref(), Some("perrys"));
+    assert_eq!(opened.lock().unwrap().as_deref(), Some("brain"));
 }
 
 #[tokio::test]

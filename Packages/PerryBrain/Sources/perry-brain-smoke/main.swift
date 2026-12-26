@@ -251,7 +251,7 @@ do {
             if firstDelta == nil { firstDelta = clock.now - start }
             print(text, terminator: "")
             fflush(stdout)
-        case .toolCallPart: break
+        case .toolCallPart, .toolCallDropped: break
         case .toolCall(let call):
             print("\n<toolCall \(call.name)>")
         case .usage(let input, let output):

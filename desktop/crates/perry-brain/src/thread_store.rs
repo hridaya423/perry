@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use perry_core::Date;
 use serde::{Deserialize, Serialize};
@@ -205,9 +205,12 @@ struct RecordVersion {
     schema_version: Option<i64>,
 }
 
+pub type ThreadSnapshot = Arc<Vec<Arc<PerryThread>>>;
+
 #[derive(Default)]
 struct State {
-    cache: Option<HashMap<Uuid, PerryThread>>,
+    cache: Option<HashMap<Uuid, Arc<PerryThread>>>,
+    sorted: Option<ThreadSnapshot>,
     issues: Vec<ReadIssue>,
     directory_read_failed: bool,
 }
@@ -250,9 +253,10 @@ impl ThreadStore {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn reload(&self) -> Vec<PerryThread> {
-        *self.lock() = State::default();
-        self.list()
+    pub fn reload(&self) {
+        let mut state = self.lock();
+        *state = State::default();
+        self.load_all(&mut state);
     }
 
     pub fn read_issues(&self) -> Vec<ReadIssue> {
@@ -283,18 +287,25 @@ impl ThreadStore {
     }
 
     pub fn list(&self) -> Vec<PerryThread> {
+        self.snapshot().iter().map(|thread| (**thread).clone()).collect()
+    }
+
+    pub fn snapshot(&self) -> ThreadSnapshot {
         let mut state = self.lock();
         self.load_all(&mut state);
-        let mut threads: Vec<PerryThread> =
+        if let Some(sorted) = &state.sorted {
+            return sorted.clone();
+        }
+        let mut threads: Vec<_> =
             state.cache.as_ref().map(|cache| cache.values().cloned().collect()).unwrap_or_default();
         threads.sort_by(|a, b| b.updated_at.unix().total_cmp(&a.updated_at.unix()));
-        threads
+        state.sorted.insert(Arc::new(threads)).clone()
     }
 
     pub fn thread(&self, id: Uuid) -> Option<PerryThread> {
         let mut state = self.lock();
         self.load_all(&mut state);
-        state.cache.as_ref().and_then(|cache| cache.get(&id).cloned())
+        Self::cached(&state, id)
     }
 
     pub fn upsert(&self, thread: PerryThread) -> Result<PerryThread, BrainError> {
@@ -324,7 +335,8 @@ impl ThreadStore {
         }
         self.persist(&thread)?;
         if let Some(cache) = state.cache.as_mut() {
-            cache.insert(thread.id, thread.clone());
+            cache.insert(thread.id, Arc::new(thread.clone()));
+            state.sorted = None;
         }
         Ok(thread)
     }
@@ -354,7 +366,7 @@ impl ThreadStore {
     }
 
     fn cached(state: &State, id: Uuid) -> Option<PerryThread> {
-        state.cache.as_ref().and_then(|cache| cache.get(&id).cloned())
+        state.cache.as_ref().and_then(|cache| cache.get(&id).map(|thread| (**thread).clone()))
     }
 
     pub fn restore_waiting_input(&self, input_id: Uuid, id: Uuid) -> Result<(), BrainError> {
@@ -538,6 +550,7 @@ impl ThreadStore {
         std::fs::remove_file(self.file(id))?;
         if let Some(cache) = state.cache.as_mut() {
             cache.remove(&id);
+            state.sorted = None;
         }
         Ok(())
     }
@@ -598,7 +611,7 @@ impl ThreadStore {
             });
             match outcome {
                 Ok(thread) => {
-                    loaded.insert(thread.id, thread);
+                    loaded.insert(thread.id, Arc::new(thread));
                 }
                 Err(error) => state.issues.push(ReadIssue { file: file.clone(), message: error.to_string() }),
             }

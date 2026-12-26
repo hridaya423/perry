@@ -143,6 +143,7 @@ final class TalkSession: ObservableObject {
     private var asks = 0
     private var early = TalkSession.noEarlySteps
     private var earlyTask: Task<Void, Never>?
+    private var actingEarly = false
     private var scannedClick: VerifiedAXSession.ClickScan?
     var turnTask: Task<Void, Never>?
     var presentationTask: Task<Void, Never>?
@@ -274,6 +275,10 @@ final class TalkSession: ObservableObject {
         guard phase == .listening else { return }
         let releasedAt = DispatchTime.now().uptimeNanoseconds
         phase = .thinking
+        if !actingEarly {
+            earlyTask?.cancel()
+            earlyTask = nil
+        }
         overlayState.voiceState = .processing
         overlayState.buddyState = .thinking
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = true }
@@ -417,15 +422,17 @@ final class TalkSession: ObservableObject {
     /// Does the steps the user has already moved on from. The one they are saying now always waits for the key to come up.
     private func actEarly(_ heard: String, from source: EarlySteps.Source) {
         early.hear(heard, from: source)
-        guard let act = services.actEarly, earlyTask == nil, early.next != nil || early.appBeingNamed != nil, phase == .listening,
+        guard let act = services.actEarly, earlyTask == nil, early.hasCandidate, phase == .listening,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         earlyTask = Task { @MainActor [weak self] in
-            while let step = self?.early.next ?? self?.early.appBeingNamed {
+            while self?.phase == .listening, let step = self?.early.next ?? self?.early.appBeingNamed {
                 let isCertain = self?.early.next != nil
                 guard (try? await Task.sleep(for: isCertain ? Self.steadyTime : Self.appSteadyTime, tolerance: .zero)) != nil, self?.phase == .listening else { break }
                 guard self?.early.next == step || self?.early.appBeingNamed == step else { continue }
+                self?.actingEarly = true
                 let outcome = await act(step, self?.early.done.isEmpty == false)
                 guard !Task.isCancelled, let self else { return }
+                actingEarly = false
                 early.finish(step, outcome)
                 guard case .done(let receipt) = outcome else { continue }
                 PerfMark.mark("talk.early_step")
@@ -487,6 +494,7 @@ final class TalkSession: ObservableObject {
     private func forgetEarlySteps() {
         earlyTask?.cancel()
         earlyTask = nil
+        actingEarly = false
         early = Self.noEarlySteps
     }
 

@@ -138,12 +138,25 @@ public actor ThreadStore {
     private let directory: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private var cache: [UUID: PerryThread]?
+    private var sortedThreads: [PerryThread]?
+    private var cache: [UUID: PerryThread]? {
+        didSet { sortedThreads = nil }
+    }
     private var issues: [ReadIssue] = []
     private var directoryReadFailed = false
     private var lastWrite: (id: UUID, bytes: Data)?
 
+    private var recall: (id: UUID, index: RecallIndex)?
+
+    func recallIndex(for id: UUID) -> RecallIndex {
+        if let recall, recall.id == id { return recall.index }
+        let index = RecallIndex()
+        recall = (id, index)
+        return index
+    }
+
     public func reload() -> [PerryThread] {
+        recall = nil
         cache = nil
         lastWrite = nil
         issues = []
@@ -180,7 +193,13 @@ public actor ThreadStore {
 
     public func list() -> [PerryThread] {
         loadAll()
-        return (cache ?? [:]).values.sorted { $0.updatedAt > $1.updatedAt }
+        if let sortedThreads { return sortedThreads }
+        guard let cache else { return [] }
+        let threads = Array(cache.values)
+        let order = threads.indices.sorted { threads[$0].updatedAt > threads[$1].updatedAt }
+        let result = order.map { threads[$0] }
+        sortedThreads = result
+        return result
     }
 
     public func thread(id: UUID) -> PerryThread? {
@@ -205,11 +224,32 @@ public actor ThreadStore {
             throw ThreadStoreError.unreadableRecord(file)
         }
         try persist(thread)
+        if recall?.id == thread.id, thread.turns.count < (cache?[thread.id]?.turns.count ?? 0) {
+            recall = nil
+        }
         cache?[thread.id] = thread
         return thread
     }
 
-    public func stageInput(_ input: PerryThread.WaitingInput, to id: UUID) throws {
+    private func refreshForRetry(_ id: UUID) {
+        guard cache != nil, issues.isEmpty, FileManager.default.isReadableFile(atPath: directory.path) else {
+            _ = reload()
+            return
+        }
+        let file = directory.appendingPathComponent("\(id.uuidString).json")
+        do {
+            let current = try decodeRecord(Data(contentsOf: file))
+            guard current.id == id else { throw ThreadStoreError.unreadableRecord(file) }
+            cache?[id] = current
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            cache?[id] = nil
+        } catch {
+            _ = reload()
+        }
+    }
+
+    public func stageInput(_ input: PerryThread.WaitingInput, to id: UUID, retry: Bool = false) throws {
+        if retry { refreshForRetry(id) }
         var thread = thread(id: id) ?? PerryThread(id: id)
         var waiting = thread.waitingInputs ?? []
         if let existing = waiting.first(where: { $0.id == input.id }) {
@@ -335,6 +375,7 @@ public actor ThreadStore {
 
     public func delete(id: UUID) throws {
         loadAll()
+        if recall?.id == id { recall = nil }
         if lastWrite?.id == id { lastWrite = nil }
         for version in ["legacy", "v1"] {
             let backup = directory.appendingPathComponent("migration-backups/\(id.uuidString)-\(version).json")

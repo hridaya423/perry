@@ -24,6 +24,7 @@ pub const UNCHANGED_SINCE_RELEASE: Duration = Duration::from_millis(600);
 struct HeardState {
     latest_words: Vec<SpokenWord>,
     latest_transcript: String,
+    is_final: bool,
     settled: bool,
     recording: bool,
     abandoned: bool,
@@ -35,7 +36,7 @@ struct Heard {
 }
 
 impl Heard {
-    fn finish(&self, transcript: Option<String>) {
+    fn finish(&self, transcript: Option<String>, is_final: bool) {
         {
             let mut state = self.state.borrow_mut();
             if state.settled {
@@ -44,6 +45,7 @@ impl Heard {
             state.settled = true;
             state.recording = false;
             if let Some(transcript) = transcript.filter(|transcript| !transcript.is_empty()) {
+                state.is_final = is_final;
                 state.latest_transcript = transcript;
             }
         }
@@ -72,6 +74,7 @@ impl DictationSpeechInput {
     pub fn new(audio: DictationAudio, permissions: Arc<dyn PermissionProbe>) -> Self {
         let heard = Rc::new(Heard { state: RefCell::default(), settled: Notify::new() });
         let transcript = Rc::downgrade(&heard);
+        let timeout = transcript.clone();
         let partial = Rc::downgrade(&heard);
         let failure = Rc::downgrade(&heard);
         let words = Rc::downgrade(&heard);
@@ -83,9 +86,14 @@ impl DictationSpeechInput {
             DictationCallbacks {
                 on_transcript: Box::new(move |text| {
                     if let Some(heard) = transcript.upgrade() {
-                        heard.finish(Some(text));
+                        heard.finish(Some(text), true);
                     }
                 }),
+                on_timeout_transcript: Some(Box::new(move |text| {
+                    if let Some(heard) = timeout.upgrade() {
+                        heard.finish(Some(text), false);
+                    }
+                })),
                 on_partial: Box::new(move |text| {
                     if let Some(heard) = partial.upgrade() {
                         heard.state.borrow_mut().latest_transcript = text;
@@ -93,7 +101,7 @@ impl DictationSpeechInput {
                 }),
                 on_failure: Box::new(move |_| {
                     if let Some(heard) = failure.upgrade() {
-                        heard.finish(None);
+                        heard.finish(None, false);
                     }
                 }),
                 on_words: Box::new(move |spoken| {
@@ -128,6 +136,7 @@ impl DictationSpeechInput {
             let mut state = self.heard.state.borrow_mut();
             state.latest_words.clear();
             state.latest_transcript.clear();
+            state.is_final = false;
             state.settled = false;
         }
         let preferences = (self.preferences.borrow())();
@@ -182,7 +191,7 @@ impl TalkSpeechInput for DictationSpeechInput {
         }
         if !recording {
             self.heard.state.borrow_mut().abandoned = true;
-            self.heard.finish(None);
+            self.heard.finish(None, false);
             return self.snapshot();
         }
         let settled = self.heard.settled.notified();
@@ -216,7 +225,7 @@ impl TalkSpeechInput for DictationSpeechInput {
                 unchanged += PARTIAL_STABILITY;
                 if !current.is_empty() && (updated_since_release || unchanged >= UNCHANGED_SINCE_RELEASE) {
                     dictation.cancel();
-                    heard.finish(Some(current));
+                    heard.finish(Some(current), false);
                     return;
                 }
             }
@@ -228,11 +237,15 @@ impl TalkSpeechInput for DictationSpeechInput {
         self.snapshot()
     }
 
+    fn has_final_transcript(&self) -> bool {
+        self.heard.state.borrow().is_final
+    }
+
     fn cancel(&self) {
         self.heard.state.borrow_mut().abandoned = true;
         self.dictation.cancel();
         (self.level.borrow())(0.0);
-        self.heard.finish(None);
+        self.heard.finish(None, false);
     }
 }
 

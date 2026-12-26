@@ -2,7 +2,15 @@ import Foundation
 
 enum PreparedText {
     static func key(_ text: String) -> String {
-        shown(text).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        var previousWasSpace = true
+        if text.utf8.allSatisfy({ byte in
+            guard (32...126).contains(byte), byte != 32 || !previousWasSpace else { return false }
+            previousWasSpace = byte == 32
+            return true
+        }), !previousWasSpace {
+            return text.lowercased()
+        }
+        return shown(text).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
     }

@@ -6,7 +6,7 @@ if [ -z "${PERRY_LAB_BUS:-}" ]; then
     PERRY_LAB_BUS=1 exec dbus-run-session -- bash "$0" "$@"
 fi
 display=${PERRY_LAB_DISPLAY:-:83}
-export DISPLAY=127.0.0.1$display XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
+export DISPLAY=127.0.0.1$display XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
 unset WAYLAND_DISPLAY
 pkill -f "Xvfb $display " 2>/dev/null
 rm -f "/tmp/.X${display#:}-lock"

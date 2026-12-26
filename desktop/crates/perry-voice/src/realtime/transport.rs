@@ -229,8 +229,11 @@ impl OpenAiCompatibleRealtimeVoiceTransport {
                     None => Event::Ignored,
                 }
             }
+            "conversation.item.input_audio_transcription.failed" | "input_audio_transcription.failed" => {
+                Event::TranscriptFinal(String::new(), correlation(&self.state.borrow()))
+            }
             "conversation.item.input_audio_transcription.completed" | "input_audio_transcription.completed" => {
-                match non_empty(string("transcript")) {
+                match string("transcript") {
                     Some(text) => Event::TranscriptFinal(text, correlation(&self.state.borrow())),
                     None => Event::Ignored,
                 }

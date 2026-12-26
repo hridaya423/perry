@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 
@@ -20,6 +21,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
     private var monitoredConnection: JSONRPCConnection?
     private var turns: [String: TurnContext] = [:]
     private var conversations: [String: Conversation] = [:]
+    var limits = CodexWaitLimits()
 
     private struct Conversation {
         var threadID: String
@@ -45,14 +47,63 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         private var reads: [Task<Void, Never>] = []
         private var marked: Set<String> = []
         private var unanswered = 0
+        private var heard = ContinuousClock.now
+        private var hasOutput = false
+        private var retry: (since: ContinuousClock.Instant, kind: ModelProviderError.Kind)?
+        private var hasRetried = false
+        private var hasCalledTool = false
+        private var watchdog: Task<Void, Never>?
+
+        func watched(by task: Task<Void, Never>) {
+            toolLock.withLock { watchdog = task }
+        }
+
+        /// Anything Codex sends about the turn. `output` is something only a model that is at work produces.
+        func hear(output: Bool) {
+            toolLock.withLock {
+                heard = .now
+                if output { (hasOutput, retry) = (true, nil) }
+            }
+        }
+
+        func retrying(_ kind: ModelProviderError.Kind) {
+            toolLock.withLock {
+                heard = .now
+                hasRetried = true
+                retry = (retry?.since ?? .now, kind)
+            }
+        }
+
+        /// Asking again could repeat a tool call, or repeat the retries Codex has already made.
+        var isSpent: Bool { toolLock.withLock { hasRetried || hasCalledTool } }
+
+        /// How long until Codex has been waited on long enough, and what it last said was wrong.
+        func patience(_ limits: CodexWaitLimits) -> (left: Duration, trouble: ModelProviderError.Kind?) {
+            toolLock.withLock {
+                if unanswered > 0 { return (.seconds(1), nil) }
+                // While Codex says it is retrying, the gaps between its attempts are expected.
+                if let retry { return (limits.reconnecting - retry.since.duration(to: .now), retry.kind) }
+                return ((hasOutput ? limits.quietAtWork : limits.quietBeforeOutput) - heard.duration(to: .now), nil)
+            }
+        }
 
         /// Runs a call knowing whether the model had every earlier answer when it made this one.
         func enqueueArrived(overlapping: Bool, _ operation: @escaping @Sendable () async -> Void) {
-            let hasSeenAll = toolLock.withLock { defer { unanswered += 1 }; return unanswered == 0 }
+            let hasSeenAll = toolLock.withLock {
+                defer { unanswered += 1 }
+                (hasCalledTool, hasOutput, retry) = (true, true, nil)
+                return unanswered == 0
+            }
             ToolContext.$arrivedAfterLatestResult.withValue(hasSeenAll) {
                 enqueueTool(overlapping: overlapping) { [self] in
                     await operation()
-                    toolLock.withLock { unanswered -= 1 }
+                    // The model has the answer now, so it is waiting to be heard from again.
+                    toolLock.withLock {
+                        unanswered -= 1
+                        heard = .now
+                        hasOutput = false
+                        retry = retry.map { (.now, $0.kind) }
+                    }
                 }
             }
         }
@@ -112,6 +163,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         }
 
         func cleanup() {
+            toolLock.withLock { watchdog }?.cancel()
             let tasks = toolLock.withLock {
                 defer { toolTasks.removeAll(); reads.removeAll(); barrier = nil }
                 return toolTasks
@@ -354,6 +406,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                     tail: try await tail.value, connection: connection
                 )
                 box.set(threadID, turnID, connection)
+                watch(context, threadID: threadID, box: box)
                 if Task.isCancelled {
                     finishTurn(box: box, cancelled: true)
                     Task { await self.interruptTurn(box) }
@@ -372,11 +425,12 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
             } catch {
                 lock.withLock {
                     if turns[threadID] === context { turns[threadID] = nil }
-                    if Task.isCancelled, let key, conversations[key]?.threadID == threadID {
+                    if Task.isCancelled || error is ModelProviderError, let key, conversations[key]?.threadID == threadID {
                         conversations[key] = nil
                     }
                 }
-                guard reuse, mayRetry, !Task.isCancelled else { throw error }
+                // Only a turn Codex refused is known not to be running.
+                guard reuse, mayRetry, error is JSONRPCError, !Task.isCancelled else { throw error }
                 mayRetry = false
                 conversation = nil
                 if let key { lock.withLock { conversations[key] = nil } }
@@ -413,7 +467,8 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 ])
             })
         }
-        let result = try await connection.request("thread/start", params: .object(threadParams))
+        let params = JSONValue.object(threadParams)
+        let result = try await answered(within: limits.reply) { try await connection.request("thread/start", params: params) }
         guard let threadID = result["thread"]?["id"]?.stringValue else {
             throw ModelProviderError(kind: .malformed, provider: id, message: "thread/start returned no thread id")
         }
@@ -456,12 +511,15 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         }
         if let effort = effort(for: request.tier) { turnParams["effort"] = .string(effort) }
         mark("codex.turn.send")
-        let result = try await connection.request("turn/start", params: .object(turnParams)) { [weak connection] result in
-            guard let turnID = result["turn"]?["id"]?.stringValue else { return }
-            Task {
-                try? await connection?.sendFinalRequest("turn/interrupt", params: .object([
-                    "threadId": .string(threadID), "turnId": .string(turnID)
-                ]))
+        let params = JSONValue.object(turnParams)
+        let result = try await answered(within: limits.reply) {
+            try await connection.request("turn/start", params: params) { [weak connection] result in
+                guard let turnID = result["turn"]?["id"]?.stringValue else { return }
+                Task {
+                    try? await connection?.sendFinalRequest("turn/interrupt", params: .object([
+                        "threadId": .string(threadID), "turnId": .string(turnID)
+                    ]))
+                }
             }
         }
         mark("codex.turn.accepted")
@@ -599,12 +657,59 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         lock.withLock { turns[threadID] }
     }
 
-    private func classify(_ message: String) async -> ModelProviderError {
-        let lower = message.lowercased()
-        guard lower.contains("rate limit") || lower.contains("rate_limit") || lower.contains("429") else {
-            return ModelProviderError(kind: Self.kind(of: lower), provider: id, message: message)
+    private func answered<T: Sendable>(within limit: Duration, _ request: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask(operation: request)
+            group.addTask { [id, displayName] in
+                try await Task.sleep(for: limit)
+                throw ModelProviderError(kind: .unavailable, provider: id, message: "\(displayName) didn’t answer. Try again.")
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
         }
-        let resetAt = try? await CodexAccount(process: process).rateLimits()?.primaryResetsAt
+    }
+
+    private func watch(_ context: TurnContext, threadID: String, box: TurnIdentityBox) {
+        context.hear(output: false)
+        let limits = limits
+        let watchdog = Task { [weak self, weak context] in
+            while !Task.isCancelled {
+                guard let self, let context, self.context(for: threadID) === context else { return }
+                let (left, trouble) = context.patience(limits)
+                if left > .zero {
+                    try? await Task.sleep(for: min(left, .seconds(1)))
+                    continue
+                }
+                return self.giveUp(on: context, threadID: threadID, trouble: trouble)
+            }
+        }
+        context.watched(by: watchdog)
+    }
+
+    private func giveUp(on context: TurnContext, threadID: String, trouble: ModelProviderError.Kind?) {
+        guard self.context(for: threadID) === context else { return }
+        let box = context.identity
+        finishTurn(box: box, cancelled: true)
+        let described = trouble.map { AgentLoop.describe(ModelProviderError(kind: $0, provider: id, message: "")) }
+        context.continuation.finish(throwing: ModelProviderError(
+            kind: .unavailable, provider: id,
+            message: described.flatMap { $0.isEmpty ? nil : $0 } ?? "\(displayName) stopped responding. Check your internet connection, then try again."
+        ))
+        // Ending the turn cancels the watchdog, which may be the caller, and a cancelled task sends nothing.
+        Task { await interruptTurn(box) }
+    }
+
+    private func classify(_ error: JSONValue?, fallback: String, in context: TurnContext) async -> ModelProviderError {
+        let message = error?["message"]?.stringValue ?? fallback
+        let lower = message.lowercased()
+        guard error?["codexErrorInfo"]?.stringValue == "usageLimitExceeded"
+            || lower.contains("rate limit") || lower.contains("rate_limit") || lower.contains("429") else {
+            let failure = ModelProviderError(kind: Self.kind(of: lower), provider: id, message: message)
+            guard context.isSpent, failure.kind != .unauthenticated else { return failure }
+            return ModelProviderError(kind: .unavailable, provider: id, message: AgentLoop.describe(failure))
+        }
+        let account = account
+        let resetAt = try? await answered(within: limits.rateLimits) { try await account.rateLimits()?.primaryResetsAt }
         return ModelProviderError(kind: .rateLimited(resetAt: resetAt), provider: id, message: message)
     }
 
@@ -626,6 +731,11 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         guard let threadID = note.params["threadId"]?.stringValue else { return }
         if let context = context(for: threadID), context.turnID != nil, context.firstTime("event") {
             mark("codex.first.event")
+        }
+        if note.method != "error" {
+            let isOutput = note.method == "thread/tokenUsage/updated"
+                || note.method.hasPrefix("item/") && note.params["item"]?["type"]?.stringValue != "userMessage"
+            context(for: threadID)?.hear(output: isOutput)
         }
         switch note.method {
         case "item/agentMessage/delta":
@@ -653,16 +763,23 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 context.continuation.yield(.done(.cancelled))
                 context.continuation.finish()
             case "failed":
-                let message = turn["error"]?["message"]?.stringValue ?? "turn failed"
-                context.continuation.finish(throwing: await classify(message))
+                context.continuation.finish(throwing: await classify(turn["error"], fallback: "turn failed", in: context))
             default:
                 context.continuation.finish(throwing: ModelProviderError(kind: .malformed, provider: id, message: "The model ended the turn without a recognized completion status."))
             }
         case "error":
-            let willRetry = note.params["willRetry"]?.boolValue ?? false
-            if !willRetry {
-                let message = note.params["error"]?["message"]?.stringValue ?? "turn error"
-                context(for: threadID)?.continuation.finish(throwing: await classify(message))
+            guard let context = context(for: threadID) else { return }
+            let error = note.params["error"]
+            if note.params["willRetry"]?.boolValue ?? false {
+                let detail = error?["additionalDetails"]?.stringValue ?? error?["message"]?.stringValue ?? ""
+                // Codex gives a silent stream five minutes before it says this. Its retry would be given as long again.
+                if detail.lowercased().contains("idle timeout") {
+                    giveUp(on: context, threadID: threadID, trouble: nil)
+                } else {
+                    context.retrying(Self.kind(of: detail.lowercased()))
+                }
+            } else {
+                context.continuation.finish(throwing: await classify(error, fallback: "turn error", in: context))
             }
         default:
             break
@@ -783,15 +900,26 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         let temp = FileManager.default.temporaryDirectory
         let prefix = "perry-brain-images-"
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let stale = (try? FileManager.default.contentsOfDirectory(atPath: temp.path))?
-            .filter { name in
-                guard name.hasPrefix(prefix),
-                      let pidText = name.dropFirst(prefix.count).split(separator: "-").first,
-                      let pid = Int32(pidText), pid != ownPID else { return false }
-                return kill(pid, 0) != 0 && errno == ESRCH
-            } ?? []
-        for name in stale {
-            try? FileManager.default.removeItem(at: temp.appendingPathComponent(name, isDirectory: true))
+        guard let directory = opendir(temp.path) else { return }
+        defer { closedir(directory) }
+        var stale: [URL] = []
+        while let entry = readdir(directory) {
+            guard entry.pointee.d_namlen > prefix.utf8.count else { continue }
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { bytes -> String? in
+                guard let base = bytes.baseAddress, memcmp(base, prefix, prefix.utf8.count) == 0 else { return nil }
+                return String(validatingCString: base.assumingMemoryBound(to: CChar.self))
+            }
+            guard let name, let pidText = name.dropFirst(prefix.count).split(separator: "-").first,
+                  let pid = Int32(pidText), pid != ownPID,
+                  kill(pid, 0) != 0, errno == ESRCH else { continue }
+            let path = temp.appendingPathComponent(name, isDirectory: true)
+            var info = stat()
+            if lstat(path.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                stale.append(path)
+            }
+        }
+        for path in stale {
+            try? FileManager.default.removeItem(at: path)
         }
     }
 
@@ -826,6 +954,18 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         }
         return file
     }
+}
+
+struct CodexWaitLimits {
+    /// thread/start and turn/start answer from this Mac, in half a second at worst.
+    var reply: Duration = .seconds(10)
+    var rateLimits: Duration = .seconds(3)
+    /// Counted from Codex's first report of a failed connection. It backs off, so an outage of 15 seconds
+    /// is over only at its retry about 21 seconds after that report.
+    var reconnecting: Duration = .seconds(30)
+    var quietBeforeOutput: Duration = .seconds(90)
+    /// A model that has begun an item may think without a word. Only a last resort.
+    var quietAtWork: Duration = .seconds(300)
 }
 
 enum CodexReference {

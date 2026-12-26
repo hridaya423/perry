@@ -220,6 +220,7 @@ impl NeuralVoice for KokoroVoice {
             match result {
                 Ok((result, use_count)) => {
                     let _ = sender.send(result);
+                    drop(sender);
                     tokio::time::sleep(IDLE_EXIT).await;
                     helper.exit_if_idle(use_count);
                 }

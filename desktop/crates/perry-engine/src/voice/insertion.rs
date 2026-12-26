@@ -62,6 +62,10 @@ pub fn refusal(controller: &VoiceController, app: &AppRef) -> Option<&'static st
 impl VoiceController {
     /// `handleTranscript(_:)`.
     pub fn handle_transcript(&self, text: &str) {
+        self.route_transcript(text, false);
+    }
+
+    pub(super) fn route_transcript(&self, text: &str, is_final: bool) {
         (self.inner.hooks.set_transcript_preview)("");
         self.set_voice(VoicePhase::Processing, None);
         if let Some(session) = self.realtime_voice_session() {
@@ -110,6 +114,17 @@ impl VoiceController {
                 Some(target) => self.insert_text_into_frontmost_app(insertion, target),
                 None => self.keep_unsent_dictation(&insertion, language.as_deref(), false, None),
             }
+            return;
+        }
+        if is_final
+            && scope.is_none()
+            && !inserts_without_prefix
+            && request == text.trim()
+            && (self.inner.hooks.session_is_idle)()
+            && let Some(command) = crate::session::command_router::SpokenRequest::parse(&request)
+        {
+            self.cancel_input();
+            (self.inner.hooks.composer_request)(command);
             return;
         }
         (self.inner.hooks.dispatch)((!request.is_empty()).then_some(request), scope);

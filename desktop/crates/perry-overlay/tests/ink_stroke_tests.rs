@@ -42,15 +42,12 @@ fn test_jitter_is_bounded() {
 }
 
 #[test]
-fn test_widths_match_sample_count_and_taper_ends() {
+fn test_widths_ramp_up_and_keep_a_full_tip() {
     let widths = ink_stroke::widths(20, 5.0, 3);
     assert_eq!(widths.len(), 20);
-    assert!(widths[0] < widths[10]);
-    assert!(widths[19] < widths[10]);
-    for w in widths {
-        assert!(w >= 0.5);
-        assert!(w <= 5.9);
-    }
+    assert_eq!(widths[0], 1.25);
+    assert!(widths[..=8].windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(widths[8..].iter().all(|&width| width == 5.0));
 }
 
 #[test]

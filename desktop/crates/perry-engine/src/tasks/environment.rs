@@ -239,23 +239,29 @@ impl EnvironmentProbe {
         }
     }
 
+    fn spatial_target(&self) -> Option<ScreenTargetHint> {
+        let window = (self.services.spatial_selection)()?.window?;
+        Some(ScreenTargetHint {
+            bundle_id: Some(window.app_bundle_id.clone()),
+            process_id: self.process_id(Some(&window.app_bundle_id)),
+            window_id: None,
+            window_title: Some(window.title),
+        })
+    }
+
     pub fn current_target_hint(&self) -> ScreenTargetHint {
-        if let Some(window) = (self.services.spatial_selection)().and_then(|selection| selection.window) {
-            return ScreenTargetHint {
-                bundle_id: Some(window.app_bundle_id.clone()),
-                process_id: self.process_id(Some(&window.app_bundle_id)),
-                window_id: None,
-                window_title: Some(window.title),
-            };
-        }
-        self.invocation_target.borrow().clone().unwrap_or_else(|| self.frontmost_target())
+        self.spatial_target()
+            .or_else(|| self.invocation_target.borrow().clone())
+            .unwrap_or_else(|| self.frontmost_target())
     }
 
     pub fn presentation_target(&self) -> Option<ScreenTargetHint> {
         let own = i32::try_from(self.services.workspace.current_process_id()).ok();
         let foreground = self.frontmost_target();
-        let target = if foreground.process_id == own { self.current_target_hint() } else { foreground };
-        (target.process_id != own).then_some(target)
+        if foreground.process_id == own {
+            return self.spatial_target().filter(|target| target.process_id != own);
+        }
+        foreground.process_id.map(|_| foreground)
     }
 
     fn frontmost_target(&self) -> ScreenTargetHint {

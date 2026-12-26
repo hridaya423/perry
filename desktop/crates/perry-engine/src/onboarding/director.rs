@@ -13,7 +13,7 @@ use crate::onboarding::interview::InterviewModel;
 use crate::permissions::grant_monitor::PrivacyPane;
 use crate::preferences::{ONBOARDING_BEAT, ONBOARDING_DISMISSED};
 
-pub const BEATS: [Beat; 5] = [Beat::Hello, Beat::Brain, Beat::Access, Beat::Interview, Beat::FirstGoal];
+pub const BEATS: [Beat; 4] = [Beat::Hello, Beat::Brain, Beat::Access, Beat::FirstGoal];
 
 pub fn raw_value(beat: Beat) -> &'static str {
     match beat {
@@ -26,6 +26,9 @@ pub fn raw_value(beat: Beat) -> &'static str {
 }
 
 pub fn beat_from_raw(raw: &str) -> Option<Beat> {
+    if raw == "interview" {
+        return Some(Beat::FirstGoal);
+    }
     BEATS.into_iter().find(|beat| raw_value(*beat) == raw)
 }
 

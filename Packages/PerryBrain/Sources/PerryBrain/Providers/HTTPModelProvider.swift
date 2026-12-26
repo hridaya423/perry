@@ -231,6 +231,10 @@ public struct HTTPModelProvider: ModelProvider {
             mark("http.request.send")
             let (response, rawLines) = try await transport.lines(for: urlRequest)
             mark("http.request.accepted")
+            if !request.needsAuthErrorBody, response.statusCode == 401 || response.statusCode == 403 {
+                try Task.checkCancellation()
+                throw BrainHTTP.error(for: response, body: Data(), provider: id)
+            }
             do {
                 let lines = try await BrainHTTP.requireSuccess(response, lines: rawLines, provider: id)
                 if attempt > 0 { Self.accepted.withLock { [attempt] in $0[key] = attempt } }

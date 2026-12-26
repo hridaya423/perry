@@ -497,8 +497,7 @@ final class HomeController {
             await self.flushDrafts()
             do {
                 guard let store = self.threadStore else { throw CocoaError(.fileWriteUnknown) }
-                if isRetry { _ = await store.reload() }
-                try await store.stageInput(request, to: threadID)
+                try await store.stageInput(request, to: threadID, retry: isRetry)
                 self.homeModel.unsavedInputs.removeAll { $0.id == request.id }
                 if isRetry {
                     await self.refreshThreads()

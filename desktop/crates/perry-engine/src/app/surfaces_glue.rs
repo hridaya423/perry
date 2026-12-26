@@ -13,6 +13,16 @@ use crate::shortcuts::spatial_selection::{SelectionServices, SpatialSelectionCon
 impl Engine {
     /// `OverlayHost.showOverlay(onScreens:state:)`.
     pub fn show_overlay(&self) {
+        self.inner.manual_overlay.set(true);
+        self.reveal_overlay();
+    }
+
+    pub(super) fn reveal_overlay(&self) {
+        self.inner.overlay_retired.set(false);
+        self.display_overlay();
+    }
+
+    pub(super) fn display_overlay(&self) {
         if let Some(point) = self.inner.platform.input.pointer_location() {
             self.place_overlay_pointer(point);
         }
@@ -24,6 +34,8 @@ impl Engine {
 
     /// `AppController.clearSessionSurfaces()`.
     pub fn clear_session_surfaces(&self) {
+        self.inner.overlay_retired.set(false);
+        self.inner.manual_overlay.set(false);
         let core = self.core_ref();
         {
             let mut overlay = core.overlay.borrow_mut();
@@ -32,6 +44,36 @@ impl Engine {
         }
         self.hide_panel();
         self.interaction_ref().voice.refresh_wake_word_listener();
+    }
+
+    pub(super) fn retire_overlay(&self) -> bool {
+        let core = self.core_ref();
+        if self.inner.manual_overlay.get() || !core.overlay.borrow().overlay_visible {
+            return true;
+        }
+        let features = self.features_ref();
+        let interaction = self.interaction_ref();
+        let overlay = core.overlay.borrow();
+        if overlay.voice_state != VoicePhase::Idle
+            || interaction.voice.is_speaking()
+            || interaction.talk.phase() != crate::talk::session::Phase::Idle
+            || !overlay.guidance_overlays.is_empty()
+            || overlay.detected_element_location.is_some()
+            || features.guide.active_guide_id().is_some()
+            || features.background.running_count() > 0
+            || features.background.awaiting_approval_count() > 0
+            || self.inner.notch.entries().iter().any(|entry| entry.priority != perry_contract::card::NotchPriority::Activity)
+        {
+            return false;
+        }
+        drop(overlay);
+        let mut overlay = core.overlay.borrow_mut();
+        self.inner.overlay_retired.set(true);
+        overlay.overlay_visible = false;
+        overlay.buddy_state = BuddyState::Idle;
+        overlay.agent_task_bubble_text = None;
+        overlay.set_task_bubble_text(None);
+        true
     }
 
     pub(super) fn spatial(&self) -> Option<SpatialSelectionController> {
@@ -101,7 +143,7 @@ impl Engine {
                 let Some(this) = Self::upgrade(&weak) else { return };
                 let count = overlay.borrow().guidance_overlays.len();
                 if count > marks {
-                    this.show_overlay();
+                    this.reveal_overlay();
                 }
                 marks = count;
                 let mut state = overlay.borrow().clone();
@@ -137,7 +179,7 @@ impl Engine {
             self.weak(),
         );
         GuideOutput {
-            show_overlay: Rc::new(with(Box::new(Engine::show_overlay))),
+            show_overlay: Rc::new(with(Box::new(Engine::reveal_overlay))),
             stop_spatial_input: Rc::new(with(Box::new(|this| {
                 if let Some(spatial) = this.spatial() {
                     spatial.stop_monitoring();

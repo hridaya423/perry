@@ -16,7 +16,7 @@
   .beat { display: flex; flex-direction: column; align-items: center; text-align: center; }
   .art { height: 56px; width: 100%; display: grid; place-items: center; }
   .spacer { height: 12px; }
-  h2 { margin: 0; letter-spacing: -0.4px; }
+  h2 { margin: 0; }
   p { margin: 6px 0 0; max-width: 400px; line-height: 1.4; white-space: pre-line; }
   .detail { width: 100%; max-width: 420px; padding-top: 10px; }
   .actions { padding-top: 20px; width: 100%; }

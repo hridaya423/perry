@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import XCTest
+import PerryOverlay
 import SwiftUI
 import PerryCore
 import PerryBrain
@@ -21,6 +22,8 @@ final class ForegroundPlanningTests: XCTestCase {
             threads: store, consent: ToolConsentStore(directory: nil)
         )
         controller.subsystems.foreground.agentCoordinator = coordinator
+        controller.overlayRetirementDelay = .milliseconds(50)
+        controller.showOverlayForMarks()
         let run = Task { try await controller.subsystems.foreground.debugRun(goal: "Read the synthetic fixture") }
         await gate.waitForEntry()
         let displayed = await waitUntil { controller.transcriptPreview == "The fixture " }
@@ -38,7 +41,60 @@ final class ForegroundPlanningTests: XCTestCase {
         XCTAssertNil(conversations.first?.pendingTurn)
         XCTAssertTrue(coordinator.runningThreads.isEmpty)
         XCTAssertFalse(controller.subsystems.foreground.supervisorActive)
+        await assertBirdLeavesAndReturns(controller)
         controller.dismiss()
+    }
+
+    func testBirdLeavesAndReturnsAfterCompletion() async throws {
+        try await checkBirdAfterAnswer(reason: .endTurn)
+    }
+
+    func testBirdLeavesAndReturnsAfterStreamFailure() async throws {
+        try await checkBirdAfterAnswer(reason: nil)
+    }
+
+    private func checkBirdAfterAnswer(reason: ModelStopReason?) async throws {
+        let directory = try makeTemporaryDirectory()
+        let controller = makeWakingController(directory: directory, session: SessionController())
+        installAgentRunner(on: controller, directory: directory, provider: ForegroundAnswerProvider(reason: reason))
+        controller.overlayRetirementDelay = .milliseconds(50)
+        controller.showOverlayForMarks()
+        _ = try await controller.subsystems.foreground.debugRun(goal: "Read the synthetic fixture")
+        await assertBirdLeavesAndReturns(controller)
+        controller.dismiss()
+    }
+
+    private func assertBirdLeavesAndReturns(_ controller: AppController) async {
+        controller.subsystems.voice.shutUp()
+        let left = await waitUntil { !controller.subsystems.overlayManager.isShowingOverlay() }
+        XCTAssertTrue(left)
+        XCTAssertTrue(controller.sessionController.beginInvokingIfNeeded())
+        XCTAssertTrue(controller.subsystems.overlayManager.isShowingOverlay())
+    }
+
+    func testBirdStaysAfterATaskWhileItIsStillNeeded() async throws {
+        let controller = makeWakingController(directory: try makeTemporaryDirectory(), session: SessionController())
+        controller.overlayRetirementDelay = .milliseconds(20)
+        let overlay = controller.subsystems.overlayState
+        let question = UUID()
+        let mark = PerryGuidanceOverlay.rectangle(rect: CGRect(x: 0, y: 0, width: 10, height: 10))
+        let needs: [(String, () -> Void, () -> Void)] = [
+            ("talking", { overlay.voiceState = .listening }, { overlay.voiceState = .idle }),
+            ("new request", { _ = controller.sessionController.beginInvokingIfNeeded() }, { _ = controller.sessionController.requestDismissal() }),
+            ("question", { NotchPresentation.shared.present(id: question, priority: .approval, content: EmptyView()) }, { NotchPresentation.shared.remove(question) }),
+            ("marks", { overlay.visualGuidanceOverlays = [mark] }, { overlay.visualGuidanceOverlays = [] }),
+            ("pointing", { overlay.detectedElementScreenLocation = .zero }, { overlay.detectedElementScreenLocation = nil })
+        ]
+        for (name, begin, end) in needs {
+            controller.showOverlayForMarks()
+            begin()
+            controller.retireOverlayAfterTask()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(controller.subsystems.overlayManager.isShowingOverlay(), name)
+            end()
+            let left = await waitUntil { !controller.subsystems.overlayManager.isShowingOverlay() }
+            XCTAssertTrue(left, name)
+        }
     }
 
     func testUnsavedAskGuideRequestRemainsAvailableAndCannotCapture() async throws {

@@ -86,7 +86,19 @@ pub fn cap(screen: Size) -> Size {
     Size::new(800f64.min(screen.width - 64.0), (screen.height * 0.62).min(540.0))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Workspace {
+    Home(f64),
+    Settings(f64),
+    #[default]
+    Other,
+}
+
 pub fn size(mode: Mode, camera_inset: f64, screen: Size) -> Size {
+    size_with_workspace(mode, camera_inset, screen, Workspace::Other)
+}
+
+pub fn size_with_workspace(mode: Mode, camera_inset: f64, screen: Size, workspace: Workspace) -> Size {
     let cap = cap(screen);
     let (width, height) = match mode {
         Mode::Peek { content } => {
@@ -98,7 +110,11 @@ pub fn size(mode: Mode, camera_inset: f64, screen: Size) -> Size {
         Mode::Onboarding { content } => {
             (ONBOARDING_WIDTH, content.map_or(520.0, |c| (camera_inset + c + BOTTOM_INSET).max(120.0)))
         }
-        Mode::Workspace => (780.0, 520.0),
+        Mode::Workspace => match workspace {
+            Workspace::Home(content) => (560.0, (camera_inset + content).max(120.0)),
+            Workspace::Settings(content) => (620.0, (camera_inset + content).clamp(220.0, 520.0)),
+            Workspace::Other => (780.0, 520.0),
+        },
     };
     Size::new(width.min(cap.width), height.min(cap.height))
 }

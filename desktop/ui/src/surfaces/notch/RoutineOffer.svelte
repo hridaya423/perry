@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NotchAnswer } from "../../../contract.ts";
+  import type { NotchAnswer } from "../../contract.ts";
   import InkButton from "../../components/InkButton.svelte";
 
   let { answer }: { answer: (value: NotchAnswer) => void } = $props();

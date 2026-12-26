@@ -14,7 +14,7 @@ struct AcpAgentSection: View {
 
     var body: some View {
         Picker("Agent", selection: $selection) {
-            ForEach(AcpAgent.known) { agent in
+            ForEach(AcpAgent.known.filter { $0.id != AntigravityProvider.agentID || $0.executable() != nil }) { agent in
                 Text(agent.executable() == nil ? "\(agent.name) (not installed)" : agent.name).tag(agent.id)
             }
             Text("Custom command").tag(Self.custom)
@@ -31,7 +31,9 @@ struct AcpAgentSection: View {
             Button("Use this agent") { if let agent = chosen { brain.setAcpAgent(agent) } }
                 .disabled(chosen?.executable() == nil || chosen == brain.acpAgent)
         }
-        Text("Perry starts the agent in its read-only mode when it has one and refuses the agent’s own requests to run commands or edit files. The agent can still read files without asking.")
+        Text(selection == AntigravityProvider.agentID
+            ? "Antigravity gets only Perry’s tools, with Perry’s approvals. It can’t run commands or open files on its own."
+            : "Perry starts the agent in its read-only mode when it has one and refuses the agent’s own requests to run commands or edit files. The agent can still read files without asking.")
             .settingNote()
             .onAppear(perform: load)
         DisclosureGroup("More coding agents") {

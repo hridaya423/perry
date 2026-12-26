@@ -29,7 +29,11 @@ final class BrainController: ObservableObject {
             let changed = selectedModel != newValue
             selectedModel = newValue
             defaults.set(newValue.rawValue, forKey: PerryPreferences.$modelChoice.key)
-            if changed { warmSelectedCodex() }
+            if changed {
+                warmSelectedCodex()
+                if newValue != .claudeCode { claudeCode?.dropSpares() }
+            }
+            if newValue != .acp { antigravity?.stop() }
         }
     }
 
@@ -55,7 +59,8 @@ final class BrainController: ObservableObject {
     private let profileStore: ModelProfileStore
     private let transport: any HTTPLineStreaming
     private let defaults: UserDefaults
-    private let discoverLocalModels: () async -> [LocalModel]
+    private var discoveryID = UUID()
+    private let discoverLocalModels: (() async -> [LocalModel])?
     private let openAuthenticationURL: (URL) -> Bool
     private let codexFactory: () -> CodexAppServerProvider?
     private let installCodex: () async throws -> Void
@@ -64,6 +69,7 @@ final class BrainController: ObservableObject {
     var toolScopes: (any MCPScopeHost)?
     var bundledLocal: () -> LocalEngineProvider? = { nil }
     private lazy var claudeCode: ClaudeCodeProvider? = Self.makeClaudeCodeProvider(scopes: toolScopes, defaults: defaults)
+    private var antigravity: AntigravityProvider?
     private var acceptsSetup = true
     private var setupGeneration = UUID()
     private var loginCleanupTask: Task<Void, Never>?
@@ -104,7 +110,7 @@ final class BrainController: ObservableObject {
         deleteCredential: @escaping (String) throws -> Void = { try KeychainStore().deleteChecked(account: $0) },
         transport: any HTTPLineStreaming = URLSessionLineStreaming(),
         defaults: UserDefaults = .standard,
-        discoverLocalModels: @escaping () async -> [LocalModel] = { await LocalServerDiscovery().discover() },
+        discoverLocalModels: (() async -> [LocalModel])? = nil,
         codexFactory: (() -> CodexAppServerProvider?)? = nil,
         installCodex: @escaping () async throws -> Void = { try await CodexRuntime.install() },
         openAuthenticationURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
@@ -129,6 +135,7 @@ final class BrainController: ObservableObject {
         defaults.set(data, forKey: PerryPreferences.$acpAgent.key)
         acpAgent = agent
         modelChoice = .acp
+        if agent.id != AntigravityProvider.agentID { antigravity?.stop() }
     }
 
     var acpAgentAvailable: Bool { acpAgent?.executable() != nil }
@@ -158,6 +165,19 @@ final class BrainController: ObservableObject {
         ModelOption(id: "gpt-6-luna", title: "gpt-6-luna"),
         ModelOption(id: "gpt-5.6-terra", title: "gpt-5.6-terra"),
     ]
+
+    static let antigravityModels = [
+        ModelOption(id: nil, title: "Claude Sonnet 5.5"),
+        ModelOption(id: AntigravityProvider.geminiModel, title: "Gemini Helium"),
+    ]
+
+    var antigravityModel: String? {
+        get { defaults.string(forKey: PerryPreferences.$antigravityModel.key) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: PerryPreferences.$antigravityModel.key)
+        }
+    }
 
     var claudeCodeModel: String? {
         get { defaults.string(forKey: PerryPreferences.$claudeCodeModel.key) }
@@ -300,9 +320,24 @@ final class BrainController: ObservableObject {
         findInstalledBrains()
         let generation = setupGeneration
         async let accountRefresh: Void = refreshAccount(generation: generation)
-        let discovered = await discoverLocalModels()
-        guard acceptsSetup, setupGeneration == generation, !Task.isCancelled else { return }
-        localModels = discovered
+        let id = UUID()
+        discoveryID = id
+        let discovered: [LocalModel]
+        if let discoverLocalModels {
+            discovered = await discoverLocalModels()
+        } else {
+            discovered = await LocalServerDiscovery().discover { models in
+                await self.publishLocalModels(models, id: id, generation: generation, partial: true)
+            }
+        }
+        publishLocalModels(discovered, id: id, generation: generation, partial: false)
+        await accountRefresh
+    }
+
+    private func publishLocalModels(_ models: [LocalModel], id: UUID, generation: UUID, partial: Bool) {
+        guard acceptsSetup, setupGeneration == generation, discoveryID == id, !Task.isCancelled else { return }
+        guard !partial || localModels.isEmpty else { return }
+        localModels = models
         localChecks = localChecks.filter { id, state in
             guard localModels.contains(where: { $0.id == id }) else { return false }
             if case .checked(let model, _) = state { return localModels.contains(model) }
@@ -311,7 +346,6 @@ final class BrainController: ObservableObject {
         for check in savedLocalChecks where localChecks[check.model.id] == nil && localModels.contains(check.model) {
             localChecks[check.model.id] = .checked(check.model, check.result)
         }
-        await accountRefresh
     }
 
     func checkLocalModel(_ model: LocalModel) {
@@ -404,6 +438,8 @@ final class BrainController: ObservableObject {
         loginCleanupTask = nil
         for task in tasks { await task.value }
         codex = nil
+        claudeCode?.dropSpares()
+        antigravity?.stop()
         cachedRouting = nil
         account = .unknown
         localModels = []
@@ -637,7 +673,7 @@ final class BrainController: ObservableObject {
                         throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The guide answer was too long. Try a more specific question.")
                     }
                 case .done(.endTurn): completed = true
-                case .done, .toolCall, .toolCallPart:
+                case .done, .toolCall, .toolCallPart, .toolCallDropped:
                     throw ModelProviderError(kind: .malformed, provider: selected.id, message: "The brain didn’t finish the guide. Try again.")
                 case .usage: break
                 }
@@ -788,7 +824,11 @@ final class BrainController: ObservableObject {
         if let codex { result.append(codex) }
         if let claudeCode { result.append(claudeCode) }
         if let agent = configuration.acpAgent, let executable = agent.executable() {
-            result.append(AcpAgentProvider(agent: agent, executable: executable, helper: Bundle.main.url(forAuxiliaryExecutable: "perry-mcp"), scopes: toolScopes))
+            if agent.id == AntigravityProvider.agentID, let provider = antigravityProvider(executable) {
+                result.append(provider)
+            } else {
+                result.append(AcpAgentProvider(agent: agent, executable: executable, helper: Bundle.main.url(forAuxiliaryExecutable: "perry-mcp"), scopes: toolScopes))
+            }
         }
         if let profile = configuration.profile {
             let key = configuration.profileKey?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -842,6 +882,20 @@ final class BrainController: ObservableObject {
                 return Self.models(chosen: defaults.string(forKey: key), otherwise: BrainModelCatalog.claudeCode)
             }
         )
+    }
+
+    private func antigravityProvider(_ executable: URL) -> AntigravityProvider? {
+        if let antigravity { return antigravity }
+        guard let support = AppController.supportDirectory else { return nil }
+        antigravity = AntigravityProvider(
+            executable: executable, home: support.appendingPathComponent("Antigravity", isDirectory: true),
+            helper: Bundle.main.url(forAuxiliaryExecutable: "perry-mcp"), scopes: toolScopes,
+            model: { [defaults, key = PerryPreferences.$antigravityModel.key] in
+                defaults.string(forKey: key) ?? AntigravityProvider.defaultModel
+            },
+            mark: { PerfMark.markDynamic($0) }
+        )
+        return antigravity
     }
 
     private static func makeCodexProvider(defaults: UserDefaults) -> CodexAppServerProvider? {

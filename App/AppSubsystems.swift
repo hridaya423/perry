@@ -370,7 +370,8 @@ final class AppSubsystems {
             stopSpatialMonitoring: { [unowned self] in self.spatial.stopMonitoring() },
             stopGuideObservation: { [unowned self] in self.guideCoordinator.stopClickObservation() },
             makeConfirmer: { [weak app = app] in app?.makeConfirmer() ?? InteractiveConfirmer(controller: nil) },
-            routineVerified: { [unowned self] id in self.routineLibrary.recordVerifiedRun(id) }
+            routineVerified: { [unowned self] id in self.routineLibrary.recordVerifiedRun(id) },
+            taskFinished: { [weak app = app] in app?.retireOverlayAfterTask() }
         )
         return ForegroundTaskController(
             sessionController: app.sessionController,
@@ -524,6 +525,7 @@ final class AppSubsystems {
             return finish
         }
         controller.onStop = { [unowned self] id in self.agentCoordinator.stop(threadID: id) }
+        self.agentCoordinator.prepareWhileTyping(in: controller.homeModel) { [unowned self] in self.brain.modelChoice == .claudeCode }
         controller.onOpenConversation = { [weak app = app] in app?.showPanel() }
         app.agentRunningObservation = controller.bindWorkingThreads(self.agentCoordinator.$runningThreads)
         controller.perryListProvider = { [unowned self] in

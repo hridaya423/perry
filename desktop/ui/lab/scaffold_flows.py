@@ -848,6 +848,12 @@ def background_record(state: dict | None) -> dict:
     return next(iter(((state or {}).get("background_tasks") or {}).get("records") or []), {})
 
 
+def open_saved_tasks(lab: Lab) -> bool:
+    lab.post({"type": "open_home"})
+    lab.post({"type": "select", "selection": {"kind": "tasks"}})
+    return lab.wait(lambda s: s["notch"]["open"] and s["home"]["sidebar_selection"] == {"kind": "tasks"}, 15) is not None
+
+
 def approval_notification(lab: Lab) -> dict:
     result = {"flow": "approval-notification", "shots": []}
     for answer, key in (("approve", "perry.background.approve"), ("deny", "perry.background.deny")):
@@ -865,9 +871,7 @@ def approval_notification(lab: Lab) -> dict:
             time.sleep(1.0)
         lab.drive("launch", env=dict(lab.env, **flows.dictation_extra()))
         queued = lab.wait(lambda s: awaiting(s) > 0 and background_record(s).get("revision"), 20)
-        lab.post({"type": "open_home"})
-        time.sleep(1.0)
-        click_at(*HOME_TASKS)
+        tasks_open = open_saved_tasks(lab)
         time.sleep(1.0)
         result["shots"].append(lab.shot(f"approval-{answer}-first-step"))
         revision = background_record(queued).get("revision")
@@ -889,7 +893,7 @@ def approval_notification(lab: Lab) -> dict:
             time.sleep(2.0)
         time.sleep(1.5)
         result["shots"].append(lab.shot(f"approval-{answer}-after"))
-        result[answer] = {"queued_shown": bool(queued), "first_written": first, "notified": asked, "body": note.get("body"),
+        result[answer] = {"tasks_open": tasks_open, "queued_shown": bool(queued), "first_written": first, "notified": asked, "body": note.get("body"),
                           "buttons": [a["title"] for a in note.get("actions", [])], "settled": settled,
                           "second_written": second.exists(), "second_text": second.read_text(encoding="utf-8", errors="replace") if second.exists() else None,
                           "record_after": background_record(lab.state())}
@@ -899,7 +903,7 @@ def approval_notification(lab: Lab) -> dict:
             shutil.copyfile(posted_log, lab.evidence / f"notifications-{answer}.jsonl")
         lab.quit()
     approve, deny = result["approve"], result["deny"]
-    result["passed"] = all(side["queued_shown"] and side["first_written"] and side["notified"]
+    result["passed"] = all(side["tasks_open"] and side["queued_shown"] and side["first_written"] and side["notified"]
                            and side["body"] == "Create two.txt" and side["buttons"][-2:] == ["Approve", "Deny"]
                            for side in (approve, deny)) \
         and approve["second_text"] == "two.txt approved by the lab.\n" and deny["settled"] and not deny["second_written"]
@@ -1112,10 +1116,8 @@ def undo(lab: Lab) -> dict:
         until(lambda: files[index].exists(), 30)
         time.sleep(1.0)
     written = [path.exists() for path in files]
-    offered = lab.wait(lambda s: "Undo" in json.dumps(s.get("background_tasks") or {}), 20)
-    lab.post({"type": "open_home"})
-    time.sleep(1.0)
-    click_at(*HOME_TASKS)
+    offered = lab.wait(lambda s: background_record(s).get("undoable_descriptions"), 20)
+    tasks_open = open_saved_tasks(lab)
     time.sleep(1.5)
     before = lab.shot("undo-offered")
     record = background_record(lab.state())
@@ -1123,9 +1125,9 @@ def undo(lab: Lab) -> dict:
     undone = until(lambda: not any(path.exists() for path in files), 20)
     time.sleep(1.5)
     after = lab.shot("undo-done")
-    result = {"flow": "undo", "written": written, "undo_offered": offered is not None, "record_before": record,
+    result = {"flow": "undo", "tasks_open": tasks_open, "written": written, "undo_offered": offered is not None, "record_before": record,
               "files_after": [path.exists() for path in files], "statuses": statuses_said()[-4:], "shots": [before, after]}
-    result["passed"] = all(written) and undone
+    result["passed"] = tasks_open and offered is not None and all(written) and undone
     lab.quit()
     return result
 

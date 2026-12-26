@@ -84,11 +84,11 @@
   .grow { flex: 1; }
   .stack { display: flex; flex-direction: column; gap: 14px; }
   .fill { display: flex; flex-direction: column; gap: 6px; }
-  .field { height: 26px; padding: 0 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--separator); }
+  .field { height: 26px; padding: 0 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--separator); }
   .field:focus { border-color: var(--accent); }
   .steps { display: flex; flex-direction: column; gap: 10px; max-height: 104px; }
   .step { display: flex; gap: 10px; align-items: baseline; }
-  .number { width: 20px; height: 20px; flex: none; border-radius: 50%; background: rgba(255, 255, 255, 0.08); color: var(--text-secondary); display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+  .number { width: 20px; height: 20px; flex: none; border-radius: 50%; background: var(--chip); color: var(--text-secondary); display: grid; place-items: center; font-variant-numeric: tabular-nums; }
   .step-text { flex: 1; display: flex; flex-direction: column; gap: 6px; }
   .buttons { display: flex; gap: 8px; }
 </style>

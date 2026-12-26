@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NotchAnswer, NotchCard } from "../../../contract.ts";
+  import type { NotchAnswer, NotchCard } from "../../contract.ts";
   import { app } from "../../lib/bridge.svelte.ts";
   import FileApproval from "../../components/FileApproval.svelte";
   import InkButton from "../../components/InkButton.svelte";
@@ -25,5 +25,5 @@
 
 <style>
   .approval { display: flex; flex-direction: column; gap: 12px; }
-  .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

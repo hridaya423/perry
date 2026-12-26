@@ -22,7 +22,7 @@ fn action(event: &ShellEvent, title: &str, key: Option<&str>) -> MenuItem {
 
 pub fn menu(state: MenuState) -> MenuModel {
     let mut items =
-        vec![action(&ShellEvent::Wake, "Talk to Perry", None), action(&ShellEvent::TypeGesture, "Ask Perry…", None)];
+        vec![action(&ShellEvent::Wake, "Talk to Perry", None), action(&ShellEvent::OpenHotkey, "Open Perry", None)];
     if state.background_task_count > 0 {
         items.push(action(
             &ShellEvent::Select { selection: Some(Selection::Tasks) },
@@ -30,14 +30,11 @@ pub fn menu(state: MenuState) -> MenuModel {
             None,
         ));
     }
-    items.push(action(
-        &ShellEvent::RoutineToggleRecording,
-        if state.is_recording { "Stop recording" } else { "Record a routine…" },
-        None,
-    ));
+    if state.is_recording {
+        items.push(action(&ShellEvent::RoutineStopRecording, "Stop recording", None));
+    }
     items.push(MenuItem::Separator);
     items.push(action(&ShellEvent::OpenSettings { page: None }, "Settings…", Some(",")));
-    items.push(MenuItem::Separator);
     if state.has_updater {
         items.push(action(&ShellEvent::CheckForUpdates, "Update Perry", None));
     }

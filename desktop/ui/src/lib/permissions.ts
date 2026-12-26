@@ -13,7 +13,7 @@ const copy: Record<Pane, { name: string; why: string; access: string }> = {
   },
   screenRecording: {
     name: system === "linux" ? "Screen sharing" : "Screen capture",
-    why: "Lets Perry see what’s in your windows so answers match your screen.",
+    why: "Lets Perry see what’s on your screen.",
     access: "So I can see what you see. Your desktop asks once; choose Share.",
   },
   microphone: {

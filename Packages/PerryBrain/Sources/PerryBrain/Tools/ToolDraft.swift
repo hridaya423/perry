@@ -54,6 +54,8 @@ public final class ToolDraft: Sendable {
     public func close(_ call: ToolCall?) {
         scan.withLock { scan in
             guard scan.state.isOpen else { return }
+            // A call that comes by another way than its pieces can overtake the last of them.
+            if let steps = call?.arguments[list]?.arrayValue { scan.state.items = steps.compactMap(\.stringValue) }
             scan.state.call = call
             scan.state.isCut = call == nil
             scan.state.partial = nil
@@ -97,7 +99,11 @@ struct DraftedList: Sendable {
             default: break
             }
         }
-        if isInString, isInList, depth == 2, state.partial != text { state.partial = text; changed = true }
+        // An open item only grows. Its closing quote clears the previous partial.
+        if isInString, isInList, depth == 2, state.partial?.utf8.count != text.utf8.count {
+            state.partial = text
+            changed = true
+        }
         return changed
     }
 

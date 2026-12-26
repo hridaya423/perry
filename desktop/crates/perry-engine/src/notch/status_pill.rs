@@ -1,9 +1,11 @@
 //! `NotchStatusController`: the pill under the notch that says what runs while the conversation is closed.
 
-use perry_contract::state::notch::StatusPill;
+use perry_contract::state::home::Selection;
+use perry_contract::state::notch::{StatusLine, StatusPill};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusPillState {
+    pub line: Option<(StatusLine, Selection)>,
     pub is_recording: bool,
     pub background_count: usize,
     pub awaiting_approval: usize,
@@ -14,7 +16,11 @@ pub struct StatusPillState {
 impl StatusPillState {
     /// `NotchStatusController.shouldPresent`.
     pub fn should_present(&self) -> bool {
-        self.listening_for_wake || self.is_recording || self.background_count > 0 || self.awaiting_approval > 0
+        self.line.is_some()
+            || self.listening_for_wake
+            || self.is_recording
+            || self.background_count > 0
+            || self.awaiting_approval > 0
     }
 
     /// The pill the shell shows, or `None` when it hides.
@@ -25,7 +31,9 @@ impl StatusPillState {
         let tasks = self.background_count;
         let reviews = self.awaiting_approval;
         let mut parts = Vec::new();
-        if self.listening_for_wake {
+        if let Some((line, _)) = &self.line {
+            parts.push(line.text.clone());
+        } else if self.listening_for_wake {
             parts.push("Listening for Hey Perry".to_owned());
         }
         if self.is_recording {
@@ -38,6 +46,7 @@ impl StatusPillState {
             parts.push(format!("{reviews} awaiting approval"));
         }
         Some(StatusPill {
+            line: self.line.as_ref().map(|(line, _)| line.clone()),
             listening_for_wake: self.listening_for_wake,
             is_recording: self.is_recording,
             background_count: tasks as i64,

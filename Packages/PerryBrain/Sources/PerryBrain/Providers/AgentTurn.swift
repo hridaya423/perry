@@ -49,8 +49,10 @@ struct AgentTurnBridge: MCPBridge {
     let execute: ToolExecutionHandler
     let stop: AgentTurnStop
     let dropsImages: Bool
+    let alwaysLoadsTools: Bool
 
-    init(tools: [ToolSpec], execute: @escaping ToolExecutionHandler, stop: AgentTurnStop, dropsImages: Bool = false) {
+    init(tools: [ToolSpec], execute: @escaping ToolExecutionHandler, stop: AgentTurnStop, dropsImages: Bool = false, alwaysLoadsTools: Bool = false) {
+        self.alwaysLoadsTools = alwaysLoadsTools
         self.dropsImages = dropsImages
         var names: [String: String] = [:]
         var specs: [ToolSpec] = []
@@ -76,7 +78,7 @@ struct AgentTurnBridge: MCPBridge {
             return ToolResult(callID: UUID().uuidString, content: [.text("Unknown tool \(name).")], isError: true)
         }
         do {
-            var result = try await execute(ToolCall(id: UUID().uuidString, name: original, arguments: arguments))
+            var result = try await execute(ToolCall(id: MCPServer.toolUseID ?? UUID().uuidString, name: original, arguments: arguments))
             if dropsImages {
                 result.content = result.content.map { part in
                     if case .image = part { return .text("[A screenshot was here. This agent can’t read images.]") }

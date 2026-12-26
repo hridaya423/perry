@@ -4,20 +4,19 @@
   import { measure } from "../../lib/measure.ts";
   import { reducedMotion } from "../../lib/platform.ts";
   import { isSubmit, onControl } from "../../lib/keys.ts";
-  import type { Beat } from "../../../contract.ts";
+  import type { Beat } from "../../contract.ts";
   import Icon from "../../components/Icon.svelte";
   import WindowControl from "../../components/WindowControl.svelte";
   import Access from "./Access.svelte";
   import FirstGoal from "./FirstGoal.svelte";
   import Hello from "./Hello.svelte";
-  import Interview from "./Interview.svelte";
   import Progress from "./Progress.svelte";
   import Setup from "./Setup.svelte";
 
   let { onheight }: { onheight: (height: number) => void } = $props();
-  const beats: Beat[] = ["hello", "brain", "access", "interview", "first_goal"];
+  const beats: Beat[] = ["hello", "brain", "access", "first_goal"];
   const onboarding = $derived(app.state!.onboarding);
-  const beat = $derived(onboarding.beat ?? "hello");
+  const beat = $derived(onboarding.beat === "interview" ? "first_goal" : onboarding.beat ?? "hello");
   const index = $derived(beats.indexOf(beat));
   const lead = $derived(onboarding.direction === "forward" ? 1 : -1);
   onDestroy(() => dispatch({ type: "measure_onboarding", height: null }));
@@ -25,9 +24,6 @@
     if (!isSubmit(event) || event.defaultPrevented || onControl(event.target) || (event.target as Element).closest("input, textarea, [role=tab], [role=radio]")) return;
     document.querySelector<HTMLButtonElement>(".content:last-child .ink.primary:not(:disabled)")?.click();
   }
-  $effect(() => {
-    if (beat === "interview" && !onboarding.interview) dispatch({ type: "iv_draft", text: "" });
-  });
   function step(_node: Element, { x, duration }: { x: number; duration: number }) {
     if (reducedMotion()) return { duration: 0 };
     return {
@@ -56,7 +52,6 @@
         {#if beat === "hello"}<Hello />
         {:else if beat === "brain"}<Setup />
         {:else if beat === "access"}<Access />
-        {:else if beat === "interview" && onboarding.interview}<Interview />
         {:else if beat === "first_goal"}<FirstGoal />{/if}
       </div>
     {/key}

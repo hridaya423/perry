@@ -29,6 +29,7 @@ public struct AcpAgent: Sendable, Equatable, Codable, Identifiable {
         AcpAgent(id: "gemini", name: "Gemini CLI", command: "gemini", arguments: ["--experimental-acp"]),
         AcpAgent(id: "opencode", name: "OpenCode", command: "opencode", arguments: ["acp"]),
         AcpAgent(id: "goose", name: "Goose", command: "goose", arguments: ["acp"]),
+        AcpAgent(id: AntigravityProvider.agentID, name: "Antigravity", command: "agy", arguments: ["acp"]),
     ]
 
     public func executable(searching paths: [String] = AcpAgent.searchPaths) -> URL? {
@@ -204,9 +205,9 @@ public final class AcpAgentProvider: ModelProvider, @unchecked Sendable {
         return result
     }
 
-    static func perryServer(helper: URL, scope: MCPScope) -> JSONValue {
+    static func perryServer(helper: URL, scope: MCPScope, name: String = "perry") -> JSONValue {
         .object([
-            "name": .string("perry"),
+            "name": .string(name),
             "command": .string(helper.path),
             "args": .array([]),
             "env": .array([
@@ -272,14 +273,25 @@ final class AcpToolCallLedger: @unchecked Sendable {
         var provider: String?
         var toolName: String?
         var metaToolName: String?
+        var names: Set<String> = []
+        var exactTitles: Set<String> = []
+        var hasMeta = false
     }
+
+    /// Set for Antigravity, to the name of the one session's server.
+    private let antigravityServer: String?
 
     private let lock = NSLock()
     private var allowed: Set<String> = []
     private var calls: [String: Call] = [:]
+    private var exact: Set<String> = []
+
+    init(antigravityServer: String? = nil) {
+        self.antigravityServer = antigravityServer
+    }
 
     func allow(_ names: Set<String>) {
-        lock.withLock { allowed = Set(names.map { $0.lowercased() }) }
+        lock.withLock { (allowed, exact) = (Set(names.map { $0.lowercased() }), names) }
     }
 
     func record(_ update: JSONValue?) {
@@ -293,6 +305,9 @@ final class AcpToolCallLedger: @unchecked Sendable {
             if let tool = update["_meta"]?.objectValue?.first(where: { $0.key.hasSuffix("/toolName") })?.value.stringValue {
                 call.metaToolName = tool.lowercased()
             }
+            if let name = update["name"]?.stringValue { call.names.insert(name) }
+            if let title = update["title"]?.stringValue { call.exactTitles.insert(title) }
+            if update["_meta"] != nil { call.hasMeta = true }
             calls[id] = call
         }
     }
@@ -301,6 +316,12 @@ final class AcpToolCallLedger: @unchecked Sendable {
         guard let id else { return false }
         return lock.withLock {
             guard let call = calls[id], call.kinds.isSubset(of: ["other"]) else { return false }
+            if let antigravityServer {
+                // agy names a tool of that server this way and no other.
+                guard call.kinds == ["other"], !call.hasMeta, call.names.count == 1, let name = call.names.first,
+                      call.exactTitles == ["Run \(name)"], name.hasPrefix("mcp_\(antigravityServer)_") else { return false }
+                return exact.contains(String(name.dropFirst("mcp_\(antigravityServer)_".count)))
+            }
             if call.provider == "perry", let tool = call.toolName, allowed.contains(tool) { return true }
             if let tool = call.metaToolName, allowed.contains(where: { "mcp__perry__\($0)" == tool }) { return true }
             guard !call.titles.isEmpty else { return false }

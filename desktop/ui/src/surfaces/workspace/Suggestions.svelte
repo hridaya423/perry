@@ -6,9 +6,9 @@
   import Switch from "../../components/Switch.svelte";
   import SymbolTile from "../../components/SymbolTile.svelte";
 
-  const state = $derived(app.state!);
-  const enabled = $derived(state.settings.preferences.suggestions_enabled);
-  const suggestions = $derived(state.home.suggestions);
+  const appState = $derived(app.state!);
+  const enabled = $derived(appState.settings.preferences.suggestions_enabled);
+  const suggestions = $derived(appState.home.suggestions);
   let editing = $state<{ id: string; title: string; body: string; source: string | null } | null>(null);
 </script>
 

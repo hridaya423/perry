@@ -138,44 +138,6 @@ final class KokoroInstaller: ObservableObject {
     }
 }
 
-struct KokoroKeepAlive {
-    static let afterWarm: TimeInterval = 60
-    static let afterSpeech: TimeInterval = 180
-    static let shortestReuse: TimeInterval = 90
-    static let longestReuse: TimeInterval = 600
-    static let reuseMargin = 1.5
-    static let gapsKept = 5
-
-    private(set) var deadline: TimeInterval = -.infinity
-    private var lastSpoke: TimeInterval?
-    private var gaps: [TimeInterval] = []
-
-    mutating func extend(now: TimeInterval, spoke: Bool) -> TimeInterval {
-        if spoke {
-            if let lastSpoke, now > lastSpoke, now - lastSpoke < Self.longestReuse * 2 {
-                gaps.append(now - lastSpoke)
-                if gaps.count > Self.gapsKept { gaps.removeFirst() }
-            }
-            lastSpoke = now
-        }
-        deadline = max(deadline, now + (spoke ? speechWindow : Self.afterWarm))
-        return deadline - now
-    }
-
-    var speechWindow: TimeInterval {
-        guard gaps.count >= 2, let longest = gaps.max() else { return Self.afterSpeech }
-        return min(max(longest * Self.reuseMargin, Self.shortestReuse), Self.longestReuse)
-    }
-
-    func isExpired(now: TimeInterval) -> Bool { now >= deadline }
-
-    mutating func reset() {
-        deadline = -.infinity
-        lastSpoke = nil
-        gaps.removeAll()
-    }
-}
-
 struct KokoroLineBuffer {
     private var buffer = Data()
 
@@ -228,7 +190,7 @@ final class KokoroHelper: @unchecked Sendable {
     private var output: FileHandle?
     private var readBuffer = KokoroLineBuffer()
     private var idleTimer: DispatchWorkItem?
-    private var keepAlive = KokoroKeepAlive()
+    private static let idleRecheck: TimeInterval = 60
     private let crashFlag = OSAllocatedUnfairLock(initialState: false)
     private var pressure: DispatchSourceMemoryPressure?
     private static let logger = Logger(subsystem: "ai.perry.talk", category: "kokoro")
@@ -253,7 +215,7 @@ final class KokoroHelper: @unchecked Sendable {
         guard !crashed else { return }
         queue.async { [self] in
             let ready = (try? started(prewarm: true)) != nil
-            scheduleIdleExit(spoke: false)
+            scheduleIdleExit()
             if ready { onReady?() }
         }
     }
@@ -261,17 +223,23 @@ final class KokoroHelper: @unchecked Sendable {
     /// One crash keeps replies off this voice. Asking to hear it is a reason to try it again.
     func forgiveCrash() { crashFlag.withLock { $0 = false } }
 
-    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    // Stays loaded while chosen: macOS purges the compiled Neural Engine models on a low disk,
+    // and a new process then spends about 10 s compiling them again.
+    private static var staysLoaded: Bool {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0)
+        return level <= 1 && SpeechEngineChoice.current == .kokoro && PerryPreferences.speechOutputEnabled
+    }
 
-    private func scheduleIdleExit(spoke: Bool) {
+    private func scheduleIdleExit() {
         idleTimer?.cancel()
-        let delay = keepAlive.extend(now: Self.now, spoke: spoke)
         let timer = DispatchWorkItem { [weak self] in
-            guard let self, keepAlive.isExpired(now: Self.now) else { return }
-            terminate()
+            guard let self else { return }
+            if Self.staysLoaded { scheduleIdleExit() } else { terminate() }
         }
         idleTimer = timer
-        queue.asyncAfter(deadline: .now() + delay, execute: timer)
+        queue.asyncAfter(deadline: .now() + Self.idleRecheck, execute: timer)
     }
 
     func synthesizeStream(
@@ -284,7 +252,7 @@ final class KokoroHelper: @unchecked Sendable {
             guard !isCancelled() else { return completion(.failure(CancellationError())) }
             idleTimer?.cancel()
             completion(Result { try run(request, onChunk: onChunk) })
-            scheduleIdleExit(spoke: true)
+            scheduleIdleExit()
         }
     }
 
@@ -371,6 +339,5 @@ final class KokoroHelper: @unchecked Sendable {
         input = nil
         output = nil
         readBuffer.clear()
-        keepAlive.reset()
     }
 }

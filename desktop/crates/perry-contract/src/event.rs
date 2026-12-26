@@ -62,6 +62,9 @@ pub enum ShellEvent {
     ShowWorkspace,
     /// `NotchStatusController.openConversation`: a click on the status pill shows the panel.
     OpenConversation,
+    OpenStatusLine {
+        id: Uuid,
+    },
     MeasureEntry {
         id: Uuid,
         height: f64,
@@ -69,6 +72,9 @@ pub enum ShellEvent {
     /// The peek view's measured height (`NotchExpansion.peekHeight`).
     MeasurePeek {
         height: f64,
+    },
+    MeasureWorkspace {
+        height: Option<f64>,
     },
     /// The onboarding notch view's measured height, or `None` once it disappears.
     MeasureOnboarding {
@@ -131,6 +137,10 @@ pub enum ShellEvent {
 
     NewDraftChanged {
         text: String,
+    },
+    SubmitComposer {
+        text: String,
+        background: bool,
     },
     StartConversation {
         text: String,

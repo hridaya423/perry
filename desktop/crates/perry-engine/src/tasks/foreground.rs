@@ -60,6 +60,7 @@ pub struct Hooks {
     pub speak: Rc<dyn Fn(&str)>,
     pub deliver_answer: Rc<dyn Fn(&str)>,
     pub deliver_voice_reply: Rc<dyn Fn(&str)>,
+    pub retire_overlay: Rc<dyn Fn() -> bool>,
     pub refresh_wake_word_listener: Rc<dyn Fn()>,
     pub play_send_cue: Rc<dyn Fn()>,
     pub present_failure: Rc<dyn Fn(&str)>,
@@ -95,6 +96,7 @@ impl Default for Hooks {
             speak: Rc::new(|_| {}),
             deliver_answer: Rc::new(|_| {}),
             deliver_voice_reply: Rc::new(|_| {}),
+            retire_overlay: Rc::new(|| true),
             refresh_wake_word_listener: Rc::new(|| {}),
             play_send_cue: Rc::new(|| {}),
             present_failure: Rc::new(|_| {}),
@@ -329,7 +331,7 @@ impl ForegroundTaskController {
                         inner.observed_task_id = Some(execution.task_id);
                     }
                 }
-                SessionState::Invoking(_) => {}
+                SessionState::Invoking(_) => inner.activity_generation = Uuid::new_v4(),
                 _ => inner.observed_task_id = None,
             }
         }
@@ -1081,7 +1083,14 @@ impl ForegroundTaskController {
             }
             controller.inner.activity.borrow_mut().slice.is_expanded = false;
             controller.inner.services.notch.remove(controller.inner.activity_strip_id);
-            controller.transition(|session| session.complete_dismissal());
+            if controller.transition(|session| session.complete_dismissal()) {
+                while controller.activity_generation() == generation
+                    && controller.session_state() == SessionState::Idle
+                    && !(controller.inner.hooks.retire_overlay)()
+                {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
         });
     }
 

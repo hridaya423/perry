@@ -765,7 +765,11 @@ final class RealtimeVoiceSession {
 
     private func publishTranscript(_ commit: RealtimeVoiceTranscriptCommit) {
         guard transcriptBarrier.dispatch(commit) == .dispatched else { return }
-        onEvent(.transcriptFinal(commit.text))
+        if commit.text.isEmpty {
+            onEvent(.error(RealtimeVoiceError.emptyInput.localizedDescription))
+        } else {
+            onEvent(.transcriptFinal(commit.text))
+        }
     }
 
     private func scheduleAudio(

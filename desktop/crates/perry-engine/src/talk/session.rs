@@ -214,6 +214,7 @@ impl VoiceConversationInput for DictationController {
 
 /// What a click-to-talk input reports. Each call is moved onto the main actor.
 pub struct ClickCallbacks {
+    pub on_timeout_transcript: Box<dyn Fn(String)>,
     pub on_transcript: Box<dyn Fn(String)>,
     pub on_partial: Box<dyn Fn(String)>,
     /// `(seconds, rms)`.
@@ -271,6 +272,7 @@ pub struct TalkServices {
     pub make_input: MakeInput,
     pub output: Rc<dyn TalkSpeechOutput>,
     pub capture: Capture,
+    pub composer_request: Rc<dyn Fn(crate::session::command_router::SpokenRequest)>,
     pub accept_input: AcceptInput,
     pub target_hint: Rc<dyn Fn() -> ScreenTargetHint>,
     /// The circled area in screen points, sent to the model as a close-up.
@@ -325,6 +327,7 @@ impl TalkServices {
             make_input,
             output,
             capture,
+            composer_request: Rc::new(|_| {}),
             accept_input,
             target_hint: Rc::new(ScreenTargetHint::default),
             circled_area: Rc::new(|| None),
@@ -399,6 +402,7 @@ struct State {
     click_metered_at: f64,
     screen_access_notice_shown: bool,
     input: Option<Rc<dyn TalkSpeechInput>>,
+    input_start: Option<AbortHandle>,
     warm_task: Option<Job<()>>,
     capture_task: Option<Job<Result<GuideObservation, TalkError>>>,
     turn_task: Option<Job<()>>,
@@ -426,6 +430,7 @@ impl Default for State {
             click_metered_at: f64::NEG_INFINITY,
             screen_access_notice_shown: false,
             input: None,
+            input_start: None,
             warm_task: None,
             capture_task: None,
             turn_task: None,
@@ -691,13 +696,13 @@ impl TalkSession {
             Ok(started) => started,
             Err(error) => {
                 self.input_failed(error.as_ref());
-                true
+                return;
             }
         };
         if !started_synchronously {
             let session = self.weak();
             let speech = Rc::downgrade(&speech);
-            tokio::task::spawn_local(async move {
+            let start = tokio::task::spawn_local(async move {
                 let Some(speech) = speech.upgrade() else { return };
                 if let Err(error) = speech.start().await
                     && let Some(session) = TalkSession::upgrade(&session)
@@ -705,6 +710,7 @@ impl TalkSession {
                     session.input_failed(error.as_ref());
                 }
             });
+            self.state_mut().input_start = Some(start.abort_handle());
         }
         let capture = self.services().capture.clone();
         let warm = self.services().warm.clone();
@@ -743,7 +749,6 @@ impl TalkSession {
             return;
         }
         self.abort_active_work();
-        self.inner.tracer.stop();
         self.set_buddy(BuddyState::Idle);
         self.inner.session.borrow_mut().request_dismissal();
     }
@@ -751,12 +756,15 @@ impl TalkSession {
     pub fn cancel(&self) {
         self.cancel_ask();
         self.abort_active_work();
-        self.inner.tracer.stop();
         self.inner.marks.clear();
         self.set_buddy(BuddyState::Idle);
     }
 
     fn abort_active_work(&self) {
+        if self.phase() == Phase::Listening {
+            self.inner.tracer.stop();
+        }
+        abort(self.state_mut().input_start.take());
         let (turn, warm, capture, input) = {
             let mut state = self.state_mut();
             (state.turn_task.take(), state.warm_task.take(), state.capture_task.take(), state.input.take())
@@ -777,25 +785,23 @@ impl TalkSession {
     }
 
     fn input_failed(&self, error: &(dyn std::error::Error + 'static)) {
-        let input = self.state_mut().input.take();
-        if let Some(input) = input {
-            input.cancel();
-        }
         if self.phase() != Phase::Listening {
+            let input = self.state_mut().input.take();
+            if let Some(input) = input {
+                input.cancel();
+            }
             return;
         }
+        self.abort_active_work();
         let dictation = error.downcast_ref::<DictationError>();
         let recovery = match dictation {
             Some(DictationError::PermissionDenied) => Some(FailureRecovery::Privacy(PrivacyPane::Microphone)),
-            Some(DictationError::DeviceUnavailable) => Some(FailureRecovery::Settings(SettingsPage::Dictation)),
+            Some(DictationError::DeviceUnavailable) => Some(FailureRecovery::Settings(SettingsPage::Voice)),
             _ => None,
         };
         let message = dictation.map_or_else(|| COULD_NOT_HEAR.to_owned(), ToString::to_string);
         self.inner.output.report_failure(&message, recovery);
-        self.update_talk(|talk| talk.is_listening = false);
-        self.set_voice(VoicePhase::Idle);
         self.set_buddy(BuddyState::Idle);
-        self.state_mut().phase = Phase::Idle;
     }
 
     async fn run(&self, trace: Vec<TraceSample>) {
@@ -826,6 +832,7 @@ impl TalkSession {
         let speech = self.state().input.clone().ok_or(TalkError::Cancelled)?;
         tokio::time::sleep(RELEASE_TAIL).await;
         let (transcript, words) = speech.finalize().await;
+        abort(self.state_mut().input_start.take());
         self.state_mut().input = None;
         self.update_talk(|talk| talk.transcript = transcript.clone());
         if trimmed(&transcript).is_empty() {
@@ -837,6 +844,18 @@ impl TalkSession {
             return Ok(());
         }
         let original = self.talking().ok_or(TalkError::Cancelled)?;
+        if original.thread_id.is_none()
+            && original.turn_count == 0
+            && speech.has_final_transcript()
+            && let Some(request) = crate::session::command_router::SpokenRequest::parse(&transcript)
+        {
+            self.state_mut().turn_task.take();
+            self.abort_active_work();
+            self.set_buddy(BuddyState::Idle);
+            self.inner.session.borrow_mut().request_dismissal();
+            (self.services().composer_request)(request);
+            return Ok(());
+        }
         let hint = (self.services().target_hint)();
         let context_key = match (hint.process_id, hint.window_id) {
             (Some(process_id), Some(window_id)) => Some(TalkContextKey { process_id, window_id }),
@@ -1239,10 +1258,16 @@ impl TalkSession {
         });
         let weak = self.weak();
         let (transcript, partial, level, failure) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
+        let timeout = weak.clone();
         let input = (self.services().make_click_input)(ClickCallbacks {
+            on_timeout_transcript: Box::new(move |text| {
+                Self::on_main(&timeout, text, move |session, text| {
+                    session.handle_click_transcript(text, generation, false)
+                });
+            }),
             on_transcript: Box::new(move |text| {
                 Self::on_main(&transcript, text, move |session, text| {
-                    session.handle_click_transcript(text, generation)
+                    session.handle_click_transcript(text, generation, true)
                 });
             }),
             on_partial: Box::new(move |text| {
@@ -1384,12 +1409,21 @@ impl TalkSession {
         self.set_click_state(ClickState::Idle);
     }
 
-    fn handle_click_transcript(&self, text: String, generation: u64) {
+    fn handle_click_transcript(&self, text: String, generation: u64, is_final: bool) {
         if self.state().click_generation != generation {
             return;
         }
         if matches!(self.click_state(), ClickState::Listening | ClickState::Thinking) {
             self.state_mut().click_input = None;
+            let eligible = is_final && !self.state().click_submitted && !self.state().click_opened_for_reply;
+            if eligible
+                && *self.inner.session.borrow().state() == SessionState::Idle
+                && let Some(request) = crate::session::command_router::SpokenRequest::parse(&text)
+            {
+                self.cancel_click();
+                (self.services().composer_request)(request);
+                return;
+            }
             self.submit_click(&text, generation);
         }
     }

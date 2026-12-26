@@ -120,13 +120,17 @@ async fn test_transcribe_only_commit_publishes_transcript_without_response() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_realtime_input_finalizes_transcript_from_committed_audio() {
-    local(async {
+    let run = async |terminal: &'static str| {
         let commit_gate = SendGate::new();
         let transport = ResponseStreamFixture::new(
             &example_configuration(),
             &[
                 r#"{"type":"input_audio_buffer.committed","item_id":"item_b"}"#,
-                r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_b","transcript":"click the save button"}"#,
+                r#"{"type":"input_audio_transcription.failed","item_id":"other"}"#,
+                r#"{"type":"input_audio_transcription.completed","item_id":"item_b"}"#,
+                r#"{"type":"input_audio_transcription.delta","item_id":"item_b","delta":"delete"}"#,
+                terminal,
+                r#"{"type":"input_audio_transcription.delta","item_id":"item_b","delta":"late"}"#,
             ],
             FixtureOptions {
                 accepts_finish_input: true,
@@ -159,13 +163,25 @@ async fn test_realtime_input_finalizes_transcript_from_committed_audio() {
         assert!(transport.wait_until_operation_count(1).await);
         commit_gate.open();
         receiver.await.unwrap();
-        let (transcript, words) = finalize.await.unwrap();
+        let (transcript, words) = tokio::time::timeout(second(), finalize).await.unwrap().unwrap();
 
+        assert!(transport.operation_log().contains(&ResponseOperation::CommitInput(RealtimeVoicePacketTag::new(1, 2))));
+        voice.session().stop();
+        (transcript, words)
+    };
+    local(async {
+        for terminal in [
+            r#"{"type":"conversation.item.input_audio_transcription.failed","item_id":"item_b"}"#,
+            r#"{"type":"input_audio_transcription.completed","item_id":"item_b","transcript":" "}"#,
+        ] {
+            assert_eq!(run(terminal).await, (String::new(), vec![]));
+        }
+        let (transcript, words) = run(
+            r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_b","transcript":"click the save button"}"#,
+        ).await;
         assert_eq!(transcript, "click the save button");
         assert_eq!(words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>(), ["click", "the", "save", "button"]);
         assert!(words.last().unwrap().start > 0.0);
-        assert!(transport.operation_log().contains(&ResponseOperation::CommitInput(RealtimeVoicePacketTag::new(1, 2))));
-        voice.session().stop();
     })
     .await;
 }

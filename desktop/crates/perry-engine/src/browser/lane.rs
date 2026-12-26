@@ -104,6 +104,24 @@ impl BrowserLane {
         }
     }
 
+    pub(super) async fn pin_wait(&self, run: Uuid) -> Result<String, BrowserError> {
+        if let Some(current) = self.attachments().get(&run) {
+            return Ok(current.session.clone());
+        }
+        self.session(run).await
+    }
+
+    // A wait must never succeed on a replacement tab if the original disappears.
+    pub(super) async fn check_wait(&self, run: Uuid, session: &str) -> Result<(), BrowserError> {
+        let current = self.attachments().get(&run).cloned().ok_or(BrowserError::NoTab)?;
+        if current.session != session {
+            return Err(BrowserError::NoTab);
+        }
+        let info = self.target_info(&current.target).await?;
+        let target = info.get("targetInfo").ok_or(BrowserError::NoTab)?;
+        Self::ensure_allowed(&tab_from(current.target, Some(target)))
+    }
+
     pub async fn session(&self, run: Uuid) -> Result<String, BrowserError> {
         Ok(self.attachment(run).await?.session)
     }
@@ -129,7 +147,12 @@ impl BrowserLane {
         let Some(session) = attached.get("sessionId").and_then(JsonValue::as_str).map(str::to_owned) else {
             return Err(BrowserError::Chrome("Chrome didn’t attach to that tab.".into()));
         };
-        self.devtools.send("Page.enable", JsonValue::empty_object(), Some(&session), COMMAND_TIMEOUT).await?;
+        if let Err(error) =
+            self.devtools.send("Page.enable", JsonValue::empty_object(), Some(&session), COMMAND_TIMEOUT).await
+        {
+            let _ = self.detach(&session).await;
+            return Err(error);
+        }
         let previous = self.attachments().get(&run).cloned();
         if let Some(previous) = previous
             && previous.session != session

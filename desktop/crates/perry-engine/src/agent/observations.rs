@@ -70,7 +70,7 @@ pub struct TargetRequired;
 
 impl std::fmt::Display for TargetRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Choose a window or specify an application before asking Perry to inspect it.")
+        f.write_str("Name the application before asking Perry to inspect it.")
     }
 }
 

@@ -11,11 +11,11 @@ fn test_luminance_extremes() {
 }
 
 #[test]
-fn test_dark_gets_mint_light_gets_teal() {
+fn test_ink_darkens_on_light_backgrounds() {
     assert_eq!(ink_color::hex(0.1), ink_color::on_dark_hex());
-    assert_eq!(ink_color::hex(0.9), ink_color::ON_LIGHT_HEX);
+    assert_eq!(ink_color::hex(0.9), "B84300");
     assert_eq!(ink_color::hex(ink_color::THRESHOLD), ink_color::ON_LIGHT_HEX);
-    assert_eq!(ink_color::on_dark_hex(), "9CCBB6");
+    assert_eq!(ink_color::on_dark_hex(), "FF812C");
 }
 
 #[test]

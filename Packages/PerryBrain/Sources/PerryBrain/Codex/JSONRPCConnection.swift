@@ -90,6 +90,11 @@ public actor JSONRPCConnection {
         }
     }
 
+    /// Puts a notification of Perry's own behind everything already read, so a listener can tell when it has caught up.
+    func echo(_ method: String, params: JSONValue) {
+        broadcast(.notification(JSONRPCNotification(method: method, params: params)))
+    }
+
     private func removeContinuation(_ key: UUID) {
         eventContinuations.removeValue(forKey: key)
     }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NotchAnswer, NotchEntry } from "../../../contract.ts";
+  import type { NotchAnswer, NotchEntry } from "../../contract.ts";
   import { dispatch } from "../../lib/bridge.svelte.ts";
   import { measure } from "../../lib/measure.ts";
   import ActivityStrip from "./ActivityStrip.svelte";

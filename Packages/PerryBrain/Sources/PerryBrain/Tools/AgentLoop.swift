@@ -25,6 +25,9 @@ public actor AgentLoop {
     private var dispatching = 0
     private var cutModelCall: (@Sendable () -> Void)?
     private var hasCutDraft = false
+    private var drafted: Drafted?
+    /// Calls that a provider running its own tools has asked to run, so what is read of them later starts nothing.
+    private var claimedCalls: Set<String> = []
     private var nativeExchanges: [(call: ToolCall, result: ToolResult)] = []
     private var pauseRequested = false
     private var interrupted = false
@@ -86,6 +89,15 @@ public actor AgentLoop {
         }
     }
 
+    /// A call started from what the model has written of it so far.
+    private struct Drafted {
+        let id: String, draft: ToolDraft, name: String
+        var run: Task<ToolResult, Error>?
+        /// The provider has sent the whole call, and waits for this run's result.
+        var isClaimed = false
+        var isReported = false
+    }
+
     public init(provider: any ModelProvider, host: PerryToolHost, paused: Bool = false,
                 initialToolNames: Set<String>? = nil, steers: [String] = [], helper: Helper? = nil) {
         self.initialToolNames = steers.isEmpty ? initialToolNames : nil
@@ -125,7 +137,9 @@ public actor AgentLoop {
 
     /// A provider that runs tools itself does so inside its model call, so that call stays open until no tool is dispatching.
     private func cutSupersededModelCall() {
-        guard !steerQueue.isEmpty || provider.executesTools && isHandingOver, !provider.executesTools || dispatching == 0 else { return }
+        // A call that is only being written has not been asked for yet, so cutting it off loses nothing the provider waits for.
+        let isOnlyDrafting = drafted?.run != nil && drafted?.isClaimed == false && dispatching == 1
+        guard !steerQueue.isEmpty || provider.executesTools && isHandingOver, !provider.executesTools || dispatching == 0 || isOnlyDrafting else { return }
         cutModelCall?()
         cutModelCall = nil
     }
@@ -222,10 +236,12 @@ public actor AgentLoop {
         system: String, messages: [ModelMessage], host: PerryToolHost, surface: ToolSurface, provider: any ModelProvider, tier: ModelTier, conversationKey: String
     ) async throws -> ModelRequest {
         let available = usable(host.specs(for: surface), by: provider), tools = ToolMenu(available)?.offered ?? available
-        return try await ModelRequest(
+        var request = try await ModelRequest(
             system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: maxOutputTokens, conversationKey: conversationKey,
             minimalReasoning: !tools.isEmpty && !provider.executesTools
         ).reservingOutput(in: provider.contextWindow(for: tier))
+        request.needsAuthErrorBody = false
+        return request
     }
 
     /// Most steps are plain to see, and thinking about them first only keeps the user waiting. Once something went wrong it is worth it.
@@ -287,6 +303,7 @@ public actor AgentLoop {
     ) async {
         var messages = messages, tier = tier
         toolCallCount = 0
+        claimedCalls = []
         (timesStuck, timesHeeded, isLastWord, timesRefused) = (0, 0, false, 0)
         sameAnswers = nil
         (looks, looksAgain) = ([], 0)
@@ -369,7 +386,7 @@ public actor AgentLoop {
             var calls: [ToolCall] = []
             var early: [Task<ToolResult, Error>] = []
             var earlyOpen = true
-            var drafted: (id: String, draft: ToolDraft, name: String, run: Task<ToolResult, Error>?)?
+            drafted = nil
             var stopReason: ModelStopReason?
             var executed = false
             // The start of an answer waits until it is clear that Perry isn't giving up, and all of it while part of the task may be left.
@@ -377,21 +394,25 @@ public actor AgentLoop {
             var mayAnswerEarly = await isUnsure()
             var waits: Bool { mayPush || mayAnswerEarly || hasPushed && helper != nil }
             var held: String? = waits ? "" : nil
+            var refusalConfirmed = false
             var isHeldAsCall = false
             var callsBeforeHeld = toolCallCount
             let (previews, preview) = AsyncStream<ToolResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { preview.finish() }
 
             let request = { [timesRanOut, tier] (messages: [ModelMessage]) async throws -> ModelRequest in
-                try ModelRequest(
+                var request = try ModelRequest(
                     system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
                     minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (timesRanOut > 0 || !Self.hasTrouble(messages))
                 ).reservingOutput(in: await self.provider.contextWindow(for: tier))
+                request.needsAuthErrorBody = false
+                return request
             }
 
             func release() {
                 if let text = held, !text.isEmpty { sink.yield(.textDelta(separated(text))) }
                 held = nil
+                refusalConfirmed = false
             }
 
             func keepTurn() {
@@ -407,14 +428,22 @@ public actor AgentLoop {
 
             /// The model was cut off in the middle of a call that had already started. What it did stays on record.
             func endDraft() async -> Bool {
-                guard let (id, draft, name, begun) = drafted, let run = begun else { return false }
-                drafted = nil
-                draft.close(nil)
+                guard let current = drafted, let run = current.run else {
+                    drafted = nil
+                    return false
+                }
+                current.draft.close(nil)
                 if Task.isCancelled || interrupted { run.cancel() }
-                guard let result = try? await run.value else { return false }
-                sink.yield(.toolCallFinished(result))
-                messages.append(.assistant(text: text, toolCalls: [draft.call(id: id, name: name)]))
-                messages.append(.toolResult(callID: id, content: result.content, isError: result.isError))
+                let result = try? await run.value
+                let isClaimed = drafted?.id != current.id || drafted?.isClaimed == true
+                if let result { report(result, sink: sink) }
+                if drafted?.id == current.id { drafted = nil }
+                // A claimed call is on record with the other calls the provider made.
+                guard let result, !isClaimed else { return false }
+                // A provider that runs tools itself is told nothing but words about what came before.
+                let said = provider.executesTools ? [text, "Already done: " + Self.words(of: result)].filter { !$0.isEmpty }.joined(separator: "\n") : text
+                messages.append(.assistant(text: said, toolCalls: [current.draft.call(id: current.id, name: current.name)]))
+                messages.append(.toolResult(callID: current.id, content: result.content, isError: result.isError))
                 return true
             }
 
@@ -517,7 +546,7 @@ public actor AgentLoop {
                     var context = context
                     context.sawLatestResult = ToolContext.arrivedAfterLatestResult
                     do {
-                        return try await self.executeTool(menu?.unwrap(call) ?? call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)
+                        return try await self.nativeCall(menu?.unwrap(call) ?? call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)
                     } catch is Superseded {
                         // A thrown error would end the provider's turn and cancel any action it is still dispatching.
                         return .text(call.id, Self.supersededResult, isError: true)
@@ -531,7 +560,7 @@ public actor AgentLoop {
                     cutModelCall = nil
                     reply.cancel()
                 }
-                for try await event in reply.events {
+                events: for try await event in reply.events {
                     if Task.isCancelled { await quit(.interrupted); return }
                     if steerCount != epoch, !provider.executesTools || dispatching == 0 { break }
                     if stopReason != nil { continue }
@@ -546,26 +575,34 @@ public actor AgentLoop {
                         }
                         let mayBeCall = !provider.executesTools && WrittenCall.isBegun(in: text)
                         if held == nil, mayBeCall, text == delta { (held, isHeldAsCall) = ("", true) }
-                        if let start = held {
-                            held = start + delta
-                            if !mayBeCall, isHeldAsCall || !mayAnswerEarly && GivingUp.isRuledOut(start + delta) { release() }
+                        if held != nil {
+                            held?.append(delta)
+                            if !mayBeCall, let held,
+                               isHeldAsCall || !mayAnswerEarly && !refusalConfirmed && GivingUp.isRuledOut(held, confirmed: &refusalConfirmed) {
+                                release()
+                            }
                         } else {
                             sink.yield(.textDelta(separated(delta)))
                         }
                     case .toolCallPart(let id, let name, let json):
-                        guard !provider.executesTools, calls.isEmpty else { break }
-                        if drafted == nil, allowedTools.contains(name), let list = host.draftedList(of: name, context: context) {
-                            drafted = (id, ToolDraft(list: list), name, nil)
+                        let mayStart = provider.executesTools ? provider.streamsToolCalls && !claimedCalls.contains(id) && dispatching == 0 : calls.isEmpty
+                        if drafted == nil, mayStart, allowedTools.contains(name), let list = host.draftedList(of: name, context: context) {
+                            drafted = Drafted(id: id, draft: ToolDraft(list: list), name: name)
                         }
-                        guard drafted?.id == id, let draft = drafted?.draft else { break }
+                        guard calls.isEmpty, drafted?.id == id, drafted?.isClaimed == false, let draft = drafted?.draft else { break }
                         draft.append(json)
                         guard drafted?.run == nil, draft.hasWork else { break }
                         release()
                         var context = context
-                        (context.sawLatestResult, context.draft, context.preview) = (true, draft, { preview.yield($0) })
-                        context.isPondering = { [weak self] in await self?.isPondering($0) == true }
+                        (context.sawLatestResult, context.draft) = (true, draft)
+                        if !provider.executesTools {
+                            context.preview = { preview.yield($0) }
+                            context.isPondering = { [weak self] in await self?.isPondering($0) == true }
+                        }
                         let run = startEarly(draft.call(id: id, name: name), context: context, allowedTools: allowedTools, epoch: epoch, sink: sink)
                         drafted?.run = run
+                        // A provider that runs its own tools still needs its reply: the call comes back through it.
+                        guard !provider.executesTools else { break }
                         Task { [weak self] in
                             _ = try? await run.value
                             // On a fast host the end is a moment away, and a connection that is cut has to be made again.
@@ -612,6 +649,10 @@ public actor AgentLoop {
                         if let reason = await runCalls() { finish(reason); return }
                         executed = true
                     case .done(let reason): stopReason = reason
+                    case .toolCallDropped(let id):
+                        guard drafted?.id == id, drafted?.isClaimed == false else { break }
+                        if drafted?.run != nil { break events }
+                        drafted = nil
                     case .usage: break
                     }
                 }
@@ -633,9 +674,12 @@ public actor AgentLoop {
             } catch {
                 if Task.isCancelled || interrupted { await quit(.interrupted); return }
                 if steerCount == epoch {
+                    let isDroppedMidCall = provider.executesTools && drafted?.run != nil && drafted?.isClaimed == false
                     let wasDrafted = await endDraft()
                     if wasDrafted { executed = true }
                     if error is CancellationError { finish(.interrupted); return }
+                    // A lost connection is no exception: asking again would not tell the provider what that call had done.
+                    if isDroppedMidCall { release(); finish(.providerError(Self.droppedCall)); return }
                     // A connection drops now and then, and nothing of this turn is lost by asking again.
                     if let error = error as? ModelProviderError, wasDrafted || !executed && nativeExchanges.isEmpty,
                        let wait = Self.pause(after: error, times: timesDropped, isUnderWay: toolCallCount > 0) {
@@ -657,6 +701,13 @@ public actor AgentLoop {
             }
 
             if Task.isCancelled || interrupted { await quit(.interrupted); return }
+            // Asking again would not tell a provider that runs its own tools what this call had done, so it could do it twice.
+            if provider.executesTools, steerCount == epoch, !isHandingOver || stopReason != nil, drafted?.run != nil, drafted?.isClaimed == false {
+                _ = await endDraft()
+                release()
+                finish(.providerError(Self.droppedCall))
+                return
+            }
             timesDropped = 0
             if executed {
                 timesRanOut = min(timesRanOut, 1)
@@ -849,6 +900,12 @@ public actor AgentLoop {
 
     private struct Superseded: Error {}
     private static let supersededResult = "Not run: the user sent a correction first."
+    private static let lostCall = "Not run: an earlier call broke off after some of it was done."
+    private static let droppedCall = "The model dropped a call after Perry had started on it. Check what is done before you ask again."
+
+    private static func words(of result: ToolResult) -> String {
+        result.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " ")
+    }
 
     private struct ToolExecutionStopped: Error {
         let reason: AgentFinish
@@ -882,6 +939,40 @@ public actor AgentLoop {
             }
         }
         return result
+    }
+
+    /// A call from a provider that runs tools itself. One that was started while it was being written is not run again.
+    private func nativeCall(
+        _ call: ToolCall, context: ToolContext, allowedTools: Set<String>, epoch: Int,
+        sink: AsyncStream<AgentLoopEvent>.Continuation, nativeReceipt: CompletionReceipt?
+    ) async throws -> ToolResult {
+        claimedCalls.insert(call.id)
+        if let current = drafted, !current.isClaimed {
+            if let run = current.run {
+                // Another call in its place means this one was lost, and the provider does not know what it did.
+                guard current.id == call.id else {
+                    cutModelCall?()
+                    cutModelCall = nil
+                    return .text(call.id, Self.lostCall, isError: true)
+                }
+                drafted?.isClaimed = true
+                current.draft.close(call)
+                let result = try await withTaskCancellationHandler { try await run.value } onCancel: { run.cancel() }
+                if let index = nativeExchanges.lastIndex(where: { $0.call.id == call.id }) { nativeExchanges[index].call = call }
+                report(result, sink: sink)
+                if drafted?.id == call.id { drafted = nil }
+                try Task.checkCancellation()
+                return result
+            }
+            drafted = nil
+        }
+        return try await executeTool(call, context: context, allowedTools: allowedTools, epoch: epoch, sink: sink, nativeReceipt: nativeReceipt)
+    }
+
+    private func report(_ result: ToolResult, sink: AsyncStream<AgentLoopEvent>.Continuation) {
+        guard drafted?.id == result.callID, drafted?.isReported == false else { return }
+        drafted?.isReported = true
+        sink.yield(.toolCallFinished(result))
     }
 
     /// Starts a call without waiting for the model to finish streaming: a read, or an action the model is still writing. Admission and pause checks
@@ -973,11 +1064,36 @@ public actor AgentLoop {
         var hasher = Hasher()
         for part in result.content {
             switch part {
-            case .text(let text): hasher.combine(text.replacing(#/[\d.]+ s after your last step/#, with: ""))
+            case .text(let text): hasher.combine(withoutElapsedTime(text))
             case .image(let data, _): hasher.combine(data)
             }
         }
         return hasher.finalize()
+    }
+
+    private static func withoutElapsedTime(_ text: String) -> String {
+        var kept = text.startIndex
+        var output = ""
+        // Searching from every digit retries the entire run when the suffix is missing.
+        for suffix in text.ranges(of: " s after your last step") {
+            var start = suffix.lowerBound
+            while start > kept {
+                let previous = text.index(before: start)
+                let character = text[previous]
+                if character.isASCII {
+                    guard character == "." || character.isWholeNumber else { break }
+                } else if text[previous..<start].wholeMatch(of: #/[\d.]/#) == nil {
+                    break
+                }
+                start = previous
+            }
+            guard start < suffix.lowerBound else { continue }
+            output += text[kept..<start]
+            kept = suffix.upperBound
+        }
+        guard kept != text.startIndex else { return text }
+        output += text[kept...]
+        return output
     }
 
     private func unwrapped(_ call: ToolCall) -> ToolCall { menu?.unwrap(call) ?? call }
@@ -1079,6 +1195,7 @@ private final class CachedContextWindowProvider: ModelProvider, @unchecked Senda
     var displayName: String { base.displayName }
     var capabilities: ModelCapabilities { base.capabilities }
     var executesTools: Bool { base.executesTools }
+    var streamsToolCalls: Bool { base.streamsToolCalls }
 
     func warm() async { await base.warm() }
 
@@ -1157,7 +1274,12 @@ public enum GivingUp {
     static func isIn(_ text: String) -> Bool { text.firstMatch(of: pattern) != nil }
 
     /// The first sentence is in, and it isn't giving up.
-    static func isRuledOut(_ start: String) -> Bool {
-        (start.firstMatch(of: #/[.!?…:][”"')]*\s|\n/#) != nil || start.utf8.count > 240) && !isIn(start)
+    static func isRuledOut(_ start: String, confirmed: inout Bool) -> Bool {
+        guard start.utf8.count > 240 || start.firstMatch(of: #/[.!?…:][”"')]*\s|\n/#) != nil else { return false }
+        guard let match = start.firstMatch(of: pattern) else { return true }
+        // Appending can undo a trailing word boundary, even across an apostrophe.
+        // A space inside the stream fixes both the preceding grapheme and the boundary.
+        confirmed = start[match.range.upperBound...].first == " "
+        return false
     }
 }

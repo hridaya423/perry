@@ -1,44 +1,71 @@
 export type Face = "open" | "wide" | "focused" | "speaking" | "worried" | "happy" | "asleep";
-type Stroke = { start: [number, number]; control: [number, number]; end: [number, number]; width: number };
-
-const vertical = (length: number, width: number): Stroke => ({ start: [0, -length / 2], control: [0, 0], end: [0, length / 2], width });
-const horizontal = (length: number, width: number): Stroke => ({ start: [-length / 2, 0], control: [0, 0], end: [length / 2, 0], width });
-const arc = (length: number, bend: number, width: number): Stroke => ({ start: [-length / 2, bend / 2], control: [0, -bend * 1.5], end: [length / 2, bend / 2], width });
-const hidden: Stroke = { start: [0, 0], control: [0, 0], end: [0, 0], width: 0 };
-
-export const faces: Record<Face, { eye: Stroke; mouth: Stroke }> = {
-  open: { eye: vertical(0.085, 0.072), mouth: hidden },
-  wide: { eye: vertical(0.12, 0.085), mouth: hidden },
-  focused: { eye: vertical(0.035, 0.072), mouth: hidden },
-  speaking: { eye: vertical(0.07, 0.072), mouth: horizontal(0.04, 0.065) },
-  worried: { eye: vertical(0.035, 0.115), mouth: vertical(0.012, 0.055) },
-  happy: { eye: arc(0.085, 0.04, 0.055), mouth: arc(0.1, -0.04, 0.045) },
-  asleep: { eye: arc(0.1, -0.04, 0.065), mouth: hidden },
+export type Status = "none" | "listening" | "thinking" | "speaking" | "working" | "done" | "needs_you" | "asleep";
+export const moodFace: Record<Status, Face> = {
+  none: "open", listening: "wide", thinking: "open", speaking: "speaking",
+  working: "focused", done: "happy", needs_you: "worried", asleep: "asleep",
 };
 
-export const faceCenter: [number, number] = [0.096, 0.104];
+type Point = [number, number];
+export const tip: Point = [-0.3, -0.4];
+export const pointerHeading = Math.atan2(-0.524, -0.401);
+const wings: Record<Face, [spread: number, sweep: number, tilt: number]> = {
+  open: [1, 0, 0], wide: [1.25, 0.36, -0.06], focused: [0.74, -0.3, 0.12],
+  speaking: [1.08, 0.1, -0.16], worried: [1.3, 0.7, -0.22],
+  happy: [1.1, 0.06, -0.3], asleep: [0.55, -0.05, 0.2],
+};
 
-function bodyPath(): string {
-  const tip: [number, number] = [-0.3, -0.4];
-  const center: [number, number] = [0.101, 0.124];
-  const r = 0.3;
-  const length = Math.hypot(center[0] - tip[0], center[1] - tip[1]);
-  const angle = Math.atan2(center[1] - tip[1], center[0] - tip[0]) - Math.PI / 2;
-  const k = 0.5523 * r;
-  const [c, s] = [Math.cos(angle), Math.sin(angle)];
-  const p = (x: number, y: number) => `${(x * c - y * s + tip[0]).toFixed(4)} ${(x * s + y * c + tip[1]).toFixed(4)}`;
-  return [
-    `M${p(0.022, 0.03)}`,
-    `Q${p(0, -0.012)} ${p(-0.022, 0.03)}`,
-    `C${p(-0.13, 0.17)} ${p(-r, length - 0.24)} ${p(-r, length)}`,
-    `C${p(-r, length + k)} ${p(-k, length + r)} ${p(0, length + r)}`,
-    `C${p(k, length + r)} ${p(r, length + k)} ${p(r, length)}`,
-    `C${p(r, length - 0.2)} ${p(0.1, 0.14)} ${p(0.022, 0.03)}Z`,
-  ].join("");
+function mix([x, y]: Point, [u, v]: Point, t: number): Point {
+  return [x + (u - x) * t, y + (v - y) * t];
 }
 
-export const body = bodyPath();
+function rotate([x, y]: Point, angle: number): Point {
+  return [x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle)];
+}
 
-export function strokePath(stroke: Stroke): string {
-  return `M${stroke.start[0]} ${stroke.start[1]}Q${stroke.control[0]} ${stroke.control[1]} ${stroke.end[0]} ${stroke.end[1]}`;
+const beak: Point = [158, 55];
+const level: Point = [0.5, 6.5 / 157];
+const rear: Point = [73, 54];
+// PerryBodyShape repeats the rear corner to unfold two elbows and a tail.
+const swift: Point[] = [
+  mix(beak, [143, 42], 2/3), mix([123, 47], [143, 42], 2/3), [123, 47],
+  [96, 18], [58, 1], [4, 3], [40, 16], [65, 36], rear,
+  rear, rear, rear, rear, rear, rear,
+  [63, 67], [40, 82], [1, 94], [46, 94], [86, 86], [118, 67],
+  mix([118, 67], [139, 55], 2/3), mix(beak, [139, 55], 2/3), beak,
+];
+const corners: Point[] = [[0, 0], [-84, 25], [-354, 106], [-247, 133], [-363, 327], [-181, 207], [-154, 291], [-41, 77], [0, 0]];
+const pointer = corners.slice(1).flatMap((end, i) =>
+  [1/3, 2/3, 1].map(t => {
+    const [x, y] = rotate(mix(corners[i], end, t), Math.atan2(327, 363));
+    return [x * 0.0021, y * 0.0021] as Point;
+  }),
+);
+
+export function nose(fold: number, lean: number): Point {
+  const [x, y] = rotate([level[0] * (1 - fold), level[1] * (1 - fold)], lean);
+  return [tip[0] * fold + x, tip[1] * fold + y];
+}
+
+export function shape(face: Face, fold: number, wingbeat: number) {
+  const [spread, sweep, tilt] = wings[face];
+  function local([x, y]: Point): Point {
+    const reach = y - beak[1];
+    return [(x + Math.abs(reach) * sweep - beak[0]) / 157, reach * spread * (0.4 + 0.6 * wingbeat) / 157];
+  }
+  const [nx, ny] = nose(fold, 0);
+  function place(point: Point) {
+    const [x, y] = rotate(point, pointerHeading * fold);
+    return [x + nx, y + ny];
+  }
+  let path = `M${nx},${ny}C${swift.map((p, i) => place(mix(local(p), pointer[i], fold))).join(" ")}Z`;
+  const slit = 1 - fold / 0.25;
+  if (slit > 0) {
+    const feather = (p: Point) => place(local(mix([92, 36], p, slit)));
+    path += `M${feather([65, 16])}L${feather([112, 49])}Q${feather([92, 27])} ${feather([65, 16])}Z`;
+  }
+  const wake = [[34, 7, 0.62, 0.03], [74, 54, 0.72, 0.05], [34, 88, 0.52, 0.03]].map(([x, y, length, width]) => {
+    const [u, v] = local([x, y]);
+    return `M${u + level[0]} ${v + level[1] - width / 2}l${-length * (1 - fold)} ${width / 2}l${length * (1 - fold)} ${width / 2}Z`;
+  });
+  return { path, tilt, wake };
 }

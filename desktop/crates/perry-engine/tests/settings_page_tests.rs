@@ -6,8 +6,8 @@ fn test_every_old_tab_opens_its_new_page() {
         ("general", SettingsPage::General),
         ("voice", SettingsPage::Voice),
         ("runtimes", SettingsPage::Brain),
-        ("integrations", SettingsPage::Apps),
-        ("memory", SettingsPage::You),
+        ("integrations", SettingsPage::General),
+        ("memory", SettingsPage::Privacy),
         ("safety", SettingsPage::Privacy),
     ];
     for (old, page) in expected {
@@ -22,8 +22,8 @@ fn test_every_old_tab_opens_its_new_page() {
 #[test]
 fn test_perry_tool_pages_open_the_matching_page() {
     assert_eq!(SettingsPage::from_perry_page(Some("voice")), SettingsPage::Voice);
-    assert_eq!(SettingsPage::from_perry_page(Some("apps")), SettingsPage::Apps);
-    assert_eq!(SettingsPage::from_perry_page(Some("memory")), SettingsPage::You);
+    assert_eq!(SettingsPage::from_perry_page(Some("apps")), SettingsPage::General);
+    assert_eq!(SettingsPage::from_perry_page(Some("memory")), SettingsPage::Privacy);
     assert_eq!(SettingsPage::from_perry_page(Some("brain")), SettingsPage::Brain);
     assert_eq!(SettingsPage::from_perry_page(Some("perrys")), SettingsPage::Brain);
     assert_eq!(SettingsPage::from_perry_page(None), SettingsPage::General);
@@ -32,21 +32,9 @@ fn test_perry_tool_pages_open_the_matching_page() {
 #[test]
 fn test_the_sidebar_lists_every_page_once_in_plan_order() {
     let pages: Vec<SettingsPage> = SettingsPage::GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
-    assert_eq!(
-        pages,
-        [
-            SettingsPage::General,
-            SettingsPage::You,
-            SettingsPage::Voice,
-            SettingsPage::Dictation,
-            SettingsPage::Shortcuts,
-            SettingsPage::Brain,
-            SettingsPage::Apps,
-            SettingsPage::Privacy
-        ]
-    );
+    assert_eq!(pages, [SettingsPage::General, SettingsPage::Voice, SettingsPage::Brain, SettingsPage::Privacy]);
     let titles: Vec<Option<&str>> = SettingsPage::GROUPS.iter().map(|(title, _)| *title).collect();
-    assert_eq!(titles, [None, Some("Talk"), Some("Connect"), Some("Trust")]);
+    assert_eq!(titles, [None]);
 }
 
 #[test]

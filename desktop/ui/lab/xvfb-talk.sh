@@ -9,7 +9,7 @@ display=:79
 request=${1:-What can you do?}
 rm -rf "$shots" && mkdir -p "$shots" && : > "$lab/talk.log"
 cp "$HOME/perry-desktop/target/debug/perry" "$lab/perry" || exit 1
-export DISPLAY=$display GDK_BACKEND=x11 NO_AT_BRIDGE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
+export DISPLAY=$display GDK_BACKEND=x11 NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1
 export XDG_RUNTIME_DIR=$lab/runtime XDG_CONFIG_HOME=$lab/config XDG_DATA_HOME=$lab/data XDG_CACHE_HOME=$lab/cache HOME=$lab/home
 unset WAYLAND_DISPLAY
 dbus-update-activation-environment --all >/dev/null 2>&1

@@ -63,7 +63,22 @@ final class ConversationContextTests: XCTestCase {
         let appended = try await store.upsert(edited)
         XCTAssertNotNil(appended.contextSummary)
         edited.turns[0] = .init(question: "Correction", answer: "Birch")
+        let provider = ScriptedProvider(responses: [])
+        func recallsBirch(_ snapshot: PerryThread) async throws -> Bool {
+            let prepared = try await ConversationContext.prepareDeferringSummary(
+                thread: snapshot, question: "Birch tree", runID: XCTUnwrap(thread.pendingTurn?.id),
+                store: store, provider: provider, historyByteLimit: 2_048
+            )
+            return prepared.messages.dropLast().contains { message in
+                guard case .user(let parts) = message, case .text(let text)? = parts.first else { return false }
+                return text.contains("Birch")
+            }
+        }
+        let beforeEdit = try await recallsBirch(appended)
+        XCTAssertFalse(beforeEdit)
         let corrected = try await store.upsert(edited)
+        let afterEdit = try await recallsBirch(corrected)
+        XCTAssertTrue(afterEdit)
         XCTAssertNil(corrected.contextSummary)
         do {
             try await store.saveContextSummary("Stale Cedar", sourceTurns: Array(thread.turns.prefix(4)), to: thread.id, runID: XCTUnwrap(thread.pendingTurn?.id))

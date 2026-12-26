@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
     public enum Outcome: String, Codable, Equatable, Sendable {
@@ -100,19 +101,33 @@ public actor TranscriptStore {
     public func search(_ query: String) -> [TranscriptEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return entries }
-        return entries.filter { entry in
+        @Sendable func matches(_ entry: TranscriptEntry) -> Bool {
             [entry.request, entry.appBundleID ?? "", entry.summary, entry.steps.joined(separator: " ")]
                 .joined(separator: " ")
                 .lowercased()
                 .contains(needle)
         }
+
+        guard entries.count >= 1_024 else { return entries.filter(matches) }
+        let snapshot = entries
+        let batchSize = 256
+        let batches = (snapshot.count + batchSize - 1) / batchSize
+        let results = OSAllocatedUnfairLock(initialState: Array(repeating: [Int](), count: batches))
+        DispatchQueue.concurrentPerform(iterations: batches) { batch in
+            let start = batch * batchSize
+            let end = min(start + batchSize, snapshot.count)
+            let indices = (start..<end).filter { matches(snapshot[$0]) }
+            results.withLock { $0[batch] = indices }
+        }
+        return results.withLock { $0 }.joined().map { snapshot[$0] }
     }
 
     public func export(_ ids: Set<UUID>, format: TranscriptExportFormat) throws -> Data {
         let selected = entries.filter { ids.contains($0.id) }.sorted { $0.finishedAt < $1.finishedAt }
+        let formatter = ISO8601DateFormatter()
         switch format {
         case .markdown:
-            return Data(selected.map(Self.markdown).joined(separator: "\n").utf8)
+            return Data(selected.map { Self.markdown($0, marker: "", formatter: formatter) }.joined(separator: "\n").utf8)
         case .csv:
             let header = "session_id,request,app,outcome,started_at,finished_at,duration_seconds,verified,provider_route,summary"
             let rows = selected.map { entry in
@@ -121,8 +136,8 @@ public actor TranscriptStore {
                     entry.request,
                     entry.appBundleID ?? "",
                     entry.outcome.rawValue,
-                    Self.iso8601(entry.startedAt),
-                    Self.iso8601(entry.finishedAt),
+                    formatter.string(from: entry.startedAt),
+                    formatter.string(from: entry.finishedAt),
                     String(format: "%.2f", entry.duration),
                     entry.verified.map(String.init) ?? "",
                     entry.providerRoute ?? "",
@@ -312,11 +327,11 @@ public actor TranscriptStore {
         try JSONDecoder().decode(PersistedTranscriptStore.self, from: data).validatedEntries()
     }
 
-    private static func markdown(_ entry: TranscriptEntry) -> String {
-        markdown(entry, marker: "")
-    }
-
-    private static func markdown(_ entry: TranscriptEntry, marker: String) -> String {
+    private static func markdown(
+        _ entry: TranscriptEntry,
+        marker: String,
+        formatter: ISO8601DateFormatter = ISO8601DateFormatter()
+    ) -> String {
         let app = entry.appBundleID ?? "unknown app"
         let route = entry.providerRoute ?? "unknown route"
         let verification = entry.verified.map { $0 ? "verified" : "not verified" } ?? "not requested"
@@ -329,8 +344,8 @@ public actor TranscriptStore {
         - App: `\(app)`
         - Provider: \(route)
         - Outcome: \(entry.outcome.rawValue)
-        - Started: \(iso8601(entry.startedAt))
-        - Finished: \(iso8601(entry.finishedAt))
+        - Started: \(formatter.string(from: entry.startedAt))
+        - Finished: \(formatter.string(from: entry.finishedAt))
         - Duration: \(String(format: "%.2f", entry.duration)) seconds
         - Verification: \(verification)
 
@@ -352,10 +367,6 @@ public actor TranscriptStore {
 
     private static func fileName(for date: Date, using formatter: DateFormatter = fileNameFormatter()) -> String {
         return "\(formatter.string(from: date)).md"
-    }
-
-    private static func iso8601(_ date: Date) -> String {
-        ISO8601DateFormatter().string(from: date)
     }
 
     private static func csvField(_ value: String) -> String {

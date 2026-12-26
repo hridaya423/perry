@@ -11,6 +11,13 @@ struct BrowserTools {
     static let connectName = "browser.connect"
     private static let textLimit = 20_000
 
+    private static func clippedText(_ text: String) -> String {
+        guard text.utf8.count > textLimit,
+              let end = text.index(text.startIndex, offsetBy: textLimit, limitedBy: text.endIndex),
+              end != text.endIndex else { return text }
+        return String(text[..<end]) + "\n…truncated"
+    }
+
     var executors: [any ToolExecutor] {
         let lane = lane
         let worker = worker
@@ -68,7 +75,7 @@ struct BrowserTools {
                 let selector = arguments["selector"]?.stringValue
                 let target = selector.map { "document.querySelector(\(Self.literal($0)))" } ?? "document.body"
                 let text = try await Self.evaluate("(\(target)||{innerText:''}).innerText", lane: lane, run: run).stringValue ?? ""
-                return [.text(text.count > Self.textLimit ? String(text.prefix(Self.textLimit)) + "\n…truncated" : text)]
+                return [.text(Self.clippedText(text))]
             },
             BrowserTool(
                 name: "browser.tabs",
@@ -189,7 +196,7 @@ struct BrowserTools {
             ) { arguments, run in
                 let value = try await Self.evaluate(arguments["expression"]?.stringValue ?? "", frame: arguments["frame"]?.stringValue, lane: lane, run: run)
                 let text = value.stringValue ?? Self.json(value)
-                return [.text(text.count > Self.textLimit ? String(text.prefix(Self.textLimit)) + "\n…truncated" : text)]
+                return [.text(Self.clippedText(text))]
             },
             BrowserTool(
                 name: "browser.wait",
@@ -355,13 +362,30 @@ struct BrowserTools {
             return true;
           }
           if (ready()) { resolve(true); return; }
-          var finished = false, lastCheck = 0, trailing = null;
+          var finished = false, due = 0, trailing = null, clock = null;
+          // Chrome holds setTimeout to about once a second in a hidden tab; the Atomics.waitAsync timeout is exempt.
+          function later(milliseconds, then) {
+            var timer;
+            new Promise(function (wake) {
+              timer = setTimeout(wake, milliseconds);
+              try {
+                if (typeof Atomics.waitAsync !== 'function' || typeof Atomics.notify !== 'function') return;
+                clock = clock || new Int32Array(new WebAssembly.Memory({initial: 1, maximum: 1, shared: true}).buffer);
+                Promise.resolve(Atomics.waitAsync(clock, 0, 0, milliseconds).value).then(wake);
+              } catch (unavailable) {}
+            }).then(function () {
+              clearTimeout(timer);
+              if (!finished) then();
+            });
+            return timer;
+          }
           function finish(value) {
             if (finished) return;
             finished = true;
             observer.disconnect();
             clearTimeout(deadline);
             clearTimeout(trailing);
+            if (clock) Atomics.notify(clock, 0);
             document.removeEventListener('readystatechange', check);
             window.removeEventListener('load', check);
             resolve(value);
@@ -369,18 +393,19 @@ struct BrowserTools {
           function check() {
             if (finished) return;
             var now = performance.now();
-            if (text !== null && now - lastCheck < 30) {
-              if (trailing === null) trailing = setTimeout(function () { trailing = null; check(); }, 30);
+            // One text check per 30 ms on average, two back to back: a hidden tab's timers are late even when exempt.
+            if (text !== null && due - now > 30) {
+              if (trailing === null) trailing = later(due - now - 30, function () { trailing = null; check(); });
               return;
             }
-            lastCheck = now;
+            due = Math.max(due, now) + 30;
             if (ready()) finish(true);
           }
           var observer = new MutationObserver(check);
           observer.observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
           document.addEventListener('readystatechange', check);
           window.addEventListener('load', check);
-          var deadline = setTimeout(function () { finish(ready()); }, \(milliseconds));
+          var deadline = later(\(milliseconds), function () { finish(ready()); });
         })
         """
     }
