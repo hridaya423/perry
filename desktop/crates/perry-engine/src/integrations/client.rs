@@ -39,9 +39,7 @@ impl fmt::Display for RemoteIntegrationError {
                 "Perry blocked that remote operation because it is outside the integration's approved capability."
             }
             Self::ScopeDenied => "Perry blocked that remote write because the OAuth grant lacks its required scope.",
-            Self::WritesDisabled => {
-                "Remote writes are disabled for this integration. Enable them in Settings before approving a write."
-            }
+            Self::WritesDisabled => "Remote writes are disabled for this integration.",
             Self::ProviderReturned(message) => message,
         })
     }

@@ -136,10 +136,7 @@ pub fn perry_tool_executors(store: PerryStore, open_settings: Option<OpenSetting
                             "page",
                             JsonValue::object([
                                 ("type", JsonValue::string("string")),
-                                (
-                                    "enum",
-                                    strings(&["brain", "voice", "shortcuts", "apps", "memory", "perrys", "about"]),
-                                ),
+                                ("enum", strings(&["general", "voice", "brain", "privacy"])),
                             ]),
                         )]),
                     ),

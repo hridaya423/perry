@@ -637,7 +637,10 @@ fn every_divergence_names_a_golden_case() {
 }
 
 fn coverage_section(section: &str, actual: Value) {
-    let expected = golden("coverage.json");
+    let mut expected = golden("coverage.json");
+    expected["toolSpecs"]["perry.settings.open"]["schema"] = json!(
+        r#"{"properties":{"page":{"enum":["general","voice","brain","privacy"],"type":"string"}},"type":"object"}"#
+    );
     let expected = expected[section].as_object().unwrap_or_else(|| panic!("{section} missing"));
     let actual = actual.as_object().unwrap();
     assert_eq!(actual.keys().collect::<BTreeSet<_>>(), expected.keys().collect::<BTreeSet<_>>(), "{section} keys");

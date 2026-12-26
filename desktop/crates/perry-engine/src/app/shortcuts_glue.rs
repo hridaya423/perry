@@ -163,7 +163,7 @@ impl Engine {
                     || crate::preferences::ONBOARDING_DISMISSED.get(defaults)
                 {
                     crate::preferences::WAKE_FAILURE_SHOWN.set(defaults, Some(raw));
-                    this.open_settings(crate::settings::SettingsPage::Shortcuts);
+                    this.open_settings(crate::settings::SettingsPage::General);
                     return;
                 }
                 drop(this);
@@ -204,9 +204,9 @@ impl Engine {
             self.write_shortcut_rows();
             let keys = gesture.plain_keys();
             self.set_status(&if taken && !cfg!(target_os = "macos") {
-                format!("Another app is using {keys}. Choose another shortcut in Settings > Shortcuts.")
+                format!("Another app is using {keys}. Choose another shortcut in Settings > General.")
             } else {
-                format!("I couldn’t set {keys}. Choose another shortcut in Settings > Shortcuts.")
+                format!("I couldn’t set {keys}. Choose another shortcut in Settings > General.")
             });
             self.announce_dead_wake(gesture);
         }

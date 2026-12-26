@@ -787,7 +787,7 @@ impl TalkSession {
         let dictation = error.downcast_ref::<DictationError>();
         let recovery = match dictation {
             Some(DictationError::PermissionDenied) => Some(FailureRecovery::Privacy(PrivacyPane::Microphone)),
-            Some(DictationError::DeviceUnavailable) => Some(FailureRecovery::Settings(SettingsPage::Dictation)),
+            Some(DictationError::DeviceUnavailable) => Some(FailureRecovery::Settings(SettingsPage::Voice)),
             _ => None,
         };
         let message = dictation.map_or_else(|| COULD_NOT_HEAR.to_owned(), ToString::to_string);

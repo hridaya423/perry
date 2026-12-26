@@ -521,7 +521,7 @@ impl Inner {
                 return Err(self.error(
                     ModelProviderErrorKind::Unavailable,
                     format!(
-                        "{} can’t read screenshots. Choose a model that can see your screen in Settings, Models.",
+                        "{} can’t read screenshots. Choose a model that can see your screen in Settings > Brain.",
                         self.display_name
                     ),
                 ));

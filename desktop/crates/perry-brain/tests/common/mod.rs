@@ -30,6 +30,7 @@ pub fn fixtures() -> PathBuf {
 pub fn on_this_computer(swift: &str) -> String {
     let computer = perry_core::machine::COMPUTER;
     swift
+        .replace("Connect one in Settings > Apps.", "Ask the user to share the information you need.")
         .replace("the user's Mac", &format!("the user's {computer}"))
         .replace("on this Mac.", &format!("on this {computer}."))
         .replace("of a Mac assistant", &format!("of a {computer} assistant"))

@@ -139,7 +139,7 @@ impl std::fmt::Display for ComputerUseAccessError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Perry can’t see or use other apps because {} is off for Perry. Tell the user to turn it on in Settings › General › Permissions, then try again.",
+            "Perry can’t see or use other apps because {} is off for Perry. Ask the user to check Permissions in Settings > Privacy.",
             self.missing.join(" and ")
         )
     }

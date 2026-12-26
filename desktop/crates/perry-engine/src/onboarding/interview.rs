@@ -419,7 +419,7 @@ impl InterviewModel {
             let mut parts = Vec::new();
             if state.import_failed {
                 parts.push(
-                    "I couldn’t read your other assistant. You can paste its notes later in Settings, under You."
+                    "I couldn’t read your other assistant. You can paste its notes later in Settings > Privacy."
                         .to_owned(),
                 );
             }

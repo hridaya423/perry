@@ -87,7 +87,7 @@ async fn resolve(
         ));
     };
     if !service.connected {
-        return fail(format!("{} is not connected — reconnect it in Home > Apps", service.name));
+        return fail(format!("{} is not connected", service.name));
     }
     let Some(operation) = service.operations.iter().find(|operation| operation.name == op_name) else {
         let known = service.operations.iter().map(|operation| operation.name.as_str()).collect::<Vec<_>>().join(", ");
@@ -98,7 +98,7 @@ async fn resolve(
             return fail(format!("{op_name} is read-only — use integrations.read"));
         }
         if !service.write_enabled {
-            return fail(format!("remote writes are off for {} — enable them in Home > Apps", service.name));
+            return fail(format!("remote writes are off for {}", service.name));
         }
     } else if operation.is_write {
         return fail(format!("{op_name} changes remote state — use integrations.write"));

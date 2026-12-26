@@ -140,7 +140,7 @@ impl CapabilityResolver {
                     return Self::blocked("This brain can’t use your apps for me.", Self::CHOOSE_CLOUD_MODEL);
                 }
                 if snapshot.connected_apps.is_empty() {
-                    return Self::blocked("No apps are connected.", "Connect one in Settings > Apps.");
+                    return Self::blocked("No apps are connected.", "Ask the user to share the information you need.");
                 }
                 CapabilityStatus::Available
             }
