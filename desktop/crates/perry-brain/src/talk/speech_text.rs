@@ -77,6 +77,13 @@ impl SpeechTextStream {
     }
 
     pub fn next(&mut self, text: &str, spell_numbers: bool) -> String {
+        if !self.in_fence {
+            let line = text.trim_matches(is_horizontal_whitespace);
+            if is_plain_sentence(line) {
+                return end_sentence(line);
+            }
+        }
+
         let mut lines = Vec::new();
         for raw in text.split(is_newline) {
             let line = raw.trim_matches(is_horizontal_whitespace);
@@ -98,6 +105,16 @@ impl SpeechTextStream {
 
 pub fn prepare(text: &str, spell_numbers: bool) -> String {
     SpeechTextStream::new().next(text, spell_numbers)
+}
+
+fn is_plain_sentence(line: &str) -> bool {
+    // A final period, including one added by end_sentence, can complete "etc.".
+    let body = line.strip_suffix('.').unwrap_or(line);
+    body.starts_with(char::is_alphabetic)
+        && body.chars().all(|c| c.is_alphabetic() || " ,!?…:;'’‘“”。，！？".contains(c))
+        && !body.contains("  ")
+        && !body.contains("Ctrl")
+        && !body.ends_with("etc")
 }
 
 fn end_sentence(line: &str) -> String {
