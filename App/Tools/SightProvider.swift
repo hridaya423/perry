@@ -71,6 +71,7 @@ struct SightProvider: ModelProvider {
         seen.messages = request.messages.enumerated().map { index, message in
             switch message {
             case .user(let parts): .user(parts.filter { !$0.isPicture })
+            case .context(let parts): .context(parts.filter { !$0.isPicture })
             case .assistant(let text, let calls): .assistant(text: ([text] + calls.map(told)).filter { !$0.isEmpty }.joined(separator: "\n"), toolCalls: [])
             case .toolResult(_, let parts, _):
                 .user([.text(shortened(parts.compactMap(\.words).joined(separator: "\n"), to: index == request.messages.count - 1 ? 5000 : 400))] + (withPicture.contains(index) ? parts.filter(\.isPicture) : []))

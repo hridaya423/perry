@@ -255,6 +255,7 @@ public final class AntigravityProvider: ModelProvider, @unchecked Sendable {
         var said = "", next = index + 1
         while next < messages.count {
             if case .user = messages[next] { break }
+            if case .context = messages[next] { break }
             if case .assistant(let text, _) = messages[next] { said += text }
             next += 1
         }

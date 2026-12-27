@@ -50,7 +50,7 @@ struct OpenAIChatWire: WireFormat {
 
     static func chatMessages(for message: ModelMessage) -> [JSONValue] {
         switch message {
-        case .user(let parts):
+        case .user(let parts), .context(let parts):
             return [.object([
                 "role": .string("user"),
                 "content": .array(parts.map { part in
