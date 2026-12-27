@@ -44,6 +44,31 @@ final class TaskCoordinatorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: quarantinePath)), corruptData)
     }
 
+    func testADamagedTaskFileNeitherStopsSavingNorReplacesAGoodBackup() async throws {
+        let damaged = Data("truncated".utf8)
+        for (primaryDamaged, backupDamaged) in [(false, true), (true, false), (true, true)] {
+            let folder = directory.appendingPathComponent("\(primaryDamaged)-\(backupDamaged)")
+            let fileURL = folder.appendingPathComponent("tasks.json")
+            let backupURL = fileURL.appendingPathExtension("backup")
+            let coordinator = TaskCoordinator(fileURL: fileURL)
+            _ = try await coordinator.enqueue(executablePlan: makePlan(taskID: "first"))
+            _ = try await coordinator.enqueue(executablePlan: makePlan(taskID: "second"))
+            let primary = try Data(contentsOf: fileURL)
+            let backup = try Data(contentsOf: backupURL)
+            if primaryDamaged { try damaged.write(to: fileURL) }
+            if backupDamaged { try damaged.write(to: backupURL) }
+
+            _ = try await coordinator.enqueue(executablePlan: makePlan(taskID: "third"))
+
+            let saved = await TaskCoordinator(fileURL: fileURL).records().map(\.id.rawValue)
+            XCTAssertEqual(saved.sorted(), ["first", "second", "third"])
+            XCTAssertEqual(try Data(contentsOf: backupURL), primaryDamaged ? (backupDamaged ? damaged : backup) : primary)
+            let kept = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.contains(".corrupt-") }
+            XCTAssertEqual(try kept.map { try Data(contentsOf: $0) }, [damaged])
+        }
+    }
+
     func testRestoredBackupRejectsExecutionUntilExplicitReconciliation() async throws {
         let fileURL = directory.appendingPathComponent("tasks.json")
         let id = TaskID("stale-approval")
