@@ -21,10 +21,7 @@ struct LocalEngineProvider: ModelProvider {
                 do {
                     try await engine.withUse {
                         try Task.checkCancellation()
-                        let (server, live, turn) = try await open()
-                        if let file = await engine.promptFile(system: request.system, tools: request.tools) {
-                            _ = await restore(file, at: live, turn)
-                        }
+                        let server = try await open(for: request).server
                         try Task.checkCancellation()
                         for try await event in server.stream(request) {
                             try Task.checkCancellation()
@@ -51,27 +48,19 @@ struct LocalEngineProvider: ModelProvider {
         request.messages = [.user([.text("")])]
         request.maxOutputTokens = 1
         await engine.useIfFree { [request] in
-            guard let (server, live, turn) = try? await open() else { return }
-            let file = await engine.promptFile(system: request.system, tools: request.tools)
-            if let file, await restore(file, at: live, turn) { return }
-            guard (try? await server.stream(request).reduce(into: (), { _, _ in })) != nil,
+            guard let (server, live, turn, file) = try? await open(for: request), !turn.refilled,
+                  (try? await server.stream(request).reduce(into: (), { _, _ in })) != nil,
                   !Task.isCancelled, turn.earlier == 0, let file else { return }
             _ = await engine.holdSlot(turn) { await file.save(at: live) }
         }
-    }
-
-    /// Puts the saved instructions back, if this server has nothing in its slot: it has just started, or has slept.
-    private func restore(_ file: LocalPromptFile, at live: LocalEngine.Endpoint, _ turn: LocalEngine.Turn) async -> Bool {
-        guard file.exists else { return false }
-        if turn.earlier > 0, await !live.isSleeping() { return false }
-        return await engine.holdSlot(turn) { await file.restore(at: live) }
     }
 
     func contextWindow(for tier: ModelTier) async throws -> Int? {
         LocalEngine.contextTokens
     }
 
-    private func open() async throws -> (HTTPModelProvider, LocalEngine.Endpoint, LocalEngine.Turn) {
+    /// Takes a turn at the server, putting the saved instructions back first if it has nothing in its slot: it has just started, or has slept.
+    private func open(for request: ModelRequest) async throws -> (server: HTTPModelProvider, live: LocalEngine.Endpoint, turn: LocalEngine.Turn, file: LocalPromptFile?) {
         let live = try await endpoint()
         let server = HTTPModelProvider(
             wire: .openAIChat,
@@ -79,6 +68,14 @@ struct LocalEngineProvider: ModelProvider {
             apiKeyProvider: { live.apiKey }, models: BrainModelDefaults(fast: "local", deep: "local"),
             capabilities: capabilities
         )
-        return (server, live, await engine.takeTurn(at: live))
+        let file = await engine.promptFile(system: request.system, tools: request.tools)
+        var refill: (@Sendable (Bool) async -> Bool)?
+        if let file, file.exists {
+            refill = { isNew in
+                if !isNew, await !live.isSleeping() { return false }
+                return await file.restore(at: live)
+            }
+        }
+        return (server, live, await engine.takeTurn(at: live, refill: refill), file)
     }
 }

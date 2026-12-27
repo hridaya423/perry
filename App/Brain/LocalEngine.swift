@@ -54,6 +54,7 @@ final class LocalEngine {
     struct Turn: Equatable, Sendable {
         let server: String
         let earlier: Int
+        var refilled = false
     }
 
     nonisolated static let contextTokens = 32768
@@ -236,10 +237,16 @@ final class LocalEngine {
     }
 
     /// Every request takes a turn before it is sent. It waits while the slot is being saved or restored.
-    func takeTurn(at server: Endpoint) async -> Turn {
+    /// `refill` runs before anyone else gets a turn, so that of two requests arriving together the first fills the slot for both.
+    func takeTurn(at server: Endpoint, refill: (@Sendable (_ isNew: Bool) async -> Bool)? = nil) async -> Turn {
         while let slotWork { _ = await slotWork.value }
-        defer { sent += 1 }
-        return Turn(server: server.apiKey, earlier: sent)
+        var turn = Turn(server: server.apiKey, earlier: sent)
+        sent += 1
+        if let refill {
+            let isNew = turn.earlier == 0
+            turn.refilled = await holdSlot(turn) { await refill(isNew) }
+        }
+        return turn
     }
 
     /// Saves or restores the slot, only if no request has been let through since `turn`, and holds back later ones meanwhile.
