@@ -17,6 +17,14 @@ final class MCPServerTests: XCTestCase {
         return try JSONValue(parsing: data)
     }
 
+    func testEveryToolAsksClaudeCodeToKeepLargeResults() async throws {
+        let spec = ToolSpec(name: "files_read", description: "Read.", inputSchema: .object([:]), surfaces: [.agent])
+        let server = MCPServer(bridge: StubBridge(specs: [spec]), version: "1.0")
+        let response = try await parse(server.handle(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#))
+        let tool = response["result"]?["tools"]?.arrayValue?.first
+        XCTAssertEqual(tool?["_meta"]?["anthropic/maxResultSizeChars"]?.doubleValue, 500_000)
+    }
+
     func testToolsCall() async throws {
         let server = MCPServer(
             bridge: StubBridge(result: ToolResult(callID: "x", content: [.text("5 rows added")])),

@@ -256,7 +256,10 @@ private struct ClipboardReadExecutor: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         let text = await MainActor.run { NSPasteboard.general.string(forType: .string) }
-        return .text(call.id, text ?? "(clipboard has no text)")
+        guard let text else { return .text(call.id, "(clipboard has no text)") }
+        let limit = MCPServer.maximumResultCharacters
+        guard text.utf16.count > limit else { return .text(call.id, text) }
+        return .text(call.id, "clipboard: truncated at \(limit) chars\n" + String(decoding: text.utf16.prefix(limit), as: UTF16.self))
     }
 }
 
