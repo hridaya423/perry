@@ -118,7 +118,7 @@ public actor TaskCoordinator {
             throw TaskCoordinatorError.invalidTransition(id: id, state: record.state)
         }
         if record.state == .running { return record }
-        return try replace(record.updating(state: .running))
+        return try replace(record.updating(state: .running, intent: TaskIntent.none))
     }
 
     private func insert(_ record: TaskRecord) throws -> TaskRecord {

@@ -204,6 +204,49 @@ final class BackgroundTaskLifecycleOrderingTests: XCTestCase {
         ))
     }
 
+    func testPausedAgentTaskStaysPausedUntilResumed() async throws {
+        let directory = try makeTemporaryDirectory()
+        var starts = 0
+        let agents = AgentCoordinator(provider: { _ in
+            starts += 1
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }, host: PerryToolHost(executors: []), threads: ThreadStore(directory: directory.appendingPathComponent("Threads")),
+           consent: ToolConsentStore(directory: nil))
+        let coordinator = TaskCoordinator(storageDirectory: directory)
+        let tasks = BackgroundTaskController(
+            workers: ScreenWorkerService(), coordinator: coordinator, runner: ResumableTaskRunner(coordinator: coordinator, notifier: SilentNotifier()),
+            contextStore: BackgroundTaskContextStore(storageDirectory: directory), transcriptStore: TranscriptStore(directory: directory),
+            notifier: SilentNotifier(), agentCoordinator: agents, storageDirectory: { directory }, hooks: .init()
+        )
+        let id = try await coordinator.enqueue(agentPlan: AgentTaskPlan(goal: "Sort the receipts", threadID: UUID())).id
+        await tasks.recoverInterruptedAndStartQueued()
+        let started = await waitUntil { starts == 1 }
+        XCTAssertTrue(started)
+
+        tasks.pause(id)
+        let ended = await waitUntil { !tasks.isRunning(id) }
+        XCTAssertTrue(ended)
+        await tasks.recoverInterruptedAndStartQueued()
+        try await Task.sleep(for: .milliseconds(50))
+        let paused = await coordinator.record(id: id)
+        XCTAssertEqual(paused?.state, .paused)
+        XCTAssertEqual(starts, 1)
+
+        tasks.resume(id)
+        let resumed = await waitUntil { starts == 2 }
+        XCTAssertTrue(resumed)
+        let running = await coordinator.record(id: id)
+        XCTAssertEqual(running?.state, .running)
+
+        tasks.pause(id)
+        tasks.resume(id)
+        let resumedWhilePausing = await waitUntil { starts == 3 }
+        XCTAssertTrue(resumedWhilePausing)
+        tasks.pause(id)
+        _ = await waitUntil { !tasks.isRunning(id) }
+    }
+
     func testErasureOwnerRejectsConcurrentQuitWithoutReopeningControls() async throws {
         let directory = try makeTemporaryDirectory()
         addTeardownBlock {
@@ -304,6 +347,16 @@ final class BackgroundTaskLifecycleOrderingTests: XCTestCase {
         guard FileManager.default.fileExists(atPath: directory.path) else { return }
         try TestTempDirectory.remove(directory)
     }
+}
+
+private struct SilentNotifier: AppNotificationClient {
+    func configure(
+        onApprove: @escaping @MainActor @Sendable (TaskID, String, UUID) -> Void,
+        onDeny: @escaping @MainActor @Sendable (TaskID, UUID) -> Void,
+        onOpen: @escaping @MainActor @Sendable () -> Void
+    ) {}
+    func requestAuthorization() async -> Bool { true }
+    func deliver(_ notification: TaskNotification) async {}
 }
 
 private actor AsyncGate {
