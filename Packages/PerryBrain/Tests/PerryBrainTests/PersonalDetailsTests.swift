@@ -32,6 +32,10 @@ final class PersonalDetailsTests: XCTestCase {
         XCTAssertEqual(second, "Did ⟨PERSON_1⟩ reply from ⟨EMAIL_1⟩?")
         XCTAssertEqual(redactor.restore(second), "Did Hridya reply from hridya@example.com?")
         XCTAssertEqual(redactor.hiddenCount, 2)
+
+        // Composed and decomposed spellings are equal as `String` but match different bytes.
+        let spellings = Redactor(knownNames: ["zqx\u{e9}", "zqxe\u{301}"])
+        XCTAssertEqual(spellings.redact("id zqx\u{e9} zqxe\u{301}."), "id ⟨PERSON_1⟩ ⟨PERSON_1⟩.")
     }
 
     func testStreamingRestoreWaitsForAWholePlaceholder() {

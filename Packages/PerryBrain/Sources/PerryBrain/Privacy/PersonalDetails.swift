@@ -20,6 +20,16 @@ public enum PersonalDetails {
     public static let note = "Some personal details in this conversation are replaced by placeholders such as ⟨PERSON_1⟩ or ⟨EMAIL_1⟩. Use each placeholder exactly as written, including in tool arguments. Never guess the real value."
 
     public static func find(in text: String, knownNames: [String] = []) -> [PersonalDetail] {
+        find(in: text, knownNames: knownNames, pattern: namePattern)
+    }
+
+    static func namePattern(_ name: String) -> NSRegularExpression? {
+        guard name.count > 1 else { return nil }
+        let escaped = NSRegularExpression.escapedPattern(for: name)
+        return try? NSRegularExpression(pattern: "(?i)(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])")
+    }
+
+    static func find(in text: String, knownNames: [String], pattern: (String) -> NSRegularExpression?) -> [PersonalDetail] {
         var found: [PersonalDetail] = []
         func add(_ kind: PersonalDetailKind, _ range: Range<String.Index>) {
             guard !found.contains(where: { $0.range.overlaps(range) }) else { return }
@@ -30,9 +40,8 @@ public enum PersonalDetails {
                 add(kind, range)
             }
         }
-        for name in knownNames where name.count > 1 {
-            let escaped = NSRegularExpression.escapedPattern(for: name)
-            for range in matches(try? NSRegularExpression(pattern: "(?i)(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])"), in: text) {
+        for name in knownNames {
+            for range in matches(pattern(name), in: text) {
                 add(.person, range)
             }
         }
@@ -118,6 +127,20 @@ public enum PersonalDetails {
     }
 }
 
+/// Name patterns shared by the fields of one request. Each takes about 19 KB, so they are not kept past it.
+final class NameMatchers {
+    /// Keyed by bytes: `String` treats composed and decomposed spellings as equal, but each needs its own pattern.
+    private var patterns: [Data: NSRegularExpression] = [:]
+
+    func pattern(for name: String) -> NSRegularExpression? {
+        let key = Data(name.utf8)
+        if let cached = patterns[key] { return cached }
+        let pattern = PersonalDetails.namePattern(name)
+        if patterns.count < 512 { patterns[key] = pattern }
+        return pattern
+    }
+}
+
 public final class Redactor: @unchecked Sendable {
     private let lock = NSLock()
     private let knownNames: [String]
@@ -134,8 +157,12 @@ public final class Redactor: @unchecked Sendable {
     }
 
     public func redact(_ text: String) -> String {
+        redact(text, matchers: NameMatchers())
+    }
+
+    func redact(_ text: String, matchers: NameMatchers) -> String {
         let seen = lock.withLock { placeholders.keys.compactMap { $0.hasPrefix("PERSON:") ? originals[placeholders[$0]!] : nil } }
-        let details = PersonalDetails.find(in: text, knownNames: seen + knownNames)
+        let details = PersonalDetails.find(in: text, knownNames: seen + knownNames, pattern: matchers.pattern)
         guard !details.isEmpty else { return text }
         return lock.withLock {
             var result = text
