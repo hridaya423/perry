@@ -250,6 +250,10 @@ final class MicCapture: @unchecked Sendable {
     }
 
     static func rms(_ buffer: AVAudioPCMBuffer) -> Double {
+        if let samples = buffer.int16ChannelData?[0], buffer.frameLength > 0 {
+            let floats = vDSP.integerToFloatingPoint(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)), floatingPointType: Float.self)
+            return Double(vDSP.rootMeanSquare(floats)) / 32_768
+        }
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
         var value: Float = 0
         vDSP_rmsqv(samples, 1, &value, vDSP_Length(buffer.frameLength))

@@ -88,8 +88,11 @@ struct AppTools {
 
     /// "My browser" is the one links open in.
     static func browser(called name: String) -> URL? {
-        guard name.wholeMatch(of: #/(?i)\s*(?:(?:my|the|a|your|default|usual) )*(?:(?:web|internet) ?)?browser\s*/#) != nil else { return nil }
-        return defaultBrowser
+        isBrowserName(name) ? defaultBrowser : nil
+    }
+
+    static func isBrowserName(_ name: some StringProtocol) -> Bool {
+        String(name).wholeMatch(of: #/(?i)\s*(?:(?:my|the|a|your|default|usual) )*(?:(?:web|internet) ?)?browser\s*/#) != nil
     }
 
     static func isBrowser(_ bundleID: String) -> Bool {
