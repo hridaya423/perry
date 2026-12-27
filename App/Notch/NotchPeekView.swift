@@ -34,19 +34,22 @@ struct PeekRow: Equatable, Identifiable {
         let running = (model.deps.backgroundTasks?.records ?? []).filter { !$0.isTerminal }.map {
             PeekRow(id: "\($0.id)", kind: .task(working: true), title: $0.goal, status: "Working in the background")
         }
-        let threads = model.threads
-            .filter { model.workingThreads.contains($0.id) || (now.timeIntervalSince($0.updatedAt) < 86_400 && !HomeModel.onlyActed($0)) }
+        var rows = [waiting, setupParked ? setup : nil].compactMap { $0 } + running
+        let recent = model.threads
+            .filter { model.workingThreads.contains($0.id) || now.timeIntervalSince($0.updatedAt) < 86_400 }
             .sorted { (model.workingThreads.contains($0.id) ? 1 : 0, $0.updatedAt) > (model.workingThreads.contains($1.id) ? 1 : 0, $1.updatedAt) }
-            .map { thread in
-                let working = model.workingThreads.contains(thread.id)
-                let last = thread.turns.last
-                let status = working
-                    ? model.streamingAnswers[thread.id].flatMap(Self.lastLine) ?? "Working…"
-                    : last?.failureReason ?? last.flatMap { Self.lastLine($0.answer) } ?? "No answer yet"
-                return PeekRow(id: thread.id.uuidString, kind: .task(working: working),
-                               title: thread.title.isEmpty ? last?.question ?? "Conversation" : thread.title, status: status)
-            }
-        return Array(([waiting, setupParked ? setup : nil].compactMap { $0 } + running + threads).prefix(2))
+        for thread in recent {
+            guard rows.count < 2 else { break }
+            let working = model.workingThreads.contains(thread.id)
+            guard working || !HomeModel.onlyActed(thread) else { continue }
+            let last = thread.turns.last
+            let status = working
+                ? model.streamingAnswers[thread.id].flatMap(Self.lastLine) ?? "Working…"
+                : last?.failureReason ?? last.flatMap { Self.lastLine($0.answer) } ?? "No answer yet"
+            rows.append(PeekRow(id: thread.id.uuidString, kind: .task(working: working),
+                                title: thread.title.isEmpty ? last?.question ?? "Conversation" : thread.title, status: status))
+        }
+        return Array(rows.prefix(2))
     }
 
     private static func lastLine(_ text: String) -> String? {
