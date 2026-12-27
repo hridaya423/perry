@@ -200,14 +200,14 @@ struct BrowserTools {
             },
             BrowserTool(
                 name: "browser.wait",
-                description: "Wait until the page has loaded and, if given, a CSS selector exists or some text appears. anyText waits for whichever of several outcomes shows first, such as success or failure, and says which; if several are on the page, the first in the list wins. Up to 30 seconds. It reacts to page changes as they happen. pageLoaded: false returns as soon as the selector or text is there, without waiting for the load event, so you can act earlier.",
+                description: "Wait up to 30 seconds for page load and all supplied conditions. Use anyText for alternative outcomes such as success or failure. It returns the first listed match. Set pageLoaded to false to act as soon as the conditions match.",
                 properties: [
                     "selector": Self.string("CSS selector"), "text": Self.string("Text to wait for"), "seconds": Self.number,
                     "anyText": .object([
                         "type": .string("array"), "items": .object(["type": .string("string")]),
-                        "description": .string("Instead of text: exact strings, any one of which ends the wait."),
+                        "description": .string("One or more case-sensitive substrings to look for instead of text."),
                     ]),
-                    "pageLoaded": .object(["type": .string("boolean"), "description": .string("Default true. false: don't require the page's load event; needs selector, text or anyText.")]),
+                    "pageLoaded": .object(["type": .string("boolean"), "description": .string("Defaults to true. Turning it off requires selector, text or anyText.")]),
                 ],
                 readOnly: true
             ) { arguments, run in
@@ -358,7 +358,11 @@ struct BrowserTools {
             let script = waitScript(selector: selector, text: text, anyText: anyText, requireLoad: requireLoad || !hasTarget, milliseconds: Int(remaining))
             do {
                 let result = try await evaluate(script, lane: lane, run: run, verification: mode, timeout: .milliseconds(Int(remaining)) + .seconds(5))
-                guard result.boolValue == true || result.stringValue != nil else { return .bool(false) }
+                if let anyText {
+                    guard let label = result.stringValue, anyText.contains(label) else { return .bool(false) }
+                } else if result.boolValue != true {
+                    return .bool(false)
+                }
                 if hasTarget { _ = try await lane.currentTab(run: run) }
                 return result
             } catch BrowserError.chrome(let message) where isLostContext(message) {
