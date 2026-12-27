@@ -103,8 +103,8 @@ final class AgentCoordinatorTests: XCTestCase {
             kind: .talk(.init(observation: observation, bindings: [], skill: "Read the current page before explaining.")), runID: runID
         ))
         XCTAssertEqual(first.last, .finished(.completed))
-        guard case .user(let contextParts)? = provider.requests[0].messages.dropLast().last else {
-            return XCTFail("spatial context should ride as its own user message")
+        guard case .context(let contextParts)? = provider.requests[0].messages.dropLast().last else {
+            return XCTFail("spatial context should ride as its own message, apart from the user's words")
         }
         let contextText = contextParts.compactMap { part -> String? in
             if case .text(let text) = part { return text }
@@ -128,7 +128,7 @@ final class AgentCoordinatorTests: XCTestCase {
 
     /// The one message before the question that tells the model the date, if it has the right shape.
     private func rightNow(_ request: ModelRequest) -> ModelMessage {
-        guard let message = request.messages.dropLast().last, case .user(let parts) = message, case .text(let text)? = parts.first,
+        guard let message = request.messages.dropLast().last, case .context(let parts) = message, case .text(let text)? = parts.first,
               text.hasPrefix("It is "), text.contains(TimeZone.current.identifier), !text.contains("\n") else { return .user([]) }
         return message
     }
