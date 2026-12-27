@@ -428,9 +428,9 @@ struct ConversationAnswer: View {
                 }
             }
         }
-        .task(id: Source(text: text, streaming: streaming)) {
-            latest = streaming ? text : nil
-            if !streaming {
+        .task(id: Source(text: text, pieced: pieced)) {
+            latest = pieced ? text : nil
+            if !pieced {
                 parts = Self.parts(text)
             } else if !parsing {
                 parsing = true
@@ -439,9 +439,13 @@ struct ConversationAnswer: View {
         }
     }
 
+    // Shorter answers gain little from being cut, so they render as they do when finished.
+    static let piecedLength = 1500
+    private var pieced: Bool { streaming && text.utf8.count >= Self.piecedLength }
+
     private struct Source: Equatable {
         let text: String
-        let streaming: Bool
+        let pieced: Bool
     }
 
     // Not tied to .task: a parse slower than the stream would be cancelled by every update and never show.
@@ -450,6 +454,7 @@ struct ConversationAnswer: View {
         Task {
             let parsed = await Task.detached(priority: .userInitiated) { Self.streamedParts(source) }.value
             guard latest == source else { return parseLatest() }
+            _ = Self.breakGaps  // measured here, outside a view update
             parts = parsed
             parsing = false
         }
@@ -466,34 +471,43 @@ struct ConversationAnswer: View {
         // Where the piece starts, so a selection never moves to other text when the cut moves.
         let id: Int
         let text: AttributedString
-        let gap: CGFloat
+        /// Line breaks removed before this piece: 0, 1, or 2 for a blank line.
+        let breaks: Int
         // Comparing AttributedStrings on the main thread cost as much as the layout it saved.
         private let hash: Int
 
-        init(id: Int, text: AttributedString, gap: CGFloat) {
+        init(id: Int, text: AttributedString, breaks: Int) {
             self.id = id
             self.text = text
-            self.gap = gap
+            self.breaks = breaks
             hash = text.hashValue
         }
 
-        static func == (left: Piece, right: Piece) -> Bool { left.hash == right.hash && left.gap == right.gap }
+        static func == (left: Piece, right: Piece) -> Bool { left.hash == right.hash && left.breaks == right.breaks }
     }
 
     static let lineSpacing: CGFloat = 4
 
+    /// The height each removed run of line breaks took, read from SwiftUI so that it follows the system font.
+    static let breakGaps: [CGFloat] = {
+        func height(_ text: String) -> CGFloat {
+            NSHostingView(rootView: Text(text).lineSpacing(lineSpacing).fixedSize()).fittingSize.height
+        }
+        let line = height("a")
+        return [0, height("a\nb") - 2 * line, height("a\n\nb") - 2 * line]
+    }()
+
     /// Cuts streamed text at line breaks so that only the unfinished last line is laid out again.
-    /// `gap` is what the removed line break occupied: the line spacing, plus a 16pt body line when it was blank.
     nonisolated static func pieces(_ text: AttributedString, sealedLength: Int = 2000) -> [Piece] {
         let characters = text.characters
         var pieces: [Piece] = []
         var start = characters.startIndex
-        var gap: CGFloat = 0
-        var last: (end: AttributedString.Index, next: AttributedString.Index, gap: CGFloat)?
+        var breaks = 0
+        var last: (end: AttributedString.Index, next: AttributedString.Index, breaks: Int)?
         var length = 0
         var index = start
         func piece(_ slice: AttributedSubstring) -> Piece {
-            Piece(id: characters.distance(from: characters.startIndex, to: slice.startIndex), text: AttributedString(slice), gap: gap)
+            Piece(id: characters.distance(from: characters.startIndex, to: slice.startIndex), text: AttributedString(slice), breaks: breaks)
         }
         while index < characters.endIndex {
             guard characters[index] == "\n" else {
@@ -502,21 +516,21 @@ struct ConversationAnswer: View {
                 continue
             }
             var next = characters.index(after: index)
-            var breakGap = lineSpacing
+            var run = 1
             if next < characters.endIndex, characters[next] == "\n" {
                 characters.formIndex(after: &next)
-                breakGap = lineSpacing * 2 + 16
+                run = 2
             }
             if index > start, characters[characters.index(before: index)] != "\n",
                next < characters.endIndex, characters[next] != "\n" {
                 if length >= sealedLength {
                     pieces.append(piece(text[start..<index]))
                     start = next
-                    gap = breakGap
+                    breaks = run
                     length = 0
                     last = nil
                 } else {
-                    last = (index, next, breakGap)
+                    last = (index, next, run)
                 }
             }
             length += characters.distance(from: index, to: next)
@@ -525,7 +539,7 @@ struct ConversationAnswer: View {
         if let last {
             pieces.append(piece(text[start..<last.end]))
             start = last.next
-            gap = last.gap
+            breaks = last.breaks
         }
         pieces.append(piece(text[start...]))
         return pieces
@@ -637,7 +651,7 @@ private struct PieceText: View, Equatable {
     let piece: ConversationAnswer.Piece
 
     var body: some View {
-        Text(piece.text).padding(.top, piece.gap)
+        Text(piece.text).padding(.top, ConversationAnswer.breakGaps[piece.breaks])
     }
 }
 

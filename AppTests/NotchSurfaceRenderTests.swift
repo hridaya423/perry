@@ -19,7 +19,7 @@ final class NotchSurfaceRenderTests: XCTestCase {
         for source in ["one", "one\n", "one\ntwo\n\nthree", "one\n\n\nend", "a\n\nb\n\n", "\n\nlead\nx"] {
             for sealed in [1, 2000] {
                 let pieces = ConversationAnswer.pieces(AttributedString(source), sealedLength: sealed)
-                let rejoined = pieces.map { ($0.gap == 0 ? "" : $0.gap == 4 ? "\n" : "\n\n") + String($0.text.characters) }
+                let rejoined = pieces.map { String(repeating: "\n", count: $0.breaks) + String($0.text.characters) }
                 XCTAssertEqual(rejoined.joined(), source)
                 XCTAssertTrue(pieces.dropLast().allSatisfy { $0.text.characters.last != "\n" }, source)
             }
