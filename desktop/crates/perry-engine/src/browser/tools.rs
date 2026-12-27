@@ -642,15 +642,18 @@ impl BrowserTools {
             return Err(BrowserError::Chrome(format!("The page didn’t load: {failure}")).into());
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        // A closed browser fails every attempt. Errors from a page changing under the wait do not count.
+        // A dropped socket can recover while Chrome is still accepting connections.
         let mut lost_since = None;
         while Instant::now() < deadline {
             let started = Instant::now();
-            match Self::evaluate("document.readyState", None, lane, run).await {
+            let state = Self::evaluate("document.readyState", None, lane, run).await;
+            cancel::check()?;
+            match state {
                 Ok(state) if state.as_str() == Some("complete") => break,
                 Err(
-                    error
-                    @ (BrowserError::ConnectionLost | BrowserError::NotRunning | BrowserError::RemoteDebuggingOff),
+                    error @ (BrowserError::ConnectionRefused
+                    | BrowserError::NotRunning
+                    | BrowserError::RemoteDebuggingOff),
                 ) => match lost_since {
                     Some(since) if Instant::now() - since >= LOST_BROWSER_LIMIT => return Err(error.into()),
                     Some(_) => {}
