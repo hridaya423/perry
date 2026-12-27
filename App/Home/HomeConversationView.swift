@@ -462,13 +462,16 @@ struct ConversationAnswer: View {
         }
     }
 
-    struct Piece: Equatable {
+    struct Piece: Equatable, Identifiable {
+        // Where the piece starts, so a selection never moves to other text when the cut moves.
+        let id: Int
         let text: AttributedString
         let gap: CGFloat
         // Comparing AttributedStrings on the main thread cost as much as the layout it saved.
         private let hash: Int
 
-        init(text: AttributedString, gap: CGFloat) {
+        init(id: Int, text: AttributedString, gap: CGFloat) {
+            self.id = id
             self.text = text
             self.gap = gap
             hash = text.hashValue
@@ -489,6 +492,9 @@ struct ConversationAnswer: View {
         var last: (end: AttributedString.Index, next: AttributedString.Index, gap: CGFloat)?
         var length = 0
         var index = start
+        func piece(_ slice: AttributedSubstring) -> Piece {
+            Piece(id: characters.distance(from: characters.startIndex, to: slice.startIndex), text: AttributedString(slice), gap: gap)
+        }
         while index < characters.endIndex {
             guard characters[index] == "\n" else {
                 characters.formIndex(after: &index)
@@ -504,7 +510,7 @@ struct ConversationAnswer: View {
             if index > start, characters[characters.index(before: index)] != "\n",
                next < characters.endIndex, characters[next] != "\n" {
                 if length >= sealedLength {
-                    pieces.append(Piece(text: AttributedString(text[start..<index]), gap: gap))
+                    pieces.append(piece(text[start..<index]))
                     start = next
                     gap = breakGap
                     length = 0
@@ -517,11 +523,11 @@ struct ConversationAnswer: View {
             index = next
         }
         if let last {
-            pieces.append(Piece(text: AttributedString(text[start..<last.end]), gap: gap))
+            pieces.append(piece(text[start..<last.end]))
             start = last.next
             gap = last.gap
         }
-        pieces.append(Piece(text: AttributedString(text[start...]), gap: gap))
+        pieces.append(piece(text[start...]))
         return pieces
     }
 
@@ -620,8 +626,8 @@ private struct StreamedText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(pieces.indices, id: \.self) { index in
-                PieceText(piece: pieces[index]).equatable()
+            ForEach(pieces) { piece in
+                PieceText(piece: piece).equatable()
             }
         }
     }
