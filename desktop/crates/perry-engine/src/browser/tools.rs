@@ -634,6 +634,7 @@ impl BrowserTools {
     }
 
     async fn navigate(url: &str, lane: &BrowserLane, run: Uuid) -> Result<String, BrainError> {
+        let mut loads = lane.devtools.loads();
         let result = lane
             .command("Page.navigate", params(vec![("url", JsonValue::string(url))]), run, Duration::from_secs(30))
             .await?;
@@ -646,7 +647,15 @@ impl BrowserTools {
             if state.as_ref().and_then(JsonValue::as_str) == Some("complete") {
                 break;
             }
-            cancel::sleep(Duration::from_millis(250)).await?;
+            let session = lane.attached_session(run);
+            let mut fallback = std::pin::pin!(cancel::sleep(Duration::from_millis(250)));
+            loop {
+                tokio::select! {
+                    timer = &mut fallback => break timer?,
+                    load = loads.recv() => if load.ok() == session { break },
+                }
+            }
+            cancel::check()?;
         }
         let tab = lane.current_tab(run).await?;
         BrowserLane::ensure_allowed(&tab)?;

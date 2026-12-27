@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use futures::{SinkExt, StreamExt};
 use perry_brain::json_value::JsonValue;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,6 +306,7 @@ struct Inner {
     discover: Discover,
     state: Mutex<State>,
     connecting: tokio::sync::Mutex<()>,
+    loads: broadcast::Sender<String>,
 }
 
 /// `ChromeDevTools`. Clones share one connection.
@@ -321,6 +322,7 @@ impl ChromeDevTools {
                 discover,
                 state: Mutex::new(State::default()),
                 connecting: tokio::sync::Mutex::new(()),
+                loads: broadcast::Sender::new(16),
             }),
         }
     }
@@ -348,6 +350,11 @@ impl ChromeDevTools {
 
     pub fn dialog(&self, session: &str) -> Option<JsonValue> {
         self.inner.lock().dialogs.get(session).cloned()
+    }
+
+    /// The session of each `Page.loadEventFired` from now on. A hint only: the sender may be an earlier page.
+    pub(super) fn loads(&self) -> broadcast::Receiver<String> {
+        self.inner.loads.subscribe()
     }
 
     pub fn take_drag_data(&self, session: &str) -> Option<JsonValue> {
@@ -491,6 +498,9 @@ impl Inner {
             },
             ("Page.javascriptDialogClosed", Some(session)) => {
                 state.dialogs.remove(&session);
+            }
+            ("Page.loadEventFired", Some(session)) => {
+                let _ = self.loads.send(session);
             }
             ("Input.dragIntercepted", Some(session)) => match value.get("params").and_then(|params| params.get("data"))
             {

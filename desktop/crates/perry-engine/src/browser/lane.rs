@@ -104,6 +104,10 @@ impl BrowserLane {
         }
     }
 
+    pub(super) fn attached_session(&self, run: Uuid) -> Option<String> {
+        self.attachments().get(&run).map(|attachment| attachment.session.clone())
+    }
+
     pub(super) async fn pin_wait(&self, run: Uuid) -> Result<String, BrowserError> {
         if let Some(current) = self.attachments().get(&run) {
             return Ok(current.session.clone());
