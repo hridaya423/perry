@@ -160,7 +160,7 @@ enum QuickPick {
         guard let wanted = appName(in: goal) else { return nil }
         if let browser = AppTools.browser(called: wanted) { return browser }
         let installed = installed()
-        func name(_ url: URL) -> String { PreparedText.key(url.deletingPathExtension().lastPathComponent) }
+        func name(_ url: URL) -> String { OnePartial.answer(.appName(url)) { PreparedText.key(url.deletingPathExtension().lastPathComponent) } }
         if let exact = installed.first(where: { name($0) == wanted }) ?? installed.first(where: { PreparedText.key(shownName($0)) == wanted }) { return exact }
         let ending = installed.filter { name($0).hasSuffix(" " + wanted) }
         return ending.count == 1 ? ending[0] : nil
@@ -225,7 +225,9 @@ enum QuickPick {
         return name
     }
 
-    static func installedApps() -> [URL] {
+    static func installedApps() -> [URL] { OnePartial.answer(.apps, readInstalledApps) }
+
+    private static func readInstalledApps() -> [URL] {
         func inside(_ folder: URL) -> [URL] { (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [] }
         // Setapp, Adobe and Chrome each put theirs in a folder of their own. Safari is a hidden link to the cryptex.
         return ["/Applications", "/System/Applications", "/System/Cryptexes/App/System/Applications", NSHomeDirectory() + "/Applications"].flatMap { folder in
@@ -396,6 +398,8 @@ enum QuickPick {
               let spot = Spot("scroll \(match.1 ?? "down") 5") else { return nil }
         return NamedStepsTool.one(.spot(spot), told: "Scrolled \(match.1 ?? "down").")
     }
+
+    static func opens(_ goal: String) -> Bool { OnePartial.answer(.opens(goal)) { launch(goal) != nil } }
 
     static func launch(_ goal: String, bySound: Bool = false) -> Choice? {
         if let address = address(in: goal) {

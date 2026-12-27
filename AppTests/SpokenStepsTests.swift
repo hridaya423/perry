@@ -217,4 +217,18 @@ final class SpokenStepsTests: XCTestCase {
         XCTAssertEqual(AppTools.app(called: "Digital Colour Meter")?.lastPathComponent, "Digital Color Meter.app")
         XCTAssertNil(AppTools.app(called: "WhatsNoApp"))
     }
+
+    func testNothingAboutTheAppsIsKeptPastThePartialThatAsked() async {
+        var installed = "Clock"
+        func seen() -> String { OnePartial.answer(.opens("open it")) { installed } }
+        let later = OnePartial.reading {
+            XCTAssertEqual(seen(), "Clock")
+            installed = "Calendar"
+            XCTAssertEqual(seen(), "Clock", "one partial reads once")
+            return Task { @MainActor in seen() }
+        }
+        XCTAssertEqual(OnePartial.reading(seen), "Calendar", "the next partial")
+        let fromTask = await later.value
+        XCTAssertEqual(fromTask, "Calendar", "a task the partial started")
+    }
 }
