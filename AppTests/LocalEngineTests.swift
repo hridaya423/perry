@@ -30,9 +30,9 @@ final class LocalEngineTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func engine(healthy: Bool = true, owned: Bool = true, busyWindow: Duration = .seconds(30)) -> LocalEngine {
+    private func engine(healthy: Bool = true, owned: Bool = true, busyWindow: Duration = .seconds(30), binary: String = "/bin/llama-server") -> LocalEngine {
         LocalEngine(
-            binary: URL(fileURLWithPath: "/bin/llama-server"),
+            binary: URL(fileURLWithPath: binary),
             directory: directory,
             launch: { [unowned self] _, arguments in
                 launches.append(arguments)
@@ -100,4 +100,27 @@ final class LocalEngineTests: XCTestCase {
         XCTAssertEqual(processes.filter(\.isRunning).count, 1)
         engine.stop()
     }
+
+    func testAServerLeftByAKilledPerryIsEndedAndNothingElse() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (path, booting, ends) in [("/bin/sleep", true, true), ("/bin/sleep", false, true), ("/bin/cat", true, false)] {
+            let left = Process()
+            left.executableURL = URL(fileURLWithPath: path)
+            left.arguments = path == "/bin/sleep" ? ["10"] : []
+            left.standardInput = Pipe()
+            try left.run()
+            defer { left.terminate() }
+            try String(left.processIdentifier).write(to: directory.appendingPathComponent("server.pid"), atomically: true, encoding: .utf8)
+            let engine = engine(binary: "/bin/sleep")
+            if booting {
+                _ = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+            } else {
+                engine.memoryPressure(.critical)
+            }
+            for _ in 0..<20 where left.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(left.isRunning, !ends, "\(path), booting: \(booting)")
+            engine.stop()
+        }
+    }
+
 }
