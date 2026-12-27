@@ -6,6 +6,7 @@ import os
 final class EarlyTurn: Sendable {
     struct Question: Equatable, Sendable {
         let goal: String
+        let done: [String]
         let threadID: UUID
         let processID: pid_t?
         let windowID: Int64?

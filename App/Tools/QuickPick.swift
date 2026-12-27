@@ -60,10 +60,15 @@ enum QuickPick {
         return lowered.replacing(courtesy, with: "").replacing(closingCourtesy, with: "")
     }
 
-    /// "Can you open Clock?" is a request, not a question.
+    /// "Can you open Clock?" is a request, not a question. So is "Go to X?", which is how a recognizer writes a rising voice.
     static func asksSomething(_ goal: String) -> Bool {
-        goal.contains("?") && goal.lowercased().firstMatch(of: #/^\s*(?:(?:hey )?perry,? )?(?:can|could|would|will) you [^?]+\?\s*$/#) == nil
+        guard goal.contains("?") else { return false }
+        return goal.lowercased().matches(of: #/[^.!?]*(?:[.!](?=\S)[^.!?]*)*[.!?]*/#).contains { sentence in
+            sentence.output.hasSuffix("?") && sentence.output.contains(where: \.isLetter) && sentence.output.firstMatch(of: request) == nil
+        }
     }
+
+    private static let request = #/^\s*(?:(?:u+h+m*|u+m+|a+h+|o+h+|and|then|so|ok|okay|right|well|now|please|just|like|also|basically|i mean|you know|let's|(?:hey )?perry)\b[, ]*)*(?:i (?:want|need) you to |(?:can|could|would|will) you |(?:open|scroll|click|tap|press|select|choose|pull up|bring up|head|visit|find|show me|(?:go|switch|jump|hop)(?: back)?(?: over)? (?:to|on)|(?:take|bring) me(?: back)? to)\b ?)/#
 
     /// The word lists below are English, so a risky word in another language would slip past them.
     static var languageSupported: Bool { Locale.preferredLanguages.first?.hasPrefix("en") == true }
@@ -151,6 +156,7 @@ enum QuickPick {
 
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
     static func appToLaunch(_ goal: String, installed: @autoclosure () -> [URL]) -> URL? {
+        if goal.hasPrefix("go to "), let browser = AppTools.browser(called: String(goal.dropFirst(6))) { return browser }
         guard let wanted = appName(in: goal) else { return nil }
         if let browser = AppTools.browser(called: wanted) { return browser }
         let installed = installed()
@@ -370,6 +376,14 @@ enum QuickPick {
     ]
 
     static func site(in goal: String) -> (name: String, address: String)? { place(in: goal).flatMap { sites[$0] } }
+
+    /// "Google" may still become "Google Docs", and "X" may become "Xcode".
+    static func mayBeCutShort(_ goal: String) -> Bool {
+        guard let name = place(in: goal) ?? appName(in: goal), !AppTools.isBrowserName(name) else { return false }
+        let start = name.count > 2 ? name + " " : name
+        func goesOn(_ other: String) -> Bool { other != name && other.hasPrefix(start) }
+        return sites.keys.contains(where: goesOn) || installedApps().contains { goesOn(PreparedText.key($0.deletingPathExtension().lastPathComponent)) }
+    }
 
     private static func place(in goal: String) -> String? {
         spokenGoal(goal).wholeMatch(of: #/(?:open(?: up)?|go(?: over)? to|visit|head(?: over)? to|take me to|bring up|navigate to|browse to)(?: the| my)?(?: (?:web)?(?:site|page))? (.+?)(?: (?:web)?(?:site|page))?/#)

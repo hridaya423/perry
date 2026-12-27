@@ -24,8 +24,8 @@ final class ClickEndpointer: @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: State())
     static let meterInterval: TimeInterval = 0.05
 
-    func arm(generation: Int, startedAt: TimeInterval) {
-        lock.withLock { $0 = State(generation: generation, detector: EndOfTurnDetector(startedAt: startedAt)) }
+    func arm(generation: Int, startedAt: TimeInterval, parameters: EndOfTurnDetector.Parameters = .init()) {
+        lock.withLock { $0 = State(generation: generation, detector: EndOfTurnDetector(startedAt: startedAt, parameters: parameters)) }
     }
 
     func disarm() {

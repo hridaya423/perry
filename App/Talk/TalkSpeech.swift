@@ -19,6 +19,8 @@ protocol TalkSpeechInput: AnyObject {
     var onHeard: ((String) -> Void)? { get set }
     /// Rougher words, sooner. Good enough to match against names on screen, never to be shown or sent.
     var onStreamed: ((String) -> Void)? { get set }
+    /// How loud each piece of sound was. Called on the audio thread.
+    var onLevel: (@Sendable (TimeInterval, Double) -> Void)? { get set }
     /// When voice last reached the recognizer this turn, on the `ProcessInfo.systemUptime` clock.
     var lastVoicedUptime: TimeInterval? { get }
     /// The user has said something and then stopped for a moment.
@@ -34,6 +36,7 @@ extension TalkSpeechInput {
     var allowsSpeechPlan: Bool { false }
     var onHeard: ((String) -> Void)? { get { nil } set {} }
     var onStreamed: ((String) -> Void)? { get { nil } set {} }
+    var onLevel: (@Sendable (TimeInterval, Double) -> Void)? { get { nil } set {} }
     var lastVoicedUptime: TimeInterval? { nil }
     var isPausing: Bool { false }
 }
@@ -231,6 +234,11 @@ struct SpeechPlanPreparation {
 @MainActor
 final class SFSpeechInput: TalkSpeechInput {
     private let tail = OSAllocatedUnfairLock(initialState: SpeechReleaseTail())
+    private let levels = OSAllocatedUnfairLock<(@Sendable (TimeInterval, Double) -> Void)?>(initialState: nil)
+    var onLevel: (@Sendable (TimeInterval, Double) -> Void)? {
+        get { levels.withLock { $0 } }
+        set { levels.withLock { $0 = newValue } }
+    }
     private lazy var dictation: DictationController = {
         let controller = DictationController(
             onTranscript: { [weak self] transcript in
@@ -242,7 +250,10 @@ final class SFSpeechInput: TalkSpeechInput {
             onPartial: { [weak self] transcript in
                 Task { @MainActor in self?.receivePartial(transcript) }
             },
-            onLevel: { [tail] time, rms in tail.withLock { $0.record(time: time, rms: rms) } },
+            onLevel: { [tail, levels] time, rms in
+                tail.withLock { $0.record(time: time, rms: rms) }
+                levels.withLock { $0 }?(time, rms)
+            },
             onFailure: { [weak self] _ in
                 Task { @MainActor in self?.finish(transcript: nil) }
             },

@@ -93,6 +93,26 @@ final class EndOfTurnDetectorTests: XCTestCase {
         }
     }
 
+    /// A microphone starts with digital silence, and a fan or music may start later. Neither is the user still talking.
+    func testNoiseIsNotTakenForSpeechThatNeverEnds() {
+        for (name, opening, room) in [("silent start", 0.0, 0.004), ("fan starts", 0.0004, 0.012)] {
+            var detector = EndOfTurnDetector(startedAt: 0), t = 0.0, committedAt: Double?
+            func level(_ t: Double) -> Double {
+                if t < 0.3 { return opening }
+                return (2..<5).contains(t) && t.truncatingRemainder(dividingBy: 0.5) < 0.4 ? 0.08 : room
+            }
+            while t < 12, committedAt == nil {
+                t += 0.02
+                if abs(t - 2.5) < 0.01 { _ = detector.transcript(at: t, text: "Go to my browser", lastWordEnd: 0) }
+                if abs(t - 4) < 0.01 { _ = detector.transcript(at: t, text: "Go to my browser and then", lastWordEnd: 0) }
+                if abs(t - 5.1) < 0.01 { _ = detector.transcript(at: t, text: "Go to my browser and then go to my Gmail.", lastWordEnd: 0) }
+                if case .commit = detector.frame(at: t, rms: level(t)) { committedAt = t }
+            }
+            XCTAssertGreaterThan(committedAt ?? 0, 5, name)
+            XCTAssertLessThan(committedAt ?? 99, 6.5, name)
+        }
+    }
+
     func testNewWordsWhilePendingResumeAndNeverCommitEarly() {
         var clock = Clock()
         clock.voice(frames: 20)

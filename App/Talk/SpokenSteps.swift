@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// "Open Clock, go to the stopwatch and start it" is three presses. This finds them, and says which ones are safe to do
 /// before the user has finished talking.
@@ -16,6 +17,10 @@ struct SpokenSteps: Equatable {
         "download", "figure", "give", "put", "change", "ask", "draft", "summarize", "summarise", "explain", "fill", "draw", "see",
     ]
     private static let joiners: Set<String> = ["and", "then", "next"]
+    private static let chatter: Set<String> = [
+        "i", "mean", "hey", "hi", "hello", "perry", "so", "ok", "okay", "right", "alright", "well", "yo", "yeah", "yes", "please", "listen",
+        "now", "basically", "like", "just", "you", "know", "cool", "great", "nice", "thanks", "thank", "man", "bro", "dude", "me", "think", "let",
+    ]
     private static let articles: Set<String> = ["the", "a", "an", "my", "on", "to", "up", "me"]
     /// The user may be taking back what they just said.
     private static let vetoes: Set<String> = [
@@ -32,13 +37,50 @@ struct SpokenSteps: Equatable {
     ]
 
     init(_ said: String) {
-        steps = Self.clauses(Self.stepText(Self.withoutFillers(said))) { $0.hasPrefix("open ") && QuickPick.launch($0) != nil }
+        steps = Self.clauses(Self.stepText(Self.withoutFillers(said))) { $0.hasPrefix("open ") ? QuickPick.launch($0) != nil : $0.hasPrefix("go to ") && (QuickPick.site(in: $0) != nil || AppTools.isBrowserName($0.dropFirst(6))) }
     }
 
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
 
-    /// "Go to X, uh, click bookmarks" has no "uh" in it.
-    private static func withoutFillers(_ said: String) -> String { said.replacing(#/(?i)\b(?:u+h+m*|u+m+|e+rm+|hm+)\b[,.]*\s*/#, with: "") }
+    /// People wrap a request in words that ask for nothing, and say one step many ways. "I mean, can you go to my browser, uh, pull up X"
+    /// is "go to my browser, open X". Words to type or search for stay as they were said.
+    private static func withoutFillers(_ said: String) -> String {
+        if let known = known.withLock({ $0.last { $0.said == said } }) { return known.asked }
+        let asked = words(said.replacingOccurrences(of: "\u{2019}", with: "'")).contains { reworded.contains($0) || $0.allSatisfy("uhmaer".contains) } ? reword(said) : said
+        known.withLock { $0 = $0.suffix(15) + [(said, asked)] }
+        return asked
+    }
+
+    /// Every partial is read several times over, and the next one repeats most of it.
+    private static let known = OSAllocatedUnfairLock<[(said: String, asked: String)]>(initialState: [])
+
+    /// Every rewording has one of these in it, and looking for them costs far less than trying each.
+    private static let reworded: Set<String> = [
+        "while", "until", "till", "til", "after", "when", "once", "there", "can", "could", "would", "will", "i", "i'd", "you", "let's", "let", "ahead", "on",
+        "basically", "first", "now", "okay", "ok", "alright", "right", "well", "yeah", "please", "just", "like", "also", "or", "if", "real", "me", "head", "hop",
+        "jump", "navigate", "back", "over", "in", "into", "onto", "inside", "get", "visit", "up", "keep", "scrolling", "look",
+    ]
+
+    private static func reword(_ said: String) -> String {
+        let said = said.replacing(#/(?i)\b(?:u+h+m*|u+m+|a+h+|e+rm+|hm+)\b[,.]*\s*/#, with: "").replacingOccurrences(of: "\u{2019}", with: "'")
+        let words = said.firstMatch(of: #/(?i)\b(?:type|write|enter|reply|send|message|draft|say|tell|text|tweet|email|note|remind|search|translate|call it|name it)\b/#)?.range.lowerBound ?? said.endIndex
+        let asked = String(said[..<words])
+            .replacing(#/(?i)\b(?:keep(?: on)?|start) scrolling\b/#, with: "scroll")
+            .replacing(#/(?i)\bscroll( up)?(?: down)?(?: (?!until|till|til|and|then)\w+){0,4},? (?:and )?(?:until|till|til)\b(?: (?:you|we|u|i|it)(?:'ve| have)?\b)?(?: (?:(find|found|see|seen|spot|come across)|get to|got to|reach|hit)\b)?/#) {
+                "scroll\($0.1 ?? " down"), then \($0.2 == nil ? "scroll to" : "find")"
+            }
+            .replacing(#/(?i)[,.]?\s*\b(?:and )?while (?:you(?:'?re| are)|ur|your|it(?:'s| is)) \w+ing(?: (?:down|up|through|it|that|this))*\b[,.]*/#, with: ", then")
+            .replacing(#/(?i)[,.]?\s*\b(?:and )?(?:after that|(?:once|when|after) (?:you|that|it)(?:'re|'s|'ve| are| is| have| has)? (?:there|in|done|open|opens|opened|loads|loaded|up)|from there)\b[,.]*/#, with: ", then")
+            .replacing(#/(?i)\b(?:can|could|would|will) you (?:(?:please|also|just) )*/#, with: "")
+            .replacing(#/(?i)(^\s*|[,.;:?!]\s*|\b(?:and|then|so) )(?:(?:i mean|you know|i(?:'d| would) like (?:you )?to|i (?:want|need) (?:you )?to|i wanna|let's|let us|go ahead and|go on(?=,)|basically|first of all|first|now|okay|ok|alright|right|well|yeah|please|just|like|also)\b[,.]*\s*)+(?=\w)/#) { $0.1 }
+            .replacing(#/(?i)\b(?:look|have a look|take a look)(?: (?:through|around|over|at))?(?: (?:it|them|that|there))?,? and (?=(?:then )?(?:go|open|click|switch|scroll)\b)/#, with: "")
+            .replacing(#/(?i),? (?:or something(?: like that)?|or whatever|if you can|if possible|real quick|for me)(?=\s*(?:[,.;?!]|$|\band\b|\bthen\b))/#, with: "")
+            .replacing(#/(?i)\b(?:head|hop|jump|navigate|go|get)(?: (?:back|on|over|in))* to (?=\w)/#, with: "go to ")
+            .replacing(#/(?i)\b(?:go|hop|jump|get|head)(?: back)? (?:on|onto|into|inside) (?!(?:and|then|with|a|to)\b)(?=\w)/#, with: "go to ")
+            .replacing(#/(?i)\bvisit (?=\w)/#, with: "go to ")
+            .replacing(#/(?i)\b(?:pull|bring|load|open) up (?=\w)/#, with: "open ")
+        return asked + said[words...]
+    }
 
     static func isPress(_ step: String) -> Bool {
         QuickPick.scroll(step) != nil || words(step).first.map(presses.contains) == true
@@ -60,19 +102,31 @@ struct SpokenSteps: Equatable {
     /// The opening steps that are certain: the user has already moved on to the next one. "Click save and close" could be one
     /// button, so a new verb alone isn't enough, unless the step before it opens an app by its full name.
     static func ready(_ heard: String, opensApp: (String) -> Bool = { _ in false }) -> [String] {
-        guard !heard.contains(where: \.isNewline), !isTakenBack(heard) else { return [] }
+        guard !heard.contains(where: \.isNewline) else { return [] }
+        if isTakenBack(heard) { return beforeSecondThoughts(heard, opensApp: opensApp) }
         var clauses = clauses(stepText(withoutFillers(heard)), opensApp: opensApp)
         if let last = clauses.last, words(last).count < 2, clauses.count < 2 || !opensApp(clauses[clauses.count - 2]) { clauses.removeLast() }
         return Array(clauses.dropLast().prefix { isPress($0) && !isUnfinished($0) })
     }
 
-    /// The app being named right now, with every step before it certain. Opening it is harmless even if more words follow.
-    static func appBeingNamed(_ heard: String, opensApp: (String) -> Bool) -> (step: String, before: Int)? {
+    /// "Go to Gmail, go to spam. Actually, change my account" may take back going to spam, and still means Gmail.
+    private static func beforeSecondThoughts(_ heard: String, opensApp: (String) -> Bool) -> [String] {
+        guard let thought = heard.firstRange(of: #/(?i)\b(?:and |but |so |then )*actually\b/#) else { return [] }
+        let before = String(heard[..<thought.lowerBound])
+        guard !before.isEmpty, !isTakenBack(before), regrets.subtracting(["actually"]).isDisjoint(with: words(heard)) else { return [] }
+        return Array(clauses(stepText(withoutFillers(before)), opensApp: opensApp).dropLast().prefix { isPress($0) && !isUnfinished($0) && (movesBetweenScreens($0) || opensApp($0)) })
+    }
+
+    /// The step being said right now, with every step before it certain. Only moving around, which is harmless even if more
+    /// words follow. `isWhole` when the name is a real app's, or needs none.
+    static func beingSaid(_ heard: String, opensApp: (String) -> Bool) -> (step: String, before: Int, isWhole: Bool)? {
         guard !heard.contains(where: \.isNewline), !isTakenBack(heard) else { return nil }
         let clauses = clauses(stepText(withoutFillers(heard)), opensApp: opensApp)
-        guard let last = clauses.last, last.hasPrefix("open "), opensApp(last), QuickPick.launch(last)?.call.name == AppTools.launchName,
-              ready(heard, opensApp: opensApp).count == clauses.count - 1 else { return nil }
-        return (last, clauses.count - 1)
+        guard let last = clauses.last, ready(heard, opensApp: opensApp).count == clauses.count - 1 else { return nil }
+        if last.hasPrefix("open "), opensApp(last), QuickPick.launch(last)?.call.name == AppTools.launchName { return (last, clauses.count - 1, true) }
+        if QuickPick.scroll(last) != nil || opensApp(last) { return (last, clauses.count - 1, true) }
+        guard movesBetweenScreens(last), !last.hasPrefix("open "), isPress(last), !isUnfinished(last), !isConsequential(last) else { return nil }
+        return (last, clauses.count - 1, false)
     }
 
     /// The "how" in "open Settings and tell me how much storage is left" asks something, and takes nothing back.
@@ -92,10 +146,15 @@ struct SpokenSteps: Equatable {
 
     static func joined(_ steps: [String]) -> String { steps.joined(separator: ", then ") }
 
+    /// "I mean, actually" is only a start.
+    static func saysNothingYet(_ goal: String) -> Bool {
+        words(withoutFillers(goal)).count { !chatter.contains($0) && !joiners.contains($0) && !regrets.contains($0) } < 2
+    }
+
     /// "Look up laconic and tell me what it means" ends in a question. Perry does the steps, and a model answers from what they show.
     var endsInAQuestion: Bool {
         guard steps.count > 1, let last = steps.last, Self.isQuestion(last), !Self.takesBack(Self.joined(steps.dropLast())) else { return false }
-        return Set(Self.words(last)).isDisjoint(with: ["actually", "wait", "no", "never", "instead", "cancel", "undo", "sorry", "scratch"])
+        return Self.regrets.isDisjoint(with: Self.words(last))
     }
 
     /// All that is left is to answer something, so nothing Perry does next will change the window.
@@ -121,8 +180,14 @@ struct SpokenSteps: Equatable {
     }
 
     static func takesBack(_ heard: String) -> Bool {
-        QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: words(QuickPick.spokenGoal(heard)))
+        let said = words(QuickPick.spokenGoal(withoutFillers(heard)))
+        let sought = said.firstIndex(where: seeking.contains) ?? said.endIndex
+        return QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: said[..<sought]) || !regrets.isDisjoint(with: said[sought...])
     }
+
+    /// "Find the post where I said why" has only described what to find.
+    private static let seeking: Set<String> = ["find", "look", "search", "check", "see", "tell", "figure", "read", "summarize", "summarise"]
+    private static let regrets: Set<String> = ["actually", "wait", "no", "don't", "dont", "never", "instead", "cancel", "undo", "sorry", "scratch"]
 
     /// Whether a name the user said, or the control it found, could do more than change what is on screen.
     static func isConsequential(_ text: String) -> Bool {
@@ -162,7 +227,7 @@ struct SpokenSteps: Equatable {
     }
 
     private static func isUnfinished(_ step: String) -> Bool {
-        words(step).last.map(articles.contains) ?? true
+        QuickPick.scroll(step) == nil && words(step).last.map(articles.contains) ?? true
     }
 
     private static func words(_ text: some StringProtocol) -> [String] {
@@ -193,7 +258,9 @@ struct SpokenSteps: Equatable {
             if let last = clauses.last, isPress(last), let first = words(clause).first, words(clause).count <= 3, !presses.contains(first), !otherVerbs.contains(first) {
                 clause = "click " + clause
             }
-            if !clause.isEmpty { clauses.append(clause) }
+            // "Go to, go to X" is one step, begun twice.
+            if clauses.last == "go to" { clauses.removeLast() }
+            if !words(clause).allSatisfy(chatter.contains) { clauses.append(clause) }
             current = []
             hasName = false
         }
@@ -217,6 +284,8 @@ struct SpokenSteps: Equatable {
             current.append(tokens[index])
             index += 1
         }
+        // "Go to spam and" is still going to spam.
+        while current.count > 1, let last = current.last, joiners.contains(words(last).joined()) { current.removeLast() }
         close()
         return clauses
     }
@@ -241,10 +310,13 @@ struct EarlySteps {
     enum Source: CaseIterable { case decoder, recognizer }
 
     private(set) var done: [Done] = []
-    private(set) var latest = ""
+    private(set) var latest = "" { didSet { if latest != oldValue { changes += 1 } } }
+    private(set) var changes = 0
     private let opensApp: (String) -> Bool
     private var heard: [Source: String] = [:]
     private var notFound: Set<String> = []
+    /// Looked for before the user had finished naming it.
+    private var notFoundYet: Set<String> = []
     private(set) var isClosed = false
 
     init(opensApp: @escaping (String) -> Bool = { _ in false }) { self.opensApp = opensApp }
@@ -257,7 +329,7 @@ struct EarlySteps {
     var next: String? { next(opensApp: opensApp) }
 
     private func next(opensApp: (String) -> Bool) -> String? {
-        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
+        guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) || SpokenSteps.ready($0, opensApp: opensApp).count > done.count }) else { return nil }
         for source in Source.allCases {
             let ready = SpokenSteps.ready(heard[source] ?? "", opensApp: opensApp)
             if ready.count > done.count, zip(done, ready).allSatisfy({ SpokenSteps.same($0.step, $1) }), !notFound.contains(ready[done.count]) {
@@ -269,25 +341,24 @@ struct EarlySteps {
 
     var hasCandidate: Bool {
         // Corrections can resolve app names while checking for a trailing question.
-        if heard.values.contains(where: SpokenSteps.takesBack) { return next != nil || appBeingNamed != nil }
+        if heard.values.contains(where: SpokenSteps.takesBack) { return next != nil || beingSaid != nil }
         var lookedUpApp = false
         let step = next { goal in
             lookedUpApp = true
             return opensApp(goal)
         }
         // An app lookup can change between reads. Keep the second check in that case.
-        return step != nil || (lookedUpApp ? appBeingNamed : pendingApp) != nil
+        return step != nil || (lookedUpApp ? beingSaid : pending) != nil
     }
 
     /// Nobody has to finish the sentence to see the app open.
-    var appBeingNamed: String? {
-        next == nil ? pendingApp : nil
-    }
+    var beingSaid: (step: String, isWhole: Bool)? { next == nil ? pending : nil }
 
-    private var pendingApp: String? {
+    private var pending: (step: String, isWhole: Bool)? {
         guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }
         for source in Source.allCases {
-            if let app = SpokenSteps.appBeingNamed(heard[source] ?? "", opensApp: opensApp), app.before == done.count, !notFound.contains(app.step) { return app.step }
+            if let said = SpokenSteps.beingSaid(heard[source] ?? "", opensApp: opensApp), said.before == done.count,
+               !notFound.contains(said.step), !notFoundYet.contains(said.step) { return (said.step, said.isWhole) }
         }
         return nil
     }
@@ -295,7 +366,7 @@ struct EarlySteps {
     mutating func finish(_ step: String, _ outcome: Outcome) {
         switch outcome {
         case .done(let receipt): done.append(Done(step: step, receipt: receipt))
-        case .notFound: notFound.insert(step)
+        case .notFound: if next == step { notFound.insert(step) } else { notFoundYet.insert(step) }
         case .unsure: isClosed = true
         }
     }
