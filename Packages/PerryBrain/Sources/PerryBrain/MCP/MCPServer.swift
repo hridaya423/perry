@@ -14,8 +14,8 @@ public extension MCPBridge {
 
 public final class MCPServer: Sendable {
     public static let protocolVersion = "2024-11-05"
-    /// Where a tool with no size limit of its own cuts its text, so a result stays under Claude Code's.
-    public static let maximumResultCharacters = 400_000
+    /// Where a tool with no size limit of its own cuts its text, so one result leaves most of the context window free.
+    public static let maximumResultCharacters = 200_000
     /// The model's own id for the call being answered, when the client sends it.
     @TaskLocal static var toolUseID: String?
 
