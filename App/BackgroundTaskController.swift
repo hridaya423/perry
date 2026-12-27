@@ -46,6 +46,7 @@ final class BackgroundTaskController: ObservableObject {
     private var messages: [TaskID: String] = [:]
     private var places: [TaskID: SteerPlaces] = [:]
     private var halting: Set<TaskID> = []
+    private var resumeWhenFree: Set<TaskID> = []
     private var corrections: [TaskID: PendingCorrections] = [:]
 
     @Published private(set) var records: [TaskRecord] = []
@@ -320,9 +321,7 @@ final class BackgroundTaskController: ObservableObject {
         guard controlScope.acceptsControls else { return }
         launchGate.cancel(id)
         halting.insert(id)
-        if case .agent(let agentPlan) = record.plan {
-            agentCoordinator.stop(threadID: agentPlan.threadID)
-        }
+        resumeWhenFree.remove(id)
         messages[id] = "Pausing at the next safe boundary"
         _ = controlScope.start { @MainActor [weak self] in
             guard let self else { return }
@@ -330,6 +329,10 @@ final class BackgroundTaskController: ObservableObject {
                 try await self.runner.pause(id: id)
             } catch {
                 self.messages[id] = "Couldn’t persist the paused state: \(error.localizedDescription)"
+            }
+            // A run that ends before the pause is saved is recorded as stopped for good.
+            if case .agent(let agentPlan) = record.plan {
+                self.agentCoordinator.stop(threadID: agentPlan.threadID)
             }
             self.refreshRecords()
         }
@@ -411,6 +414,7 @@ final class BackgroundTaskController: ObservableObject {
                 record: record,
                 launchLease: launchLease
             ) else {
+                self.resumeWhenFree.insert(id)
                 self.launchGate.release(launchLease)
                 return
             }
@@ -573,6 +577,7 @@ final class BackgroundTaskController: ObservableObject {
         }
         messages[record.id] = message
         halting.remove(record.id)
+        resumeWhenFree.remove(record.id)
         setHandle(record.id, \.run, Task { @MainActor [weak self] in
             guard let self else { return }
             await body(self)
@@ -748,7 +753,12 @@ final class BackgroundTaskController: ObservableObject {
     private func startQueuedTasks() {
         guard controlScope.acceptsControls, runCount < Self.maximumConcurrentTasks else { return }
         records
-            .filter { ($0.canStartAutomatically || $0.canResumeAgentTask) && owned[$0.id]?.run == nil }
+            .filter { record in
+                record.canStartAutomatically
+                    || (record.canResumeAgentTask && record.state != .paused)
+                    || (resumeWhenFree.contains(record.id) && canResume(record))
+            }
+            .filter { owned[$0.id]?.run == nil }
             .forEach { resume($0.id) }
     }
 
@@ -923,6 +933,7 @@ final class BackgroundTaskController: ObservableObject {
         owned.removeAll()
         places.removeAll()
         halting.removeAll()
+        resumeWhenFree.removeAll()
         corrections.removeAll()
         runningCount = 0
     }
