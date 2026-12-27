@@ -1,4 +1,5 @@
 import XCTest
+import PerryBrain
 @testable import Perry
 
 private final class FakeProcess: LocalEngineProcess {
@@ -63,6 +64,23 @@ final class LocalEngineTests: XCTestCase {
         try written.write(to: directory.appendingPathComponent("writing"))
         prompt.keep()
         XCTAssertNil(LocalPromptFile(directory: directory, parts: [Data("other instructions".utf8)]).verifiedName())
+    }
+
+    func testARestoreThatFailsStartsAnotherServerOnceUnlessTheServerWasStoppedOnPurpose() async throws {
+        let engine = engine()
+        let provider = LocalEngineProvider(rung: .guiOwl15_2B_Q4KM, engine: engine) {
+            try await engine.start(lane: .interactive, model: self.model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        }
+        let server = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        let file = try XCTUnwrap(engine.promptFile(system: "instructions", tools: []))
+        try Data("saved".utf8).write(to: directory.appendingPathComponent("prompts/writing"))
+        file.keep()
+        _ = try? await provider.stream(ModelRequest(system: "instructions", messages: [.user([.text("hi")])])).reduce(into: (), { _, _ in })
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertFalse(file.exists)
+
+        engine.memoryPressure(.critical)
+        XCTAssertFalse(engine.drop(server))
     }
 
     func testARequestArrivingBesideAnotherDoesNotStopTheSlotBeingFilled() async throws {

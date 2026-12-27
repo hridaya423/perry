@@ -9,7 +9,7 @@ struct LocalPromptFile: Sendable {
     let directory: URL
     let key: String
 
-    private static let writing = "writing"
+    static let writing = "writing"
     private static let spareBytes = 2_000_000_000
 
     init(directory: URL, parts: [Data]) {
@@ -61,9 +61,7 @@ struct LocalPromptFile: Sendable {
 
     func restore(at server: LocalEngine.Endpoint) async -> Bool {
         guard let name = verifiedName() else { return false }
-        if await server.slot("restore", file: name) { return true }
-        if !Task.isCancelled { discard() }
-        return false
+        return await server.slot("restore", file: name)
     }
 
     func save(at server: LocalEngine.Endpoint) async -> Bool {

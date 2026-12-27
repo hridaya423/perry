@@ -71,11 +71,16 @@ struct LocalEngineProvider: ModelProvider {
         let file = await engine.promptFile(system: request.system, tools: request.tools)
         var refill: (@Sendable (Bool) async -> Bool)?
         if let file, file.exists {
-            refill = { isNew in
+            refill = { [engine] isNew in
                 if !isNew, await !live.isSleeping() { return false }
-                return await file.restore(at: live)
+                if await file.restore(at: live) { return true }
+                if !Task.isCancelled, await engine.drop(live) { file.discard() }
+                return false
             }
         }
-        return (server, live, await engine.takeTurn(at: live, refill: refill), file)
+        let turn = await engine.takeTurn(at: live, refill: refill)
+        // Nothing has been asked of a dropped server yet, so ask a new one. The file is gone, so this happens once.
+        if await engine.dropped == live.apiKey { return try await open(for: request) }
+        return (server, live, turn, file)
     }
 }

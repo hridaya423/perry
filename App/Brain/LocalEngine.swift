@@ -77,6 +77,7 @@ final class LocalEngine {
     private var spare: Task<Void, Never>?
     private var sent = 0
     private var slotWork: Task<Bool, Never>?
+    private(set) var dropped: String?
     private(set) var endpoint: Endpoint?
     private(set) var lane: Lane?
     private(set) var loaded: Model?
@@ -166,6 +167,11 @@ final class LocalEngine {
         }
         var arguments = Self.arguments(lane: lane, model: model, port: port, keyFile: keyFile, sleepIdleSeconds: sleepIdleSeconds)
         if (try? FileManager.default.createDirectory(at: promptDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil {
+            var unbackedUp = promptDirectory, values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? unbackedUp.setResourceValues(values)
+            // A server told to quit while saving can leave part of a file behind.
+            try? FileManager.default.removeItem(at: promptDirectory.appendingPathComponent(LocalPromptFile.writing))
             arguments += ["--slot-save-path", promptDirectory.path + "/"]
         }
         let process = try launch(binary, arguments)
@@ -247,6 +253,14 @@ final class LocalEngine {
             turn.refilled = await holdSlot(turn) { await refill(isNew) }
         }
         return turn
+    }
+
+    /// Stops a server that could not take its saved slot back, as it may be dead. False if it was already stopped on purpose.
+    func drop(_ server: Endpoint) -> Bool {
+        guard endpoint?.apiKey == server.apiKey else { return false }
+        dropped = server.apiKey
+        stop()
+        return true
     }
 
     /// Saves or restores the slot, only if no request has been let through since `turn`, and holds back later ones meanwhile.
