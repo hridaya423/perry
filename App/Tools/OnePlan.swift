@@ -210,6 +210,11 @@ struct OnePlan: Equatable, Sendable {
         return await early.answer(to: asked.question).flatMap(\.self) != nil
     }
 
+    // Once the user finishes, Codex can call tools directly. A separate planning turn would block that request.
+    static func plansAheadOnly(_ provider: (any ModelProvider)?) -> Bool {
+        provider?.id == .codex && provider?.executesTools == true
+    }
+
     enum Outcome: Sendable {
         case made(OnePlan)
         case declined
@@ -232,10 +237,15 @@ struct OnePlan: Equatable, Sendable {
         guard let provider else { return .declined }
         PerfMark.mark("one.begin", runID: runID)
         let plan: OnePlan?
-        if let ready = await early.answer(to: asked.question) {
+        let useReadyPlan = already.isEmpty && plansAheadOnly(provider)
+        if let ready = await early.answer(to: asked.question, onlyIfReady: useReadyPlan) {
             PerfMark.mark("one.early", runID: runID)
             plan = ready
         } else {
+            if useReadyPlan {
+                PerfMark.mark("one.direct", runID: runID)
+                return .declined
+            }
             if let old = early.question { PerfMark.write("one.asked_again.\(old.changed(to: asked.question))", runID: runID) }
             PerfMark.mark("one.ask", runID: runID)
             plan = await ask(provider, asked.prompt, mayBeDone: !already.isEmpty)
