@@ -23,6 +23,7 @@ final class DictationController {
     private let audioBufferLock = NSLock()
     private var bufferedAudio: [AVAudioPCMBuffer] = []
     private var bufferedFrameCount = 0
+    private var receivedAudioFrames = 0
     private var replayIntact = true
     static let maximumOverlapSeconds = 6.0
     private var releaseIndex: Int?
@@ -341,6 +342,8 @@ final class DictationController {
 
     private func scheduleFinalizationTimeout() {
         let generation = recognitionGate.generation
+        let heardAudio = latestPartial != nil || audioBufferLock.withLock { receivedAudioFrames > 0 }
+        let delay = heardAudio ? finalizationTimeout : min(finalizationTimeout, Self.missingAudioTimeout)
         finishCancellationWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, self.recognitionGate.generation == generation else { return }
@@ -353,8 +356,10 @@ final class DictationController {
             }
         }
         finishCancellationWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + finalizationTimeout, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
+
+    private static let missingAudioTimeout: TimeInterval = 0.25
 
     private func startCapture(deviceID: AudioDeviceID?) throws {
         let generation = recognitionGate.generation
@@ -380,6 +385,7 @@ final class DictationController {
     private func consume(_ buffer: AVAudioPCMBuffer, at time: TimeInterval, session: RecognitionSession, keepsReplay: Bool) {
         let rms = MicCapture.rms(buffer)
         let paused = audioBufferLock.withLock {
+            if buffer.frameLength > 0 { receivedAudioFrames += Int(buffer.frameLength) }
             level.record(time: time, rms: rms)
             return pause.record(time: time, rms: rms)
         }
@@ -610,6 +616,7 @@ final class DictationController {
         audioBufferLock.lock()
         bufferedAudio.removeAll(keepingCapacity: true)
         bufferedFrameCount = 0
+        receivedAudioFrames = 0
         prediction = ClickPrediction()
         pause = SpeechPause()
         level = SpeechLevel()
