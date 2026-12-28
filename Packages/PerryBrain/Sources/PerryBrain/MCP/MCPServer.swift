@@ -14,6 +14,8 @@ public extension MCPBridge {
 
 public final class MCPServer: Sendable {
     public static let protocolVersion = "2024-11-05"
+    /// Where a tool with no size limit of its own cuts its text, so one result leaves most of the context window free.
+    public static let maximumResultCharacters = 200_000
     /// The model's own id for the call being answered, when the client sends it.
     @TaskLocal static var toolUseID: String?
 
@@ -66,10 +68,14 @@ public final class MCPServer: Sendable {
         case "tools/list":
             do {
                 let specs = try await bridge.tools()
-                let eager: [String: JSONValue] = bridge.alwaysLoadsTools ? ["_meta": .object(["antigravity/alwaysLoad": .bool(true)])] : [:]
+                // Past 50,000 characters Claude Code swaps a result for a file Perry's model cannot read.
+                // 500,000 is the most it accepts: https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool
+                var meta: [String: JSONValue] = ["anthropic/maxResultSizeChars": .number(500_000)]
+                if bridge.alwaysLoadsTools { meta["antigravity/alwaysLoad"] = .bool(true) }
                 response = ok(.object([
                     "tools": .array(specs.map { spec in
-                        .object(eager.merging([
+                        .object([
+                            "_meta": .object(meta),
                             "name": .string(spec.name),
                             "description": .string(spec.description),
                             "inputSchema": spec.inputSchema,
@@ -77,7 +83,7 @@ public final class MCPServer: Sendable {
                                 "readOnlyHint": .bool(spec.readOnly),
                                 "destructiveHint": .bool(spec.tier >= .orange),
                             ]),
-                        ]) { _, new in new })
+                        ])
                     }),
                 ]))
             } catch {

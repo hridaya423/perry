@@ -244,7 +244,7 @@ enum ScreenCrop {
     }
 }
 
-private struct ClipboardReadExecutor: ToolExecutor {
+struct ClipboardReadExecutor: ToolExecutor {
     var spec: ToolSpec {
         ToolSpec(
             name: "clipboard.read",
@@ -256,7 +256,16 @@ private struct ClipboardReadExecutor: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         let text = await MainActor.run { NSPasteboard.general.string(forType: .string) }
-        return .text(call.id, text ?? "(clipboard has no text)")
+        return .text(call.id, text.map { Self.told($0) } ?? "(clipboard has no text)")
+    }
+
+    static func told(_ text: String) -> String {
+        let limit = MCPServer.maximumResultCharacters
+        guard text.utf16.count > limit else { return text }
+        var kept = text.utf16.prefix(limit)
+        // Half of an emoji is not a character.
+        if let last = kept.last, UTF16.isLeadSurrogate(last) { kept = kept.dropLast() }
+        return "clipboard: truncated at \(limit) chars\n" + String(decoding: kept, as: UTF16.self)
     }
 }
 

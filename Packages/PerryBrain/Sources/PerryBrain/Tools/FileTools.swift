@@ -267,15 +267,23 @@ public enum FileToolExecutors {
         )
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             let entries = try await backend.list(path: call.arguments["path"]?.stringValue ?? ".")
-            return FileToolExecutors.json(call, [
-                "entries": .array(entries.map { entry in
-                    .object([
-                        "path": .string(entry.path),
-                        "isDirectory": .bool(entry.isDirectory),
-                        "byteCount": .number(Double(entry.byteCount)),
-                    ])
-                }),
-            ])
+            var shown: [JSONValue] = [], size = 0
+            for entry in entries {
+                let value = JSONValue.object([
+                    "path": .string(entry.path),
+                    "isDirectory": .bool(entry.isDirectory),
+                    "byteCount": .number(Double(entry.byteCount)),
+                ])
+                size += ((try? value.data())?.count ?? 0) + 1
+                guard size <= MCPServer.maximumResultCharacters else { break }
+                shown.append(value)
+            }
+            var object: [String: JSONValue] = ["entries": .array(shown)]
+            if shown.count < entries.count {
+                object["truncated"] = .bool(true)
+                object["note"] = .string("Cut: showing \(shown.count) of \(entries.count) entries.")
+            }
+            return FileToolExecutors.json(call, object)
         }
     }
 

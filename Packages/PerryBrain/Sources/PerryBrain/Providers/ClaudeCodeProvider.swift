@@ -141,6 +141,8 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
                 "CLAUDE_CODE_MAX_RETRIES": "5",
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 "DISABLE_TELEMETRY": "1",
+                // A result with a picture ignores the tool's own size limit and is cut at 25,000 tokens.
+                "MAX_MCP_OUTPUT_TOKENS": "50000",
             ].merging(ProcessInfo.processInfo.environment) { _, set in set }
             process.standardInput = input
             process.standardOutput = output
