@@ -40,7 +40,19 @@ pub struct RemoveOnDrop(pub std::path::PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if std::fs::remove_dir_all(&self.0).is_ok() || !cfg!(windows) {
+            return;
+        }
+        // Windows keeps a folder while a process still works in it, and ending a job does not wait for its processes.
+        let path = std::mem::take(&mut self.0);
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if std::fs::remove_dir_all(&path).is_ok() {
+                    break;
+                }
+            }
+        });
     }
 }
 

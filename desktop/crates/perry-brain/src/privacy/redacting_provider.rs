@@ -161,6 +161,10 @@ impl ModelProvider for RedactingProvider {
     async fn warm(&self) {
         self.base.warm().await
     }
+    fn prepare(&self, request: &ModelRequest) {
+        let redactor = self.vaults.redactor(request.conversation_key.as_deref());
+        self.base.prepare(&Self::redacted(request, &redactor))
+    }
     async fn context_window(&self, tier: ModelTier) -> Result<Option<i64>, BrainError> {
         self.base.context_window(tier).await
     }

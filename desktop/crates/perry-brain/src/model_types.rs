@@ -436,6 +436,10 @@ pub trait ModelProvider: Send + Sync {
         self.stream(request)
     }
     async fn warm(&self);
+    /// Gets ready for a request like this one. Nothing the user wrote in it may be sent anywhere.
+    fn prepare(&self, request: &ModelRequest) {
+        let _ = request;
+    }
     async fn context_window(&self, tier: ModelTier) -> Result<Option<i64>, BrainError> {
         let _ = tier;
         Ok(None)
@@ -464,6 +468,9 @@ impl<P: ModelProvider + ?Sized> ModelProvider for Arc<P> {
     }
     async fn warm(&self) {
         (**self).warm().await
+    }
+    fn prepare(&self, request: &ModelRequest) {
+        (**self).prepare(request)
     }
     async fn context_window(&self, tier: ModelTier) -> Result<Option<i64>, BrainError> {
         (**self).context_window(tier).await

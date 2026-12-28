@@ -545,7 +545,16 @@ impl BrainController {
             return;
         }
         state.selected_model = choice;
+        if choice != ModelChoice::ClaudeCode {
+            Self::drop_spare(state);
+        }
         preferences::MODEL_CHOICE.set(self.defaults(), choice_raw(choice).to_owned());
+    }
+
+    fn drop_spare(state: &State) {
+        if let Lazy::Set(Some(claude_code)) = &state.claude_code {
+            claude_code.drop_spare();
+        }
     }
 
     pub fn is_signing_in(&self) -> bool {
@@ -1152,6 +1161,7 @@ impl BrainController {
             let mut state = self.state();
             state.accepts_setup = false;
             state.setup_generation = uuid::Uuid::new_v4();
+            Self::drop_spare(&state);
         }
         self.cancel_sign_in();
         let state = self.state();

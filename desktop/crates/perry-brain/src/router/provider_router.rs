@@ -239,6 +239,9 @@ impl ModelProvider for HealthReportingProvider {
     async fn warm(&self) {
         self.base.warm().await
     }
+    fn prepare(&self, request: &ModelRequest) {
+        self.base.prepare(request)
+    }
     async fn context_window(&self, tier: ModelTier) -> Result<Option<i64>, BrainError> {
         self.base.context_window(tier).await
     }

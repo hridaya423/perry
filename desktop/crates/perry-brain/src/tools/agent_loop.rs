@@ -16,6 +16,7 @@ use crate::model_types::{
     ModelProviderErrorKind, ModelRequest, ModelStopReason, ModelTier, ProviderId, ToolCall, ToolExecutionHandler,
 };
 use crate::talk::inline_markup_parser::DrawCommand;
+use crate::talk::tool_surface::ToolSurface;
 use crate::thread_store::{PerryThread, ThreadStore};
 use crate::tools::tool_host::{PerryToolHost, ToolContext, ToolResult};
 
@@ -171,6 +172,23 @@ impl AgentLoop {
         AgentLoopEvents { receiver, token }
     }
 
+    /// What a run tells the model before the conversation: the system prompt, tools and tier.
+    pub fn opening(
+        provider: &dyn ModelProvider,
+        host: &PerryToolHost,
+        system: &str,
+        surface: ToolSurface,
+        tier: ModelTier,
+    ) -> ModelRequest {
+        let capabilities = provider.capabilities();
+        let tools = host
+            .specs(surface)
+            .into_iter()
+            .filter(|spec| capabilities.is_superset(spec.required_capabilities))
+            .collect();
+        ModelRequest::new(Vec::new()).system(system).tools(tools).tier(tier)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn prepare_conversation(
         &self,
@@ -312,14 +330,10 @@ impl Inner {
         context: &ToolContext,
         tier: ModelTier,
     ) -> ModelRequest {
-        let capabilities = self.provider.capabilities();
-        let tools = self
-            .host
-            .specs(context.surface)
-            .into_iter()
-            .filter(|spec| capabilities.is_superset(spec.required_capabilities))
-            .collect();
-        ModelRequest::new(messages).system(system).tools(tools).tier(tier).conversation_key(context.thread_id.clone())
+        let mut request = AgentLoop::opening(self.provider.as_ref(), &self.host, system, context.surface, tier)
+            .conversation_key(context.thread_id.clone());
+        request.messages = messages;
+        request
     }
 
     fn drain_steers(&self) -> Vec<String> {
