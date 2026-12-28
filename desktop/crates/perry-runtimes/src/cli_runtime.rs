@@ -463,11 +463,16 @@ pub fn executable_candidates(environment: &HashMap<String, String>) -> Vec<Strin
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("APPDATA"))
             .map_or_else(|| format!(r"{home}\AppData\Roaming"), |(_, value)| value.clone());
-        vec![
-            format!(r"{home}\.claude\local\claude.exe"),
-            format!(r"{home}\.local\bin\claude.exe"),
-            format!(r"{appdata}\npm\claude.cmd"),
-        ]
+        let shim = format!(r"{appdata}\npm\claude.cmd");
+        let mut candidates =
+            vec![format!(r"{home}\.claude\local\claude.exe"), format!(r"{home}\.local\bin\claude.exe")];
+        // The program npm's `claude.cmd` runs. The shim itself is unsigned and takes no line breaks in arguments.
+        // Without the shim, the program is a leftover of an install that is gone.
+        if is_executable_file(Path::new(&shim)) {
+            candidates.push(format!(r"{appdata}\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"));
+        }
+        candidates.push(shim);
+        candidates
     } else if cfg!(target_os = "macos") {
         vec![
             format!("{home}/.claude/local/claude"),
