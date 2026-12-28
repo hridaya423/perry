@@ -62,29 +62,40 @@ public actor TranscriptStore {
     private var entries: [TranscriptEntry]
     private var writesBlocked: Bool
     private var persistenceIssue: PersistenceError?
+    private var hasLoaded: Bool
 
     public init(directory: URL?, fileManager: FileManager = .default) {
         self.fileManager = fileManager
         self.directory = directory?.appendingPathComponent("Transcripts", isDirectory: true)
-        let loaded = self.directory.map {
-            PersistedFileLoader.load(
-                from: $0.appendingPathComponent("index.json"),
-                fileManager: fileManager,
-                fallback: [],
-                decode: Self.decodeEntries
-            )
-        }
-        self.entries = loaded?.value ?? []
-        self.writesBlocked = loaded?.writesBlocked ?? false
-        self.persistenceIssue = loaded?.persistenceIssue
+        self.entries = []
+        self.writesBlocked = false
+        self.persistenceIssue = nil
+        self.hasLoaded = false
+    }
+
+    private func ensureLoaded() {
+        guard !hasLoaded else { return }
+        hasLoaded = true
+        guard let directory else { return }
+        let load = PersistedFileLoader.load(
+            from: directory.appendingPathComponent("index.json"),
+            fileManager: fileManager,
+            fallback: [],
+            decode: Self.decodeEntries
+        )
+        entries = load.value
+        writesBlocked = load.writesBlocked
+        persistenceIssue = load.persistenceIssue
     }
 
     public var lastPersistenceError: PersistenceError? {
-        persistenceIssue
+        ensureLoaded()
+        return persistenceIssue
     }
 
     @discardableResult
     public func append(_ entry: TranscriptEntry) -> Bool {
+        ensureLoaded()
         var nextEntries = entries
         nextEntries.removeAll { $0.id == entry.id }
         nextEntries.append(entry)
@@ -95,10 +106,12 @@ public actor TranscriptStore {
     }
 
     public func snapshot() -> [TranscriptEntry] {
-        entries
+        ensureLoaded()
+        return entries
     }
 
     public func search(_ query: String) -> [TranscriptEntry] {
+        ensureLoaded()
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return entries }
         @Sendable func matches(_ entry: TranscriptEntry) -> Bool {
@@ -123,6 +136,7 @@ public actor TranscriptStore {
     }
 
     public func export(_ ids: Set<UUID>, format: TranscriptExportFormat) throws -> Data {
+        ensureLoaded()
         let selected = entries.filter { ids.contains($0.id) }.sorted { $0.finishedAt < $1.finishedAt }
         let formatter = ISO8601DateFormatter()
         switch format {
@@ -150,6 +164,7 @@ public actor TranscriptStore {
 
     @discardableResult
     public func wipe() -> Bool {
+        ensureLoaded()
         guard let directory else {
             entries.removeAll()
             persistenceIssue = nil
@@ -171,11 +186,13 @@ public actor TranscriptStore {
 
     @discardableResult
     public func removeEntries(startedAfter start: Date, finishedBefore cutoff: Date) -> Bool {
-        delete(Set(entries.filter { $0.startedAt >= start && $0.finishedAt < cutoff }.map(\.id)))
+        ensureLoaded()
+        return delete(Set(entries.filter { $0.startedAt >= start && $0.finishedAt < cutoff }.map(\.id)))
     }
 
     @discardableResult
     public func delete(_ ids: Set<UUID>) -> Bool {
+        ensureLoaded()
         let doomed = entries.filter { ids.contains($0.id) }
         guard !doomed.isEmpty else { return true }
         let remaining = entries.filter { !ids.contains($0.id) }
