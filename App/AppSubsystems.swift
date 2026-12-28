@@ -230,16 +230,20 @@ final class AppSubsystems {
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
                 },
-                planAhead: { [unowned self] goal, hint, isFinal in
+                planAhead: { [unowned self] goal, hint, isFinal, mayHold in
                     guard VerifiedPlanTool.enabled else { return false }
                     let quick = self.brain.quickProvider()
+                    if mayHold, quick == nil, self.brain.modelChoice == .chatGPT, AgentCoordinator.canHoldChatGPT(goal),
+                       let codex = await self.brain.planner() as? CodexAppServerProvider, await codex.canHoldToolCalls() {
+                        return await OnePlan.rehearse(goal, hint: hint, provider: nil, memory: PerryPreferences.remembersPlans ? self.planMemory : nil, preferToolTurn: true)
+                    }
                     let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
                     return await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
                 },
-                askAhead: { [unowned self] goal, done, observation in
+                askAhead: { [unowned self] goal, done, observation, firstPause in
                     guard PerryPreferences.actsWhileTalking else { return }
                     let threadID = self.homeController.spokenThread(for: .init(observation.processID, observation.windowID))
-                    await self.agentCoordinator.askAhead(goal, after: done, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
+                    await self.agentCoordinator.askAhead(goal, after: done, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID, firstPause: firstPause)
                 },
                 discardAhead: { [unowned self] in self.agentCoordinator.discardAhead() },
                 lookFor: { step, hint in

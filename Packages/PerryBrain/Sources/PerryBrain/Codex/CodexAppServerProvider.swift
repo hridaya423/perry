@@ -204,6 +204,13 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         try? FileManager.default.removeItem(at: imageDirectory)
     }
 
+    /// A custom Codex configuration can supply hooks outside the tool host that holds calls until release.
+    public func canHoldToolCalls() async -> Bool {
+        guard supportsDynamicTools, let connection = try? await process.connection() else { return false }
+        await monitor(connection)
+        return await process.usesPerrySettings
+    }
+
     public func warm() async {
         guard let connection = try? await process.connection() else { return }
         await monitor(connection)
@@ -293,15 +300,22 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         makeStream(request, executeTool: executeTool, overlaps: overlaps)
     }
 
+    /// Keep unconfirmed speech out of the conversation cache, even when the caller has a thread key.
+    public func heldStream(_ request: ModelRequest, executeTool: @escaping ToolExecutionHandler) -> AsyncThrowingStream<ModelEvent, Error> {
+        var isolated = request
+        isolated.conversationKey = nil
+        return makeStream(isolated, executeTool: executeTool, overlaps: { _ in false }, held: true)
+    }
+
     private func makeStream(
-        _ request: ModelRequest, executeTool: ToolExecutionHandler?, overlaps: @escaping ToolOverlapPredicate
+        _ request: ModelRequest, executeTool: ToolExecutionHandler?, overlaps: @escaping ToolOverlapPredicate, held: Bool = false
     ) -> AsyncThrowingStream<ModelEvent, Error> {
         let box = TurnIdentityBox()
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
                 guard let self else { continuation.finish(); return }
                 do {
-                    try await self.run(request, box: box, executeTool: executeTool, overlaps: overlaps, into: continuation)
+                    try await self.run(request, box: box, executeTool: executeTool, overlaps: overlaps, held: held, into: continuation)
                 } catch is CancellationError {
                     continuation.finish(throwing: CancellationError())
                 } catch {
@@ -342,7 +356,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
     }
 
     private func run(
-        _ request: ModelRequest, box: TurnIdentityBox, executeTool: ToolExecutionHandler?, overlaps: @escaping ToolOverlapPredicate,
+        _ request: ModelRequest, box: TurnIdentityBox, executeTool: ToolExecutionHandler?, overlaps: @escaping ToolOverlapPredicate, held: Bool,
         into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation
     ) async throws {
         let context = TurnContext(identity: box, continuation: continuation)
@@ -358,6 +372,8 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
             mark("codex.connect")
             let connection = try await process.connection()
             mark("codex.connected")
+            // A restart after preflight may have loaded a different configuration.
+            if held, !(await process.usesPerrySettings) { throw CancellationError() }
             try Task.checkCancellation()
             await monitor(connection)
             try await attach(request, wireNames: wireNames, tail: tail, connection: connection, box: box, context: context)

@@ -364,6 +364,7 @@ final class AgentCoordinator: ObservableObject {
 
     func closeAdmission() {
         acceptsRuns = false
+        discardAhead()
         for id in tasks.keys { stop(threadID: id) }
         for entry in maintenance.values { entry.task.cancel() }
     }
@@ -419,6 +420,7 @@ final class AgentCoordinator: ObservableObject {
     }
 
     func stop(threadID: UUID) {
+        if earlyTurns.question?.threadID == threadID { discardAhead() }
         tasks[threadID]?.cancel()
         let loop = loops[threadID]
         Task { await loop?.interrupt() }
@@ -650,8 +652,13 @@ final class AgentCoordinator: ObservableObject {
             turn.finish = .completed
             return
         }
-        let ahead = quick == nil && speechPreparation == nil && pendingSteers[threadID] == nil
-            ? await earlyTurn(for: goal, spatial: spatial, threadID: threadID, selected: selected.id) : nil
+        let ahead: EarlyTurn?
+        if quick == nil, speechPreparation == nil, pendingSteers[threadID] == nil {
+            ahead = await earlyTurn(for: goal, spatial: spatial, threadID: threadID, selected: selected)
+        } else {
+            if earlyTurns.question?.threadID == threadID { discardAhead() }
+            ahead = nil
+        }
         if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
             if selected.capabilities.contains(.vision) {
                 if let fitting { spatialImage = await fitting.value }
@@ -667,7 +674,9 @@ final class AgentCoordinator: ObservableObject {
             ), runID: runID)
         }
         let asksWhatIsBusy = BusyApps.isAskedAbout(goal)
-        let looking: Task<WindowLook.View, Never>? = ahead != nil || spatial == nil || quick != nil || searching != nil || speechPreparation != nil || !selected.capabilities.contains(.tools) ? nil
+        // A held Codex call must match a fresh read of the window, even if the captured window ID is unchanged.
+        let reuse = selected is CodexAppServerProvider ? nil : ahead?.opening
+        let looking: Task<WindowLook.View, Never>? = reuse != nil || spatial == nil || quick != nil || searching != nil || speechPreparation != nil || !selected.capabilities.contains(.tools) ? nil
             : (asksWhatIsBusy ? nil : spatial?.reading) ?? Task { [observations] in
                 await WindowLook.look(observations: observations, runID: runID, screenIsChanging: !earlyReceipts.isEmpty, waitsForList: !asksWhatIsBusy)
             }
@@ -675,10 +684,10 @@ final class AgentCoordinator: ObservableObject {
         // An app that has just been opened can take ten seconds to describe itself. The first steps are known without that, and wait for it themselves.
         let patience: Duration = earlyReceipts.isEmpty ? .seconds(15) : isBusy ? .milliseconds(300) : .milliseconds(1500)
         let menus = looking == nil ? nil : target?.processID.map { pid in Task { await MenuCommand.entries(pid) } }
-        let opening = if let ahead { ahead.opening } else {
+        let opening = if let reuse { reuse } else {
             try await opening(
                 goal, thread: thread, inputs: await inputs, selected: selected, mode: mode, target: target, spatial: spatial,
-                index: speechPreparation == nil && quick == nil ? spatialIndex : nil, image: spatialImage, view: await within(patience) { await looking?.value }, menus: await within(patience) { await menus?.value } ?? [], runID: runID
+                index: speechPreparation == nil && quick == nil ? spatialIndex : nil, image: spatialImage, view: await within(patience) { await looking?.value }, menus: await within(patience) { await menus?.value } ?? [], runID: runID, asOf: ahead?.opening.now
             )
         }
         try Task.checkCancellation()
@@ -797,61 +806,97 @@ final class AgentCoordinator: ObservableObject {
         return !(spoken.isLiteral && spoken.steps.count == 1) && VerifiedPlanCompiler.compile(goal) == nil && !PromptAssembler.isCapabilityQuestion(goal) && AppUndoRequest(goal) == nil
     }
 
+    static func canHoldChatGPT(_ goal: String) -> Bool {
+        earlyChatGPTEnabled && !SpokenSteps.isConsequential(goal) && !SpokenSteps.isTakenBack(goal)
+            && !mayPoint(goal) && !SpokenSteps(goal).onlyAsks(after: []) && !QuickPick.opens(goal)
+    }
+
     /// Asks for the first move while the user may still be talking. No tool runs: the answer waits until they let go, and is dropped if they said more.
-    func askAhead(_ goal: String, after done: [EarlySteps.Done] = [], observation: GuideObservation, skill: String?, threadID: UUID) async {
+    func askAhead(_ goal: String, after done: [EarlySteps.Done] = [], observation: GuideObservation, skill: String?, threadID: UUID, firstPause: @escaping @MainActor () -> Bool = { false }) async {
         guard !runningThreads.contains(threadID), pendingSteers[threadID] == nil,
               (try? GuideTargetValidator.requireUnprotected(observation)) != nil,
               let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)),
-              selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools || selected.id == .claudeCode || selected.id == .antigravity else { return }
+              selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]) else { return }
+        if let codex = selected as? CodexAppServerProvider {
+            guard acceptsRuns, firstPause(), done.isEmpty, observation.processID != nil, observation.windowID != nil,
+                  Self.canHoldChatGPT(goal), await codex.canHoldToolCalls() else { return }
+        } else if selected.executesTools, selected.id != .claudeCode, selected.id != .antigravity { return }
         let thread = await threads.thread(id: threadID) ?? PerryThread(id: threadID)
         guard !Task.isCancelled, thread.perryID == nil, thread.turns.reduce(0, { $0 + $1.question.utf8.count + $1.answer.utf8.count }) < Self.earlyHistoryLimit else { return }
         let question = EarlyTurn.Question(goal: goal, done: done, provider: selected.id, threadID: threadID, observation: observation)
+        if selected is CodexAppServerProvider {
+            // Do not make the final turn wait for an unfinished speculative window read.
+            guard let turn = await firstMove(goal, after: done, observation: observation, skill: skill, thread: thread, selected: selected, firstPause: firstPause) else { return }
+            await earlyTurns.ask(question) { turn }
+            return
+        }
         await earlyTurns.ask(question) { [weak self] in
             await self?.firstMove(goal, after: done, observation: observation, skill: skill, thread: thread, selected: selected)
         }
     }
 
-    private func firstMove(_ goal: String, after done: [EarlySteps.Done], observation: GuideObservation, skill: String?, thread: PerryThread, selected: any ModelProvider) async -> EarlyTurn? {
+    private func firstMove(_ goal: String, after done: [EarlySteps.Done], observation: GuideObservation, skill: String?, thread: PerryThread, selected: any ModelProvider, firstPause: @MainActor () -> Bool = { false }) async -> EarlyTurn? {
         var context = SpatialContext(observation: observation, bindings: [], skill: skill)
         context.early = done
         let spatial = context, target = spatial.target
         async let inputs = promptInputs(for: thread, about: goal)
-        async let image = Self.fitWindow(observation)
+        let codex = selected is CodexAppServerProvider
+        async let image = codex ? nil : Self.fitWindow(observation)
         async let menus = MenuCommand.entries(target.processID)
         let view = await WindowLook.look(screenIsChanging: !done.isEmpty, waitsForList: !BusyApps.isAskedAbout(goal))
+        if codex {
+            guard view.window?.processID == observation.processID, view.window?.windowID == observation.windowID,
+                  view.willDo(for: goal), !SpokenSteps(goal).onlyAsks(after: []) else { return nil }
+        }
         guard !Task.isCancelled, var opening = try? await opening(
             goal, thread: thread, inputs: await inputs, selected: selected, mode: .talk, target: target, spatial: spatial,
             index: ElementIndex(elements: observation.observedElements), image: await image, view: view, menus: await menus, runID: nil
         ) else { return nil }
         var messages = thread.messages(for: goal, historyCharacterLimit: .max)
         messages[messages.count - 1] = .user([.text(goal)] + opening.images.map { .image(data: $0.data, mimeType: $0.mimeType) })
-        let words = goal == goal.lowercased() ? ["The user's words were just heard, without capitals or punctuation. Put those in anything you type for them, with names and titles written as such."] : []
-        opening = .init(system: opening.system, context: opening.context + words, images: opening.images)
+        let words = !codex && goal == goal.lowercased() ? ["The user's words were just heard, without capitals or punctuation. Put those in anything you type for them, with names and titles written as such."] : []
+        opening = .init(system: opening.system, context: opening.context + words, images: opening.images, now: opening.now)
         messages.insert(.context([.text(opening.context.joined(separator: "\n\n"))]), at: messages.count - 1)
         guard !Task.isCancelled, let request = try? await AgentLoop.firstRequest(
             system: opening.system, messages: messages, host: host, surface: .talk, provider: selected, tier: .fast, conversationKey: thread.id.uuidString
         ) else { return nil }
+        if codex {
+            guard !Task.isCancelled, acceptsRuns, Self.earlyChatGPTEnabled, firstPause(), !runningThreads.contains(thread.id),
+                  pendingSteers[thread.id] == nil, opening.images.isEmpty else { return nil }
+        }
         PerfMark.mark("turn.asked_ahead")
-        guard selected.executesTools else { return EarlyTurn(opening: opening, lastMessage: request.messages.last, events: selected.stream(request)) }
+        guard selected.executesTools else { return EarlyTurn(opening: opening, request: request, events: selected.stream(request)) }
         let tools = HeldTools()
-        return EarlyTurn(opening: opening, lastMessage: request.messages.last, events: selected.stream(request) { try await tools.run($0) }, tools: tools)
+        let execute: ToolExecutionHandler = { try await tools.run($0) }
+        let chatGPT = selected as? CodexAppServerProvider
+        let events = chatGPT?.heldStream(request, executeTool: execute) ?? selected.stream(request, executeTool: execute)
+        return EarlyTurn(opening: opening, request: request, events: events, tools: tools, chatGPT: chatGPT)
     }
+
+    private static var earlyChatGPTEnabled: Bool { PerryPreferences.actsWhileTalking && PerryPreferences.earlyChatGPT }
 
     func discardAhead() { earlyTurns.forget() }
 
-    private func earlyTurn(for goal: String, spatial: SpatialContext?, threadID: UUID, selected: ProviderID) async -> EarlyTurn? {
+    private func earlyTurn(for goal: String, spatial: SpatialContext?, threadID: UUID, selected: any ModelProvider) async -> EarlyTurn? {
+        guard earlyTurns.question?.threadID == threadID else { return nil }
         defer { earlyTurns.forget() }
         guard let spatial, spatial.circledArea == nil, spatial.bindings.allSatisfy(\.isWindowLevel) else { return nil }
-        let question = EarlyTurn.Question(goal: goal, done: spatial.early, provider: selected, threadID: threadID, observation: spatial.observation)
-        return await earlyTurns.answer(to: question, within: Self.earlyTurnLife) ?? nil
+        if selected is CodexAppServerProvider, !spatial.allowsSpeechPlan || spatial.isAlwaysOn || !Self.earlyChatGPTEnabled || steeredThreads.contains(threadID) || pausedThreads.contains(threadID) {
+            return nil
+        }
+        let question = EarlyTurn.Question(goal: goal, done: spatial.early, provider: selected.id, threadID: threadID, observation: spatial.observation)
+        guard let turn = await earlyTurns.answer(to: question, within: Self.earlyTurnLife) ?? nil,
+              turn.chatGPT === (selected as? CodexAppServerProvider) else { return nil }
+        return turn
     }
 
     /// `index` is nil when a step was already found, so the model only hears about the window if that step fails.
     private func opening(
         _ goal: String, thread: PerryThread, inputs: PromptInputs, selected: any ModelProvider, mode: PromptMode, target: ScreenTargetHint?,
-        spatial: SpatialContext?, index: ElementIndex?, image: FittedImage?, view: WindowLook.View?, menus: [MenuCommand.Entry], runID: UUID?
+        spatial: SpatialContext?, index: ElementIndex?, image: FittedImage?, view: WindowLook.View?, menus: [MenuCommand.Entry], runID: UUID?, asOf: String? = nil
     ) async throws -> EarlyTurn.Opening {
-        async let now = Self.rightNow()
+        // Disk space can change between two reads of an otherwise identical request.
+        async let now = if let asOf { asOf } else { await Self.rightNow() }
         var system = assembleSystem(inputs, thread: thread, provider: selected, mode: mode)
         let earlyReceipts = spatial?.early.map(\.receipt) ?? []
         var contextParts: [String] = []
@@ -922,7 +967,7 @@ final class AgentCoordinator: ObservableObject {
             }
             contextParts.append(block)
         }
-        return .init(system: system, context: contextParts, images: selected.capabilities.contains(.vision) ? [spatialImage, circledImage].compactMap(\.self) : [])
+        return .init(system: system, context: contextParts, images: selected.capabilities.contains(.vision) ? [spatialImage, circledImage].compactMap(\.self) : [], now: await now)
     }
 
     private func undoTurn(
