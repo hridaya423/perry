@@ -6,6 +6,15 @@ import XCTest
 
 @MainActor
 final class DrawToolsTests: XCTestCase {
+    func testRevisedDrawingReplacesTheSubjectAndCancellationCreatesNothing() {
+        let first = "Open Preview and draw me a turtle"
+        XCTAssertEqual(Illustration.Request.parse(first + " actually hold on do a little red panda not too little ok?")?.subject,
+                       "a little red panda not too little ok")
+        for suffix in [" actually hold on", " then email it", " in my existing picture", " actually cancel"] {
+            XCTAssertNil(Illustration.Request.parse(first + suffix))
+        }
+    }
+
     func testMarksAtPointsLandWhereTheScreenshotShowsThem() async throws {
         let overlay = PerryCursorState()
         let observations = AgentObservationStore()

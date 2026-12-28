@@ -8,6 +8,8 @@ enum OnePartial {
         case apps
         case appName(URL)
         case opens(String)
+        case drawing(String)
+        case firstApp(String)
         case steps(String)
     }
 
@@ -26,7 +28,7 @@ enum OnePartial {
     }
 
     static func answer<T: Sendable>(_ key: Key, _ find: () -> T) -> T {
-        if let known = memo?.answers.withLock({ $0?[key] }) as? T { return known }
+        if let stored = memo?.answers.withLock({ $0?[key] }), let known = stored as? T { return known }
         let found = find()
         memo?.answers.withLock { $0?[key] = found }
         return found

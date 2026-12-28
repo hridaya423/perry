@@ -232,8 +232,8 @@ final class AppSubsystems {
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
                 },
-                planBrowser: { [unowned self] goal, hint in
-                    await self.agentCoordinator.rehearseBrowser(goal, target: hint)
+                planDocument: { [unowned self] goal, hint in
+                    await self.agentCoordinator.rehearseDocument(goal, target: hint)
                 },
                 planAhead: { [unowned self] goal, hint, isFinal, mayHold in
                     guard VerifiedPlanTool.enabled else { return false }

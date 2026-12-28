@@ -88,6 +88,7 @@ final class AgentObservationStore: @unchecked Sendable {
         var target: ScreenTargetHint?
         var snapshot: Snapshot?
         var finished: (callID: String, text: String)?
+        var illustration: (call: ToolCall, drawing: Illustration)?
         var browserPath: (call: ToolCall, plan: BrowserPlan?)?
     }
 
@@ -146,6 +147,18 @@ final class AgentObservationStore: @unchecked Sendable {
     }
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
+
+    func prepareIllustration(_ drawing: Illustration, call: ToolCall, runID: UUID) {
+        lock.withLock { contexts[runID]?.illustration = (call, drawing) }
+    }
+
+    func takeIllustration(_ call: ToolCall, runID: UUID) -> Illustration? {
+        lock.withLock {
+            guard let prepared = contexts[runID]?.illustration, prepared.call == call else { return nil }
+            contexts[runID]?.illustration = nil
+            return prepared.drawing
+        }
+    }
 
     func prepareBrowserPath(_ call: ToolCall, plan: BrowserPlan? = nil, runID: UUID) {
         lock.withLock { contexts[runID]?.browserPath = (call, plan) }

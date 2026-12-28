@@ -165,6 +165,17 @@ struct OnePlan: Equatable, Sendable {
         eligible(goal) && (SpokenSteps(goal).steps.count > 1 || Errand.parts(of: goal).count > 1)
     }
 
+    /// The window being left has no bearing on what to do in an explicitly named app.
+    static func firstApp(_ goal: String) -> String? {
+        OnePartial.answer(.firstApp(goal)) {
+            guard goal.utf8.count <= maxGoalBytes,
+                  QuickPick.spokenGoal(goal).firstMatch(of: #/^(?:open|launch|start|switch to) /#) != nil else { return nil }
+            let parts = Errand.parts(of: goal)
+            guard parts.count > 1, let first = parts.first, let app = QuickPick.appToLaunch(first, installed: QuickPick.installedApps()) else { return nil }
+            return Bundle(url: app)?.bundleIdentifier
+        }
+    }
+
     static func eligible(_ goal: String) -> Bool {
         let isNew = makesNew(goal)
         // "A sheet where one cell adds them up" is no question.
@@ -204,9 +215,11 @@ struct OnePlan: Equatable, Sendable {
     /// While the user is still talking. Nothing is pressed here. False when this can't plan the request.
     @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, memory: PlanMemory? = nil, preferToolTurn: Bool = false) async -> Bool {
         if QuickPick.opens(goal) { return true }
-        MenuCommand.take(hint.processID)
-        guard await command(goal, hint: hint) == nil else { return true }
-        await SharedLook.take(hint)
+        if firstApp(goal) == nil {
+            MenuCommand.take(hint.processID)
+            guard await command(goal, hint: hint) == nil else { return true }
+            await SharedLook.take(hint)
+        }
         guard let asked = await look(goal, hint: hint, runID: UUID(), memory: memory) else { return false }
         guard asked.known == nil else { return true }
         if preferToolTurn, !Task.isCancelled {
@@ -233,12 +246,13 @@ struct OnePlan: Equatable, Sendable {
     }
 
     @concurrent static func make(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, memory: PlanMemory? = nil) async -> Outcome {
-        if already.isEmpty, let command = await command(goal, hint: hint) {
+        let startingApp = already.isEmpty ? firstApp(goal) : nil
+        if already.isEmpty, startingApp == nil, let command = await command(goal, hint: hint) {
             PerfMark.write("one.menu", runID: runID)
             return .made(command)
         }
         // Retrying look can't produce names for an app it already skips. The next path can use the picture.
-        if hint.windowID != nil, WindowEyes.isBlind(hint.bundleID) { return .declined }
+        if startingApp == nil, hint.windowID != nil, WindowEyes.isBlind(hint.bundleID) { return .declined }
         guard let asked = await look(goal, already: already, hint: hint, runID: runID, memory: memory), !Task.isCancelled else { return .unreadable }
         if already.isEmpty, let known = asked.known {
             PerfMark.write(known.remembered == nil ? "one.known" : "one.remembered", runID: runID)
@@ -261,6 +275,18 @@ struct OnePlan: Equatable, Sendable {
             plan = await ask(provider, asked.prompt, mayBeDone: !already.isEmpty)
         }
         PerfMark.mark(plan == nil ? "one.declined" : "one.planned", runID: runID)
+        if let startingApp, startingApp != hint.bundleID {
+            guard let plan, case .open = plan.steps.first else { return .declined }
+            let installed = QuickPick.installedApps()
+            let requested = Errand.parts(of: goal).compactMap { QuickPick.appToLaunch($0, installed: installed) }
+            let launches = plan.steps.compactMap { step -> String? in
+                if case .open(let name) = step { return name }
+                return nil
+            }
+            guard launches.count == requested.count, zip(launches, requested).allSatisfy({ name, app in
+                QuickPick.appToLaunch("open " + name, installed: installed) == app
+            }) else { return .declined }
+        }
         return plan.map(Outcome.made) ?? .declined
     }
 
@@ -277,7 +303,19 @@ struct OnePlan: Equatable, Sendable {
     }
 
     private static func look(_ goal: String, already: String = "", hint: ScreenTargetHint, runID: UUID, memory: PlanMemory? = nil) async -> (question: Question, prompt: String, known: OnePlan?)? {
-        guard QuickPick.languageSupported, eligible(goal), let bundleID = hint.bundleID, !WindowEyes.isBlind(bundleID) else { return nil }
+        guard QuickPick.languageSupported, eligible(goal), let bundleID = hint.bundleID else { return nil }
+        if already.isEmpty, let app = firstApp(goal), app != bundleID {
+            let parts = QuickPick.spokenGoal(goal).split(separator: #/ *,? +(?:and +then|then|and) +| *, +/#, omittingEmptySubsequences: false).map(String.init)
+            let installed = QuickPick.installedApps()
+            let apps = parts.compactMap { QuickPick.appToLaunch($0, installed: installed) }
+            if parts.count > 1, parts.count == apps.count, parts.count <= maxSteps {
+                let steps = apps.map { Step.open(QuickPick.shownName($0)) }
+                return (Question(goal: Question.key(goal), already: "", target: hint, controls: []), "", OnePlan(steps: steps, say: nil))
+            }
+            return (Question(goal: Question.key(goal), already: "", target: hint, controls: []),
+                    "Begin with open \(QuickPick.appName(app)). Plan all steps across all requested apps.\n\nThe user said: \"\(goal)\"", nil)
+        }
+        guard !WindowEyes.isBlind(bundleID) else { return nil }
         if already.isEmpty, isEmptyDesktop(hint) {
             return (Question(goal: Question.key(goal), already: "", target: hint, controls: []), "No window is open.\n\nThe user said: \"\(goal)\"", nil)
         }

@@ -13,6 +13,7 @@ enum QuickPick {
         /// A model picked it. A name the user said outright is certain.
         var isPicked = false
         var browserPlan: BrowserPlan?
+        var illustration: Illustration?
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
@@ -337,6 +338,7 @@ enum QuickPick {
         SharedLook.forget()
         OnePlan.forget()
         BrowserPlan.forget()
+        Illustration.forget()
         WindowEyes.forgetRehearsal()
     }
 

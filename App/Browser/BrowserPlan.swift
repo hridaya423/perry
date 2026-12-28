@@ -21,7 +21,7 @@ struct BrowserPlan: Sendable, Equatable {
               target.bundleID.map(ChromeEndpoint.isBrowser) == true, target.windowID != nil,
               target.processID != nil, target.windowTitle?.isEmpty == false,
               goal.utf8.count <= OnePlan.maxGoalBytes, !goal.contains(where: \.isNewline),
-              !SpokenSteps.takesBack(goal), !SpokenSteps(goal).endsInAQuestion, !SpokenSteps(goal).pointsAtSomething,
+              OnePlan.firstApp(goal) == nil, !SpokenSteps.takesBack(goal), !SpokenSteps(goal).endsInAQuestion, !SpokenSteps(goal).pointsAtSomething,
               !PreparedText.isSensitive(goal), !PreparedText.isSecret(goal),
               goal.firstMatch(of: #/(?i)\b(?:except|unless|without|if|all|every|each|instead|neither|nor|not|never|before|after|until|skip|avoid)\b/#) == nil,
               goal.firstMatch(of: #/(?i)\b(?:and|then|also|next)\b|,/#) != nil else { return false }
@@ -74,8 +74,8 @@ struct BrowserPlan: Sendable, Equatable {
     static func request(_ goal: String = "") -> ModelRequest {
         ModelRequest(system: """
             You are a parser. Produce exactly one final answer. No progress messages, explanation or tool calls.
-            Translate the entire request into desired states on one web page. Return one line per state, in dependency order.
-            open LABEL means reveal a tab or expandable section. on LABEL or off LABEL means set a named filter or toggle.
+            Translate the entire request into desired states across pages of the same site. Return one line per state, in dependency order.
+            open LABEL means follow a named link, reveal a tab or expand a section. on LABEL or off LABEL means set a named filter or toggle.
             These are instructions for another executor. You need no access to the page. Copy each LABEL exactly from the request, without articles or control kinds. Never infer a label or invent a step.
             If any part requires another site, a side effect beyond these states, a condition, a question, or an unclear target, return just no.
             """, messages: [.user([.text(goal)])], tier: .fast, maxOutputTokens: 192, minimalReasoning: true)

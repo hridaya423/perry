@@ -736,7 +736,7 @@ private struct BrowserTool: ToolExecutor {
     }
 }
 
-/// An explicit path through the tabs and expandable sections of one page.
+/// An explicit path through the links, tabs and expandable sections of one site.
 struct BrowserPath: ToolExecutor {
     static let name = "browser.follow"
     let lane: BrowserLane
@@ -766,7 +766,7 @@ struct BrowserPath: ToolExecutor {
     static func choice(_ goal: String, target: ScreenTargetHint?) -> QuickPick.Choice? {
         guard PerryPreferences.browserIsConnected, target?.bundleID.map(ChromeEndpoint.isBrowser) == true,
               target?.processID != nil, target?.windowID != nil, target?.windowTitle?.isEmpty == false,
-              let labels = labels(goal), let last = labels.last else { return nil }
+              OnePlan.firstApp(goal) == nil, let labels = labels(goal), let last = labels.last else { return nil }
         return .init(call: ToolCall(id: UUID().uuidString, name: name, arguments: .object([:])), receipt: "Opened \(last).", preparation: nil)
     }
 
@@ -779,9 +779,9 @@ struct BrowserPath: ToolExecutor {
             return .text(call.id, "There is no explicit path in this browser window.", isError: true)
         }
         var verified = 0
-        func stop(_ why: String) -> ToolResult {
+        func stop(_ why: String, canInspect: Bool = false) -> ToolResult {
             var result = ToolResult.text(call.id, "Verified \(verified) of \(steps.count) steps. \(steps.prefix(verified).map(\.receipt).joined(separator: " ")) \(why) Don't repeat a click.", isError: true)
-            result.isOver = true
+            result.isOver = !canInspect
             return result
         }
         do {
@@ -790,8 +790,8 @@ struct BrowserPath: ToolExecutor {
             guard let pid = target.processID, let bundle = target.bundleID,
                   processes["processInfo"]?.arrayValue?.contains(where: { $0["type"]?.stringValue == "browser" && $0["id"]?.doubleValue == Double(pid) }) == true
             else { return stop("This isn't the same browser.") }
-            let gate = try await lane.begin(run: id, pinMetadata: true)
-            let page = try await lane.currentTab(run: id)
+            var gate = try await lane.begin(run: id, pinMetadata: true)
+            var page = try await lane.currentTab(run: id)
             guard gate.metadata != nil, !page.title.isEmpty, let title = target.windowTitle,
                   title == page.title || [" - ", " – ", " — "].contains(where: { title == page.title + $0 + QuickPick.appName(bundle) }),
                   try await lane.tabs().count(where: { $0.title == page.title }) == 1 else { return stop("The browser tab is unclear.") }
@@ -800,21 +800,60 @@ struct BrowserPath: ToolExecutor {
                 guard PerryPreferences.browserIsConnected, observations.errand(runID: id).request == errand.request else { throw CancellationError() }
                 return try await lane.command(method, params, run: id, timeout: .seconds(2), within: gate)
             }
-            let tree = try await command("Page.getFrameTree", [:])
-            guard let frame = tree["frameTree"]?["frame"]?["id"] else { return stop("The page changed.") }
-            let world = try await command("Page.createIsolatedWorld", ["frameId": frame, "worldName": .string("perry.navigation")])
-            guard let worldID = world["executionContextId"] else { return stop("The page changed.") }
+            func isolatedWorld() async throws -> JSONValue {
+                let tree = try await command("Page.getFrameTree", [:])
+                guard let frame = tree["frameTree"]?["frame"]?["id"] else { throw BrowserError.tabClosed }
+                let world = try await command("Page.createIsolatedWorld", ["frameId": frame, "worldName": .string("perry.navigation")])
+                guard let worldID = world["executionContextId"] else { throw BrowserError.tabClosed }
+                return worldID
+            }
+            var worldID = try await isolatedWorld()
             for step in steps {
                 let deadline = ContinuousClock.now + .seconds(1)
-                var ready = false, pressed = false
+                var ready = false, pressed = false, destination: String?
                 while true {
                     let expression = Self.step(step, page: page, runID: id, press: ready)
                     let reply = try await command("Runtime.evaluate", ["expression": .string(expression), "contextId": worldID, "returnByValue": .bool(true)])
                     guard let state = reply["result"]?["value"]?.stringValue else { return stop("The page changed.") }
                     if state == "active" { break }
-                    guard ContinuousClock.now < deadline else { return stop("The page didn't reach the requested state.") }
+                    guard ContinuousClock.now < deadline else { return stop("The page didn't reach the requested state.", canInspect: !pressed && state == "missing") }
                     if state == "missing", verified == 0, !pressed, !ready {
                         return .text(call.id, "No matching control on the page. Nothing was clicked. Inspect it first.", isError: true)
+                    }
+                    if state.hasPrefix("link:"), !ready, !pressed {
+                        let url = String(state.dropFirst(5))
+                        guard Self.permitsLink(url, from: page.url) else { return stop("The link needs a closer look.") }
+                        destination = url
+                        ready = true
+                        continue
+                    }
+                    if state == "navigating", let destination, ready {
+                        let until = ContinuousClock.now + .seconds(5)
+                        while true {
+                            try await context.checkContinuation()
+                            guard ContinuousClock.now < until else { return stop("The linked page didn't arrive.") }
+                            let current = try await lane.currentTab(run: id)
+                            guard current.id == page.id, current.url == page.url || current.url == destination else {
+                                return stop("The link went somewhere unexpected.")
+                            }
+                            if current.url == destination, !current.title.isEmpty {
+                                let next = try await lane.begin(run: id, pinMetadata: true)
+                                guard next.session == gate.session, next.epoch == gate.epoch, next.metadata != nil else {
+                                    return stop("The browser session changed.")
+                                }
+                                gate = next
+                                worldID = try await isolatedWorld()
+                                let loaded = """
+                                location.href === \(BrowserTools.literal(destination)) && document.title === \(BrowserTools.literal(current.title))
+                                && document.readyState !== 'loading' && document.visibilityState === 'visible'
+                                && !document.querySelector('dialog[open],[aria-modal=true]')
+                                """
+                                let check = try await command("Runtime.evaluate", ["expression": .string(loaded), "contextId": worldID, "returnByValue": .bool(true)])
+                                if check["result"]?["value"]?.boolValue == true { page = current; break }
+                            }
+                            try await Task.sleep(for: .milliseconds(25))
+                        }
+                        break
                     }
                     if state == "ready", !pressed {
                         ready = true
@@ -839,6 +878,16 @@ struct BrowserPath: ToolExecutor {
         }
     }
 
+    static func permitsLink(_ value: String, from source: String) -> Bool {
+        guard let origin = URL(string: source), let link = URL(string: value), link != origin,
+              ["http", "https"].contains(link.scheme), link.scheme == origin.scheme,
+              let host = link.host, host == origin.host, link.port == origin.port,
+              link.user == nil, link.password == nil,
+              let route = value.removingPercentEncoding, !route.contains("%"),
+              !SpokenSteps.isConsequential(route), !PreparedText.isSecret(route) else { return false }
+        return true
+    }
+
     // Polls are read-only. Recheck Stop before dispatch, then reject presses queued behind a stalled renderer.
     private static func step(_ step: BrowserPlan.Step, page: BrowserLane.Tab, runID: UUID, press: Bool) -> String {
         """
@@ -852,11 +901,16 @@ struct BrowserPath: ToolExecutor {
           if (controls.length !== 1) return 'blocked';
           const el = controls[0], r = el.getBoundingClientRect();
           if (!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) ||
-              el.closest('a,form,[inert],[aria-hidden=true],[aria-disabled=true],:disabled') ||
-              !el.matches('button,summary,div,span,li') || el.isContentEditable || el.hasAttribute('aria-labelledby') || el.hasAttribute('form') ||
+              el.closest('form,[inert],[aria-hidden=true],[aria-disabled=true],:disabled') ||
+              !el.matches('a,button,summary,div,span,li') || el.parentElement?.closest('a') || el.isContentEditable || el.hasAttribute('aria-labelledby') || el.hasAttribute('form') ||
               el.querySelector('a,button,input,select,textarea,[role=button]') ||
               el.hasAttribute('aria-label') && el.getAttribute('aria-label').trim().toLowerCase() !== name) return 'blocked';
-          if (wanted !== 'open') {
+          const link = el.matches('a[href]') ? el.href : null;
+          if (link) {
+            if (wanted !== 'open' || el.origin !== location.origin || el.hasAttribute('download') ||
+                el.hasAttribute('ping') || el.hasAttribute('role') || document.querySelector('base[target]') ||
+                (el.target && el.target !== '_self')) return 'blocked';
+          } else if (wanted !== 'open') {
             if (el.hasAttribute('aria-expanded')) return 'blocked';
             const checked = el.matches('[role=switch],[role=checkbox]');
             if (!checked && !el.matches('button[aria-pressed]:not([role])')) return 'blocked';
@@ -879,14 +933,14 @@ struct BrowserPath: ToolExecutor {
           }
           const run = '\(runID.uuidString)';
           if (!\(press)) {
-            globalThis.candidate = {run, element:new WeakRef(el), time:performance.now()};
-            return 'ready';
+            globalThis.candidate = {run, link, element:new WeakRef(el), time:performance.now()};
+            return link ? 'link:' + link : 'ready';
           }
           const found = globalThis.candidate;
           delete globalThis.candidate;
-          if (found?.run !== run || found.element.deref() !== el || performance.now() - found.time > 50) return 'blocked';
+          if (found?.run !== run || found.link !== link || found.element.deref() !== el || performance.now() - found.time > 50) return 'blocked';
           el.click();
-          return 'pressed';
+          return link ? 'navigating' : 'pressed';
         })()
         """
     }

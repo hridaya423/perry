@@ -27,6 +27,12 @@ final class OnePlanTests: XCTestCase {
     }
 
     func testOneCallDoesNothingTheUserDidNotAskFor() {
+        let page = "https://example.org/start"
+        XCTAssertTrue(BrowserPath.permitsLink("https://example.org/reports", from: page))
+        for url in ["https://other.example.org/reports", "https://example.org:8443/reports",
+                    "https://example.org/%64elete", "https://example.org/reports?action=logout", "http://example.org/reports"] {
+            XCTAssertFalse(BrowserPath.permitsLink(url, from: page), url)
+        }
         let goal = "Open Filters and disable Muted"
         let requested = "open Filters\noff Muted"
         let single = BrowserPlan(requested, goal: goal)

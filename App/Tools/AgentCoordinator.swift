@@ -306,12 +306,17 @@ final class AgentCoordinator: ObservableObject {
         return task
     }
 
-    func rehearseBrowser(_ goal: String, target: ScreenTargetHint) async {
-        guard PerryPreferences.actsWhileTalking, BrowserPlan.eligible(goal, target: target),
+    func rehearseDocument(_ goal: String, target: ScreenTargetHint) async {
+        let drawing = Illustration.Request.parse(goal)
+        guard PerryPreferences.actsWhileTalking, drawing != nil || BrowserPlan.eligible(goal, target: target),
               BrowserPath.choice(goal, target: target) == nil,
               let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)),
               selected.capabilities.isSuperset(of: [.tools, .vision]) else { return }
-        _ = await BrowserPlan.resolve(goal, target: target, provider: selected, rehearsing: true)
+        if let drawing {
+            _ = await Illustration.resolve(drawing, target: target, provider: selected, rehearsing: true)
+        } else {
+            _ = await BrowserPlan.resolve(goal, target: target, provider: selected, rehearsing: true)
+        }
     }
 
     /// Opens the conversation a spoken task will need while the user is still speaking.
@@ -587,32 +592,43 @@ final class AgentCoordinator: ObservableObject {
         let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : speechCommand
         let speechPreparation = selected.capabilities.isSuperset(of: [.tools, .vision]) ? await preparingSpeech?.value : nil
         var quick: QuickPick.Choice?
-        var declinedBrowserPlan = false
+        var declinedDocumentPlan = false
         if command == nil, VerifiedPlanTool.enabled, thread.perryID == nil, (thread.turns.isEmpty || spatial != nil), !pausedThreads.contains(threadID), !steeredThreads.contains(threadID),
            pendingSteers[threadID] == nil, selected.capabilities.isSuperset(of: [.tools, .vision]),
-           (foregroundDoTask || spatial.map({ $0.early.isEmpty && !$0.isAlwaysOn && quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true),
-           host.spec(named: BrowserPath.name)?.isOffered(on: kind.surface) == true {
-            if thread.turns.isEmpty { quick = BrowserPath.choice(goal, target: target) }
-            if quick == nil, let target, BrowserPlan.eligible(goal, target: target) {
-                if let plan = await BrowserPlan.resolve(goal, target: target, provider: selected, rehearsing: false) {
-                    quick = .init(call: ToolCall(id: UUID().uuidString, name: BrowserPath.name, arguments: .object([:])),
-                                  receipt: plan.receipt, preparation: nil, browserPlan: plan)
+           (foregroundDoTask || spatial.map({ !$0.isAlwaysOn && quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true) {
+            if let target, host.spec(named: IllustrationTool.name)?.isOffered(on: kind.surface) == true, let request = Illustration.Request.parse(goal),
+               spatial?.early.isEmpty != false || request.follows(spatial?.early ?? [], target: target) {
+                if let drawing = await Illustration.resolve(request, target: target, provider: selected, rehearsing: false) {
+                    quick = .init(call: ToolCall(id: UUID().uuidString, name: IllustrationTool.name, arguments: .object([:])),
+                                  receipt: drawing.receipt, preparation: nil, illustration: drawing)
                 } else {
-                    declinedBrowserPlan = true
+                    declinedDocumentPlan = true
                 }
                 try Task.checkCancellation()
+            } else if spatial?.early.isEmpty != false, host.spec(named: BrowserPath.name)?.isOffered(on: kind.surface) == true {
+                if thread.turns.isEmpty { quick = BrowserPath.choice(goal, target: target) }
+                if quick == nil, let target, BrowserPlan.eligible(goal, target: target) {
+                    if let plan = await BrowserPlan.resolve(goal, target: target, provider: selected, rehearsing: false) {
+                        quick = .init(call: ToolCall(id: UUID().uuidString, name: BrowserPath.name, arguments: .object([:])),
+                                      receipt: plan.receipt, preparation: nil, browserPlan: plan)
+                    } else {
+                        declinedDocumentPlan = true
+                    }
+                    try Task.checkCancellation()
+                }
             }
         }
         if kind.isDoTask, command == nil, quick == nil { Task { await selected.warm() } }
         var steps: SpokenRun.StepQueue?
         let earlyReceipts = spatial?.early.map(\.receipt) ?? []
-        var rest = goal, mayPlan = spatial != nil
+        let opensApp = OnePlan.firstApp(goal) != nil
+        var rest = goal, mayPlan = spatial != nil || opensApp
         /// What to say when a plan finds its words already in the box.
         var nothingLeft: String?
         // Every way of finding a control would wait for the app in turn. The model needs no answer from it to begin.
-        let isBusy = await target?.processID.map { pid in Task.detached { !Keys.isAnswering(pid) } }?.value == true
+        let isBusy = quick != nil || opensApp ? false : await target?.processID.map { pid in Task.detached { !Keys.isAnswering(pid) } }?.value == true
         if isBusy { PerfMark.write("quick.skipped_busy", runID: runID) }
-        if !declinedBrowserPlan, quick == nil, !isBusy, command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
+        if !declinedDocumentPlan, quick == nil, !isBusy, command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            let spatial, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID) {
             let spoken = SpokenSteps(goal), left = spoken.remaining(after: spatial.early.map(\.step))
             if left.isEmpty, !earlyReceipts.isEmpty {
@@ -642,7 +658,7 @@ final class AgentCoordinator: ObservableObject {
                 if queue.askedForPlan { mayPlan = false }
             }
         }
-        if !isBusy, canPrepare, command == nil, let target, target.windowID != nil, thread.turns.isEmpty,
+        if quick == nil, !declinedDocumentPlan, !isBusy, canPrepare, command == nil, let target, target.windowID != nil, thread.turns.isEmpty,
            !pausedThreads.contains(threadID), !steeredThreads.contains(threadID), pendingSteers[threadID] == nil,
            QuickPick.languageSupported,
            let names = SpokenSteps.navigation(goal), let app = target.bundleID, !AppTools.isBrowser(app) {
@@ -653,7 +669,7 @@ final class AgentCoordinator: ObservableObject {
                 steps = queue
             }
         }
-        if !declinedBrowserPlan, !isBusy || QuickPick.launch(rest) != nil, quick == nil, nothingLeft == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
+        if !declinedDocumentPlan, !isBusy || QuickPick.launch(rest) != nil, quick == nil, nothingLeft == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            QuickPick.eligible(rest) || QuickPick.namesAControl(rest) || (mayPlan && OnePlan.eligible(rest)),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
             || spatial.map({ quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true {
@@ -807,6 +823,7 @@ final class AgentCoordinator: ObservableObject {
                     local = await VerifiedAXSession.prepare(command, hint: target, runID: runID)
                 }
                 if let quick, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
+                    if let drawing = quick.illustration { self.observations.prepareIllustration(drawing, call: quick.call, runID: runID) }
                     if quick.call.name == BrowserPath.name { self.observations.prepareBrowserPath(quick.call, plan: quick.browserPlan, runID: runID) }
                     if let preparation = quick.preparation {
                         self.observations.prepare(preparation, runID: runID)

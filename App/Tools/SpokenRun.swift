@@ -18,6 +18,7 @@ struct SpokenRun {
         var navigationWindow: ScreenTargetHint?
         /// Takes over from `steps` when what is left is more than presses by name.
         var plan: Plan?
+        var awaitingApp: String?
         var askedForPlan = false
         var wentToPage = false
         /// A plan that says it is finished with part of the request untouched is asked for the rest once.
@@ -78,6 +79,10 @@ struct SpokenRun {
             queue.first = nil
             return .press(first)
         }
+        if let expected = queue.awaitingApp {
+            guard let front = await frontWindow(runID: runID), front.bundleID == expected, front.windowID != nil else { return .stuck }
+            queue.awaitingApp = nil
+        }
         if let window = queue.navigationWindow {
             guard let name = queue.steps.first else { return .finished(nil) }
             guard let choice = await QuickPick.navigation(name, in: window, runID: runID) else { return .stuck }
@@ -109,6 +114,7 @@ struct SpokenRun {
             if let choice = await place(step, runID: runID, withModel: queue.usesModel && queue.page == nil && queue.steps.count == 1, screenIsChanging: queue.screenIsChanging) {
                 queue.steps.removeFirst()
                 queue.page = nil
+                if choice.call.name == AppTools.launchName { queue.awaitingApp = choice.call.arguments["name"]?.stringValue }
                 queue.said.append(choice.receipt)
                 return .press(choice)
             }
@@ -303,7 +309,10 @@ struct SpokenRun {
         guard let plan = queue.plan, let step = plan.steps.first else { return .stuck }
         if case .open(let app) = step {
             guard let launch = QuickPick.launch("open \(app == "browser" ? "my browser" : app)") else { return .stuck }
-            if !plan.done.isEmpty { queue.plan?.seen += OnePlan.texts(await shown(runID: runID)) }
+            if launch.call.name == AppTools.launchName {
+                queue.awaitingApp = launch.call.arguments["name"]?.stringValue
+            }
+            if !plan.done.isEmpty, plan.ending != nil || plan.say?.contains(where: \.isNumber) == true { queue.plan?.seen += OnePlan.texts(await shown(runID: runID)) }
             queue.plan?.steps.removeFirst()
             queue.plan?.trail?.append(step)
             return .press(launch)
