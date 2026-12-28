@@ -228,6 +228,8 @@ struct OnePlan: Equatable, Sendable {
             PerfMark.write("one.menu", runID: runID)
             return .made(command)
         }
+        // Retrying look can't produce names for an app it already skips. The next path can use the picture.
+        if hint.windowID != nil, WindowEyes.isBlind(hint.bundleID) { return .declined }
         guard let asked = await look(goal, already: already, hint: hint, runID: runID, memory: memory), !Task.isCancelled else { return .unreadable }
         if already.isEmpty, let known = asked.known {
             PerfMark.write(known.remembered == nil ? "one.known" : "one.remembered", runID: runID)

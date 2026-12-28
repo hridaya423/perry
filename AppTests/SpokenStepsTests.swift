@@ -62,6 +62,7 @@ final class SpokenStepsTests: XCTestCase {
         XCTAssertEqual(SpokenSteps("Open Clock, go to the stop watch and start it").remaining(after: ["open clock", "go to the stopwatch"]), ["start it"])
         XCTAssertEqual(SpokenSteps("Open Calendar and go to today").remaining(after: ["open clock"]), ["open calendar", "go to today"])
         XCTAssertEqual(SpokenSteps("Open Clock").remaining(after: ["open clock"]), [])
+        XCTAssertEqual(SpokenSteps("switch to my work account").remaining(after: ["switch to keynote"]), ["switch to my work account"])
         XCTAssertEqual(SpokenSteps("Open Clerk and go to timers").remaining(after: ["open clark"]), ["go to timers"])
         XCTAssertEqual(SpokenSteps("Open Clock").remaining(after: ["open clock", "go to timers"]), ["open clock"])
     }
@@ -208,6 +209,9 @@ final class SpokenStepsTests: XCTestCase {
 
     /// The files of these are called VoiceMemos, FindMy and Digital Color Meter, and what Finder shows depends on the language.
     func testAnAppOpensByTheNamePeopleSee() {
+        let apps = ["Keynote", "Clock"].map { URL(filePath: "/Applications/\($0).app") }
+        XCTAssertNil(QuickPick.appThatSoundsLike("switch to my work account", installed: apps))
+        XCTAssertEqual(QuickPick.appThatSoundsLike("open Clark", installed: apps), apps[1])
         for file in ["VoiceMemos", "FindMy", "Utilities/Digital Color Meter"] {
             let app = URL(filePath: "/System/Applications/\(file).app"), shown = QuickPick.shownName(app)
             XCTAssertEqual(AppTools.app(called: shown)?.path, app.path)
