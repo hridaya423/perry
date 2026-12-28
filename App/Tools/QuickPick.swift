@@ -309,7 +309,7 @@ enum QuickPick {
     /// asked exactly the same thing about exactly the same controls.
     @concurrent static func rehearse(_ heard: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, eyes: (any ModelProvider)?) async {
         guard languageSupported, eligible(heard), let last = spokenGoal(heard).split(separator: " ").last,
-              !leadingWords.contains(String(last)), appToLaunch(heard, installed: installedApps()) == nil else { return }
+              !leadingWords.contains(String(last)), !opens(heard) else { return }
         if let (glimpse, _) = await WindowEyes.prepared(for: hint) {
             if let eyes { await WindowEyes.rehearse(heard, in: glimpse, provider: eyes) }
             return
@@ -418,10 +418,6 @@ enum QuickPick {
         _ goal: String, hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, eyes: (any ModelProvider)? = nil
     ) async -> Choice? {
         PerfMark.write("quick.begin", runID: runID)
-        if let launch = launch(goal) {
-            PerfMark.write("quick.app", runID: runID)
-            return launch
-        }
         let controls: [VerifiedControl], everything: [VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool
         let asked = ContinuousClock.now
         if let (glimpse, session) = await WindowEyes.prepared(for: hint) {

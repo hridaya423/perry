@@ -151,6 +151,10 @@ struct SpokenRun {
     /// Asks for one press and for a whole plan at once. A name the user said wins, then a plan. A picker that only knows single
     /// presses can answer "360 divided by 8" with Equals, so its choice counts only when there is no plan.
     func choose(_ goal: String, mayPlan: Bool, target: ScreenTargetHint, runID: UUID) async -> (QuickPick.Choice?, Plan?) {
+        if let launch = await Task.detached(operation: { QuickPick.launch(goal) }).value {
+            PerfMark.write("quick.app", runID: runID)
+            return (launch, nil)
+        }
         let provider = quickProvider(), eyes = quickEyes()
         return await withTaskGroup(of: Found.self, returning: (QuickPick.Choice?, Plan?).self) { group in
             group.addTask {

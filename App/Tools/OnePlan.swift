@@ -199,6 +199,7 @@ struct OnePlan: Equatable, Sendable {
 
     /// While the user is still talking. Nothing is pressed here. False when this can't plan the request.
     @concurrent static func rehearse(_ goal: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, memory: PlanMemory? = nil) async -> Bool {
+        if QuickPick.opens(goal) { return true }
         MenuCommand.take(hint.processID)
         guard await command(goal, hint: hint) == nil else { return true }
         await SharedLook.take(hint)
