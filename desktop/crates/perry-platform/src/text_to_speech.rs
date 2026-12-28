@@ -13,6 +13,8 @@ use crate::helper_link::HelperLink;
 use crate::models::{ModelFile, ModelPin};
 use crate::service::{Events, ServiceError, ServiceResult};
 
+pub mod pronounce;
+
 #[cfg(unix)]
 mod espeak;
 #[cfg(unix)]
