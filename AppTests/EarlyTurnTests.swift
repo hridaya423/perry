@@ -92,6 +92,26 @@ final class EarlyTurnTests: XCTestCase {
         }
     }
 
+    func testAChangedPageCannotReleaseAPressForTheSameWords() async throws {
+        let goal = ModelMessage.user([.text("select the second account")])
+        let old = ModelRequest(messages: [.context([.text("Guest, Work")]), goal])
+        let updated = ModelRequest(messages: [.context([.text("Work, Guest")]), goal])
+        let held = HeldTools(), agent = Agent(), presses = Presses()
+        let turn = EarlyTurn(opening: .init(system: "", context: [], images: [], now: ""), request: old,
+                             events: agent.stream(old) { try await held.run($0) }, tools: held)
+        let fresh = GroundingTestProvider(script: [[.textDelta("Which account?"), .done(.endTurn)]])
+        let provider = EarlyTurnProvider(base: fresh, turn: turn)
+        var answer = ""
+        for try await event in provider.stream(updated, executeTool: { call in
+            presses.add()
+            return .text(call.id, "Pressed.")
+        }) {
+            if case .textDelta(let text) = event { answer += text }
+        }
+        XCTAssertEqual(presses.count, 0)
+        XCTAssertEqual(answer, "Which account?")
+    }
+
     func testPerryNeverReadsItsOwnWindowsOffTheMainThread() async {
         let read = await Task.detached {
             let app = AXUIElementCreateApplication(getpid())
