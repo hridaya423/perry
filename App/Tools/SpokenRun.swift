@@ -106,7 +106,7 @@ struct SpokenRun {
             guard let step = queue.steps.first else { return .finished(queue.told) }
             if let page = await openPage(for: step, in: queue, runID: runID) { return .press(page) }
             if await takeKnownPart(of: queue, runID: runID) { continue }
-            if let choice = await place(step, runID: runID, withModel: queue.usesModel && queue.page == nil, screenIsChanging: queue.screenIsChanging) {
+            if let choice = await place(step, runID: runID, withModel: queue.usesModel && queue.page == nil && queue.steps.count == 1, screenIsChanging: queue.screenIsChanging) {
                 queue.steps.removeFirst()
                 queue.page = nil
                 queue.said.append(choice.receipt)
@@ -162,6 +162,7 @@ struct SpokenRun {
             PerfMark.write("quick.app", runID: runID)
             return (launch, nil)
         }
+        if mayPlan, OnePlan.compound(goal) { return (nil, await plan(goal, runID: runID)) }
         let provider = quickProvider(), eyes = quickEyes()
         return await withTaskGroup(of: Found.self, returning: (QuickPick.Choice?, Plan?).self) { group in
             group.addTask {
@@ -314,7 +315,14 @@ struct SpokenRun {
             queue.plan?.trail = nil
             return .press(NamedStepsTool.one(step, told: "Scrolled \(spot.direction ?? "down")."))
         }
-        if let run = OnePlan.oneRun(plan.steps, for: plan.goal, editsDocuments: MenuCommand.editsDocuments(await frontWindow(runID: runID)?.bundleID)) {
+        let errand = observations.errand(runID: runID)
+        let needsDocument = !errand.hasMadeDocument && (OnePlan.makesNew(plan.goal) || OnePlan.makesNew(errand.request))
+        // An app launch can restore a previous document. Wait for the creation receipt before preparing any write.
+        let available = needsDocument ? Array(plan.steps.prefix { if case .type = $0 { return false }; return true }) : plan.steps
+        guard !available.isEmpty else { return .stuck }
+        if available.count == plan.steps.count,
+           let run = OnePlan.oneRun(available, for: plan.goal, editsDocuments: MenuCommand.editsDocuments(await frontWindow(runID: runID)?.bundleID),
+                                    createdDocument: errand.hasMadeDocument) {
             var say = plan.say
             if let ending = plan.ending {
                 guard case .said(let sentence) = await ending.value else { return .stuck }
@@ -344,7 +352,7 @@ struct SpokenRun {
             if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
                 isLoading = queue.screenIsChanging ? await session.isLoadingPage() : false
                 readableSince = isLoading ? nil : readableSince ?? clock.now
-                if let batch = OnePlan.batch(plan.steps, goal: plan.goal, in: controls) {
+                if let batch = OnePlan.batch(available, goal: plan.goal, in: controls) {
                     var values: [String: String] = [:]
                     if !batch.fields.isEmpty {
                         guard let read = try? await session.read(valueLabels: batch.fields, budget: QuickPick.readLimit) else { return .stuck }

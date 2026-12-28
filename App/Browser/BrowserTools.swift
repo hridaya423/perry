@@ -772,13 +772,15 @@ struct BrowserPath: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         let id = context.runID, errand = observations.errand(runID: id)
-        guard !context.unattended, observations.takeBrowserPath(call, runID: id), errand.done.isEmpty, let target = observations.target(runID: id),
-              PerryPreferences.browserIsConnected, let labels = Self.labels(errand.request), let last = labels.last else {
+        guard !context.unattended, let prepared = observations.takeBrowserPath(call, runID: id), errand.done.isEmpty,
+              let target = observations.target(runID: id), PerryPreferences.browserIsConnected,
+              let steps = prepared.plan?.steps ?? Self.labels(errand.request)?.map({ BrowserPlan.Step(state: .open, label: $0) }),
+              let last = steps.last else {
             return .text(call.id, "There is no explicit path in this browser window.", isError: true)
         }
         var verified = 0
         func stop(_ why: String) -> ToolResult {
-            var result = ToolResult.text(call.id, "Verified \(verified) of \(labels.count) sections. \(why) Don't repeat a click.", isError: true)
+            var result = ToolResult.text(call.id, "Verified \(verified) of \(steps.count) steps. \(steps.prefix(verified).map(\.receipt).joined(separator: " ")) \(why) Don't repeat a click.", isError: true)
             result.isOver = true
             return result
         }
@@ -802,17 +804,17 @@ struct BrowserPath: ToolExecutor {
             guard let frame = tree["frameTree"]?["frame"]?["id"] else { return stop("The page changed.") }
             let world = try await command("Page.createIsolatedWorld", ["frameId": frame, "worldName": .string("perry.navigation")])
             guard let worldID = world["executionContextId"] else { return stop("The page changed.") }
-            for label in labels {
+            for step in steps {
                 let deadline = ContinuousClock.now + .seconds(1)
                 var ready = false, pressed = false
                 while true {
-                    let expression = Self.step(label, page: page, runID: id, press: ready)
+                    let expression = Self.step(step, page: page, runID: id, press: ready)
                     let reply = try await command("Runtime.evaluate", ["expression": .string(expression), "contextId": worldID, "returnByValue": .bool(true)])
                     guard let state = reply["result"]?["value"]?.stringValue else { return stop("The page changed.") }
                     if state == "active" { break }
-                    guard ContinuousClock.now < deadline else { return stop("The page didn't show the requested section.") }
+                    guard ContinuousClock.now < deadline else { return stop("The page didn't reach the requested state.") }
                     if state == "missing", verified == 0, !pressed, !ready {
-                        return .text(call.id, "No matching section on the page. Nothing was clicked. Inspect it first.", isError: true)
+                        return .text(call.id, "No matching control on the page. Nothing was clicked. Inspect it first.", isError: true)
                     }
                     if state == "ready", !pressed {
                         ready = true
@@ -826,10 +828,10 @@ struct BrowserPath: ToolExecutor {
                     try await Task.sleep(for: .milliseconds(20))
                 }
                 verified += 1
-                observations.did("Opened \(label).", runID: id)
+                observations.did(step.receipt, runID: id)
             }
             try await context.checkContinuation()
-            let receipt = "Opened \(last)."
+            let receipt = prepared.plan?.receipt ?? last.receipt
             guard observations.markFinished(callID: call.id, text: receipt, afterActing: true, runID: id) == nil else { return stop("Part of the request remains.") }
             return .text(call.id, receipt)
         } catch {
@@ -838,13 +840,13 @@ struct BrowserPath: ToolExecutor {
     }
 
     // Polls are read-only. Recheck Stop before dispatch, then reject presses queued behind a stalled renderer.
-    private static func step(_ label: String, page: BrowserLane.Tab, runID: UUID, press: Bool) -> String {
+    private static func step(_ step: BrowserPlan.Step, page: BrowserLane.Tab, runID: UUID, press: Bool) -> String {
         """
         (() => {
           if (location.href !== \(BrowserTools.literal(page.url)) || document.title !== \(BrowserTools.literal(page.title))) return 'blocked';
           if (document.visibilityState !== 'visible' || document.querySelector('dialog[open],[aria-modal=true]')) return 'blocked';
-          const name = \(BrowserTools.literal(label.lowercased()));
-          const controls = [...document.querySelectorAll('button,summary,[role=tab],a[href],[role=button]')]
+          const name = \(BrowserTools.literal(step.label.lowercased())), wanted = '\(step.state.rawValue)';
+          const controls = [...document.querySelectorAll('button,summary,[role=tab],a[href],[role=button],[role=checkbox],[role=switch]')]
             .filter(e => e.innerText?.trim().toLowerCase() === name && e.checkVisibility({opacityProperty:true,visibilityProperty:true}));
           if (!controls.length) return 'missing';
           if (controls.length !== 1) return 'blocked';
@@ -854,7 +856,14 @@ struct BrowserPath: ToolExecutor {
               !el.matches('button,summary,div,span,li') || el.isContentEditable || el.hasAttribute('aria-labelledby') || el.hasAttribute('form') ||
               el.querySelector('a,button,input,select,textarea,[role=button]') ||
               el.hasAttribute('aria-label') && el.getAttribute('aria-label').trim().toLowerCase() !== name) return 'blocked';
-          if (el.matches('details > summary')) {
+          if (wanted !== 'open') {
+            if (el.hasAttribute('aria-expanded')) return 'blocked';
+            const checked = el.matches('[role=switch],[role=checkbox]');
+            if (!checked && !el.matches('button[aria-pressed]:not([role])')) return 'blocked';
+            const state = el.getAttribute(checked ? 'aria-checked' : 'aria-pressed');
+            if (!['true','false'].includes(state)) return 'blocked';
+            if ((state === 'true') === (wanted === 'on')) return 'active';
+          } else if (el.matches('details > summary')) {
             if (el.parentElement.querySelector(':scope > summary') !== el) return 'blocked';
             if (el.parentElement.open) return 'active';
           } else {
