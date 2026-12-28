@@ -15,6 +15,7 @@ struct SpokenRun {
     /// The spoken steps still to do. Going to a step's page first leaves its press in the queue.
     @MainActor final class StepQueue {
         var steps: [String]
+        var navigationWindow: ScreenTargetHint?
         /// Takes over from `steps` when what is left is more than presses by name.
         var plan: Plan?
         var askedForPlan = false
@@ -76,6 +77,12 @@ struct SpokenRun {
         if let first = queue.first {
             queue.first = nil
             return .press(first)
+        }
+        if let window = queue.navigationWindow {
+            guard let name = queue.steps.first else { return .finished(nil) }
+            guard let choice = await QuickPick.navigation(name, in: window, runID: runID) else { return .stuck }
+            queue.steps.removeFirst()
+            return .press(ready(choice, runID: runID))
         }
         if let search = queue.search {
             queue.search = nil

@@ -494,6 +494,15 @@ enum QuickPick {
         return choice
     }
 
+    static func navigation(_ name: String, in hint: ScreenTargetHint, runID: UUID) async -> Choice? {
+        guard case .controls(let everything, let session, let window, false) = await VerifiedAXSession.open(hint, runID: runID, budget: readLimit, mayClick: true) else { return nil }
+        let controls = pressable(everything)
+        guard let index = controls.firstIndex(where: { $0.label.lowercased() == name }),
+              ["AXRadioButton", "AXRow", "AXLink"].contains(controls[index].role),
+              !SpokenSteps.isConsequential(controls[index].label) else { return nil }
+        return choice(index, in: controls, window: window, session: session)
+    }
+
     private static func choice(_ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession) -> Choice? {
         guard let (call, receipt) = call(for: index, in: controls) else { return nil }
         return Choice(call: call, receipt: receipt, preparation: .init(window: window, session: session, callID: call.id, values: [:]))

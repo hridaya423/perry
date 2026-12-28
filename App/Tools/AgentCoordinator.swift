@@ -616,6 +616,17 @@ final class AgentCoordinator: ObservableObject {
                 if queue.askedForPlan { mayPlan = false }
             }
         }
+        if !isBusy, canPrepare, command == nil, let target, target.windowID != nil, thread.turns.isEmpty,
+           !pausedThreads.contains(threadID), !steeredThreads.contains(threadID), pendingSteers[threadID] == nil,
+           QuickPick.languageSupported,
+           let names = SpokenSteps.navigation(goal), let app = target.bundleID, !AppTools.isBrowser(app) {
+            let queue = SpokenRun.StepQueue(names, usesModel: false, screenIsChanging: false)
+            queue.navigationWindow = target
+            if case .press(let first) = await spokenRun.next(in: queue, runID: runID) {
+                quick = first
+                steps = queue
+            }
+        }
         if !isBusy || QuickPick.launch(rest) != nil, quick == nil, nothingLeft == nil, command == nil, let target, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            QuickPick.eligible(rest) || QuickPick.namesAControl(rest) || (mayPlan && OnePlan.eligible(rest)),
            canPrepare && !pausedThreads.contains(threadID) && !steeredThreads.contains(threadID)
