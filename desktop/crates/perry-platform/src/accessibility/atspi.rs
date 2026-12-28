@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use futures::stream::{self, StreamExt as _};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use zbus::blocking::Connection;
@@ -15,6 +16,10 @@ const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const SEARCH_LIMIT: usize = 4000;
+const POINT_SEARCH_LIMIT: usize = 400;
+/// Calls sent before the first answer. Each one's [`CALL_TIMEOUT`] starts when it is sent, so a
+/// large number would time out an app that is slow but alive.
+const IN_FLIGHT: usize = 16;
 
 /// An AT-SPI object: the bus name of its app and its object path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -62,15 +67,30 @@ impl Atspi {
         Ok(Self { connection })
     }
 
-    fn call<B, R>(&self, node: &Node, interface: &str, method: &str, body: &B) -> ServiceResult<R>
+    async fn send<B, R>(&self, node: &Node, interface: &str, method: &str, body: &B) -> ServiceResult<R>
     where
         B: Serialize + DynamicType,
         R: DeserializeOwned + Type,
     {
         self.connection
+            .inner()
             .call_method(Some(node.bus.as_str()), node.path.as_str(), Some(interface), method, body)
+            .await
             .and_then(|reply| reply.body().deserialize())
             .map_err(failed)
+    }
+
+    fn call<B, R>(&self, node: &Node, interface: &str, method: &str, body: &B) -> ServiceResult<R>
+    where
+        B: Serialize + DynamicType,
+        R: DeserializeOwned + Type,
+    {
+        zbus::block_on(self.send(node, interface, method, body))
+    }
+
+    /// Runs `read` for every item with [`IN_FLIGHT`] at a time, answers in the items' order.
+    fn concurrently<'a, T, F: Future>(&self, items: &'a [T], read: impl FnMut(&'a T) -> F) -> Vec<F::Output> {
+        zbus::block_on(stream::iter(items).map(read).buffered(IN_FLIGHT).collect())
     }
 
     fn property(&self, node: &Node, interface: &str, name: &str) -> ServiceResult<OwnedValue> {
@@ -86,7 +106,12 @@ impl Atspi {
     }
 
     pub(crate) fn children(&self, node: &Node) -> Vec<Node> {
-        self.call::<_, Vec<(String, OwnedObjectPath)>>(node, ACCESSIBLE, "GetChildren", &())
+        zbus::block_on(self.read_children(node))
+    }
+
+    async fn read_children(&self, node: &Node) -> Vec<Node> {
+        self.send::<_, Vec<(String, OwnedObjectPath)>>(node, ACCESSIBLE, "GetChildren", &())
+            .await
             .map(|children| children.into_iter().filter_map(Node::from_reference).collect())
             .unwrap_or_default()
     }
@@ -97,11 +122,23 @@ impl Atspi {
     }
 
     pub(crate) fn name(&self, node: &Node) -> String {
-        self.property(node, ACCESSIBLE, "Name").ok().and_then(|value| String::try_from(value).ok()).unwrap_or_default()
+        zbus::block_on(self.read_name(node))
+    }
+
+    async fn read_name(&self, node: &Node) -> String {
+        self.send::<_, OwnedValue>(node, "org.freedesktop.DBus.Properties", "Get", &(ACCESSIBLE, "Name"))
+            .await
+            .ok()
+            .and_then(|value| String::try_from(value).ok())
+            .unwrap_or_default()
     }
 
     pub(crate) fn role_name(&self, node: &Node) -> String {
-        self.call(node, ACCESSIBLE, "GetRoleName", &()).unwrap_or_default()
+        zbus::block_on(self.read_role_name(node))
+    }
+
+    async fn read_role_name(&self, node: &Node) -> String {
+        self.send(node, ACCESSIBLE, "GetRoleName", &()).await.unwrap_or_default()
     }
 
     pub(crate) fn states(&self, node: &Node) -> AtspiStates {
@@ -116,9 +153,22 @@ impl Atspi {
 
     /// The element's rectangle in screen pixels (`ATSPI_COORD_TYPE_SCREEN`).
     pub(crate) fn extents(&self, node: &Node) -> Option<Rect> {
+        zbus::block_on(self.read_extents(node))
+    }
+
+    async fn read_extents(&self, node: &Node) -> Option<Rect> {
         let (x, y, width, height) =
-            self.call::<_, (i32, i32, i32, i32)>(node, "org.a11y.atspi.Component", "GetExtents", &(0u32)).ok()?;
+            self.send::<_, (i32, i32, i32, i32)>(node, "org.a11y.atspi.Component", "GetExtents", &(0u32)).await.ok()?;
         (width > 0 && height > 0).then(|| Rect::new(f64::from(x), f64::from(y), f64::from(width), f64::from(height)))
+    }
+
+    /// The rectangle, role name and name of each node that has a rectangle, in order.
+    pub(crate) fn describe(&self, nodes: &[Node]) -> Vec<(Rect, String, String)> {
+        let described = self.concurrently(nodes, |node| async move {
+            let extents = self.read_extents(node).await?;
+            Some((extents, self.read_role_name(node).await, self.read_name(node).await))
+        });
+        described.into_iter().flatten().collect()
     }
 
     /// The process behind an app's bus name.
@@ -242,7 +292,12 @@ impl Atspi {
         let mut node = from.clone();
         for _ in 0..64 {
             let child = self
-                .call::<_, (String, OwnedObjectPath)>(&node, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &(x, y, 0u32))
+                .call::<_, (String, OwnedObjectPath)>(
+                    &node,
+                    "org.a11y.atspi.Component",
+                    "GetAccessibleAtPoint",
+                    &(x, y, 0u32),
+                )
                 .ok()
                 .and_then(Node::from_reference);
             match child.filter(|child| *child != node).or_else(|| self.smallest_descendant_at(&node, x, y)) {
@@ -258,25 +313,35 @@ impl Atspi {
     fn smallest_descendant_at(&self, from: &Node, x: i32, y: i32) -> Option<Node> {
         let point = Point::new(f64::from(x), f64::from(y));
         let mut best: Option<(f64, Node)> = None;
-        let mut stack = self.children(from);
         let mut visited = 0;
-        while let Some(node) = stack.pop() {
+        let mut stack = self.probe(&self.children(from), point, POINT_SEARCH_LIMIT);
+        while let Some((node, extents, children)) = stack.pop() {
             visited += 1;
-            if visited > 400 {
+            if visited > POINT_SEARCH_LIMIT {
                 break;
             }
-            let extents = self.extents(&node);
             if let Some(extents) = extents.filter(|extents| extents.contains(point)) {
                 let area = extents.width * extents.height;
                 if best.as_ref().is_none_or(|(smallest, _)| area < *smallest) {
-                    best = Some((area, node.clone()));
+                    best = Some((area, node));
                 }
             }
-            if extents.is_none_or(|extents| extents.contains(point)) {
-                stack.extend(self.children(&node));
-            }
+            stack.extend(self.probe(&children, point, POINT_SEARCH_LIMIT - visited));
         }
         best.map(|(_, node)| node)
+    }
+
+    /// What the search at `point` needs of the last `budget` of `nodes`, which are all it can still visit.
+    fn probe(&self, nodes: &[Node], point: Point, budget: usize) -> Vec<(Node, Option<Rect>, Vec<Node>)> {
+        self.concurrently(&nodes[nodes.len().saturating_sub(budget)..], |node| async move {
+            let extents = self.read_extents(node).await;
+            let children = if extents.is_none_or(|extents| extents.contains(point)) {
+                self.read_children(node).await
+            } else {
+                Vec::new()
+            };
+            (node.clone(), extents, children)
+        })
     }
 
     pub(crate) fn descendants_with_role(&self, from: &Node, role: &str, limit: usize) -> Vec<Node> {
