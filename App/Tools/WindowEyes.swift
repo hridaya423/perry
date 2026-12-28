@@ -164,16 +164,30 @@ enum WindowEyes {
             let area = box.intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
             guard area.width > 1, area.height > 1 else { return [] }
             let gap = Int((0.7 * box.height).rounded(.up))
+            let x0 = Int(area.minX), x1 = min(width, Int(area.maxX)), y0 = Int(area.minY), y1 = min(height, Int(area.maxY))
             var found: [(Int, Int)] = []
-            for x in Int(area.minX)..<min(width, Int(area.maxX)) {
-                var low = UInt8.max, high = UInt8.min
-                for y in Int(area.minY)..<min(height, Int(area.maxY)) {
-                    let value = grey[y * width + x]
-                    low = min(low, value)
-                    high = max(high, value)
+            grey.withUnsafeBufferPointer { grey in
+                let columns = x1 - x0
+                var low = [UInt8](repeating: 0, count: columns), high = [UInt8](repeating: 0, count: columns)
+                low.withUnsafeMutableBufferPointer { low in
+                    high.withUnsafeMutableBufferPointer { high in
+                        guard let low = low.baseAddress, let high = high.baseAddress else { return }
+                        let first = grey.baseAddress! + y0 * width + x0
+                        for column in 0..<columns { (low[column], high[column]) = (first[column], first[column]) }
+                        for y in (y0 + 1)..<y1 {
+                            let row = grey.baseAddress! + y * width + x0
+                            for column in 0..<columns {
+                                let value = row[column]
+                                if value < low[column] { low[column] = value }
+                                if value > high[column] { high[column] = value }
+                            }
+                        }
+                    }
                 }
-                guard high - low > 32 else { continue }
-                if let last = found.last, x - last.1 <= gap { found[found.count - 1].1 = x } else { found.append((x, x)) }
+                for column in 0..<columns where high[column] - low[column] > 32 {
+                    let x = x0 + column
+                    if let last = found.last, x - last.1 <= gap { found[found.count - 1].1 = x } else { found.append((x, x)) }
+                }
             }
             return found.map { (Double($0.0), Double($0.1 - $0.0 + 1)) }
         }
