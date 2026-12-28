@@ -91,6 +91,24 @@ final class ClaudeCodeProviderTests: XCTestCase {
         }
     }
 
+    func testAResultFinishesTheTurnWhenAChildKeepsTheOutputOpen() async throws {
+        let tool = try script("""
+        cat > /dev/null
+        printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}'
+        printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
+        (sleep 2) &
+        """)
+        let clock = ContinuousClock(), started = clock.now
+        var text = "", done = false
+        for try await event in ClaudeCodeProvider(executable: tool, helper: nil, scopes: nil).stream(ModelRequest(messages: [.user([.text("hi")])])) {
+            if case .textDelta(let delta) = event { text += delta }
+            if case .done(.endTurn) = event { done = true }
+        }
+        XCTAssertEqual(text, "Hello")
+        XCTAssertTrue(done)
+        XCTAssertLessThan(clock.now - started, .milliseconds(800))
+    }
+
     func testAQuietStartDoesNotHoldUpAnotherAnswer() async throws {
         let quiet = try script("""
         cat > /dev/null
