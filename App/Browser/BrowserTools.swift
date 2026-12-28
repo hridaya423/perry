@@ -34,6 +34,7 @@ struct BrowserTools {
         let lane = lane
         let worker = worker
         return [
+            BrowserPath(lane: lane, observations: worker.observations),
             BrowserTool(
                 name: Self.connectName,
                 description: "Only when the user asks to connect their Chrome, Edge, Brave or Arc, so that Perry can work in its pages in the background. ui.do needs none of this. With the user's approval it opens chrome://inspect/#remote-debugging in that browser and ticks “Allow remote debugging for this browser instance”, then waits while the user clicks Allow on the browser's own prompt. name: the browser app's name, e.g. Google Chrome; omit it to use the browser whose window is in front.",
@@ -316,7 +317,7 @@ struct BrowserTools {
         .object(["type": .string("string"), "description": .string(description)])
     }
 
-    private static func literal(_ text: String) -> String {
+    fileprivate static func literal(_ text: String) -> String {
         String(decoding: (try? JSONEncoder().encode(text)) ?? Data("\"\"".utf8), as: UTF8.self)
     }
 
@@ -732,5 +733,152 @@ private struct BrowserTool: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         ToolResult(callID: call.id, content: try await body(call.arguments, context.runID))
+    }
+}
+
+/// An explicit path through the tabs and expandable sections of one page.
+struct BrowserPath: ToolExecutor {
+    static let name = "browser.follow"
+    let lane: BrowserLane
+    let observations: AgentObservationStore
+
+    var spec: ToolSpec {
+        ToolSpec(name: Self.name, description: "Reserved for a path Perry has already prepared. Use browser.page for other requests.",
+                 inputSchema: .object(["type": .string("object"), "properties": .object([:]), "additionalProperties": .bool(false)]),
+                 tier: .yellow, surfaces: PerryPreferences.browserIsConnected ? [.agent] : [])
+    }
+
+    private static func labels(_ goal: String) -> [String]? {
+        guard goal.utf8.count <= 256, !goal.contains(where: \.isNewline),
+              !SpokenSteps.isConsequential(goal), !SpokenSteps.takesBack(goal) else { return nil }
+        let words = goal.trimmingCharacters(in: .whitespaces).replacing(#/\.$/#, with: "")
+        let verb = #/(?i)^(?:please )?(?:in (?:the |my )?browser,? )?(?:open|go to|navigate to|switch to|select|choose|expand|show me|click|tap) /#
+        guard words.firstMatch(of: verb) != nil else { return nil }
+        let parts = words.split(separator: #/(?i)\s*(?:>|→|,?\s+(?:and )?then\s+)\s*/#, omittingEmptySubsequences: false)
+        guard (2...6).contains(parts.count) else { return nil }
+        let labels = parts.map { String($0).replacing(verb, with: "").trimmingCharacters(in: .whitespaces) }
+        guard Set(labels.map { $0.lowercased() }).count == labels.count, labels.allSatisfy({
+            $0.utf8.count <= 64 && $0.wholeMatch(of: #/[\p{L}\p{N}][\p{L}\p{N} '&’_-]*/#) != nil
+        }) else { return nil }
+        return labels
+    }
+
+    static func choice(_ goal: String, target: ScreenTargetHint?) -> QuickPick.Choice? {
+        guard PerryPreferences.browserIsConnected, target?.bundleID.map(ChromeEndpoint.isBrowser) == true,
+              target?.processID != nil, target?.windowID != nil, target?.windowTitle?.isEmpty == false,
+              let labels = labels(goal), let last = labels.last else { return nil }
+        return .init(call: ToolCall(id: UUID().uuidString, name: name, arguments: .object([:])), receipt: "Opened \(last).", preparation: nil)
+    }
+
+    func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+        let id = context.runID, errand = observations.errand(runID: id)
+        guard !context.unattended, observations.takeBrowserPath(call, runID: id), errand.done.isEmpty, let target = observations.target(runID: id),
+              PerryPreferences.browserIsConnected, let labels = Self.labels(errand.request), let last = labels.last else {
+            return .text(call.id, "There is no explicit path in this browser window.", isError: true)
+        }
+        var verified = 0
+        func stop(_ why: String) -> ToolResult {
+            var result = ToolResult.text(call.id, "Verified \(verified) of \(labels.count) sections. \(why) Don't repeat a click.", isError: true)
+            result.isOver = true
+            return result
+        }
+        do {
+            try await context.checkContinuation()
+            let processes = try await lane.devTools.send("SystemInfo.getProcessInfo", timeout: .seconds(2))
+            guard let pid = target.processID, let bundle = target.bundleID,
+                  processes["processInfo"]?.arrayValue?.contains(where: { $0["type"]?.stringValue == "browser" && $0["id"]?.doubleValue == Double(pid) }) == true
+            else { return stop("This isn't the same browser.") }
+            let gate = try await lane.begin(run: id, pinMetadata: true)
+            let page = try await lane.currentTab(run: id)
+            guard gate.metadata != nil, !page.title.isEmpty, let title = target.windowTitle,
+                  title == page.title || [" - ", " – ", " — "].contains(where: { title == page.title + $0 + QuickPick.appName(bundle) }),
+                  try await lane.tabs().count(where: { $0.title == page.title }) == 1 else { return stop("The browser tab is unclear.") }
+            func command(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
+                try await context.checkContinuation()
+                guard PerryPreferences.browserIsConnected, observations.errand(runID: id).request == errand.request else { throw CancellationError() }
+                return try await lane.command(method, params, run: id, timeout: .seconds(2), within: gate)
+            }
+            let tree = try await command("Page.getFrameTree", [:])
+            guard let frame = tree["frameTree"]?["frame"]?["id"] else { return stop("The page changed.") }
+            let world = try await command("Page.createIsolatedWorld", ["frameId": frame, "worldName": .string("perry.navigation")])
+            guard let worldID = world["executionContextId"] else { return stop("The page changed.") }
+            for label in labels {
+                let deadline = ContinuousClock.now + .seconds(1)
+                var ready = false, pressed = false
+                while true {
+                    let expression = Self.step(label, page: page, runID: id, press: ready)
+                    let reply = try await command("Runtime.evaluate", ["expression": .string(expression), "contextId": worldID, "returnByValue": .bool(true)])
+                    guard let state = reply["result"]?["value"]?.stringValue else { return stop("The page changed.") }
+                    if state == "active" { break }
+                    guard ContinuousClock.now < deadline else { return stop("The page didn't show the requested section.") }
+                    if state == "missing", verified == 0, !pressed, !ready {
+                        return .text(call.id, "No matching section on the page. Nothing was clicked. Inspect it first.", isError: true)
+                    }
+                    if state == "ready", !pressed {
+                        ready = true
+                        continue
+                    }
+                    if state == "pressed" { pressed = true }
+                    else if ready || !["ready", "waiting", "missing"].contains(state) {
+                        return stop("The control isn't unique, visible and safe to open.")
+                    }
+                    ready = false
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                verified += 1
+                observations.did("Opened \(label).", runID: id)
+            }
+            try await context.checkContinuation()
+            let receipt = "Opened \(last)."
+            guard observations.markFinished(callID: call.id, text: receipt, afterActing: true, runID: id) == nil else { return stop("Part of the request remains.") }
+            return .text(call.id, receipt)
+        } catch {
+            return stop("Navigation was interrupted.")
+        }
+    }
+
+    // Polls are read-only. Recheck Stop before dispatch, then reject presses queued behind a stalled renderer.
+    private static func step(_ label: String, page: BrowserLane.Tab, runID: UUID, press: Bool) -> String {
+        """
+        (() => {
+          if (location.href !== \(BrowserTools.literal(page.url)) || document.title !== \(BrowserTools.literal(page.title))) return 'blocked';
+          if (document.visibilityState !== 'visible' || document.querySelector('dialog[open],[aria-modal=true]')) return 'blocked';
+          const name = \(BrowserTools.literal(label.lowercased()));
+          const controls = [...document.querySelectorAll('button,summary,[role=tab],a[href],[role=button]')]
+            .filter(e => e.innerText?.trim().toLowerCase() === name && e.checkVisibility({opacityProperty:true,visibilityProperty:true}));
+          if (!controls.length) return 'missing';
+          if (controls.length !== 1) return 'blocked';
+          const el = controls[0], r = el.getBoundingClientRect();
+          if (!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) ||
+              el.closest('a,form,[inert],[aria-hidden=true],[aria-disabled=true],:disabled') ||
+              !el.matches('button,summary,div,span,li') || el.isContentEditable || el.hasAttribute('aria-labelledby') || el.hasAttribute('form') ||
+              el.querySelector('a,button,input,select,textarea,[role=button]') ||
+              el.hasAttribute('aria-label') && el.getAttribute('aria-label').trim().toLowerCase() !== name) return 'blocked';
+          if (el.matches('details > summary')) {
+            if (el.parentElement.querySelector(':scope > summary') !== el) return 'blocked';
+            if (el.parentElement.open) return 'active';
+          } else {
+            const tab = el.matches('[role=tab]') && el.closest('[role=tablist]');
+            if (!tab && !el.matches('button[aria-expanded]')) return 'blocked';
+            const state = el.getAttribute(tab ? 'aria-selected' : 'aria-expanded');
+            const panel = document.getElementById(el.getAttribute('aria-controls') || '');
+            if (!['true','false'].includes(state) || !panel || panel === el) return 'blocked';
+            if (state === 'true') {
+              return !panel.closest('[aria-hidden=true]') && panel.checkVisibility({opacityProperty:true,visibilityProperty:true})
+                  && panel.getBoundingClientRect().height > 0 ? 'active' : 'waiting';
+            }
+          }
+          const run = '\(runID.uuidString)';
+          if (!\(press)) {
+            globalThis.candidate = {run, element:new WeakRef(el), time:performance.now()};
+            return 'ready';
+          }
+          const found = globalThis.candidate;
+          delete globalThis.candidate;
+          if (found?.run !== run || found.element.deref() !== el || performance.now() - found.time > 50) return 'blocked';
+          el.click();
+          return 'pressed';
+        })()
+        """
     }
 }

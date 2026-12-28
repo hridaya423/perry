@@ -26,6 +26,7 @@ actor BrowserLane {
         let session: String
         let epoch: Int
         let document: Int?
+        let metadata: Int?
     }
 
     private struct Attachment {
@@ -92,7 +93,7 @@ actor BrowserLane {
                     expecting: expectation(for: attachment, gate: gate)
                 )
             } catch let drift as PageDrift {
-                if gate != nil, drift != .metadata { throw BrowserError.interrupted(sent: 0, of: 1) }
+                if gate != nil, drift != .metadata || gate?.metadata != nil { throw BrowserError.interrupted(sent: 0, of: 1) }
                 if drift == .gone { markLost(run: run) }
                 mode = .fresh
             } catch BrowserError.chrome(let message) where Self.isLostSession(message) {
@@ -136,15 +137,16 @@ actor BrowserLane {
             guard let failure = outcome.failure else { return }
             guard let drift = failure as? PageDrift else { throw failure }
             drifts += 1
-            if drift != .metadata || drifts > Self.maxDrift {
+            if drift != .metadata || gate.metadata != nil || drifts > Self.maxDrift {
                 throw BrowserError.interrupted(sent: index, of: commands.count)
             }
         }
     }
 
-    func begin(run: UUID) async throws -> Gate {
+    func begin(run: UUID, pinMetadata: Bool = false) async throws -> Gate {
         let (attachment, _) = try await verified(run: run, .fresh)
-        return Gate(session: attachment.session, epoch: attachment.epoch, document: attachment.verified?.document)
+        return Gate(session: attachment.session, epoch: attachment.epoch, document: attachment.verified?.document,
+                    metadata: pinMetadata ? attachment.verified?.metadata : nil)
     }
 
     func session(run: UUID) async throws -> String {
@@ -197,7 +199,7 @@ actor BrowserLane {
     private func expectation(for attachment: Attachment, gate: Gate?) -> PageExpectation {
         PageExpectation(
             session: attachment.session, epoch: attachment.epoch,
-            metadata: attachment.verified?.metadata, document: gate?.document ?? attachment.verified?.document
+            metadata: gate?.metadata ?? attachment.verified?.metadata, document: gate?.document ?? attachment.verified?.document
         )
     }
 

@@ -6,8 +6,8 @@ import Foundation
 struct ToolMenu: Sendable {
     static let name = "more"
     static let core: Set<String> = ["ui.do", "screen.observe", "screen.zoom"]
-    /// `ui.do` does each of these.
-    private static let covered: Set<String> = ["ui.verifiedPlan", "app.launch"]
+    /// Covered by `ui.do` or reserved for prepared calls.
+    private static let covered: Set<String> = ["ui.verifiedPlan", "app.launch", "browser.follow"]
     /// Below this a menu costs more than it saves.
     private static let smallest = 12
 
