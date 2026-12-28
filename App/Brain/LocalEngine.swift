@@ -156,7 +156,6 @@ final class LocalEngine {
 
     private func boot(lane: Lane, model: Model, sleepIdleSeconds: Int?, exitAfterIdle: Duration?) async throws -> Endpoint {
         stop()
-        reapStale()
         guard let port = freePort() else { throw EngineError.noFreePort }
         let key = Self.randomKey()
         let keyFile = directory.appendingPathComponent("api-key")
@@ -338,6 +337,7 @@ final class LocalEngine {
         deferredEviction = nil
         loaded = nil
         if process?.isRunning == true { process?.terminate() }
+        if process == nil { reapStale() }
         process = nil
         endpoint = nil
         lane = nil
