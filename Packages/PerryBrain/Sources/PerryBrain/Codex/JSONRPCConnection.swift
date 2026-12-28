@@ -32,7 +32,7 @@ struct JSONLineBuffer {
 
     mutating func append(_ data: Data, onLine: (Data) -> Void) {
         var start = data.startIndex
-        while let newline = data[start...].firstIndex(of: 0x0A) {
+        while let newline = data.range(of: Data([0x0A]), in: start..<data.endIndex)?.lowerBound {
             partial.append(data[start..<newline])
             onLine(partial)
             partial = Data()
