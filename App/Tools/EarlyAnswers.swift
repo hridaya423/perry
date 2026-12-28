@@ -8,6 +8,7 @@ final class EarlyAnswers<Question: Equatable & Sendable, Answer: Sendable>: Send
         let question: Question
         let asked: ContinuousClock.Instant
         let answer: Task<Answer, Never>
+        var isReady = false
     }
 
     static var life: Duration { .seconds(15) }
@@ -25,11 +26,15 @@ final class EarlyAnswers<Question: Equatable & Sendable, Answer: Sendable>: Send
         }
         guard let answer else { return }
         await Self.wait(for: answer)
+        last.withLock { entry in
+            if entry?.answer == answer { entry?.isReady = true }
+        }
     }
 
-    /// Nil when this question was not asked early. Waits if the answer is still on its way.
-    func answer(to question: Question, within life: Duration = EarlyAnswers.life) async -> Answer? {
+    /// A matching reply, optionally skipping questions that are still in flight.
+    func answer(to question: Question, within life: Duration = EarlyAnswers.life, onlyIfReady: Bool = false) async -> Answer? {
         guard let entry = last.withLock({ $0 }), entry.question == question, !entry.answer.isCancelled,
+              !onlyIfReady || entry.isReady,
               entry.asked.duration(to: .now) < life else { return nil }
         return await Self.wait(for: entry.answer)
     }
