@@ -540,15 +540,15 @@ enum WindowEyes {
 
     private static let readLimit: Duration = .milliseconds(800)
 
-    /// Reads the text and asks the model at the same time, so neither waits for the other. Text wins when it matches.
+    /// The picture stays on this Mac when its text already identifies the target.
     static func search(_ goal: String, in image: CGImage, text: Task<[SeenText], Never>, size: CGSize, provider: (any ModelProvider)?) async -> Found? {
-        async let looked = provider == nil ? nil : see(goal, in: image, size: size, provider: provider!)
         // Where macOS can't read the picture it takes many seconds to say so, and nothing found by eye is safe to press unread.
         guard let text = await within(readLimit, { await text.value }) else { return nil }
         if let match = named(goal, in: text) {
             return Found(point: CGPoint(x: match.box.midX, y: match.box.midY), name: match.text, how: "named")
         }
-        guard let found = await looked, isSafe(found, in: text, size: size) else { return nil }
+        guard let provider, !Task.isCancelled, let found = await see(goal, in: image, size: size, provider: provider),
+              isSafe(found, in: text, size: size) else { return nil }
         return found
     }
 

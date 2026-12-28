@@ -70,4 +70,15 @@ final class WindowEyesTests: XCTestCase {
         XCTAssertFalse(WindowEyes.isSafe(.init(point: CGPoint(x: 1000, y: 100), name: nil, how: "agreed"), in: text, size: size))
         XCTAssertTrue(WindowEyes.isSafe(.init(point: CGPoint(x: 100, y: 100), name: "Memory tab", how: "agreed"), in: text, size: size))
     }
+
+    func testLocalMatchKeepsThePictureOnTheMac() async throws {
+        let words = [word("Memory", x: 50)]
+        let text = Task { words }
+        _ = await text.value
+        let found = await WindowEyes.search("click Memory", in: try blank(), text: text, size: size, provider: Scripted { _ in
+            XCTFail("Sent a window picture for a label the Mac already found")
+            return ("none", .zero)
+        })
+        XCTAssertEqual(found?.point, CGPoint(x: 70, y: 17))
+    }
 }
