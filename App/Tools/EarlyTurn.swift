@@ -1,15 +1,28 @@
 import Foundation
 import PerryBrain
+import PerryGuide
 import os
 
 /// The main brain's first move, asked for while the user was still talking. It stands in for the first request of the run that follows.
 final class EarlyTurn: Sendable {
     struct Question: Equatable, Sendable {
         let goal: String
-        let done: [String]
+        let done: [EarlySteps.Done]
+        let provider: ProviderID
+        let observationID: String
         let threadID: UUID
         let processID: pid_t?
         let windowID: Int64?
+
+        init(goal: String, done: [EarlySteps.Done], provider: ProviderID, threadID: UUID, observation: GuideObservation) {
+            self.goal = goal
+            self.done = done
+            self.provider = provider
+            self.threadID = threadID
+            observationID = observation.observationID
+            processID = observation.processID
+            windowID = observation.windowID
+        }
     }
 
     /// What the brain was told besides the conversation. The rest of the run tells it the same, so a provider can reuse what it has read.
@@ -20,13 +33,15 @@ final class EarlyTurn: Sendable {
     }
 
     let opening: Opening
+    let lastMessage: ModelMessage?
     private let events: OSAllocatedUnfairLock<AsyncThrowingStream<ModelEvent, Error>?>
 
     /// Set when the brain runs its tools itself.
     fileprivate let tools: HeldTools?
 
-    init(opening: Opening, events: AsyncThrowingStream<ModelEvent, Error>, tools: HeldTools? = nil) {
+    init(opening: Opening, lastMessage: ModelMessage?, events: AsyncThrowingStream<ModelEvent, Error>, tools: HeldTools? = nil) {
         self.opening = opening
+        self.lastMessage = lastMessage
         self.tools = tools
         self.events = .init(uncheckedState: events)
     }
@@ -91,7 +106,14 @@ struct EarlyTurnProvider: ModelProvider {
     private func replay(_ request: ModelRequest, _ executeTool: ToolExecutionHandler? = nil, orAsk ask: @escaping @Sendable () -> AsyncThrowingStream<ModelEvent, Error>) -> AsyncThrowingStream<ModelEvent, Error> {
         // Once something was done, the brain has to hear about it.
         let isFirst = !request.messages.contains { if case .toolResult = $0 { true } else { false } }
-        guard let early = turn.take(), isFirst else { return ask() }
+        guard !Task.isCancelled else {
+            turn.tools?.drop()
+            return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
+        }
+        guard let early = turn.take(), isFirst, request.messages.last == turn.lastMessage else {
+            turn.tools?.drop()
+            return ask()
+        }
         PerfMark.mark("turn.early")
         if let executeTool { turn.tools?.run(with: executeTool) }
         return AsyncThrowingStream { continuation in

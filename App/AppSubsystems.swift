@@ -241,6 +241,7 @@ final class AppSubsystems {
                     let threadID = self.homeController.spokenThread(for: .init(observation.processID, observation.windowID))
                     await self.agentCoordinator.askAhead(goal, after: done, observation: observation, skill: self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID), threadID: threadID)
                 },
+                discardAhead: { [unowned self] in self.agentCoordinator.discardAhead() },
                 lookFor: { step, hint in
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.lookFor(step, hint: hint)

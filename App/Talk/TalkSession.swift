@@ -70,6 +70,7 @@ final class TalkSession: ObservableObject {
         var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Bool)?
         /// Asks the main brain for its first move, which waits until the user lets go.
         var askAhead: ((_ heard: String, _ done: [EarlySteps.Done], GuideObservation) async -> Void)?
+        var discardAhead: (() -> Void)?
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         var stopLookingEarly: (() -> Void)?
@@ -567,6 +568,7 @@ final class TalkSession: ObservableObject {
         planned = ""
         plans = 0
         asks = 0
+        services.discardAhead?()
         QuickPick.forgetRehearsal()
     }
 
