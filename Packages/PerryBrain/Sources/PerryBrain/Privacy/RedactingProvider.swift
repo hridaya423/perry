@@ -46,7 +46,8 @@ struct RedactingProvider: ProviderDecorator {
         let redactor = vaults.redactor(for: request.conversationKey)
         let events = base.stream(Self.redacted(request, with: redactor), executeTool: { call in
             var result = try await executeTool(ToolCall(id: call.id, name: call.name, arguments: redactor.restore(call.arguments)))
-            result.content = result.content.map { Self.redact($0, with: redactor) }
+            let matchers = NameMatchers()
+            result.content = result.content.map { Self.redact($0, with: redactor, matchers: matchers) }
             return result
         }, overlaps: { call in
             overlaps(ToolCall(id: call.id, name: call.name, arguments: redactor.restore(call.arguments)))
@@ -56,31 +57,33 @@ struct RedactingProvider: ProviderDecorator {
 
     static func redacted(_ request: ModelRequest, with redactor: Redactor) -> ModelRequest {
         var request = request
+        let matchers = NameMatchers()
+        func redacted(_ text: String) -> String { redactor.redact(text, matchers: matchers) }
         let (stable, reference) = request.splitSystem()
         if reference.isEmpty, !request.system.contains(ModelRequest.referenceMarker) {
-            request.system = [redactor.redact(request.system), PersonalDetails.note].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            request.system = [redacted(request.system), PersonalDetails.note].filter { !$0.isEmpty }.joined(separator: "\n\n")
         } else {
-            let policy = [redactor.redact(stable), PersonalDetails.note].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            request.system = [policy, ModelRequest.referenceMarker, redactor.redact(reference)].filter { !$0.isEmpty }.joined(separator: "\n")
+            let policy = [redacted(stable), PersonalDetails.note].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            request.system = [policy, ModelRequest.referenceMarker, redacted(reference)].filter { !$0.isEmpty }.joined(separator: "\n")
         }
         request.messages = request.messages.map { message in
             switch message {
             case .user(let parts):
-                .user(parts.map { redact($0, with: redactor) })
+                .user(parts.map { redact($0, with: redactor, matchers: matchers) })
             case .context(let parts):
-                .context(parts.map { redact($0, with: redactor) })
+                .context(parts.map { redact($0, with: redactor, matchers: matchers) })
             case .assistant(let text, let calls):
-                .assistant(text: redactor.redact(text), toolCalls: calls.map { ToolCall(id: $0.id, name: $0.name, arguments: redactor.redact($0.arguments)) })
+                .assistant(text: redacted(text), toolCalls: calls.map { ToolCall(id: $0.id, name: $0.name, arguments: $0.arguments.mapStrings(redacted)) })
             case .toolResult(let id, let parts, let isError):
-                .toolResult(callID: id, content: parts.map { redact($0, with: redactor) }, isError: isError)
+                .toolResult(callID: id, content: parts.map { redact($0, with: redactor, matchers: matchers) }, isError: isError)
             }
         }
         return request
     }
 
-    static func redact(_ part: ModelContentPart, with redactor: Redactor) -> ModelContentPart {
+    static func redact(_ part: ModelContentPart, with redactor: Redactor, matchers: NameMatchers) -> ModelContentPart {
         guard case .text(let text) = part else { return part }
-        return .text(redactor.redact(text))
+        return .text(redactor.redact(text, matchers: matchers))
     }
 
     static func restoring(_ events: AsyncThrowingStream<ModelEvent, Error>, with redactor: Redactor) -> AsyncThrowingStream<ModelEvent, Error> {
