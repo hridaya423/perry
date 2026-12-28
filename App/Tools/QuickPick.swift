@@ -423,7 +423,7 @@ enum QuickPick {
     static func choose(
         _ goal: String, hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, eyes: (any ModelProvider)? = nil
     ) async -> Choice? {
-        PerfMark.write("quick.begin", runID: runID)
+        PerfMark.mark("quick.begin", runID: runID)
         if let launch = launch(goal) {
             PerfMark.write("quick.app", runID: runID)
             return launch

@@ -344,6 +344,7 @@ final class DictationController {
         finishCancellationWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, self.recognitionGate.generation == generation else { return }
+            PerfMark.mark(self.latestPartial == nil ? "speech.timeout.empty" : "speech.timeout.partial")
             if let partial = self.latestPartial {
                 self.deliverTranscript(partial, generation: generation, confirmed: false)
             } else {

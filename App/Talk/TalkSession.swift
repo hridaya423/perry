@@ -752,7 +752,7 @@ final class TalkSession: ObservableObject {
                 guide.start(accepted, spatial, guide.full)
                 return
             }
-            PerfMark.write("voice.routed", runID: runID)
+            PerfMark.mark("voice.routed", runID: runID)
             let run = services.run(accepted, spatial)
             presentationTask = run.completion
             sessionController.updateTalk { $0.threadID = run.threadID }
