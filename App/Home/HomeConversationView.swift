@@ -35,9 +35,9 @@ struct HomeConversationView: View {
                                 .background(PerryTheme.Colors.veil(0.09), in: RoundedRectangle(cornerRadius: PerryTheme.Radius.card, style: .continuous))
                                 .frame(maxWidth: .infinity, alignment: .trailing)
                             if !turn.answer.isEmpty {
-                                ConversationAnswer(text: turn.answer)
+                                ConversationAnswer(text: turn.answer, streaming: latest && isWorking)
                                     .textSelection(.enabled)
-                                    .lineSpacing(4)
+                                    .lineSpacing(ConversationAnswer.lineSpacing)
                             }
                             if let reason = turn.failureReason {
                                 StatusLabel(reason, .attention)
@@ -409,24 +409,143 @@ struct ConversationAnswer: View {
     enum Part: Equatable {
         case text(AttributedString)
         case code(String)
+        case streamed([Piece])
     }
 
     let text: String
+    var streaming = false
     @State private var parts: [Part] = []
+    @State private var latest: String?
+    @State private var parsing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(parts.indices, id: \.self) { index in
                 switch parts[index] {
                 case .text(let formatted): Text(formatted)
+                case .streamed(let pieces): StreamedText(pieces: pieces)
                 case .code(let code): CodeBlock(code: code)
                 }
             }
         }
-        .task(id: text) { parts = Self.parts(text) }
+        .task(id: Source(text: text, pieced: pieced)) {
+            latest = pieced ? text : nil
+            if !pieced {
+                parts = Self.parts(text)
+            } else if !parsing {
+                parsing = true
+                parseLatest()
+            }
+        }
     }
 
-    static func parts(_ source: String) -> [Part] {
+    // Shorter answers gain little from being cut, so they render as they do when finished.
+    static let piecedLength = 1500
+    private var pieced: Bool { streaming && text.utf8.count >= Self.piecedLength }
+
+    private struct Source: Equatable {
+        let text: String
+        let pieced: Bool
+    }
+
+    // Not tied to .task: a parse slower than the stream would be cancelled by every update and never show.
+    private func parseLatest() {
+        guard let source = latest else { return parsing = false }
+        Task {
+            let parsed = await Task.detached(priority: .userInitiated) { Self.streamedParts(source) }.value
+            guard latest == source else { return parseLatest() }
+            _ = Self.breakGaps  // measured here, outside a view update
+            parts = parsed
+            parsing = false
+        }
+    }
+
+    nonisolated static func streamedParts(_ source: String) -> [Part] {
+        parts(source).map { part in
+            if case .text(let formatted) = part { return .streamed(pieces(formatted)) }
+            return part
+        }
+    }
+
+    struct Piece: Equatable, Identifiable {
+        // Where the piece starts, so a selection never moves to other text when the cut moves.
+        let id: Int
+        let text: AttributedString
+        /// Line breaks removed before this piece: 0, 1, or 2 for a blank line.
+        let breaks: Int
+        // Comparing AttributedStrings on the main thread cost as much as the layout it saved.
+        private let hash: Int
+
+        init(id: Int, text: AttributedString, breaks: Int) {
+            self.id = id
+            self.text = text
+            self.breaks = breaks
+            hash = text.hashValue
+        }
+
+        static func == (left: Piece, right: Piece) -> Bool { left.hash == right.hash && left.breaks == right.breaks }
+    }
+
+    static let lineSpacing: CGFloat = 4
+
+    /// The height each removed run of line breaks took, read from SwiftUI so that it follows the system font.
+    static let breakGaps: [CGFloat] = {
+        func height(_ text: String) -> CGFloat {
+            NSHostingView(rootView: Text(text).lineSpacing(lineSpacing).fixedSize()).fittingSize.height
+        }
+        let line = height("a")
+        return [0, height("a\nb") - 2 * line, height("a\n\nb") - 2 * line]
+    }()
+
+    /// Cuts streamed text at line breaks so that only the unfinished last line is laid out again.
+    nonisolated static func pieces(_ text: AttributedString, sealedLength: Int = 2000) -> [Piece] {
+        let characters = text.characters
+        var pieces: [Piece] = []
+        var start = characters.startIndex
+        var breaks = 0
+        var last: (end: AttributedString.Index, next: AttributedString.Index, breaks: Int)?
+        var length = 0
+        var index = start
+        func piece(_ slice: AttributedSubstring) -> Piece {
+            Piece(id: characters.distance(from: characters.startIndex, to: slice.startIndex), text: AttributedString(slice), breaks: breaks)
+        }
+        while index < characters.endIndex {
+            guard characters[index] == "\n" else {
+                characters.formIndex(after: &index)
+                length += 1
+                continue
+            }
+            var next = characters.index(after: index)
+            var run = 1
+            if next < characters.endIndex, characters[next] == "\n" {
+                characters.formIndex(after: &next)
+                run = 2
+            }
+            if index > start, characters[characters.index(before: index)] != "\n",
+               next < characters.endIndex, characters[next] != "\n" {
+                if length >= sealedLength {
+                    pieces.append(piece(text[start..<index]))
+                    start = next
+                    breaks = run
+                    length = 0
+                    last = nil
+                } else {
+                    last = (index, next, run)
+                }
+            }
+            length += characters.distance(from: index, to: next)
+            index = next
+        }
+        if let last {
+            pieces.append(piece(text[start..<last.end]))
+            start = last.next
+            breaks = last.breaks
+        }
+        pieces.append(piece(text[start...]))
+        return pieces
+    }
+
+    nonisolated static func parts(_ source: String) -> [Part] {
         var parts: [Part] = []
         var prose: [Substring] = []
         var code: [Substring]?
@@ -455,7 +574,7 @@ struct ConversationAnswer: View {
         return parts
     }
 
-    static func format(_ source: String) -> AttributedString {
+    nonisolated static func format(_ source: String) -> AttributedString {
         guard let parsed = try? AttributedString(markdown: source, options: .init(interpretedSyntax: .full)) else {
             return AttributedString(source)
         }
@@ -513,6 +632,26 @@ struct ConversationAnswer: View {
             output += fragment
         }
         return output
+    }
+}
+
+private struct StreamedText: View {
+    let pieces: [ConversationAnswer.Piece]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(pieces) { piece in
+                PieceText(piece: piece).equatable()
+            }
+        }
+    }
+}
+
+private struct PieceText: View, Equatable {
+    let piece: ConversationAnswer.Piece
+
+    var body: some View {
+        Text(piece.text).padding(.top, ConversationAnswer.breakGaps[piece.breaks])
     }
 }
 

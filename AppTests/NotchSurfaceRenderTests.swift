@@ -15,6 +15,17 @@ final class NotchSurfaceRenderTests: XCTestCase {
         XCTAssertEqual(String(answer.characters), "Invoice and Docs and App")
     }
 
+    func testStreamedPiecesLoseNoTextOrSpacing() {
+        for source in ["one", "one\n", "one\ntwo\n\nthree", "one\n\n\nend", "a\n\nb\n\n", "\n\nlead\nx"] {
+            for sealed in [1, 2000] {
+                let pieces = ConversationAnswer.pieces(AttributedString(source), sealedLength: sealed)
+                let rejoined = pieces.map { String(repeating: "\n", count: $0.breaks) + String($0.text.characters) }
+                XCTAssertEqual(rejoined.joined(), source)
+                XCTAssertTrue(pieces.dropLast().allSatisfy { $0.text.characters.last != "\n" }, source)
+            }
+        }
+    }
+
     func testTheCameraHidesNoWordsOfThePill() {
         func height(_ words: String, top: CGFloat) -> CGFloat {
             NSHostingView(rootView: NotchPill(content: .init(voice: words, isVoiceOn: true), top: top, minWidth: 277)).fittingSize.height
