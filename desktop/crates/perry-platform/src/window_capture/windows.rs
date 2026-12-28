@@ -17,7 +17,6 @@ use ::windows::Win32::Graphics::Direct3D11::{
 use ::windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use ::windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use ::windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use ::windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use ::windows::core::{Interface, factory};
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
@@ -92,8 +91,7 @@ fn read_texture(
 
 fn capture_window(window_id: u64) -> ServiceResult<CapturedImage> {
     let _physical = PhysicalPixels::enter();
-    // SAFETY: joins this capture thread to the multithreaded apartment; WinRT objects below live on it.
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    crate::com::keep_open();
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(failed)?;
     // SAFETY: the handle was validated by `native_window` just before; a window closed since makes this fail.
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window_handle(window_id)) }.map_err(failed)?;
@@ -153,6 +151,7 @@ impl SystemWindowCapture {
 
 impl WindowCapture for SystemWindowCapture {
     fn can_capture(&self) -> bool {
+        crate::com::keep_open();
         GraphicsCaptureSession::IsSupported().unwrap_or(false)
     }
 

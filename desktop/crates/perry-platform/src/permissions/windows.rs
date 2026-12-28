@@ -141,6 +141,7 @@ impl PermissionProbe for WindowsPermissionProbe {
     }
 
     fn check_screen_recording(&self) -> PermissionStatus {
+        crate::com::keep_open();
         if GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             consent("graphicsCaptureProgrammatic", "LetAppsAccessGraphicsCaptureProgrammatic")
         } else {

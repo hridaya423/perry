@@ -10,6 +10,8 @@ pub mod auth_session;
 pub mod calendar;
 pub mod child_process;
 pub mod clipboard;
+#[cfg(windows)]
+mod com;
 pub mod claude_release;
 pub mod code_identity;
 pub mod deep_links;

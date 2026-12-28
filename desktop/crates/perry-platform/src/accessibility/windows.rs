@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use ::windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use ::windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use ::windows::Win32::System::Threading::GetCurrentThreadId;
 use ::windows::Win32::UI::Accessibility::{
     CUIAutomation, ExpandCollapseState_Expanded, HWINEVENTHOOK, IUIAutomation, IUIAutomation2, IUIAutomationElement,
@@ -47,10 +47,9 @@ struct Uia {
 fn start_worker() -> ServiceResult<JobQueue<Uia>> {
     JobQueue::start("perry-ui-automation", CALL_TIMEOUT, || {
         let physical = PhysicalPixels::enter();
-        // SAFETY: joins this thread to the multithreaded apartment for its whole life; every COM object is created
-        // and released on this thread.
+        crate::com::keep_open();
+        // SAFETY: every COM object is created and released on this thread.
         let automation: IUIAutomation = unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(failed)?
         };
         if let Ok(timeouts) = automation.cast::<IUIAutomation2>() {
