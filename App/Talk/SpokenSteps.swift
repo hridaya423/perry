@@ -223,9 +223,11 @@ struct SpokenSteps: Equatable {
     }
 
     static func same(_ one: String, _ other: String) -> Bool {
-        func bare(_ step: String) -> String { words(step).filter { !articles.contains($0) }.joined() }
+        func bare(_ step: String) -> [String] { words(step).filter { !articles.contains($0) } }
         let one = bare(one), other = bare(other)
-        return one == other || (QuickPick.sound(one).count > 2 && QuickPick.sound(one) == QuickPick.sound(other))
+        if one.joined() == other.joined() { return true }
+        guard let sounds = QuickPick.sounds(one.joined(separator: " ")) else { return false }
+        return sounds == QuickPick.sounds(other.joined(separator: " "))
     }
 
     private static func isUnfinished(_ step: String) -> Bool {

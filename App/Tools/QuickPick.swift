@@ -110,8 +110,8 @@ enum QuickPick {
 
     /// "Disc" for Disk. Only tabs and list rows, where pressing the wrong one of two similar names does no harm.
     static func pageThatSoundsLike(_ goal: String, in controls: [VerifiedControl]) -> Int? {
-        guard let wanted = bareNames(goal).last.map({ sound(PreparedText.key($0)) }), wanted.count >= 3 else { return nil }
-        let alike = controls.indices.filter { sound(spokenLabel(controls[$0].label)) == wanted }
+        guard let wanted = bareNames(goal).last.flatMap({ sounds(PreparedText.key($0)) }) else { return nil }
+        let alike = controls.indices.filter { sounds(spokenLabel(controls[$0].label)) == wanted }
         guard alike.count == 1, ["AXRadioButton", "AXRow"].contains(controls[alike[0]].role),
               !SpokenSteps.isConsequential(controls[alike[0]].label) else { return nil }
         return alike[0]
@@ -172,13 +172,19 @@ enum QuickPick {
 
     /// Speech recognition can hear "open Clock" as "open Clark". The one installed app that sounds the same is what was meant.
     static func appThatSoundsLike(_ goal: String, installed: @autoclosure () -> [URL]) -> URL? {
-        guard let wanted = appName(in: goal).map(sound), wanted.count >= 3 else { return nil }
-        let alike = installed().filter { sound(PreparedText.key($0.deletingPathExtension().lastPathComponent)) == wanted }
+        guard let wanted = appName(in: goal).flatMap(sounds) else { return nil }
+        let alike = installed().filter { sounds(PreparedText.key($0.deletingPathExtension().lastPathComponent)) == wanted }
         return Set(alike.map(\.lastPathComponent)).count == 1 ? alike[0] : nil
     }
 
+    /// Ignoring word boundaries makes “work account” sound like “Keynote”.
+    static func sounds(_ name: String) -> [String]? {
+        let words = name.split(separator: " ").map { sound(String($0)) }
+        return words.joined().count >= 3 ? words : nil
+    }
+
     /// Consonants only, spelled one way. An R before another consonant is mostly heard as part of the vowel.
-    static func sound(_ name: String) -> String {
+    private static func sound(_ name: String) -> String {
         let spelled: String
         if name.utf8.allSatisfy({ (32...126).contains($0) }) {
             var letters = name[...]
