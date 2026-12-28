@@ -212,19 +212,24 @@ struct BrowserTools {
             },
             BrowserTool(
                 name: "browser.wait",
-                description: "Wait until the page has loaded and, if given, a CSS selector exists or some text appears. Up to 30 seconds. It reacts to page changes as they happen. pageLoaded: false returns as soon as the selector or text is there, without waiting for the load event, so you can act earlier.",
+                description: "Wait up to 30 seconds for page load and all supplied conditions. Use anyText for alternative outcomes such as success or failure. It returns the first listed match. Set pageLoaded to false to act as soon as the conditions match.",
                 properties: [
                     "selector": Self.string("CSS selector"), "text": Self.string("Text to wait for"), "seconds": Self.number,
-                    "pageLoaded": .object(["type": .string("boolean"), "description": .string("Default true. false: don't require the page's load event; needs selector or text.")]),
+                    "anyText": .object([
+                        "type": .string("array"), "items": .object(["type": .string("string")]),
+                        "description": .string("One or more case-sensitive substrings to look for instead of text."),
+                    ]),
+                    "pageLoaded": .object(["type": .string("boolean"), "description": .string("Defaults to true. Turning it off requires selector, text or anyText.")]),
                 ],
                 readOnly: true
             ) { arguments, run in
                 let seconds = max(0, min(30, arguments["seconds"]?.doubleValue ?? 10))
-                let ready = try await Self.waitUntil(
-                    selector: arguments["selector"]?.stringValue, text: arguments["text"]?.stringValue,
+                let found = try await Self.waitUntil(
+                    selector: arguments["selector"]?.stringValue, text: arguments["text"]?.stringValue, anyText: try Self.anyText(arguments),
                     requireLoad: arguments["pageLoaded"]?.boolValue ?? true, seconds: seconds, lane: lane, run: run
                 )
-                return [.text(ready ? "ready" : "still waiting after \(Int(seconds)) s")]
+                if let label = found.stringValue { return [.text("ready: \(label)")] }
+                return [.text(found.boolValue == true ? "ready" : "still waiting after \(Int(seconds)) s")]
             },
             BrowserTool(
                 name: "browser.dialog",
@@ -319,6 +324,17 @@ struct BrowserTools {
         String(decoding: (try? JSONEncoder().encode(value)) ?? Data(), as: UTF8.self)
     }
 
+    private static func anyText(_ arguments: JSONValue) throws -> [String]? {
+        guard let value = arguments["anyText"], value != .null else { return nil }
+        let items = value.arrayValue ?? []
+        let labels = items.compactMap(\.stringValue)
+        guard !labels.isEmpty, labels.count == items.count, !labels.contains("") else {
+            throw BrowserError.chrome("anyText must be a list of one or more non-empty strings.")
+        }
+        guard (arguments["text"] ?? .null) == .null else { throw BrowserError.chrome("Give text or anyText, not both.") }
+        return labels
+    }
+
     private static func navigate(_ url: String, lane: BrowserLane, run: UUID) async throws -> String {
         let result = try await lane.command("Page.navigate", ["url": .string(url)], run: run, timeout: .seconds(30))
         if let failure = result["errorText"]?.stringValue { throw BrowserError.chrome("The page didn’t load: \(failure)") }
@@ -332,48 +348,60 @@ struct BrowserTools {
         ["context was destroyed", "navigated or closed", "cannot find context"].contains { message.localizedCaseInsensitiveContains($0) }
     }
 
-    /// Resolves true as soon as the page satisfies the predicate. The first read is immediate; after that a
-    /// MutationObserver plus the page's own readystatechange and load events re-test it, so there is no polling
-    /// interval. If a navigation destroys the page the observer lives in, it is installed again in the new document.
+    /// Resolves as soon as the page satisfies the predicate: true, or the first of anyText on the page. False on
+    /// timeout. The first read is immediate; after that a MutationObserver plus the page's own readystatechange
+    /// and load events re-test it, so there is no polling interval. If a navigation destroys the page the observer
+    /// lives in, it is installed again in the new document.
     static func waitUntil(
         selector: String?,
         text: String?,
+        anyText: [String]? = nil,
         requireLoad: Bool,
         seconds: Double,
         lane: BrowserLane,
         run: UUID,
         verification: BrowserLane.Verification = .fresh
-    ) async throws -> Bool {
-        let hasTarget = selector != nil || text != nil
+    ) async throws -> JSONValue {
+        let hasTarget = selector != nil || text != nil || anyText != nil
         let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
         var mode = verification
         while true {
             let remaining = max(0, ContinuousClock.now.duration(to: deadline) / .milliseconds(1))
-            let script = waitScript(selector: selector, text: text, requireLoad: requireLoad || !hasTarget, milliseconds: Int(remaining))
+            let script = waitScript(selector: selector, text: text, anyText: anyText, requireLoad: requireLoad || !hasTarget, milliseconds: Int(remaining))
             do {
                 let result = try await evaluate(script, lane: lane, run: run, verification: mode, timeout: .milliseconds(Int(remaining)) + .seconds(5))
-                guard result.boolValue == true else { return false }
+                if let anyText {
+                    guard let label = result.stringValue, anyText.contains(label) else { return .bool(false) }
+                } else if result.boolValue != true {
+                    return .bool(false)
+                }
                 if hasTarget { _ = try await lane.currentTab(run: run) }
-                return true
+                return result
             } catch BrowserError.chrome(let message) where isLostContext(message) {
-                if remaining <= 0 { return false }
+                if remaining <= 0 { return .bool(false) }
                 mode = .fresh
                 try await Task.sleep(for: .milliseconds(20))
             }
         }
     }
 
-    static func waitScript(selector: String?, text: String?, requireLoad: Bool, milliseconds: Int) -> String {
+    static func waitScript(selector: String?, text: String?, anyText: [String]? = nil, requireLoad: Bool, milliseconds: Int) -> String {
         """
         new Promise(function (resolve) {
           var requireLoad = \(requireLoad), selector = \(selector.map(literal) ?? "null"), text = \(text.map(literal) ?? "null");
+          var anyText = \(anyText.map { "[" + $0.map(literal).joined(separator: ",") + "]" } ?? "null");
           function ready() {
             if (requireLoad && document.readyState !== 'complete') return false;
             if (selector !== null && !document.querySelector(selector)) return false;
             if (text !== null && !(document.body && document.body.innerText.includes(text))) return false;
+            if (anyText !== null) {
+              var shown = document.body ? document.body.innerText : '';
+              return anyText.find(function (label) { return shown.includes(label); }) || false;
+            }
             return true;
           }
-          if (ready()) { resolve(true); return; }
+          var found = ready();
+          if (found) { resolve(found); return; }
           var finished = false, due = 0, trailing = null, clock = null;
           // Chrome holds setTimeout to about once a second in a hidden tab; the Atomics.waitAsync timeout is exempt.
           function later(milliseconds, then) {
@@ -406,12 +434,13 @@ struct BrowserTools {
             if (finished) return;
             var now = performance.now();
             // One text check per 30 ms on average, two back to back: a hidden tab's timers are late even when exempt.
-            if (text !== null && due - now > 30) {
+            if ((text !== null || anyText !== null) && due - now > 30) {
               if (trailing === null) trailing = later(due - now - 30, function () { trailing = null; check(); });
               return;
             }
             due = Math.max(due, now) + 30;
-            if (ready()) finish(true);
+            var found = ready();
+            if (found) finish(found);
           }
           var observer = new MutationObserver(check);
           observer.observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
