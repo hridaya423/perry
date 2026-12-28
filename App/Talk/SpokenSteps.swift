@@ -42,6 +42,21 @@ struct SpokenSteps: Equatable {
         }
     }
 
+    /// A typed path must name every destination. Speech can omit a verb or use a sound-alike.
+    static func navigation(_ goal: String) -> [String]? {
+        guard goal.utf8.count <= VerifiedPlanCompiler.maxGoalBytes, !goal.contains(where: \.isNewline),
+              !goal.contains("?"), !takesBack(goal), !isConsequential(goal) else { return nil }
+        let parts = QuickPick.spokenGoal(goal).split(separator: #/ *,? +(?:and +then|then|and) +| *, +/#, omittingEmptySubsequences: false)
+        guard (2...VerifiedPlan.maxSteps).contains(parts.count) else { return nil }
+        var names: [String] = []
+        for part in parts {
+            guard let match = part.wholeMatch(of: #/(?:go to|switch to|click|press|tap|select|choose) ([\p{L}\p{N}][\p{L}\p{N} _-]*)/#),
+                  !QuickPick.opens(String(part)), QuickPick.eligible(String(part)) else { return nil }
+            names.append(String(match.1))
+        }
+        return names
+    }
+
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
 
     /// People wrap a request in words that ask for nothing, and say one step many ways. "I mean, can you go to my browser, uh, pull up X"
