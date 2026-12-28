@@ -749,7 +749,7 @@ final class AgentCoordinator: ObservableObject {
         var messages = prepared.messages
         turn.maintenance = prepared.maintenance
         if !opening.context.isEmpty {
-            messages.insert(.user([.text(opening.context.joined(separator: "\n\n"))]), at: messages.count - 1)
+            messages.insert(.context([.text(opening.context.joined(separator: "\n\n"))]), at: messages.count - 1)
         }
         let receiptGoal: String? = foregroundDoTask ? goal : nil
         if selected.capabilities.contains(.tools) {
@@ -826,7 +826,7 @@ final class AgentCoordinator: ObservableObject {
         messages[messages.count - 1] = .user([.text(goal)] + opening.images.map { .image(data: $0.data, mimeType: $0.mimeType) })
         let words = goal == goal.lowercased() ? ["The user's words were just heard, without capitals or punctuation. Put those in anything you type for them, with names and titles written as such."] : []
         opening = .init(system: opening.system, context: opening.context + words, images: opening.images)
-        messages.insert(.user([.text(opening.context.joined(separator: "\n\n"))]), at: messages.count - 1)
+        messages.insert(.context([.text(opening.context.joined(separator: "\n\n"))]), at: messages.count - 1)
         guard !Task.isCancelled, let request = try? await AgentLoop.firstRequest(
             system: opening.system, messages: messages, host: host, surface: .talk, provider: selected, tier: .fast, conversationKey: thread.id.uuidString
         ) else { return nil }

@@ -54,6 +54,9 @@ public enum ModelContentPart: Sendable, Equatable {
 
 public enum ModelMessage: Sendable, Equatable {
     case user([ModelContentPart])
+    /// What Perry knows about this moment, such as what is on the screen. It goes with the current question and is
+    /// never the user's words. HTTP services receive it as a user message of its own.
+    case context([ModelContentPart])
     case assistant(text: String, toolCalls: [ToolCall])
     case toolResult(callID: String, content: [ModelContentPart], isError: Bool)
 }
@@ -280,6 +283,8 @@ extension ModelRequest {
             case .toolResult(let id, let content, _):
                 size += id.utf8.count
                 parts = content
+            case .context(let context):
+                parts = context
             }
             for part in parts {
                 switch part {

@@ -95,7 +95,7 @@ final class AcpAgentProviderTests: XCTestCase {
             for (index, text) in history.enumerated() {
                 messages.append(index.isMultiple(of: 2) ? .user([.text(text)]) : .assistant(text: text, toolCalls: []))
             }
-            messages.append(.user([.text(question)]))
+            messages += [.context([.text("screen")]), .user([.text(question)])]
             var text = ""
             for try await event in provider.stream(ModelRequest(messages: messages, conversationKey: key)) {
                 if case .textDelta(let delta) = event { text += delta }
@@ -106,10 +106,10 @@ final class AcpAgentProviderTests: XCTestCase {
         let other = try await ask("b", [], "pear")
         let followUp = try await ask("a", ["apple", first], "plum")
         let changed = try await ask("a", ["plum", "an answer this session never gave"], "fig")
-        XCTAssertEqual(first, "s1:apple")
-        XCTAssertEqual(other, "s2:pear")
-        XCTAssertEqual(followUp, "s1:plum")
-        XCTAssertTrue(changed.hasPrefix("s3:Earlier in this conversation:"), changed)
+        XCTAssertEqual(first, "s1:screen apple")
+        XCTAssertEqual(other, "s2:screen pear")
+        XCTAssertEqual(followUp, "s1:screen plum")
+        XCTAssertEqual(changed, "s3:Earlier in this conversation:\nUser: plum\nYou: an answer this session never gave screen fig")
         let warning = try await ask("c", [], "sign")
         XCTAssertEqual(warning, "\u{26a0} means take care.")
         do {

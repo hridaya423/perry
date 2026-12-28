@@ -86,7 +86,7 @@ struct AnthropicWire: WireFormat {
 
     static func message(for message: ModelMessage) -> JSONValue {
         switch message {
-        case .user(let parts):
+        case .user(let parts), .context(let parts):
             return .object(["role": .string("user"), "content": blocks(parts)])
         case .assistant(let text, let toolCalls):
             var content: [JSONValue] = []

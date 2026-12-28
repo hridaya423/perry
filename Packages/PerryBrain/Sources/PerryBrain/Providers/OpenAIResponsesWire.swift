@@ -50,7 +50,7 @@ struct OpenAIResponsesWire: WireFormat {
 
     static func inputItems(for message: ModelMessage) -> [JSONValue] {
         switch message {
-        case .user(let parts):
+        case .user(let parts), .context(let parts):
             return [.object([
                 "type": .string("message"),
                 "role": .string("user"),

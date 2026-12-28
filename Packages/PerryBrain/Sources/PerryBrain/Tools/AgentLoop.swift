@@ -884,6 +884,7 @@ public actor AgentLoop {
             switch message {
             case .user(let parts): messages[index] = .user(described(parts))
             case .toolResult(let id, let parts, let isError): messages[index] = .toolResult(callID: id, content: described(parts), isError: isError)
+            case .context(let parts): messages[index] = .context(described(parts))
             case .assistant: break
             }
         }

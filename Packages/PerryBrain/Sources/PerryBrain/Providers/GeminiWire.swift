@@ -56,7 +56,7 @@ struct GeminiWire: WireFormat {
 
     static func content(for message: ModelMessage) -> JSONValue {
         switch message {
-        case .user(let parts):
+        case .user(let parts), .context(let parts):
             return .object([
                 "role": .string("user"),
                 "parts": .array(parts.map { part in
