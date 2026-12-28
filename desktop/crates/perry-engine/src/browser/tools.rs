@@ -29,6 +29,7 @@ pub type BrowserOpener = Arc<dyn Fn(&AppRef, &str) -> ServiceResult<()> + Send +
 
 const TEXT_LIMIT: usize = 20_000;
 const EVALUATE_TIMEOUT: Duration = Duration::from_secs(30);
+const LOST_BROWSER_LIMIT: Duration = Duration::from_secs(3);
 const INSPECT_URL: &str = "chrome://inspect/#remote-debugging";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -642,10 +643,24 @@ impl BrowserTools {
             return Err(BrowserError::Chrome(format!("The page didn’t load: {failure}")).into());
         }
         let deadline = Instant::now() + Duration::from_secs(15);
+        // A dropped socket can recover while Chrome is still accepting connections.
+        let mut lost_since = None;
         while Instant::now() < deadline {
-            let state = Self::evaluate("document.readyState", None, lane, run).await.ok();
-            if state.as_ref().and_then(JsonValue::as_str) == Some("complete") {
-                break;
+            let started = Instant::now();
+            let state = Self::evaluate("document.readyState", None, lane, run).await;
+            cancel::check()?;
+            match state {
+                Ok(state) if state.as_str() == Some("complete") => break,
+                Err(
+                    error @ (BrowserError::ConnectionRefused
+                    | BrowserError::NotRunning
+                    | BrowserError::RemoteDebuggingOff),
+                ) => match lost_since {
+                    Some(since) if Instant::now() - since >= LOST_BROWSER_LIMIT => return Err(error.into()),
+                    Some(_) => {}
+                    None => lost_since = Some(started),
+                },
+                _ => lost_since = None,
             }
             let session = lane.attached_session(run);
             let mut fallback = std::pin::pin!(cancel::sleep(Duration::from_millis(250)));

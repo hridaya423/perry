@@ -21,6 +21,7 @@ pub enum BrowserError {
     ProtectedPage,
     TimedOut(String),
     ConnectionLost,
+    ConnectionRefused,
     Chrome(String),
 }
 
@@ -39,7 +40,7 @@ impl std::fmt::Display for BrowserError {
             Self::NoTab => f.write_str("There’s no web page open in the browser."),
             Self::ProtectedPage => f.write_str("I won’t look at or use a page that holds sensitive information."),
             Self::TimedOut(method) => write!(f, "The browser took too long to answer ({method})."),
-            Self::ConnectionLost => f.write_str("The connection to the browser closed. Try again."),
+            Self::ConnectionLost | Self::ConnectionRefused => f.write_str("The connection to the browser closed. Try again."),
             Self::Chrome(message) => f.write_str(message),
         }
     }
@@ -414,7 +415,12 @@ impl ChromeDevTools {
         config.max_frame_size = Some(64 * 1024 * 1024);
         let (socket, _) = tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false)
             .await
-            .map_err(|_| BrowserError::ConnectionLost)?;
+            .map_err(|error| match error {
+                tokio_tungstenite::tungstenite::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    BrowserError::ConnectionRefused
+                }
+                _ => BrowserError::ConnectionLost,
+            })?;
         let (mut write, mut read) = socket.split();
         let (outgoing, mut queue) = mpsc::unbounded_channel::<Message>();
         let id = {
