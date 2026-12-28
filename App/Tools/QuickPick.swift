@@ -417,7 +417,7 @@ enum QuickPick {
     static func choose(
         _ goal: String, hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, eyes: (any ModelProvider)? = nil
     ) async -> Choice? {
-        PerfMark.write("quick.begin", runID: runID)
+        PerfMark.mark("quick.begin", runID: runID)
         let controls: [VerifiedControl], everything: [VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool
         let asked = ContinuousClock.now
         if let (glimpse, session) = await WindowEyes.prepared(for: hint) {

@@ -564,7 +564,7 @@ final class AgentCoordinator: ObservableObject {
             selected = try await provider(RouteRequirement(capabilities: [.streaming], tier: routeTier))
         }
         try Task.checkCancellation()
-        PerfMark.write("agent.provided", runID: runID)
+        PerfMark.mark("agent.provided", runID: runID)
         observations.begin(goal, for: selected.capabilities, aim: Aim(selected), in: !kind.unattended && spatial?.early.isEmpty != false ? target : nil, already: spatial?.early.map(\.receipt) ?? [], runID: runID)
         observations.remember(in: spokenRun.planMemory())
         let foregroundDoTask = kind.isDoTask && thread.perryID == nil
@@ -643,7 +643,7 @@ final class AgentCoordinator: ObservableObject {
         }
         let searching = steps?.search
         defer { searching?.cancel() }
-        PerfMark.write("quick.end", runID: runID)
+        PerfMark.mark("quick.end", runID: runID)
         if quick == nil, let nothingLeft {
             turn.answer = nothingLeft
             sink(.textDelta(nothingLeft))
