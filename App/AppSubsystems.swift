@@ -234,6 +234,7 @@ final class AppSubsystems {
                     guard VerifiedPlanTool.enabled else { return false }
                     let quick = self.brain.quickProvider()
                     let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }
+                    if isFinal, OnePlan.plansAheadOnly(planner) { return false }
                     return await OnePlan.rehearse(goal, hint: hint, provider: planner, memory: PerryPreferences.remembersPlans ? self.planMemory : nil)
                 },
                 askAhead: { [unowned self] goal, done, observation in
