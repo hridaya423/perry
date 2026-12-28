@@ -10,9 +10,9 @@ enum PerfMark {
 
     static func flush() { journal?.flush() }
 
-    static func mark(_ name: StaticString) {
+    static func mark(_ name: StaticString, runID: UUID? = nil) {
         signposter.emitEvent(name)
-        write(name.description)
+        if journal != nil { write(name.description, runID: runID) }
     }
 
     static func markDynamic(_ name: String) {

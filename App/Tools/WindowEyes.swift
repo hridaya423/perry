@@ -501,10 +501,10 @@ enum WindowEyes {
     /// `provider` is nil unless the user allowed pictures and the app describes nothing itself.
     @concurrent static func target(_ goal: String, in glimpse: Glimpse, checked: ContinuousClock.Instant, runID: UUID, provider: (any ModelProvider)?) async -> Target? {
         let window = glimpse.camera.target
-        PerfMark.write("eyes.shot", runID: runID)
+        PerfMark.mark("eyes.shot", runID: runID)
         guard let found = await search(goal, in: glimpse.image, text: glimpse.text, size: CGSize(width: window.width, height: window.height), provider: provider),
               !Task.isCancelled else {
-            PerfMark.write("eyes.not_found", runID: runID)
+            PerfMark.mark("eyes.not_found", runID: runID)
             return nil
         }
         PerfMark.write("eyes.\(found.how)", runID: runID)
@@ -594,6 +594,7 @@ enum WindowEyes {
         /// Presses once, after proving the window still looks the same around the point. Returns once the press visibly does something.
         /// An app that draws itself often needs a moment to notice the pointer first, and what the pointer alone changes proves nothing.
         @concurrent func press(clicks: Int = 1, held: CGEventFlags = [], button: CGMouseButton = .left, wheel: Wheel? = nil, on panelItem: PanelItem? = nil, isLastTry: Bool = false, within limit: Duration = .milliseconds(1500), mayContinue: @Sendable () async throws -> Void, didPress: @Sendable () -> Void) async throws {
+            PerfMark.mark("eyes.press.check")
             let window = camera.target
             async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
@@ -611,6 +612,7 @@ enum WindowEyes {
             guard let events = VerifiedAXSession.clickEvents(at: screenPoint, in: window, window: frame, hoverFirst: true, clicks: clicks, held: held, button: button, wheel: wheel) else {
                 throw VerifiedAXSession.Failure.unsupported
             }
+            PerfMark.mark("eyes.press.hover")
             events[0].postToPid(window.processID)
             try await Task.sleep(for: .milliseconds(8))
             guard let before = await camera.pixels() else { throw VerifiedAXSession.Failure.windowChanged }
@@ -618,6 +620,7 @@ enum WindowEyes {
                 PerfMark.mark("eyes.press.covered")
                 throw VerifiedAXSession.Failure.controlChanged
             }
+            PerfMark.mark("eyes.press.ready")
             try await mayContinue()
             await VerifiedAXSession.userLetsGo()
             guard !VerifiedAXSession.userIsPressing else { throw VerifiedAXSession.Failure.controlChanged }

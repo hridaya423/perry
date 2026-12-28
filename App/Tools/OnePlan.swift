@@ -228,16 +228,17 @@ struct OnePlan: Equatable, Sendable {
             return .made(known)
         }
         guard let provider else { return .declined }
-        PerfMark.write("one.begin", runID: runID)
+        PerfMark.mark("one.begin", runID: runID)
         let plan: OnePlan?
         if let ready = await early.answer(to: asked.question) {
-            PerfMark.write("one.early", runID: runID)
+            PerfMark.mark("one.early", runID: runID)
             plan = ready
         } else {
             if let old = early.question { PerfMark.write("one.asked_again.\(old.changed(to: asked.question))", runID: runID) }
+            PerfMark.mark("one.ask", runID: runID)
             plan = await ask(provider, asked.prompt, mayBeDone: !already.isEmpty)
         }
-        PerfMark.write(plan == nil ? "one.declined" : "one.planned", runID: runID)
+        PerfMark.mark(plan == nil ? "one.declined" : "one.planned", runID: runID)
         return plan.map(Outcome.made) ?? .declined
     }
 

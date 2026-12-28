@@ -123,7 +123,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         var lastWindow = began, place: CursorText.Place?, namesBefore: Set<String>?, isDrawn = false, written: [Written?] = []
         var emptyArea: CursorText.EmptyArea?
         let readsBack = (feed.isOpen || FinishClaim.sentence(call.arguments) != nil) && !Self.namesPlace(worker.observations.errand(runID: runID).request)
-        PerfMark.write(feed.isOpen ? "do.begin_drafted" : "do.begin", runID: runID)
+        PerfMark.mark(feed.isOpen ? "do.begin_drafted" : "do.begin", runID: runID)
         defer { PerfMark.write("do.end", runID: runID) }
         do {
             while true {
