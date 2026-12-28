@@ -481,16 +481,12 @@ final class DictationController {
         switch event {
         case .streamed(let text): onStreamed?(text)
         case .transcript(let transcript, isFinal: true, let words):
+            onWords(words)
             guard !transcript.isEmpty else {
-                if let partial = latestPartial {
-                    deliverTranscript(partial, generation: generation, confirmed: false)
-                } else {
-                    abortRecognition()
-                    onFailure(DictationError.unavailable)
-                }
+                abortRecognition()
+                onFailure(DictationError.unavailable)
                 return
             }
-            onWords(words)
             let detected = reroutedTo ?? (languageMode == .automatic
                 ? SpeechLanguageDetector.localeIdentifier(
                     for: transcript,

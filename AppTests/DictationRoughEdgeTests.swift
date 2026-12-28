@@ -32,15 +32,17 @@ final class DictationRoughEdgeTests: XCTestCase {
             },
             onFailure: { _ in XCTFail("Heard words were dropped") }
         )
-        controller.finalizationTimeout = 0.2
+        controller.finalizationTimeout = 0.4
         let generation = try controller.beginRecognitionFixture()
         controller.handleRecognition(.transcript("open the", isFinal: false, words: []), generation: generation)
         controller.handleRecognition(.transcript("open the calendar", isFinal: false, words: []), generation: generation)
+        let clock = ContinuousClock()
         controller.finish()
-        try await Task.sleep(for: .milliseconds(80))
+        let finished = clock.now
         controller.handleRecognition(.transcript("open the calendar for Tuesday", isFinal: false, words: []), generation: generation)
 
         await fulfillment(of: [delivered], timeout: 2)
+        XCTAssertGreaterThanOrEqual(finished.duration(to: clock.now), .milliseconds(300))
         XCTAssertEqual(transcripts, ["open the calendar for Tuesday"])
         XCTAssertFalse(controller.isRunning)
     }
@@ -66,31 +68,5 @@ final class DictationRoughEdgeTests: XCTestCase {
         XCTAssertEqual(failures, 1)
         XCTAssertTrue(delivered.isEmpty)
         XCTAssertFalse(controller.isRunning)
-    }
-
-    func testEmptyFinalKeepsHeardPartialAsUnconfirmed() throws {
-        var confirmed: [String] = []
-        var unconfirmed: [String] = []
-        var failures = 0
-        let controller = DictationController(
-            onTranscript: { confirmed.append($0) },
-            onUnconfirmed: { unconfirmed.append($0) },
-            onFailure: { _ in failures += 1 }
-        )
-        let generation = try controller.beginRecognitionFixture()
-        controller.handleRecognition(.transcript("open the", isFinal: false, words: []), generation: generation)
-        controller.handleRecognition(.transcript("open the calendar", isFinal: false, words: []), generation: generation)
-        controller.handleRecognition(.transcript("", isFinal: true, words: []), generation: generation)
-        XCTAssertEqual(unconfirmed, ["open the calendar"])
-        XCTAssertTrue(confirmed.isEmpty)
-        XCTAssertEqual(failures, 0)
-        XCTAssertFalse(controller.isRunning)
-
-        var emptyFailures = 0
-        let empty = DictationController(onTranscript: { _ in XCTFail("Nothing was heard") }, onFailure: { _ in emptyFailures += 1 })
-        let emptyGeneration = try empty.beginRecognitionFixture()
-        empty.handleRecognition(.transcript("", isFinal: true, words: []), generation: emptyGeneration)
-        XCTAssertEqual(emptyFailures, 1)
-        XCTAssertFalse(empty.isRunning)
     }
 }
