@@ -1,15 +1,36 @@
 import Foundation
 import PerryBrain
+import PerryGuide
 import os
 
 /// The main brain's first move, asked for while the user was still talking. It stands in for the first request of the run that follows.
 final class EarlyTurn: Sendable {
     struct Question: Equatable, Sendable {
         let goal: String
-        let done: [String]
+        let done: [EarlySteps.Done]
+        let provider: ProviderID
+        let chatGPTModel: String?
         let threadID: UUID
-        let processID: pid_t?
-        let windowID: Int64?
+        private let observation: GuideObservation
+
+        init(goal: String, done: [EarlySteps.Done], provider: ProviderID, threadID: UUID, observation: GuideObservation) {
+            self.goal = goal
+            self.done = done
+            self.provider = provider
+            chatGPTModel = provider == .codex ? PerryPreferences.chatGPTModel : nil
+            self.threadID = threadID
+            self.observation = observation
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            let a = lhs.observation, b = rhs.observation
+            return lhs.threadID == rhs.threadID && lhs.provider == rhs.provider && lhs.chatGPTModel == rhs.chatGPTModel
+                && lhs.goal == rhs.goal && lhs.done == rhs.done
+                && a.processID == b.processID && a.windowID == b.windowID
+                && (a.observationID == b.observationID || (a.processID != nil && a.windowID != nil))
+                && a.windowBounds == b.windowBounds && a.snapshot == b.snapshot
+                && a.screenshotMIMEType == b.screenshotMIMEType && a.screenshotData == b.screenshotData
+        }
     }
 
     /// What the brain was told besides the conversation. The rest of the run tells it the same, so a provider can reuse what it has read.
@@ -17,16 +38,21 @@ final class EarlyTurn: Sendable {
         let system: String
         let context: [String]
         let images: [AgentCoordinator.FittedImage]
+        let now: String
     }
 
     let opening: Opening
+    let request: ModelRequest
+    let chatGPT: CodexAppServerProvider?
     private let events: OSAllocatedUnfairLock<AsyncThrowingStream<ModelEvent, Error>?>
 
     /// Set when the brain runs its tools itself.
     fileprivate let tools: HeldTools?
 
-    init(opening: Opening, events: AsyncThrowingStream<ModelEvent, Error>, tools: HeldTools? = nil) {
+    init(opening: Opening, request: ModelRequest, events: AsyncThrowingStream<ModelEvent, Error>, tools: HeldTools? = nil, chatGPT: CodexAppServerProvider? = nil) {
         self.opening = opening
+        self.request = request
+        self.chatGPT = chatGPT
         self.tools = tools
         self.events = .init(uncheckedState: events)
     }
@@ -55,6 +81,7 @@ final class HeldTools: Sendable {
 
     func run(_ call: ToolCall) async throws -> ToolResult {
         guard let handler = await handler.value else { throw CancellationError() }
+        try Task.checkCancellation()
         ran.withLock { $0 = true }
         return try await handler(call)
     }
@@ -91,7 +118,14 @@ struct EarlyTurnProvider: ModelProvider {
     private func replay(_ request: ModelRequest, _ executeTool: ToolExecutionHandler? = nil, orAsk ask: @escaping @Sendable () -> AsyncThrowingStream<ModelEvent, Error>) -> AsyncThrowingStream<ModelEvent, Error> {
         // Once something was done, the brain has to hear about it.
         let isFirst = !request.messages.contains { if case .toolResult = $0 { true } else { false } }
-        guard let early = turn.take(), isFirst else { return ask() }
+        guard !Task.isCancelled else {
+            turn.tools?.drop()
+            return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
+        }
+        guard let early = turn.take(), isFirst, request == turn.request else {
+            turn.tools?.drop()
+            return ask()
+        }
         PerfMark.mark("turn.early")
         if let executeTool { turn.tools?.run(with: executeTool) }
         return AsyncThrowingStream { continuation in

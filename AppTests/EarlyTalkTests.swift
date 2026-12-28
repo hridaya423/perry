@@ -85,7 +85,7 @@ final class EarlyTalkTests: XCTestCase {
             return self.answers[step] ?? .done("Did \(step).")
         }
         services.targetHint = { ScreenTargetHint(bundleID: "com.example.Editor", processID: 42, windowID: self.hasWindow ? 7 : nil, windowTitle: self.hasWindow ? "Document" : nil) }
-        services.planAhead = { goal, _, isFinal in
+        services.planAhead = { goal, _, isFinal, _ in
             guard !isFinal else { return self.canPlan }
             self.planned.append(goal)
             if self.planningTakes > .zero {
@@ -94,7 +94,7 @@ final class EarlyTalkTests: XCTestCase {
             }
             return self.canPlan
         }
-        services.askAhead = { goal, _, _ in self.askedAhead.append(goal) }
+        services.askAhead = { goal, _, _, _ in self.askedAhead.append(goal) }
         services.repin = { self.pins += 1 }
         services.hasSteerableTasks = { self.steerable }
         let talk = TalkSession(sessionController: session, overlayState: PerryCursorState(), output: output, services: services)

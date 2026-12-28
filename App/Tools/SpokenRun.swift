@@ -15,8 +15,11 @@ struct SpokenRun {
     /// The spoken steps still to do. Going to a step's page first leaves its press in the queue.
     @MainActor final class StepQueue {
         var steps: [String]
+        var navigationWindow: ScreenTargetHint?
         /// Takes over from `steps` when what is left is more than presses by name.
         var plan: Plan?
+        var awaitingApp: String?
+        var openForModel: String?
         var askedForPlan = false
         var wentToPage = false
         /// A plan that says it is finished with part of the request untouched is asked for the rest once.
@@ -77,6 +80,17 @@ struct SpokenRun {
             queue.first = nil
             return .press(first)
         }
+        if queue.openForModel != nil { return .stuck }
+        if let expected = queue.awaitingApp {
+            guard let front = await frontWindow(runID: runID), front.bundleID == expected, front.windowID != nil else { return .stuck }
+            queue.awaitingApp = nil
+        }
+        if let window = queue.navigationWindow {
+            guard let name = queue.steps.first else { return .finished(nil) }
+            guard let choice = await QuickPick.navigation(name, in: window, runID: runID) else { return .stuck }
+            queue.steps.removeFirst()
+            return .press(ready(choice, runID: runID))
+        }
         if let search = queue.search {
             queue.search = nil
             let (chosen, plan) = await search.value
@@ -99,9 +113,10 @@ struct SpokenRun {
             guard let step = queue.steps.first else { return .finished(queue.told) }
             if let page = await openPage(for: step, in: queue, runID: runID) { return .press(page) }
             if await takeKnownPart(of: queue, runID: runID) { continue }
-            if let choice = await place(step, runID: runID, withModel: queue.usesModel && queue.page == nil, screenIsChanging: queue.screenIsChanging) {
+            if let choice = await place(step, runID: runID, withModel: queue.usesModel && queue.page == nil && queue.steps.count == 1, screenIsChanging: queue.screenIsChanging) {
                 queue.steps.removeFirst()
                 queue.page = nil
+                if choice.call.name == AppTools.launchName { queue.awaitingApp = choice.call.arguments["name"]?.stringValue }
                 queue.said.append(choice.receipt)
                 return .press(choice)
             }
@@ -151,6 +166,11 @@ struct SpokenRun {
     /// Asks for one press and for a whole plan at once. A name the user said wins, then a plan. A picker that only knows single
     /// presses can answer "360 divided by 8" with Equals, so its choice counts only when there is no plan.
     func choose(_ goal: String, mayPlan: Bool, target: ScreenTargetHint, runID: UUID) async -> (QuickPick.Choice?, Plan?) {
+        if let launch = await Task.detached(operation: { QuickPick.launch(goal) }).value {
+            PerfMark.write("quick.app", runID: runID)
+            return (launch, nil)
+        }
+        if mayPlan, OnePlan.compound(goal) { return (nil, await plan(goal, runID: runID)) }
         let provider = quickProvider(), eyes = quickEyes()
         return await withTaskGroup(of: Found.self, returning: (QuickPick.Choice?, Plan?).self) { group in
             group.addTask {
@@ -291,7 +311,10 @@ struct SpokenRun {
         guard let plan = queue.plan, let step = plan.steps.first else { return .stuck }
         if case .open(let app) = step {
             guard let launch = QuickPick.launch("open \(app == "browser" ? "my browser" : app)") else { return .stuck }
-            if !plan.done.isEmpty { queue.plan?.seen += OnePlan.texts(await shown(runID: runID)) }
+            if launch.call.name == AppTools.launchName {
+                queue.awaitingApp = launch.call.arguments["name"]?.stringValue
+            }
+            if !plan.done.isEmpty, plan.ending != nil || plan.say?.contains(where: \.isNumber) == true { queue.plan?.seen += OnePlan.texts(await shown(runID: runID)) }
             queue.plan?.steps.removeFirst()
             queue.plan?.trail?.append(step)
             return .press(launch)
@@ -303,7 +326,14 @@ struct SpokenRun {
             queue.plan?.trail = nil
             return .press(NamedStepsTool.one(step, told: "Scrolled \(spot.direction ?? "down")."))
         }
-        if let run = OnePlan.oneRun(plan.steps, for: plan.goal, editsDocuments: MenuCommand.editsDocuments(await frontWindow(runID: runID)?.bundleID)) {
+        let errand = observations.errand(runID: runID)
+        let needsDocument = !errand.hasMadeDocument && (OnePlan.makesNew(plan.goal) || OnePlan.makesNew(errand.request))
+        // An app launch can restore a previous document. Wait for the creation receipt before preparing any write.
+        let available = needsDocument ? Array(plan.steps.prefix { if case .type = $0 { return false }; return true }) : plan.steps
+        guard !available.isEmpty else { return .stuck }
+        if available.count == plan.steps.count,
+           let run = OnePlan.oneRun(available, for: plan.goal, editsDocuments: MenuCommand.editsDocuments(await frontWindow(runID: runID)?.bundleID),
+                                    createdDocument: errand.hasMadeDocument) {
             var say = plan.say
             if let ending = plan.ending {
                 guard case .said(let sentence) = await ending.value else { return .stuck }
@@ -333,7 +363,7 @@ struct SpokenRun {
             if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
                 isLoading = queue.screenIsChanging ? await session.isLoadingPage() : false
                 readableSince = isLoading ? nil : readableSince ?? clock.now
-                if let batch = OnePlan.batch(plan.steps, goal: plan.goal, in: controls) {
+                if let batch = OnePlan.batch(available, goal: plan.goal, in: controls) {
                     var values: [String: String] = [:]
                     if !batch.fields.isEmpty {
                         guard let read = try? await session.read(valueLabels: batch.fields, budget: QuickPick.readLimit) else { return .stuck }

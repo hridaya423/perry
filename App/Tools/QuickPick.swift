@@ -12,6 +12,7 @@ enum QuickPick {
         let preparation: VerifiedAXSession.LocalPreparation?
         /// A model picked it. A name the user said outright is certain.
         var isPicked = false
+        var browserPlan: BrowserPlan?
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
@@ -315,7 +316,7 @@ enum QuickPick {
     /// asked exactly the same thing about exactly the same controls.
     @concurrent static func rehearse(_ heard: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, eyes: (any ModelProvider)?) async {
         guard languageSupported, eligible(heard), let last = spokenGoal(heard).split(separator: " ").last,
-              !leadingWords.contains(String(last)), appToLaunch(heard, installed: installedApps()) == nil else { return }
+              !leadingWords.contains(String(last)), !opens(heard) else { return }
         if let (glimpse, _) = await WindowEyes.prepared(for: hint) {
             if let eyes { await WindowEyes.rehearse(heard, in: glimpse, provider: eyes) }
             return
@@ -335,12 +336,13 @@ enum QuickPick {
         looks.forget()
         SharedLook.forget()
         OnePlan.forget()
+        BrowserPlan.forget()
         WindowEyes.forgetRehearsal()
     }
 
     /// The whole answer, or nil if it failed, ran long or came too late.
     static func reply(
-        _ provider: any ModelProvider, _ request: ModelRequest, limit: Duration? = nil, maxBytes: Int = 400, soFar: (@Sendable (String) -> Void)? = nil
+        _ provider: any ModelProvider, _ request: ModelRequest, limit: Duration? = nil, maxBytes: Int = 400, requireEnd: Bool = false, soFar: (@Sendable (String) -> Void)? = nil
     ) async -> String? {
         await withTaskGroup(of: String?.self) { group in
             group.addTask {
@@ -351,10 +353,10 @@ enum QuickPick {
                         if text.utf8.count > maxBytes { return nil }
                         soFar?(text)
                         // A command line brain takes a moment more to exit.
-                        if case .done = event { return text }
+                        if case .done(let reason) = event { return !requireEnd || reason == .endTurn ? text : nil }
                     }
                 } catch { return nil }
-                return Task.isCancelled ? nil : text
+                return requireEnd || Task.isCancelled ? nil : text
             }
             if let limit {
                 group.addTask {
@@ -424,10 +426,6 @@ enum QuickPick {
         _ goal: String, hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, eyes: (any ModelProvider)? = nil
     ) async -> Choice? {
         PerfMark.mark("quick.begin", runID: runID)
-        if let launch = launch(goal) {
-            PerfMark.write("quick.app", runID: runID)
-            return launch
-        }
         let controls: [VerifiedControl], everything: [VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool
         let asked = ContinuousClock.now
         if let (glimpse, session) = await WindowEyes.prepared(for: hint) {
@@ -498,6 +496,15 @@ enum QuickPick {
         }
         choice?.isPicked = isPicked
         return choice
+    }
+
+    static func navigation(_ name: String, in hint: ScreenTargetHint, runID: UUID) async -> Choice? {
+        guard case .controls(let everything, let session, let window, false) = await VerifiedAXSession.open(hint, runID: runID, budget: readLimit, mayClick: true) else { return nil }
+        let controls = pressable(everything)
+        guard let index = controls.firstIndex(where: { $0.label.lowercased() == name }),
+              ["AXRadioButton", "AXRow", "AXLink"].contains(controls[index].role),
+              !SpokenSteps.isConsequential(controls[index].label) else { return nil }
+        return choice(index, in: controls, window: window, session: session)
     }
 
     private static func choice(_ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession) -> Choice? {

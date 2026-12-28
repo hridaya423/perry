@@ -88,6 +88,7 @@ final class AgentObservationStore: @unchecked Sendable {
         var target: ScreenTargetHint?
         var snapshot: Snapshot?
         var finished: (callID: String, text: String)?
+        var browserPath: (call: ToolCall, plan: BrowserPlan?)?
     }
 
     private var contexts: [UUID: Context] = [:]
@@ -145,6 +146,18 @@ final class AgentObservationStore: @unchecked Sendable {
     }
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
+
+    func prepareBrowserPath(_ call: ToolCall, plan: BrowserPlan? = nil, runID: UUID) {
+        lock.withLock { contexts[runID]?.browserPath = (call, plan) }
+    }
+
+    func takeBrowserPath(_ call: ToolCall, runID: UUID) -> (call: ToolCall, plan: BrowserPlan?)? {
+        lock.withLock {
+            guard let prepared = contexts[runID]?.browserPath, prepared.call == call else { return nil }
+            contexts[runID]?.browserPath = nil
+            return prepared
+        }
+    }
 
     func prepareDocumentWrite(_ text: String, call: ToolCall, runID: UUID) {
         lock.withLock { errands[runID]?.documentWrite = (call, text) }

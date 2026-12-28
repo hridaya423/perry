@@ -355,15 +355,15 @@ func observeWindow(worker: ScreenWorkerHandle, hint: ScreenTargetHint, observati
         "window": .string(captured.target.title),
         "onScreen": .bool(captured.target.isOnScreen),
         "coordinates": .string("x, y, w, h are \(places == .pixels ? "pixels in the screenshot below" : "from 0 to 1000 across and down the screenshot below"), from its top-left corner; \(places == .words ? "screen.zoom takes the same, and ui.do takes names or \(places.told)" : "ui.do and screen.zoom take the same")"),
+        "elementColumns": .array((isAside ? ["id", "role", "label", "value"] : ["id", "role", "label", "x", "y", "w", "h", "value"]).map(JSONValue.string)),
         "elements": .array(index.entries.map { entry in
-            var fields: [String: JSONValue] = ["role": .string(entry.element.role), "label": .string(entry.element.label)]
+            var row: [JSONValue] = [.string(entry.compactID), .string(entry.element.role), .string(entry.element.label)]
             if !isAside {
                 let rect = snapshot.imageRect(fromScreen: entry.element.frame)
-                fields.merge(["x": .number(rect.origin.x.rounded()), "y": .number(rect.origin.y.rounded()), "w": .number(rect.width.rounded()), "h": .number(rect.height.rounded())]) { $1 }
+                row += [.number(rect.origin.x.rounded()), .number(rect.origin.y.rounded()), .number(rect.width.rounded()), .number(rect.height.rounded())]
             }
-            fields["id"] = .string(entry.compactID)
-            if let value = entry.element.value, value != entry.element.label { fields["value"] = .string(String(value.prefix(2000))) }
-            return .object(fields)
+            if let value = entry.element.value, value != entry.element.label { row.append(.string(String(value.prefix(2000)))) }
+            return .array(row)
         }),
     ]
     if let age = observations.age(runID: runID) { summary["taken"] = .string(age) }

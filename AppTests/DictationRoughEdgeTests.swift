@@ -20,7 +20,8 @@ final class DictationRoughEdgeTests: XCTestCase {
         XCTAssertEqual(other, ["early", "replayed"])
     }
 
-    func testFinalizationTimeoutDeliversTheLatestPartial() throws {
+    @MainActor
+    func testFinalizationTimeoutDeliversTheLatestPartial() async throws {
         let delivered = expectation(description: "Partial delivered")
         var transcripts: [String] = []
         let controller = DictationController(
@@ -31,14 +32,41 @@ final class DictationRoughEdgeTests: XCTestCase {
             },
             onFailure: { _ in XCTFail("Heard words were dropped") }
         )
-        controller.finalizationTimeout = 0.2
+        controller.finalizationTimeout = 0.4
         let generation = try controller.beginRecognitionFixture()
         controller.handleRecognition(.transcript("open the", isFinal: false, words: []), generation: generation)
         controller.handleRecognition(.transcript("open the calendar", isFinal: false, words: []), generation: generation)
+        let clock = ContinuousClock()
+        controller.finish()
+        let finished = clock.now
+        controller.handleRecognition(.transcript("open the calendar for Tuesday", isFinal: false, words: []), generation: generation)
+
+        await fulfillment(of: [delivered], timeout: 2)
+        XCTAssertGreaterThanOrEqual(finished.duration(to: clock.now), .milliseconds(300))
+        XCTAssertEqual(transcripts, ["open the calendar for Tuesday"])
+        XCTAssertFalse(controller.isRunning)
+    }
+
+    @MainActor
+    func testMissingAudioFailsBeforeFinalizationTimeout() async throws {
+        let failed = expectation(description: "Missing audio reported")
+        var failures = 0
+        var delivered: [String] = []
+        let controller = DictationController(
+            onTranscript: { delivered.append($0) },
+            onUnconfirmed: { delivered.append($0) },
+            onFailure: { _ in
+                failures += 1
+                failed.fulfill()
+            }
+        )
+        _ = try controller.beginRecognitionFixture()
         controller.finish()
 
-        wait(for: [delivered], timeout: 2)
-        XCTAssertEqual(transcripts, ["open the calendar"])
+        await fulfillment(of: [failed], timeout: 0.7)
+        controller.cancel()
+        XCTAssertEqual(failures, 1)
+        XCTAssertTrue(delivered.isEmpty)
         XCTAssertFalse(controller.isRunning)
     }
 }

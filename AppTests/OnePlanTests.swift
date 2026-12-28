@@ -27,6 +27,20 @@ final class OnePlanTests: XCTestCase {
     }
 
     func testOneCallDoesNothingTheUserDidNotAskFor() {
+        let page = "https://example.org/start"
+        XCTAssertTrue(BrowserPath.permitsLink("https://example.org/reports", from: page))
+        for url in ["https://other.example.org/reports", "https://example.org:8443/reports",
+                    "https://example.org/%64elete", "https://example.org/reports?action=logout", "http://example.org/reports"] {
+            XCTAssertFalse(BrowserPath.permitsLink(url, from: page), url)
+        }
+        let goal = "Open Filters and disable Muted"
+        let requested = "open Filters\noff Muted"
+        let single = BrowserPlan(requested, goal: goal)
+        XCTAssertNotNil(single)
+        XCTAssertEqual(BrowserPlan(requested + "\n\n" + requested, goal: goal), single)
+        for plan in [requested + "\nno", "open Filters\non Muted", "open Filters\noff Other", "open Filters\noff Muted\noff Muted"] {
+            XCTAssertNil(BrowserPlan(plan, goal: goal), plan)
+        }
         for (steps, goal, edits) in [
             ([.type("hi Sam"), .key("Return")], "type hi Sam", false),
             ([.type("hi Sam"), .key("cmd+Return")], "type hi Sam", true),
@@ -34,6 +48,7 @@ final class OnePlanTests: XCTestCase {
             ([.type("hi Sam"), .key("Delete")], "type hi Sam", true),
             ([.press("Send"), .type("hi Sam")], "type hi Sam", true),
             ([.press("Create"), .type("hi Sam")], "type hi Sam", true),
+            ([.type("Project Delta")], "Open Notes then create a new note and type Project Delta", true),
             ([.type("Dear Sam, I hope you are well")], "make a new document with a letter to Sam", true),
             ([.type("=99/3")], "make a new sheet where a cell works out 450 divided by 6", true),
         ] as [([OnePlan.Step], String, Bool)] {

@@ -272,10 +272,13 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
                 silence.heard()
                 try Task.checkCancellation()
                 var splitter = LineSplitter()
-                for await chunk in running.outputChunks() {
-                    for line in splitter.feed(chunk) { try handle(line) }
+                reading: for await chunk in running.outputChunks() {
+                    for line in splitter.feed(chunk) {
+                        try handle(line)
+                        if finished { break reading }
+                    }
                 }
-                if let tail = splitter.finish() { try handle(tail) }
+                if !finished, let tail = splitter.finish() { try handle(tail) }
             } onCancel: {
                 process.terminate()
             }
@@ -283,7 +286,16 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             process.terminate()
             throw stop.reason ?? error
         }
-        for await _ in exits {}
+        if finished {
+            // The result is terminal, so a CLI or a child that keeps its output open must not hold up the answer.
+            let deadline = ContinuousClock.now + .seconds(1)
+            while process.isRunning, !Task.isCancelled, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            if process.isRunning { process.terminate() }
+        } else {
+            for await _ in exits {}
+        }
         if let reason = stop.reason { throw reason }
         try Task.checkCancellation()
         if silence.expired, !finished {

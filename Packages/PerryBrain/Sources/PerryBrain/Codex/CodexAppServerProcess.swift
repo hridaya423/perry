@@ -51,16 +51,18 @@ public struct CodexAppServerConfiguration: Sendable {
 
     """
 
-    func writeSettings() throws {
+    @discardableResult func writeSettings() throws -> Bool {
         let file = codexHome.appendingPathComponent("config.toml")
-        if let current = try? String(contentsOf: file, encoding: .utf8), !current.hasPrefix(Self.marker) { return }
+        if let current = try? String(contentsOf: file, encoding: .utf8), !current.hasPrefix(Self.marker) { return false }
         try Data(Self.settings.utf8).write(to: file, options: .atomic)
+        return true
     }
 }
 
 public actor CodexAppServerProcess {
     private let configuration: CodexAppServerConfiguration
     private let environment: [String: String]
+    private(set) var usesPerrySettings = false
     private var process: Process?
     private var connection: JSONRPCConnection?
     private var restarts: [Date] = []
@@ -131,7 +133,7 @@ public actor CodexAppServerProcess {
 
         try FileManager.default.createDirectory(at: configuration.codexHome, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: configuration.workingDirectory, withIntermediateDirectories: true)
-        try configuration.writeSettings()
+        usesPerrySettings = try configuration.writeSettings()
 
         let process = Process()
         let stdinPipe = Pipe()

@@ -46,10 +46,12 @@ final class EarlyTurnTests: XCTestCase {
     ]
 
     func testMoreWordsAnotherConversationOrAnotherWindowAsksAgain() async throws {
-        for (goal, isSameThread) in [("would the layout look tidier in blue", true), ("would the layout look tidier", false)] {
+        let original = "would the layout look tidier"
+        let earlier = GuideObservation(snapshot: observation.snapshot, processID: observation.processID, windowID: observation.windowID)
+        for (goal, isSameThread, capture) in [(original + " in blue", true, observation), (original, false, observation), (original, true, earlier)] {
             let provider = GroundingTestProvider(script: [[.textDelta("Early."), .done(.endTurn)], [.textDelta("Asked again."), .done(.endTurn)]])
             let thread = UUID(), coordinator = try coordinator(provider, Presses())
-            await coordinator.askAhead("would the layout look tidier", observation: observation, skill: nil, threadID: thread)
+            await coordinator.askAhead(original, observation: capture, skill: nil, threadID: thread)
             let said = await run(coordinator, goal, in: isSameThread ? thread : UUID())
             XCTAssertEqual(said, "Asked again.")
         }
@@ -79,15 +81,37 @@ final class EarlyTurnTests: XCTestCase {
 
     func testABrainThatRunsItsOwnToolsPressesNothingUntilTheUserHasLetGo() async throws {
         let goal = "would the layout look tidier"
-        for (said, asks) in [(goal, 1), (goal + " in blue", 2)] {
+        let refreshed = GuideObservation(snapshot: observation.snapshot, processID: 42, windowID: 7, screenshotData: observation.screenshotData)
+        let changed = GuideObservation(snapshot: observation.snapshot, processID: 42, windowID: 7, screenshotData: Data([1, 2, 4]), observationID: observation.observationID)
+        for (said, capture, asks) in [(goal, observation, 1), (goal, refreshed, 1), (goal, changed, 2), (goal + " in blue", observation, 2)] {
             let brain = Agent(), presses = Presses(), thread = UUID(), coordinator = try coordinator(brain, presses)
-            await coordinator.askAhead(goal, observation: observation, skill: nil, threadID: thread)
+            await coordinator.askAhead(goal, observation: capture, skill: nil, threadID: thread)
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual([brain.asked.count, presses.count], [1, 0])
             let answer = await run(coordinator, said, in: thread)
             XCTAssertEqual(answer, "Pressed it.")
             XCTAssertEqual([brain.asked.count, presses.count], [asks, 1], said)
         }
+    }
+
+    func testAChangedPageCannotReleaseAPressForTheSameWords() async throws {
+        let goal = ModelMessage.user([.text("select the second account")])
+        let old = ModelRequest(messages: [.context([.text("Guest, Work")]), goal])
+        let updated = ModelRequest(messages: [.context([.text("Work, Guest")]), goal])
+        let held = HeldTools(), agent = Agent(), presses = Presses()
+        let turn = EarlyTurn(opening: .init(system: "", context: [], images: [], now: ""), request: old,
+                             events: agent.stream(old) { try await held.run($0) }, tools: held)
+        let fresh = GroundingTestProvider(script: [[.textDelta("Which account?"), .done(.endTurn)]])
+        let provider = EarlyTurnProvider(base: fresh, turn: turn)
+        var answer = ""
+        for try await event in provider.stream(updated, executeTool: { call in
+            presses.add()
+            return .text(call.id, "Pressed.")
+        }) {
+            if case .textDelta(let text) = event { answer += text }
+        }
+        XCTAssertEqual(presses.count, 0)
+        XCTAssertEqual(answer, "Which account?")
     }
 
     func testPerryNeverReadsItsOwnWindowsOffTheMainThread() async {

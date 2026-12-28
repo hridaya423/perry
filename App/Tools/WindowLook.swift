@@ -64,6 +64,23 @@ enum WindowLook {
         private static let appearance = #/(?i)\b(?:looks?|looking|see|seeing|pictures?|images?|photos?|colou?rs?|icons?|logos?|shapes?|drawings?|charts?|graphs?|maps?|diagrams?|design|layout|screenshots?|wearing|faces?|visible|video|describe|this|these)\b/#
     }
 
+    static func afterLaunch(_ app: String, observations: AgentObservationStore, runID: UUID) async -> String {
+        guard let front = await front(observations, runID), front.bundleID == app, front.windowID != nil else {
+            return "The requested app isn't in front yet. Verify the destination before acting."
+        }
+        observations.writes(in: front, runID: runID)
+        let name = QuickPick.appName(app)
+        let view = await within(.milliseconds(150)) {
+            await VerifiedAXSession.open(front, runID: runID, budget: .milliseconds(120))
+        }
+        guard case .controls(let controls, _, let window, _)? = view, window.processID == front.processID,
+              window.windowID == front.windowID, !QuickPick.isBlind(controls, in: window),
+              EnvironmentProbe.frontmostTarget() == front else {
+            return "Opened \(name). Its controls aren't confirmed yet. Check any unknown targets before acting."
+        }
+        return describe(controls, app: name, title: window.title)
+    }
+
     /// What the window holds, once it has stopped changing. `first` is told what it held to begin with.
     static func look(observations: AgentObservationStore? = nil, runID: UUID = UUID(), screenIsChanging: Bool, waitsForList: Bool = true, isThorough: Bool = false, first: (@Sendable (View) -> Void)? = nil) async -> View {
         let view = await view(observations: observations, runID: runID, screenIsChanging: screenIsChanging, waitsForList: waitsForList, isThorough: isThorough, first: first)

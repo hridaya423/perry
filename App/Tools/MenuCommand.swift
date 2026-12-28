@@ -78,7 +78,16 @@ enum MenuCommand {
     static func take(_ pid: pid_t?) { _ = reading(pid) }
 
     static func entries(_ pid: pid_t?) async -> [Entry] {
-        guard let taken = reading(pid), let found = await within(readLimit, { await taken.entries.value.entries }) else { return [] }
+        guard let taken = reading(pid) else { return [] }
+        let found: [Entry]
+        if let ready = taken.ready.withLock({ $0 }) {
+            found = ready.entries
+        } else {
+            // Planning, target selection and the agent all share the same in-flight menu read.
+            let remaining = readLimit - taken.at.duration(to: .now)
+            guard remaining > .zero, let entries = await within(remaining, { await taken.entries.value.entries }) else { return [] }
+            found = entries
+        }
         if found.isEmpty { last.withLock { if $0?.entries == taken.entries { $0 = nil } } }
         return found
     }

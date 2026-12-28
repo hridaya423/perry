@@ -5,6 +5,7 @@ struct BrainSettingsPage: View {
     let controller: AppController
     @ObservedObject private var brain: BrainController
     @AppStorage(PerryPreferences.$actsWhileTalking.key) private var actsWhileTalking = PerryPreferences.$actsWhileTalking.fallback
+    @AppStorage(PerryPreferences.$earlyChatGPT.key) private var earlyChatGPT = PerryPreferences.$earlyChatGPT.fallback
 
     init(controller: AppController) {
         self.controller = controller
@@ -21,6 +22,14 @@ struct BrainSettingsPage: View {
                         Text("Sends your words and the names of what’s in the window before you finish.").settingNote()
                     }
                     .settingsRowPadding()
+                    if actsWhileTalking, brain.modelChoice == .chatGPT {
+                        SettingsDivider()
+                        Toggle(isOn: $earlyChatGPT) {
+                            Text("Let ChatGPT plan during a pause")
+                            Text("While you hold the talk key, Perry may send unfinished words, window text, chat history and memory to ChatGPT. This can use one extra request.").settingNote()
+                        }
+                        .settingsRowPadding()
+                    }
                     if !brain.profiles.isEmpty { fastBrain }
                     if !brain.helpers.isEmpty {
                         SettingsDivider()

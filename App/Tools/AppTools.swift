@@ -53,9 +53,9 @@ struct AppTools {
                         // One that is stuck never comes, and macOS would wait half a minute to say so.
                         if ContinuousClock.now >= limit, !Keys.isAnswering(running.processIdentifier) {
                             Keys.gaveUp(on: running.processIdentifier)
-                            return Self.launched(running, resolved, call)
+                            return launched(running, resolved, call, context.runID)
                         }
-                        if Self.isInFront(running.processIdentifier) { return Self.launched(running, resolved, call) }
+                        if Self.isInFront(running.processIdentifier) { return launched(running, resolved, call, context.runID) }
                         try await Task.sleep(for: .milliseconds(15))
                     }
                 }
@@ -69,15 +69,18 @@ struct AppTools {
                     guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }
                     try await Task.sleep(for: .milliseconds(30))
                 }
-                return Self.launched(app, resolved, call)
+                return launched(app, resolved, call, context.runID)
             } catch {
                 return .text(call.id, "app.launch failed: \(error.localizedDescription)", isError: true)
             }
         }
 
-        private static func launched(_ app: NSRunningApplication, _ file: URL, _ call: ToolCall) -> ToolResult {
-            .text(call.id, #"{"launched":"\#(file.deletingPathExtension().lastPathComponent)","bundleID":"\#(app.bundleIdentifier ?? "")"}"#
-                + (isInFront(app.processIdentifier) ? "" : " It \(AppTools.isLate)."))
+        private func launched(_ app: NSRunningApplication, _ file: URL, _ call: ToolCall, _ runID: UUID) -> ToolResult {
+            let front = EnvironmentProbe.frontmostTarget()
+            let arrived = front.processID == app.processIdentifier && front.windowID != nil
+            if arrived { observations.writes(in: front, runID: runID) }
+            return .text(call.id, #"{"launched":"\#(file.deletingPathExtension().lastPathComponent)","bundleID":"\#(app.bundleIdentifier ?? "")"}"#
+                + (arrived ? "" : " It \(AppTools.isLate)."))
         }
 
         private static func isInFront(_ pid: pid_t) -> Bool {
