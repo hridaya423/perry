@@ -37,7 +37,9 @@ struct SpokenSteps: Equatable {
     ]
 
     init(_ said: String) {
-        steps = Self.clauses(Self.stepText(Self.withoutFillers(said))) { $0.hasPrefix("open ") ? QuickPick.launch($0) != nil : $0.hasPrefix("go to ") && (QuickPick.site(in: $0) != nil || AppTools.isBrowserName($0.dropFirst(6))) }
+        steps = OnePartial.answer(.steps(said)) {
+            Self.clauses(Self.stepText(Self.withoutFillers(said))) { $0.hasPrefix("open ") ? QuickPick.opens($0) : $0.hasPrefix("go to ") && (QuickPick.site(in: $0) != nil || AppTools.isBrowserName($0.dropFirst(6))) }
+        }
     }
 
     var isLiteral: Bool { steps.allSatisfy(Self.isPress) }
@@ -326,7 +328,7 @@ struct EarlySteps {
         latest = text
     }
 
-    var next: String? { next(opensApp: opensApp) }
+    var next: String? { OnePartial.reading { next(opensApp: opensApp) } }
 
     private func next(opensApp: (String) -> Bool) -> String? {
         guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) || SpokenSteps.ready($0, opensApp: opensApp).count > done.count }) else { return nil }
@@ -339,7 +341,9 @@ struct EarlySteps {
         return nil
     }
 
-    var hasCandidate: Bool {
+    var hasCandidate: Bool { OnePartial.reading { findsCandidate } }
+
+    private var findsCandidate: Bool {
         // Corrections can resolve app names while checking for a trailing question.
         if heard.values.contains(where: SpokenSteps.takesBack) { return next != nil || beingSaid != nil }
         var lookedUpApp = false
@@ -352,7 +356,7 @@ struct EarlySteps {
     }
 
     /// Nobody has to finish the sentence to see the app open.
-    var beingSaid: (step: String, isWhole: Bool)? { next == nil ? pending : nil }
+    var beingSaid: (step: String, isWhole: Bool)? { OnePartial.reading { next == nil ? pending : nil } }
 
     private var pending: (step: String, isWhole: Bool)? {
         guard !isClosed, heard.values.allSatisfy({ !SpokenSteps.isTakenBack($0) }) else { return nil }

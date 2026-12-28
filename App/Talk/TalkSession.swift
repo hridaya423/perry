@@ -237,18 +237,22 @@ final class TalkSession: ObservableObject {
             guard let self, self.input === speech else { return }
             let text = trim(text)
             self.onWords?(text)
-            self.rehearse(text)
-            self.lookFor(text)
-            self.actEarly(text, from: .recognizer)
-            self.planAhead(text)
+            OnePartial.reading {
+                self.rehearse(text)
+                self.lookFor(text)
+                self.actEarly(text, from: .recognizer)
+                self.planAhead(text)
+            }
         }
         speech.onStreamed = { [weak self, weak speech] text in
             guard let self, self.input === speech else { return }
             let text = trim(text)
             self.onWords?(text)
-            self.lookFor(text)
-            self.actEarly(text, from: .decoder)
-            self.planAhead(text)
+            OnePartial.reading {
+                self.lookFor(text)
+                self.actEarly(text, from: .decoder)
+                self.planAhead(text)
+            }
         }
         let startedSynchronously: Bool
         do {
@@ -548,7 +552,7 @@ final class TalkSession: ObservableObject {
         early = Self.noEarlySteps
     }
 
-    private static var noEarlySteps: EarlySteps { EarlySteps { QuickPick.launch($0) != nil } }
+    private static var noEarlySteps: EarlySteps { EarlySteps { QuickPick.opens($0) } }
 
     private func forgetRehearsal() {
         rehearsal?.cancel()
