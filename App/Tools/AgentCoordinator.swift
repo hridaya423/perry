@@ -578,8 +578,14 @@ final class AgentCoordinator: ObservableObject {
             && host.spec(named: FirstEvidence.toolName)?.isOffered(on: .agent) == true
         let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : speechCommand
         let speechPreparation = selected.capabilities.isSuperset(of: [.tools, .vision]) ? await preparingSpeech?.value : nil
-        if kind.isDoTask, command == nil { Task { await selected.warm() } }
         var quick: QuickPick.Choice?
+        if command == nil, VerifiedPlanTool.enabled, thread.perryID == nil, thread.turns.isEmpty, !pausedThreads.contains(threadID), !steeredThreads.contains(threadID),
+           pendingSteers[threadID] == nil, selected.capabilities.isSuperset(of: [.tools, .vision]),
+           (foregroundDoTask || spatial.map({ $0.early.isEmpty && !$0.isAlwaysOn && quickPickIsEligible($0, thread: thread, threadID: threadID) }) == true),
+           host.spec(named: BrowserPath.name)?.isOffered(on: kind.surface) == true {
+            quick = BrowserPath.choice(goal, target: target)
+        }
+        if kind.isDoTask, command == nil, quick == nil { Task { await selected.warm() } }
         var steps: SpokenRun.StepQueue?
         let earlyReceipts = spatial?.early.map(\.receipt) ?? []
         var rest = goal, mayPlan = spatial != nil
@@ -588,7 +594,7 @@ final class AgentCoordinator: ObservableObject {
         // Every way of finding a control would wait for the app in turn. The model needs no answer from it to begin.
         let isBusy = await target?.processID.map { pid in Task.detached { !Keys.isAnswering(pid) } }?.value == true
         if isBusy { PerfMark.write("quick.skipped_busy", runID: runID) }
-        if !isBusy, command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
+        if quick == nil, !isBusy, command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            let spatial, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID) {
             let spoken = SpokenSteps(goal), left = spoken.remaining(after: spatial.early.map(\.step))
             if left.isEmpty, !earlyReceipts.isEmpty {
@@ -783,6 +789,7 @@ final class AgentCoordinator: ObservableObject {
                     local = await VerifiedAXSession.prepare(command, hint: target, runID: runID)
                 }
                 if let quick, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
+                    if quick.call.name == BrowserPath.name { self.observations.prepareBrowserPath(quick.call, runID: runID) }
                     if let preparation = quick.preparation {
                         self.observations.prepare(preparation, runID: runID)
                     }

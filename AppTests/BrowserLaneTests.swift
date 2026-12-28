@@ -94,6 +94,24 @@ final class BrowserLaneTests: XCTestCase {
         }
     }
 
+    func testAPinnedPathStopsWhenHistoryChangesWithinTheSamePage() async throws {
+        let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com")])
+        defer { chrome.stop() }
+        let (lane, _, run) = try await attached(chrome)
+        let gate = try await lane.begin(run: run, pinMetadata: true)
+        chrome.onNth("Runtime.evaluate", 2) {
+            $0.pushLocked("Page.navigatedWithinDocument", ["url": .string("https://example.com")], session: "S-T1")
+        }
+        _ = try await lane.command("Runtime.evaluate", ["expression": .string("document.title")], run: run, within: gate)
+        do {
+            _ = try await lane.command("Input.dispatchMouseEvent", run: run, within: gate)
+            XCTFail("the next press went to a different history entry")
+        } catch let error as BrowserError {
+            XCTAssertEqual(error, .interrupted(sent: 0, of: 1))
+        }
+        XCTAssertEqual(chrome.count("Input.dispatchMouseEvent"), 0)
+    }
+
     func testAPageThatBecameProtectedIsNotClicked() async throws {
         let chrome = try FakeChrome(pages: [("T1", "Docs", "https://example.com")])
         defer { chrome.stop() }
