@@ -2,8 +2,7 @@
 //! `AppIntegrationBackend` (`Tools/IntegrationBackendAdapter.swift:38-57`).
 //!
 //! Windows has no system calendar (plan section 8, decision 7, still open for the owner): its
-//! calendar reports `CalendarAccess::Unavailable`, so the service reads as not connected and every
-//! read refuses with Swift's message.
+//! calendar reports `CalendarAccess::Unavailable` and every read says so.
 
 use std::fmt;
 use std::sync::Arc;
@@ -22,11 +21,20 @@ pub const SERVICE_ID: &str = "apple-calendar";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemCalendarError {
     AccessNotGranted,
+    Unavailable,
+    ReadFailed,
 }
 
 impl fmt::Display for SystemCalendarError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Perry doesn’t have access to your calendar.")
+        f.write_str(match self {
+            Self::AccessNotGranted => {
+                "Calendar access is off. Open Perry’s Settings, choose Privacy, then Turn on next to Calendar."
+            }
+            Self::Unavailable if cfg!(windows) => "Windows isn’t sharing a calendar with Perry on this PC.",
+            Self::Unavailable => "Perry reads GNOME Calendar and Evolution, and neither is running.",
+            Self::ReadFailed => "Perry couldn’t read your calendar. Try again.",
+        })
     }
 }
 
@@ -60,15 +68,21 @@ impl SystemCalendar {
     where
         Tz::Offset: fmt::Display,
     {
-        if self.source.access() != CalendarAccess::Granted {
-            return Err(SystemCalendarError::AccessNotGranted);
+        match self.source.access() {
+            CalendarAccess::Granted => {}
+            CalendarAccess::Unavailable => return Err(SystemCalendarError::Unavailable),
+            CalendarAccess::NotAsked | CalendarAccess::Denied => return Err(SystemCalendarError::AccessNotGranted),
         }
         let span = days.clamp(1, MAX_DAYS);
         let mut events = self
             .source
             .events(now, now + span as f64 * 86_400.0)
             .await
-            .map_err(|_| SystemCalendarError::AccessNotGranted)?;
+            .map_err(|error| match error {
+                ServiceError::Denied(_) => SystemCalendarError::AccessNotGranted,
+                ServiceError::NotAvailable(_) => SystemCalendarError::Unavailable,
+                ServiceError::Failed(_) => SystemCalendarError::ReadFailed,
+            })?;
         if events.is_empty() {
             return Ok(format!("No events in the next {span} days."));
         }
@@ -102,7 +116,8 @@ impl SystemCalendar {
         IntegrationService {
             id: SERVICE_ID.into(),
             name: format!("Calendar (this {})", perry_core::machine::COMPUTER),
-            connected: self.state() == CalendarAccess::Granted,
+            // Offered before access too, as on the Mac, so a refusal can say how to turn it on.
+            connected: true,
             write_enabled: false,
             operations: vec![IntegrationOperation::new("upcoming", "Read upcoming events", false)],
         }
