@@ -18,6 +18,18 @@ struct BrowserTools {
         return String(text[..<end]) + "\n…truncated"
     }
 
+    // A long page is cut before it leaves Chrome only if the cut holds more than textLimit printable ASCII
+    // characters. Swift never puts two of those in one Character, so clippedText sees the same first
+    // textLimit Characters as in the whole text. Otherwise the whole text is sent.
+    private static let prefixIfEnough = """
+    (function (t) {
+      if (typeof t !== 'string' || t.length <= 65536) return t;
+      var c = t.charCodeAt(65535), p = t.slice(0, c >= 0xD800 && c <= 0xDBFF ? 65535 : 65536), n = 0;
+      for (var i = 0; i < p.length; i++) { var u = p.charCodeAt(i); if (u >= 32 && u <= 126) n++; }
+      return n > \(textLimit) ? p : t;
+    })
+    """
+
     var executors: [any ToolExecutor] {
         let lane = lane
         let worker = worker
@@ -74,7 +86,7 @@ struct BrowserTools {
             ) { arguments, run in
                 let selector = arguments["selector"]?.stringValue
                 let target = selector.map { "document.querySelector(\(Self.literal($0)))" } ?? "document.body"
-                let text = try await Self.evaluate("(\(target)||{innerText:''}).innerText", lane: lane, run: run).stringValue ?? ""
+                let text = try await Self.evaluate("\(Self.prefixIfEnough)((\(target)||{innerText:''}).innerText)", lane: lane, run: run).stringValue ?? ""
                 return [.text(Self.clippedText(text))]
             },
             BrowserTool(
