@@ -46,10 +46,12 @@ final class EarlyTurnTests: XCTestCase {
     ]
 
     func testMoreWordsAnotherConversationOrAnotherWindowAsksAgain() async throws {
-        for (goal, isSameThread) in [("would the layout look tidier in blue", true), ("would the layout look tidier", false)] {
+        let original = "would the layout look tidier"
+        let earlier = GuideObservation(snapshot: observation.snapshot, processID: observation.processID, windowID: observation.windowID)
+        for (goal, isSameThread, capture) in [(original + " in blue", true, observation), (original, false, observation), (original, true, earlier)] {
             let provider = GroundingTestProvider(script: [[.textDelta("Early."), .done(.endTurn)], [.textDelta("Asked again."), .done(.endTurn)]])
             let thread = UUID(), coordinator = try coordinator(provider, Presses())
-            await coordinator.askAhead("would the layout look tidier", observation: observation, skill: nil, threadID: thread)
+            await coordinator.askAhead(original, observation: capture, skill: nil, threadID: thread)
             let said = await run(coordinator, goal, in: isSameThread ? thread : UUID())
             XCTAssertEqual(said, "Asked again.")
         }

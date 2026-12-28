@@ -651,7 +651,7 @@ final class AgentCoordinator: ObservableObject {
             return
         }
         let ahead = quick == nil && speechPreparation == nil && pendingSteers[threadID] == nil
-            ? await earlyTurn(for: goal, spatial: spatial, threadID: threadID) : nil
+            ? await earlyTurn(for: goal, spatial: spatial, threadID: threadID, selected: selected.id) : nil
         if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
             if selected.capabilities.contains(.vision) {
                 if let fitting { spatialImage = await fitting.value }
@@ -804,8 +804,9 @@ final class AgentCoordinator: ObservableObject {
               let selected = try? await provider(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)),
               selected.capabilities.isSuperset(of: [.tools, .vision, .streaming]), !selected.executesTools || selected.id == .claudeCode || selected.id == .antigravity else { return }
         let thread = await threads.thread(id: threadID) ?? PerryThread(id: threadID)
-        guard thread.perryID == nil, thread.turns.reduce(0, { $0 + $1.question.utf8.count + $1.answer.utf8.count }) < Self.earlyHistoryLimit else { return }
-        await earlyTurns.ask(.init(goal: SpokenNumbers.rehearsalKey(goal), done: done.map(\.step), threadID: threadID, processID: observation.processID, windowID: observation.windowID)) { [weak self] in
+        guard !Task.isCancelled, thread.perryID == nil, thread.turns.reduce(0, { $0 + $1.question.utf8.count + $1.answer.utf8.count }) < Self.earlyHistoryLimit else { return }
+        let question = EarlyTurn.Question(goal: goal, done: done, provider: selected.id, threadID: threadID, observation: observation)
+        await earlyTurns.ask(question) { [weak self] in
             await self?.firstMove(goal, after: done, observation: observation, skill: skill, thread: thread, selected: selected)
         }
     }
@@ -831,15 +832,18 @@ final class AgentCoordinator: ObservableObject {
             system: opening.system, messages: messages, host: host, surface: .talk, provider: selected, tier: .fast, conversationKey: thread.id.uuidString
         ) else { return nil }
         PerfMark.mark("turn.asked_ahead")
-        guard selected.executesTools else { return EarlyTurn(opening: opening, events: selected.stream(request)) }
+        guard selected.executesTools else { return EarlyTurn(opening: opening, lastMessage: request.messages.last, events: selected.stream(request)) }
         let tools = HeldTools()
-        return EarlyTurn(opening: opening, events: selected.stream(request) { try await tools.run($0) }, tools: tools)
+        return EarlyTurn(opening: opening, lastMessage: request.messages.last, events: selected.stream(request) { try await tools.run($0) }, tools: tools)
     }
 
-    private func earlyTurn(for goal: String, spatial: SpatialContext?, threadID: UUID) async -> EarlyTurn? {
+    func discardAhead() { earlyTurns.forget() }
+
+    private func earlyTurn(for goal: String, spatial: SpatialContext?, threadID: UUID, selected: ProviderID) async -> EarlyTurn? {
         defer { earlyTurns.forget() }
         guard let spatial, spatial.circledArea == nil, spatial.bindings.allSatisfy(\.isWindowLevel) else { return nil }
-        return await earlyTurns.answer(to: .init(goal: SpokenNumbers.rehearsalKey(goal), done: spatial.early.map(\.step), threadID: threadID, processID: spatial.observation.processID, windowID: spatial.observation.windowID), within: Self.earlyTurnLife) ?? nil
+        let question = EarlyTurn.Question(goal: goal, done: spatial.early, provider: selected, threadID: threadID, observation: spatial.observation)
+        return await earlyTurns.answer(to: question, within: Self.earlyTurnLife) ?? nil
     }
 
     /// `index` is nil when a step was already found, so the model only hears about the window if that step fails.
