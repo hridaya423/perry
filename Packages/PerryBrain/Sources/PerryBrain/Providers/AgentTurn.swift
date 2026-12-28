@@ -8,6 +8,7 @@ struct AgentTurnPrompt {
         let lastUser = messages.lastIndex { if case .user = $0 { return true } else { return false } }
         var transcript: [String] = []
         var latest: [ModelContentPart] = []
+        var context: [ModelContentPart] = []
         for (index, message) in messages.enumerated() {
             switch message {
             case .user(let parts) where index == lastUser:
@@ -17,12 +18,14 @@ struct AgentTurnPrompt {
                 if !text.isEmpty { transcript.append("User: \(text)") }
             case .assistant(let text, _):
                 if !text.isEmpty { transcript.append("You: \(text)") }
+            case .context(let parts):
+                context += parts
             case .toolResult:
                 break
             }
         }
         self.earlier = transcript.isEmpty ? nil : "Earlier in this conversation:\n" + transcript.joined(separator: "\n")
-        self.latest = latest
+        self.latest = context + latest
     }
 }
 

@@ -481,6 +481,12 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
     ) async throws -> String {
         var pending = Array(request.messages.dropFirst(consumed))
         if case .assistant = pending.first { pending.removeFirst() }
+        var moment: [JSONValue] = []
+        pending.removeAll { message in
+            guard case .context(let parts) = message else { return false }
+            moment.append(.object(["type": .string("text"), "text": .string(parts.joinedText)]))
+            return true
+        }
         let last = pending.last
         var input: [JSONValue] = []
         if let reference {
@@ -496,6 +502,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 "text": .string(Self.transcript(transcriptSource)),
             ]))
         }
+        input.append(contentsOf: moment)
         if last != nil { input.append(contentsOf: tail) }
         if input.isEmpty {
             input.append(.object(["type": .string("text"), "text": .string("")]))
@@ -586,6 +593,8 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                     if case .text(let text) = part { return text }
                     return "[image]"
                 }.joined(separator: " "))
+            case .context:
+                break
             }
         }
         lines.append("[End of earlier conversation]")

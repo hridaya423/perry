@@ -34,7 +34,7 @@ public struct AppleFoundationModelProvider: ModelProvider {
                     var prompt = ""
                     for message in request.messages {
                         switch message {
-                        case .user(let parts):
+                        case .user(let parts), .context(let parts):
                             for part in parts {
                                 if case .text(let text) = part { prompt += "User: \(text)\n" }
                             }

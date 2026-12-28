@@ -67,6 +67,8 @@ struct RedactingProvider: ProviderDecorator {
             switch message {
             case .user(let parts):
                 .user(parts.map { redact($0, with: redactor) })
+            case .context(let parts):
+                .context(parts.map { redact($0, with: redactor) })
             case .assistant(let text, let calls):
                 .assistant(text: redactor.redact(text), toolCalls: calls.map { ToolCall(id: $0.id, name: $0.name, arguments: redactor.redact($0.arguments)) })
             case .toolResult(let id, let parts, let isError):

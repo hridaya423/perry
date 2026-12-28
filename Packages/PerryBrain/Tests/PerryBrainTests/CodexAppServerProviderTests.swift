@@ -146,6 +146,7 @@ final class CodexAppServerProviderTests: XCTestCase {
             request.messages = [
                 .user([.text("hi")]),
                 .assistant(text: "Hello from fake-codex", toolCalls: []),
+                .context([.text("on screen now")]),
                 .user([.text("still there?")]),
             ]
             return request
@@ -162,7 +163,8 @@ final class CodexAppServerProviderTests: XCTestCase {
         let transcript = try XCTUnwrap(input.first?["text"]?.stringValue)
         XCTAssertTrue(transcript.contains("hi"))
         XCTAssertTrue(transcript.contains("Hello from fake-codex"))
-        XCTAssertEqual(input.last?["text"]?.stringValue, "still there?")
+        XCTAssertFalse(transcript.contains("on screen now"))
+        XCTAssertEqual(input.suffix(2).compactMap { $0["text"]?.stringValue }, ["on screen now", "still there?"])
         await process.terminate()
     }
 
