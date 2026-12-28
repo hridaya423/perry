@@ -43,7 +43,7 @@ public enum PersistedFileLoader {
         }
     }
 
-    static func quarantine(_ url: URL, fileManager: FileManager) throws -> URL {
+    public static func quarantine(_ url: URL, fileManager: FileManager) throws -> URL {
         let quarantineURL = url.appendingPathExtension("corrupt-\(UUID().uuidString)")
         do {
             try fileManager.moveItem(at: url, to: quarantineURL)

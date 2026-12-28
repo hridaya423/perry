@@ -69,17 +69,16 @@ enum TaskStoreFile {
 
         do {
             if fileManager.fileExists(atPath: fileURL.path) {
-                let backupURL = fileURL.appendingPathExtension("backup")
-                if fileManager.fileExists(atPath: backupURL.path) {
-                    do {
-                        let backup = try Data(contentsOf: backupURL)
-                        let store = try JSONDecoder().decode(PersistedTaskStore.self, from: backup)
-                        _ = try store.validatedRecords(maximumTasks: nil)
-                    } catch {
-                        throw PersistenceError.readFailed(path: backupURL.path, reason: error.localizedDescription)
+                let current = try Data(contentsOf: fileURL)
+                if isValid(current) {
+                    let backupURL = fileURL.appendingPathExtension("backup")
+                    if fileManager.fileExists(atPath: backupURL.path), !isValid(try Data(contentsOf: backupURL)) {
+                        _ = try PersistedFileLoader.quarantine(backupURL, fileManager: fileManager)
                     }
+                    try current.write(to: backupURL, options: .atomic)
+                } else {
+                    _ = try PersistedFileLoader.quarantine(fileURL, fileManager: fileManager)
                 }
-                try Data(contentsOf: fileURL).write(to: backupURL, options: .atomic)
             }
             try data.write(to: fileURL, options: .atomic)
         } catch {
@@ -88,6 +87,10 @@ enum TaskStoreFile {
                 reason: error.localizedDescription
             )
         }
+    }
+
+    private static func isValid(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(PersistedTaskStore.self, from: data).validatedRecords(maximumTasks: nil)) != nil
     }
 
     static func load(
