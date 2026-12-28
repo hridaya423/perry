@@ -9,6 +9,7 @@ bundle=$(cd "$(dirname "$0")" && pwd)
 mode=$(cat "$bundle/mode" 2>/dev/null || echo shared)
 min_free_gb=10
 min_ssd_free_gb=20
+min_build_free_gb=40
 max_image_gb=140
 tmp_cap_mb=4096
 stale_hours=24
@@ -18,12 +19,21 @@ windows)
     root=/d/$dir
     drive=/d
     ssd=/c/$dir
+    work=$ssd
+    scratch="C:\\$dir"
+    ssd_free_gb=$(df -Pk /c | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
+    if [ "$ssd_free_gb" -lt $min_ssd_free_gb ]; then
+        echo "== $system: disk: C: has $ssd_free_gb GB free, under $min_ssd_free_gb GB; building and keeping temp files on D:"
+        work=$root
+        scratch="D:\\$dir"
+        min_free_gb=$min_build_free_gb
+    fi
     image=/d/wsl/Ubuntu/ext4.vhdx
-    mkdir -p "$root/cargo-home" "$ssd"
+    mkdir -p "$root/cargo-home" "$work"
     export CARGO_HOME="D:\\$dir\\cargo-home"
-    tmp_root=$ssd/tmp
-    export TMP="C:\\$dir\\tmp" TEMP="C:\\$dir\\tmp"
-    export PERRY_LIVE_TMP_WINDOWS="C:\\$dir\\tmp"
+    tmp_root=$work/tmp
+    export TMP="$scratch\\tmp" TEMP="$scratch\\tmp"
+    export PERRY_LIVE_TMP_WINDOWS="$scratch\\tmp"
     ;;
 linux)
     root=$HOME/$dir
@@ -55,7 +65,7 @@ case $mode in
 shared | release)
     src=$root/src
     if [ "$system" = windows ]; then
-        export CARGO_TARGET_DIR=$ssd/target-windows
+        export CARGO_TARGET_DIR=$work/target-windows
     elif [ -n "$crate" ] && [ "$mode" = shared ]; then
         export CARGO_TARGET_DIR=$root/target-crate
     else
@@ -86,14 +96,6 @@ disk_guard() {
     if [ "$free_gb" -lt $min_free_gb ]; then
         echo "== $system: refusing to run: D: has $free_gb GB free, under $min_free_gb GB. See \"Disk\" in desktop/AGENTS.md." >&2
         exit 6
-    fi
-    if [ -n "${ssd:-}" ]; then
-        ssd_free_gb=$(df -Pk /c | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
-        echo "== $system: disk: C: has $ssd_free_gb GB free (minimum $min_ssd_free_gb, Windows build output and temp files)"
-        if [ "$ssd_free_gb" -lt $min_ssd_free_gb ]; then
-            echo "== $system: refusing to run: C: has $ssd_free_gb GB free, under $min_ssd_free_gb GB. See \"Disk\" in desktop/AGENTS.md." >&2
-            exit 6
-        fi
     fi
     if [ -z "$image_gb" ]; then
         echo "== $system: Ubuntu image not found at $image; update pc-run.sh if it moved" >&2
