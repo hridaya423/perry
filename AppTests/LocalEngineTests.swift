@@ -1,4 +1,5 @@
 import XCTest
+import PerryBrain
 @testable import Perry
 
 private final class FakeProcess: LocalEngineProcess {
@@ -46,6 +47,67 @@ final class LocalEngineTests: XCTestCase {
             busyWindow: busyWindow,
             freePort: { 51234 }
         )
+    }
+
+    func testASavedPromptThatIsNotWhatWasWrittenIsDeletedUnread() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let prompt = LocalPromptFile(directory: directory, parts: [Data("instructions".utf8)])
+        let written = Data(repeating: 7, count: 1000)
+        for damaged in [written.prefix(300), written.prefix(999), Data([8]) + written.dropFirst(), Data()] {
+            try written.write(to: directory.appendingPathComponent("writing"))
+            prompt.keep()
+            let name = try XCTUnwrap(prompt.verifiedName())
+            try damaged.write(to: directory.appendingPathComponent(name))
+            XCTAssertNil(prompt.verifiedName())
+            XCTAssertFalse(prompt.exists)
+        }
+        try written.write(to: directory.appendingPathComponent("writing"))
+        prompt.keep()
+        XCTAssertNil(LocalPromptFile(directory: directory, parts: [Data("other instructions".utf8)]).verifiedName())
+    }
+
+    func testARestoreThatFailsStartsAnotherServerOnceUnlessTheServerWasStoppedOnPurpose() async throws {
+        let engine = engine()
+        let provider = LocalEngineProvider(rung: .guiOwl15_2B_Q4KM, engine: engine) {
+            try await engine.start(lane: .interactive, model: self.model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        }
+        let server = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        let file = try XCTUnwrap(engine.promptFile(system: "instructions", tools: []))
+        try Data("saved".utf8).write(to: directory.appendingPathComponent("prompts/writing"))
+        file.keep()
+        _ = try? await provider.stream(ModelRequest(system: "instructions", messages: [.user([.text("hi")])])).reduce(into: (), { _, _ in })
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertFalse(file.exists)
+
+        engine.memoryPressure(.critical)
+        XCTAssertFalse(engine.drop(server))
+    }
+
+    func testARequestArrivingBesideAnotherDoesNotStopTheSlotBeingFilled() async throws {
+        let engine = engine()
+        let server = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        let prefill = Task {
+            await engine.takeTurn(at: server) { _ in
+                try? await Task.sleep(for: .milliseconds(20))
+                return true
+            }
+        }
+        await Task.yield()
+        let question = await engine.takeTurn(at: server)
+        let first = await prefill.value
+        XCTAssertTrue(first.refilled)
+        XCTAssertEqual(question.earlier, 1)
+        engine.stop()
+    }
+
+    func testASlotThatALaterRequestWasSentToIsNotSaved() async throws {
+        let engine = engine()
+        let server = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
+        let prefill = await engine.takeTurn(at: server)
+        _ = await engine.takeTurn(at: server)
+        let saved = await engine.holdSlot(prefill) { true }
+        XCTAssertFalse(saved)
+        engine.stop()
     }
 
     func testEachLaneGetsItsOwnSamplingAndThinkingFlagsOnLoopbackOnly() {
