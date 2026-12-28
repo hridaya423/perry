@@ -26,6 +26,11 @@ final class SpokenStepsTests: XCTestCase {
                      "Don't open Clock, open Calendar now", "Open Clock or go to Calendar", "Type hello and go to Clock now"] {
             XCTAssertEqual(SpokenSteps.ready(text), [], text)
         }
+        for text in ["Open Clock then hold on leave it closed", "Open Clock then find a timer only if the meeting is over",
+                     "Open Clock and read this out", "Open Clock then switch to Calendar instead"] {
+            XCTAssertNil(OnePlan.initialLaunch(text), text)
+        }
+        XCTAssertEqual(OnePlan.initialLaunch("Open Clock then describe the controls for a new timer")?.call.arguments["name"]?.stringValue, "com.apple.clock")
         XCTAssertTrue(SpokenSteps.takesBack("Go to settings and click Start. Never mind."))
         XCTAssertFalse(SpokenSteps.takesBack("Can you open Clock and start the stopwatch?"))
     }

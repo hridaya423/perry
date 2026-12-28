@@ -24,9 +24,10 @@ struct NamedStepsTool: DraftedToolExecutor {
             : "drag <x>,<y> to <x>,<y> (in the latest picture, or by name as in drag Notes.txt to Archive: moves, resizes, draws or selects what is between; also shift drag)"
         let chase = inWords ? "chase the <what you see> 30 times" : "chase <x>,<y> <what it is>, 30 times"
         return """
-        The way to act on this Mac. Give the whole request in one call, with the steps for windows that open on the way: guess the \
-        names those usually have, such as Create, Choose or OK. A name that isn't there does no harm. Each step is found and checked as it \
-        runs, and the names now in the window come back as text. Steps:
+        Give one ordered plan across foreground apps and pages. Follow the user's final intent, including corrections. \
+        Each step uses the window in front at that point. Use names on future screens and wait for distinctive text where needed. \
+        Opening an app can restore existing work. For new work, create a fresh document before writing. \
+        Stop before any decision that needs unseen information. Steps:
         open <app, site the user goes to by its name, web address such as example.com/news, or path such as ~/Downloads/a.pdf>
         press <name of a button, tab, checkbox, link or list row, or of a column to sort by it; for a menu button or pop-up, press it, then press the choice, in the same call; \
         Name #2 is the second one with that name, from the top>
@@ -121,6 +122,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         if wasAsked { EnvironmentProbe.raiseFocusedWindow(target) }
         worker.observations.began(with: { WindowList.copy([])?.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value }.max() }, runID: runID)
         var lastWindow = began, place: CursorText.Place?, namesBefore: Set<String>?, isDrawn = false, written: [Written?] = []
+        var opened: ScreenTargetHint?
         var emptyArea: CursorText.EmptyArea?
         let readsBack = (feed.isOpen || FinishClaim.sentence(call.arguments) != nil) && !Self.namesPlace(worker.observations.errand(runID: runID).request)
         PerfMark.mark(feed.isOpen ? "do.begin_drafted" : "do.begin", runID: runID)
@@ -128,8 +130,18 @@ struct NamedStepsTool: DraftedToolExecutor {
         do {
             while true {
                 try feed.refresh()
+                if let destination = opened, feed.writing != nil || !feed.steps.isEmpty {
+                    try await context.checkContinuation()
+                    let writing = if case .type? = feed.steps.first { true } else { feed.steps.isEmpty && feed.writing != nil }
+                    try await checkDestination(destination, writing: writing, request: feed.request, context: context)
+                    switch feed.steps.first {
+                    case .wait, nil: break
+                    default: opened = nil
+                    }
+                }
                 if feed.steps.isEmpty, feed.isOpen {
                     if feed.writing != nil, let (receipt, isShown) = try await writeAlong(&feed, mayReplace: mayReplace, context: context) {
+                        opened = nil
                         receipts.append(receipt)
                         worker.observations.did(receipt, runID: runID)
                         (last, isProven, screenIsChanging) = (.type(""), isShown, true)
@@ -233,6 +245,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                         feed.removeFirst()
                     case .open(let app):
                         receipts.append(try await open(app, context: context))
+                        opened = worker.observations.errand(runID: runID).writesIn
                         (isProven, wasOpened, isDrawn) = (true, true, false)
                         feed.removeFirst()
                     case .wait(let seconds, let text):
@@ -773,6 +786,20 @@ struct NamedStepsTool: DraftedToolExecutor {
         return "Held \(keys) for \(seconds.formatted()) \(seconds == 1 ? "second" : "seconds")."
     }
 
+    private func checkDestination(_ destination: ScreenTargetHint, writing: Bool, request: String, context: ToolContext) async throws {
+        let front = EnvironmentProbe.frontmostTarget()
+        guard front.processID == destination.processID, front.windowID == destination.windowID else {
+            throw Stopped(reason: "The window changed after opening. Check the new window before continuing.")
+        }
+        guard writing, !Errand.asksToChangeText(request) || OnePlan.makesNew(request) else { return }
+        guard await Leave.mayUse(front.bundleID ?? "", title: front.windowTitle ?? "", context: context) else {
+            throw Stopped(reason: Self.noWindow)
+        }
+        if let text = CursorText.document(front.processID), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw Stopped(reason: "The app restored a document with text already in it. Nothing was typed. Create the requested document or confirm the intended insertion point first.")
+        }
+    }
+
     /// In the browser that is in front, if one is.
     private func open(_ address: URL, in chosen: URL? = nil, context: ToolContext) async throws -> String {
         let runID = context.runID, atHand = await AppTools.browserAtHand()
@@ -786,10 +813,13 @@ struct NamedStepsTool: DraftedToolExecutor {
         let deadline = ContinuousClock.now + .milliseconds(1500)
         while ContinuousClock.now < deadline {
             let now = EnvironmentProbe.frontmostTarget()
-            if now.processID == app.processIdentifier, now.windowID != nil, now.windowTitle != title { break }
+            if now.processID == app.processIdentifier, now.windowID != nil, now.windowTitle != title {
+                worker.observations.writes(in: now, runID: runID)
+                return "Opened \(address.host() ?? address.absoluteString) in \(name).\(unasked(address, runID: runID))"
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
-        return "Opened \(address.host() ?? address.absoluteString) in \(name).\(unasked(address, runID: runID))"
+        throw Stopped(reason: "The browser hasn't shown a new page yet. Check what opened before continuing.", hasActed: true)
     }
 
     /// "My board" is somewhere the user goes. A model that isn't told where guesses at a famous one, and ends at its sign-in page.
@@ -880,12 +910,14 @@ struct NamedStepsTool: DraftedToolExecutor {
         let deadline = ContinuousClock.now + .seconds(3)
         while ContinuousClock.now < deadline {
             let now = EnvironmentProbe.frontmostTarget()
-            if now.processID == app.processIdentifier, now.windowID != nil, now.windowID != before.windowID || now.windowTitle?.contains(file.deletingPathExtension().lastPathComponent) == true { break }
+            if now.processID == app.processIdentifier, now.windowID != nil,
+               now.windowID != before.windowID || now.windowTitle?.contains(file.deletingPathExtension().lastPathComponent) == true {
+                worker.observations.writes(in: now, runID: runID)
+                return "Opened \(file.lastPathComponent) in \(app.localizedName ?? "its app")."
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
-        // A box that has to be answered first keeps the file from opening.
-        if ContinuousClock.now >= deadline, before.processID == app.processIdentifier { return "Asked \(app.localizedName ?? "its app") to open \(file.lastPathComponent), and no window for it has come yet." }
-        return "Opened \(file.lastPathComponent) in \(app.localizedName ?? "its app")."
+        throw Stopped(reason: "The window for \(file.lastPathComponent) hasn't appeared. Check what opened before continuing.", hasActed: true)
     }
 
     private func open(_ app: String, context: ToolContext) async throws -> String {
@@ -903,7 +935,8 @@ struct NamedStepsTool: DraftedToolExecutor {
         SharedLook.forget()
         if result.isError, Self.text(result).contains(AppTools.isUnknown), let receipt = try await open(siteCalled: app, context: context) { return receipt }
         guard !result.isError else { throw Stopped(reason: Self.text(result).contains(AppTools.quit) ? "\(app) \(AppTools.quit). Opening it again won't help. Tell the user." : Self.text(result).contains(AppTools.isUnknown) ? "no app called \"\(app)\" was found." : "\(app) didn't open. \(Self.text(result))") }
-        return (launch?.receipt ?? "Opened \(app).") + (Self.text(result).contains(AppTools.isLate) ? " It \(AppTools.isLate)." : "")
+        guard !Self.text(result).contains(AppTools.isLate) else { throw Stopped(reason: "\(app) \(AppTools.isLate).", hasActed: true) }
+        return launch?.receipt ?? "Opened \(app)."
     }
 
     /// Menu commands and shortcuts do one known thing. A plain key can do anything, so what it did has to be looked at.
@@ -1227,6 +1260,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     /// in a document Perry can read back.
     private func writeAlong(_ feed: inout StepFeed, mayReplace: Bool, context: ToolContext) async throws -> (receipt: String, isShown: Bool)? {
         let runID = context.runID, deadline = ContinuousClock.now + WindowLook.settleLimit
+        if worker.observations.errand(runID: runID).awaitsNew { try await newDocument(context) }
         while CursorText.document(await front(runID)?.processID) == nil {
             guard ContinuousClock.now < deadline, feed.isOpen, feed.steps.isEmpty else { return nil }
             try await Task.sleep(for: .milliseconds(30))

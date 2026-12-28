@@ -8,7 +8,6 @@ enum OnePartial {
         case apps
         case appName(URL)
         case opens(String)
-        case drawing(String)
         case firstApp(String)
         case steps(String)
     }

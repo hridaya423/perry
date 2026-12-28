@@ -19,6 +19,7 @@ struct SpokenRun {
         /// Takes over from `steps` when what is left is more than presses by name.
         var plan: Plan?
         var awaitingApp: String?
+        var openForModel: String?
         var askedForPlan = false
         var wentToPage = false
         /// A plan that says it is finished with part of the request untouched is asked for the rest once.
@@ -79,6 +80,7 @@ struct SpokenRun {
             queue.first = nil
             return .press(first)
         }
+        if queue.openForModel != nil { return .stuck }
         if let expected = queue.awaitingApp {
             guard let front = await frontWindow(runID: runID), front.bundleID == expected, front.windowID != nil else { return .stuck }
             queue.awaitingApp = nil

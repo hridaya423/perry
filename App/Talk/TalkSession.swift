@@ -66,7 +66,7 @@ final class TalkSession: ObservableObject {
         var prepareInput: () -> Void = {}
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
-        var planDocument: ((String, ScreenTargetHint) async -> Void)?
+        var planBrowser: ((String, ScreenTargetHint) async -> Void)?
         /// False when the request needs the main brain.
         var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool, _ mayHold: Bool) async -> Bool)?
         /// Asks the main brain for its first move, which waits until the user lets go.
@@ -398,28 +398,25 @@ final class TalkSession: ObservableObject {
         }
     }
 
-    private func planningDocument(_ heard: String) -> Bool {
-        guard !isAlwaysOn, let hint = captureHint, services.planDocument != nil, VerifiedPlanTool.enabled else { return false }
-        if let drawing = Illustration.Request.parse(heard) {
-            return early.done.isEmpty || drawing.follows(early.done, target: hint)
-        }
-        return early.done.isEmpty && BrowserPlan.eligible(heard, target: hint)
+    private func planningInBrowser(_ heard: String) -> Bool {
+        guard !isAlwaysOn, early.done.isEmpty, let hint = captureHint, services.planBrowser != nil, VerifiedPlanTool.enabled else { return false }
+        return BrowserPlan.eligible(heard, target: hint)
     }
 
     /// Asks for the whole plan while the user is still talking, so the answer is ready or on its way when they stop.
     private func planAhead(_ heard: String, isFinal: Bool = false) {
-        let document = planningDocument(heard)
-        guard let captureTask, let pinned = captureHint, earlyTask == nil, document || (services.planAhead != nil && early.next == nil) else { return }
+        let browser = planningInBrowser(heard)
+        guard let captureTask, let pinned = captureHint, earlyTask == nil, browser || (services.planAhead != nil && early.next == nil) else { return }
         let done = early.done.map(\.step)
-        let goal = document || done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
+        let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
         let key = SpokenNumbers.rehearsalKey(goal)
         // The slower recognizer repeats words the faster one already sent.
-        let canPlan = document || OnePlan.eligible(goal)
+        let canPlan = browser || OnePlan.eligible(goal)
         let canAsk = !isFinal && services.askAhead != nil && !SpokenSteps.saysNothingYet(goal) && AgentCoordinator.canAskAhead(goal)
         guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), canPlan || canAsk,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         // The same words again are the same question, and cancelling it would throw away the answer on its way.
-        if isFinal, document {
+        if isFinal, browser {
             if key != planned { planTask?.cancel() }
             return
         }
@@ -434,9 +431,9 @@ final class TalkSession: ObservableObject {
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
-            if document {
+            if browser {
                 guard let self, phase == .listening, input != nil, services.targetHint() == pinned else { return }
-                await services.planDocument?(goal, pinned)
+                await services.planBrowser?(goal, pinned)
                 return
             }
             let mayHold = canAsk && self?.asks == 0 && self?.isAlwaysOn == false && self?.input?.isPausing == true
@@ -501,14 +498,14 @@ final class TalkSession: ObservableObject {
     /// Does each step once the user has moved on from it, or paused after it.
     private func actEarly(_ heard: String, from source: EarlySteps.Source) {
         early.hear(heard, from: source)
-        guard !planningDocument(heard), let act = services.actEarly, earlyTask == nil, early.hasCandidate, phase == .listening,
+        guard !planningInBrowser(heard), let act = services.actEarly, earlyTask == nil, early.hasCandidate, phase == .listening,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         earlyTask = Task { @MainActor [weak self] in
             while self?.phase == .listening, let step = self?.early.next ?? self?.early.beingSaid?.step {
                 let wasCertain = self?.early.next == step
                 guard await self?.waitUntilSteady(step) == true else { break }
                 guard self?.early.next == step || wasCertain == false && self?.early.beingSaid?.step == step else { continue }
-                if let self, self.planningDocument(self.early.latest) { break }
+                if let self, self.planningInBrowser(self.early.latest) { break }
                 self?.actingEarly = true
                 let outcome = await act(step, self?.early.done.isEmpty == false)
                 guard !Task.isCancelled, let self else { return }
@@ -541,7 +538,7 @@ final class TalkSession: ObservableObject {
     /// True when nothing is left to do.
     private func actOnTheRest(of transcript: String) async -> Bool {
         let spoken = SpokenSteps(transcript)
-        guard !planningDocument(transcript), let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
+        guard !planningInBrowser(transcript), let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
               spoken.isLiteral, !spoken.pointsAtSomething, !SpokenSteps.takesBack(transcript), captureHint != nil else { return false }
         let left = spoken.remaining(after: early.done.map(\.step))
         guard !left.isEmpty, left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }

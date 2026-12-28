@@ -232,14 +232,15 @@ final class AppSubsystems {
                     guard VerifiedPlanTool.enabled else { return }
                     await QuickPick.rehearse(heard, hint: hint, provider: self.brain.quickProvider(), eyes: self.brain.quickEyes())
                 },
-                planDocument: { [unowned self] goal, hint in
-                    await self.agentCoordinator.rehearseDocument(goal, target: hint)
+                planBrowser: { [unowned self] goal, hint in
+                    await self.agentCoordinator.rehearseBrowser(goal, target: hint)
                 },
                 planAhead: { [unowned self] goal, hint, isFinal, mayHold in
                     guard VerifiedPlanTool.enabled else { return false }
                     let quick = self.brain.quickProvider()
-                    if mayHold, !OnePlan.compound(goal), quick == nil, self.brain.modelChoice == .chatGPT, AgentCoordinator.canHoldChatGPT(goal),
+                    if mayHold, quick == nil, self.brain.modelChoice == .chatGPT, AgentCoordinator.canHoldChatGPT(goal),
                        let codex = await self.brain.planner() as? CodexAppServerProvider, await codex.canHoldToolCalls() {
+                        if OnePlan.compound(goal) { return false }
                         return await OnePlan.rehearse(goal, hint: hint, provider: nil, memory: PerryPreferences.remembersPlans ? self.planMemory : nil, preferToolTurn: true)
                     }
                     let planner = if let quick { quick } else if isFinal || PerryPreferences.actsWhileTalking { await self.brain.planner() } else { nil as (any ModelProvider)? }

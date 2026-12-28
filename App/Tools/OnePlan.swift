@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import os
 import PerryBrain
+import PerryCore
 
 /// Asks a fast model once for every step of a request, using the names of the controls already on screen.
 /// Perry finds and checks each step itself, and any doubt hands the request to the full agent.
@@ -176,6 +177,18 @@ struct OnePlan: Equatable, Sendable {
         }
     }
 
+    /// Only an unconditional, exact app name may change focus before the rest is understood.
+    static func initialLaunch(_ goal: String) -> QuickPick.Choice? {
+        guard let id = firstApp(goal), !SpokenSteps.takesBack(goal), !PreparedText.isSensitive(goal), !PreparedText.isSecret(goal),
+              !SpokenSteps(goal).pointsAtSomething, !goal.contains(where: \.isNewline),
+              let match = QuickPick.spokenGoal(goal).prefixMatch(of: #/(?:open|launch|switch to) ([\p{L}\p{N} _-]+?),? (?:and then|then|and) \S/#),
+              !TrustGuard().isAppBlocked(id) else { return nil }
+        let name = QuickPick.appName(id)
+        guard name.lowercased() == match.1, let launch = QuickPick.launch("open " + name),
+              launch.call.name == AppTools.launchName, launch.call.arguments["name"]?.stringValue == id else { return nil }
+        return launch
+    }
+
     static func eligible(_ goal: String) -> Bool {
         let isNew = makesNew(goal)
         // "A sheet where one cell adds them up" is no question.
@@ -261,7 +274,7 @@ struct OnePlan: Equatable, Sendable {
         guard let provider else { return .declined }
         PerfMark.mark("one.begin", runID: runID)
         let plan: OnePlan?
-        let useReadyPlan = already.isEmpty && plansAheadOnly(provider) && !compound(goal)
+        let useReadyPlan = already.isEmpty && plansAheadOnly(provider)
         if let ready = await early.answer(to: asked.question, onlyIfReady: useReadyPlan) {
             PerfMark.mark("one.early", runID: runID)
             plan = ready

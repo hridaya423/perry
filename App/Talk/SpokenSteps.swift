@@ -199,12 +199,12 @@ struct SpokenSteps: Equatable {
     static func takesBack(_ heard: String) -> Bool {
         let said = words(QuickPick.spokenGoal(withoutFillers(heard)))
         let sought = said.firstIndex(where: seeking.contains) ?? said.endIndex
-        return QuickPick.asksSomething(heard) || !vetoes.isDisjoint(with: said[..<sought]) || !regrets.isDisjoint(with: said[sought...])
+        return QuickPick.asksSomething(heard) || heard.contains(#/(?i)\bhold on\b/#) || !vetoes.isDisjoint(with: said[..<sought]) || !regrets.isDisjoint(with: said[sought...])
     }
 
     /// "Find the post where I said why" has only described what to find.
     private static let seeking: Set<String> = ["find", "look", "search", "check", "see", "tell", "figure", "read", "summarize", "summarise"]
-    private static let regrets: Set<String> = ["actually", "wait", "no", "don't", "dont", "never", "instead", "cancel", "undo", "sorry", "scratch"]
+    private static let regrets: Set<String> = ["actually", "wait", "no", "don't", "dont", "never", "instead", "cancel", "undo", "sorry", "scratch", "if", "unless", "until"]
 
     /// Whether a name the user said, or the control it found, could do more than change what is on screen.
     static func isConsequential(_ text: String) -> Bool {

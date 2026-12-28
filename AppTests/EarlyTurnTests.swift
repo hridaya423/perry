@@ -81,9 +81,11 @@ final class EarlyTurnTests: XCTestCase {
 
     func testABrainThatRunsItsOwnToolsPressesNothingUntilTheUserHasLetGo() async throws {
         let goal = "would the layout look tidier"
-        for (said, asks) in [(goal, 1), (goal + " in blue", 2)] {
+        let refreshed = GuideObservation(snapshot: observation.snapshot, processID: 42, windowID: 7, screenshotData: observation.screenshotData)
+        let changed = GuideObservation(snapshot: observation.snapshot, processID: 42, windowID: 7, screenshotData: Data([1, 2, 4]), observationID: observation.observationID)
+        for (said, capture, asks) in [(goal, observation, 1), (goal, refreshed, 1), (goal, changed, 2), (goal + " in blue", observation, 2)] {
             let brain = Agent(), presses = Presses(), thread = UUID(), coordinator = try coordinator(brain, presses)
-            await coordinator.askAhead(goal, observation: observation, skill: nil, threadID: thread)
+            await coordinator.askAhead(goal, observation: capture, skill: nil, threadID: thread)
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual([brain.asked.count, presses.count], [1, 0])
             let answer = await run(coordinator, said, in: thread)

@@ -10,10 +10,8 @@ final class EarlyTurn: Sendable {
         let done: [EarlySteps.Done]
         let provider: ProviderID
         let chatGPTModel: String?
-        let observationID: String
         let threadID: UUID
-        let processID: pid_t?
-        let windowID: Int64?
+        private let observation: GuideObservation
 
         init(goal: String, done: [EarlySteps.Done], provider: ProviderID, threadID: UUID, observation: GuideObservation) {
             self.goal = goal
@@ -21,9 +19,17 @@ final class EarlyTurn: Sendable {
             self.provider = provider
             chatGPTModel = provider == .codex ? PerryPreferences.chatGPTModel : nil
             self.threadID = threadID
-            observationID = observation.observationID
-            processID = observation.processID
-            windowID = observation.windowID
+            self.observation = observation
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            let a = lhs.observation, b = rhs.observation
+            return lhs.threadID == rhs.threadID && lhs.provider == rhs.provider && lhs.chatGPTModel == rhs.chatGPTModel
+                && lhs.goal == rhs.goal && lhs.done == rhs.done
+                && a.processID == b.processID && a.windowID == b.windowID
+                && (a.observationID == b.observationID || (a.processID != nil && a.windowID != nil))
+                && a.windowBounds == b.windowBounds && a.snapshot == b.snapshot
+                && a.screenshotMIMEType == b.screenshotMIMEType && a.screenshotData == b.screenshotData
         }
     }
 

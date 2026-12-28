@@ -73,9 +73,11 @@ struct Errand: Sendable {
 
     /// Another window came to the front while Perry was doing nothing.
     func hasStrayed(to front: ScreenTargetHint, isOpen: (Int64) -> Bool) -> Bool {
-        guard let writesIn, let meant = writesIn.windowID, let now = front.windowID, meant != now else { return false }
+        guard let writesIn, let meant = writesIn.windowID, let now = front.windowID else { return false }
+        if writesIn.processID != front.processID { return true }
+        guard meant != now else { return false }
         // An app may put a new window in the place of the old one. The system numbers them in the order they come.
-        return writesIn.processID != front.processID || now < meant || isOpen(meant)
+        return now < meant || isOpen(meant)
     }
 
     /// Rows of the table that has just gone into a sheet. All of it is still selected, so the next words would take its place.
@@ -127,7 +129,7 @@ struct Errand: Sendable {
         isReported = true
         if receipt.contains("Its menu opened") { self.menuAt = menuAt }
         if receipt.contains(SheetTable.selected) { self.pastedRows = pastedRows }
-        if receipt.hasPrefix("Typed ") { self.writesIn = writesIn }
+        if receipt.hasPrefix("Typed ") || receipt.hasPrefix("Opened ") { self.writesIn = writesIn }
         // The receipt for a click comes after what the click did is known.
         if receipt.contains("licked ") { self.deadSpot = deadSpot }
     }

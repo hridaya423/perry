@@ -51,7 +51,6 @@ enum AppToolHost {
         if let files = try? LocalWorkspaceFiles(root: workspace) {
             executors += FileToolExecutors.make(backend: files)
         }
-        executors.append(IllustrationTool(observations: .shared, directory: workspace.appendingPathComponent("Drawings")))
         executors += MemoryToolExecutors.make(
             files: MemoryFiles(directory: support.appendingPathComponent("memory", isDirectory: true)),
             pronunciations: PronunciationStore(directory: support)

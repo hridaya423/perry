@@ -86,6 +86,9 @@ struct BrowserPlan: Sendable, Equatable {
         let words = goal.trimmingCharacters(in: .whitespaces).replacing(#/\.$/#, with: "")
         let question = Question(goal: words, target: target, provider: provider.id,
                                 model: provider.id == .codex ? PerryPreferences.chatGPTModel : nil)
+        if !rehearsing, OnePlan.plansAheadOnly(provider) {
+            return await early.answer(to: question, onlyIfReady: true) ?? nil
+        }
         if !rehearsing, let answer = await early.answer(to: question) {
             PerfMark.mark("browser.plan.reused")
             return answer
