@@ -51,19 +51,25 @@ struct AnthropicWire: WireFormat {
         return .object(object)
     }
 
-    /// Marks the end of the conversation so the next turn of a tool loop reads everything before it from the prompt
-    /// cache instead of paying for it again. Tools carry their own breakpoint, so a trimmed or changed history still
-    /// reuses them.
+    /// Marks the end of the conversation so the next step of a tool loop reads it from the prompt cache. The next step
+    /// may drop the latest picture, so what the model had already answered is marked too. With the tools' and the
+    /// system's breakpoints that makes four, the most a request may have.
     static func cachingTail(of messages: [JSONValue]) -> [JSONValue] {
-        guard case .object(var last)? = messages.last,
-              case .array(var content)? = last["content"],
-              let tail = content.last else { return messages }
-        if case .object(let block) = tail, block["type"]?.stringValue == "text", block["text"]?.stringValue?.isEmpty != false {
-            return messages
+        var messages = messages
+        let answered = messages.lastIndex { $0["role"]?.stringValue == "assistant" }.map { $0 - 1 }
+        for index in [answered, messages.indices.last] {
+            guard let index, messages.indices.contains(index),
+                  case .object(var message) = messages[index],
+                  case .array(var content)? = message["content"],
+                  let tail = content.last else { continue }
+            if case .object(let block) = tail, block["type"]?.stringValue == "text", block["text"]?.stringValue?.isEmpty != false {
+                continue
+            }
+            content[content.count - 1] = withCacheBreakpoint(tail)
+            message["content"] = .array(content)
+            messages[index] = .object(message)
         }
-        content[content.count - 1] = withCacheBreakpoint(tail)
-        last["content"] = .array(content)
-        return Array(messages.dropLast()) + [.object(last)]
+        return messages
     }
 
     private static func blocks(_ parts: [ModelContentPart]) -> JSONValue {
