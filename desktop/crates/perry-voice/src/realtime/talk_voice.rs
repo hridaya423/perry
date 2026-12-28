@@ -35,6 +35,8 @@ pub trait TalkSpeechOutput {
     fn is_speaking(&self) -> bool;
     fn speak(&self, sentence: &str);
     fn shut_up(&self);
+    /// Gets ready for a reply that is expected soon.
+    fn prewarm(&self) {}
 }
 
 const INSTRUCTIONS: &str = "You are Perry's voice. Repeat each message you receive verbatim in natural speech — no preamble, no extra words, no answers.";
@@ -464,6 +466,12 @@ impl TalkSpeechOutputRouter {
 }
 
 impl TalkSpeechOutput for TalkSpeechOutputRouter {
+    fn prewarm(&self) {
+        if !(self.realtime)().is_some_and(|realtime| realtime.is_realtime_active()) {
+            self.fallback.prewarm();
+        }
+    }
+
     fn is_speaking(&self) -> bool {
         (self.realtime)().is_some_and(|realtime| realtime.is_speaking()) || self.fallback.is_speaking()
     }

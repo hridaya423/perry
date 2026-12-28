@@ -304,4 +304,8 @@ impl TalkSpeechOutput for SharedTalkOutput {
     fn shut_up(&self) {
         self.voice.shut_up();
     }
+
+    fn prewarm(&self) {
+        self.voice.warm_speech_for_expected_reply();
+    }
 }

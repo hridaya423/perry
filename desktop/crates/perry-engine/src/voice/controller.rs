@@ -98,6 +98,7 @@ pub struct KokoroSetup {
     pub models: PathBuf,
     pub file_system: Arc<dyn perry_platform::FileSystem>,
     pub downloading: Rc<std::cell::Cell<bool>>,
+    pub machine: Arc<dyn perry_platform::machine_probe::MachineProbe>,
 }
 
 /// Everything the controller reads or drives outside the engine.
@@ -562,6 +563,9 @@ impl VoiceController {
                         "Listening. Release to steer the task.".into()
                     };
                     controller.status(&status);
+                    if !controller.inner.state.borrow().dictation_inserts_without_prefix {
+                        controller.warm_speech_for_expected_reply();
+                    }
                 }
                 Err(error) => {
                     controller.set_voice(VoicePhase::Idle, Some(BuddyState::Idle));

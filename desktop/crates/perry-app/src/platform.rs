@@ -320,6 +320,10 @@ impl TextToSpeech for DownloadedVoiceFirst {
     fn speak(&self, text: &str, voice: Option<&str>, rate: f64) -> ServiceResult<Events<ServiceResult<SpeechPcm>>> {
         self.current().speak(text, voice, rate)
     }
+
+    fn warm(&self) {
+        self.current().warm();
+    }
 }
 
 fn downloaded_voice_first(helper: PathBuf, models: PathBuf, system: Arc<dyn TextToSpeech>) -> Arc<dyn TextToSpeech> {

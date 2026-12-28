@@ -229,6 +229,50 @@ impl VoiceController {
         overlay.expire_task_bubble(1.5, now());
     }
 
+    /// Loading the local voice ahead of need takes about 650 MB, too much to spend on a guess
+    /// when there is under 8 GB of RAM or under 2 GiB of it free.
+    fn has_room_for_kokoro(&self) -> bool {
+        self.inner.environment.kokoro.as_ref().is_some_and(|kokoro| {
+            kokoro.machine.total_memory() >= 8_000_000_000
+                && kokoro.machine.available_memory().is_none_or(|free| free >= 2 << 30)
+        })
+    }
+
+    /// `warmSpeechForExpectedReply()`: loads the chosen voice while the user is still talking.
+    pub fn warm_speech_for_expected_reply(&self) {
+        if self.realtime_voice_session().is_some_and(|session| {
+            matches!(
+                session.state(),
+                RealtimeVoiceSessionState::Connecting
+                    | RealtimeVoiceSessionState::Listening
+                    | RealtimeVoiceSessionState::Responding
+            )
+        }) {
+            return;
+        }
+        let defaults = self.inner.environment.defaults.as_ref();
+        let speech = current_speech_preferences(defaults);
+        let route = (self.inner.output_route.borrow())();
+        if !speech.output_enabled || !route.available || route.muted {
+            return;
+        }
+        let language = self.inner.state.borrow().last_dictation_language_identifier.clone();
+        match self.speech_route(language.as_deref(), current_engine(defaults), None) {
+            SpeechRoute::Neural(voice) => {
+                if current_engine(defaults) != SpeechEngineChoice::Kokoro || self.has_room_for_kokoro() {
+                    voice.warm();
+                }
+            }
+            SpeechRoute::System(voice) => SystemVoice {
+                engine: self.inner.environment.system_speech.clone(),
+                voice: voice.id,
+                rate: speech.rate_multiplier,
+            }
+            .warm(),
+            SpeechRoute::Silent => {}
+        }
+    }
+
     /// `enqueueSpeech(_:)`: one more sentence of a reply that is already playing.
     pub fn enqueue_speech(&self, text: &str) {
         let cleaned = text.trim();

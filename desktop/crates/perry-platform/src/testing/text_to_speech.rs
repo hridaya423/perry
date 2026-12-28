@@ -10,9 +10,14 @@ use crate::text_to_speech::{SpeechPcm, TextToSpeech, Voice};
 pub struct RecordingTextToSpeech {
     pub voices: Vec<Voice>,
     pub spoken: Mutex<Vec<(String, Option<String>, f64)>>,
+    pub warmed: std::sync::atomic::AtomicUsize,
 }
 
 impl TextToSpeech for RecordingTextToSpeech {
+    fn warm(&self) {
+        self.warmed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn voices(&self) -> Vec<Voice> {
         self.voices.clone()
     }
