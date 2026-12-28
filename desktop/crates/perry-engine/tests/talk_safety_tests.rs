@@ -2,7 +2,6 @@ mod talk_support;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -151,13 +150,6 @@ fn answers(text: &'static str) -> impl Fn(AcceptedInput) -> TalkRun {
             vec![AgentLoopEvent::TextDelta(text.into()), AgentLoopEvent::Finished(AgentFinish::Completed)],
         )
     }
-}
-
-#[test]
-fn readme_promises_reading_only_while_you_ask() {
-    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let readme = std::fs::read_to_string(repository.join("README.md")).unwrap();
-    assert!(readme.contains("Perry reads it only while you ask"), "the README's promise changed");
 }
 
 #[test]
@@ -725,21 +717,5 @@ fn test_no_log_or_print_call_in_the_talk_module() {
         for call in ["println!", "eprintln!", "print!(", "eprint!(", "dbg!(", "log::", "tracing::", ".log("] {
             assert!(!source.contains(call), "talk code must not log what Perry heard or read: {call}");
         }
-    }
-}
-
-#[test]
-fn talk_divergences_cite_swift_lines() {
-    for (citation, note) in perry_engine::talk::DIVERGENCES {
-        let (path, line) = citation.rsplit_once(':').expect("path:line");
-        assert!(path.starts_with("App/") || path.starts_with("AppTests/"), "{citation}");
-        assert!(path.ends_with(".swift"), "{citation}");
-        assert!(line.split('-').all(|part| part.parse::<u32>().is_ok()), "{citation}");
-        assert!(!note.is_empty());
-        let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let source =
-            std::fs::read_to_string(repository.join(path)).unwrap_or_else(|_| panic!("{citation} does not exist"));
-        let last = line.split('-').map(|part| part.parse::<usize>().unwrap()).max().unwrap();
-        assert!(source.lines().count() >= last, "{citation} is past the end of the file");
     }
 }

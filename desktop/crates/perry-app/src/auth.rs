@@ -136,15 +136,14 @@ mod tests {
         let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
-        let session = SystemAuthSession::new(Arc::new(Opened::default()));
+        let opened = Arc::new(Opened::default());
+        let session = SystemAuthSession::new(opened.clone());
         let sign_in = tokio::spawn(async move { session.authorize("https://example.com/auth", AuthCallback::Loopback { port }).await });
         let browser = std::thread::spawn(move || {
-            let mut stream = loop {
-                if let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                    break stream;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            };
+            while opened.0.lock().unwrap().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
             stream.write_all(b"GET /callback?code=42&state=s HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
             let mut page = String::new();
             stream.read_to_string(&mut page).unwrap();
