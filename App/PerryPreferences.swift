@@ -110,6 +110,7 @@ enum PerryPreferences {
     @Preference("perry.browser.isConnected") static var browserIsConnected = false
     @Preference("perry.brain.helper") static var helperBrain: String? = nil
     @Preference("perry.talk.actsWhileTalking") static var actsWhileTalking = true
+    @Preference("perry.talk.earlyChatGPT") static var earlyChatGPT = false
     @Preference("perry.talk.remembersPlans") static var remembersPlans = true
     @Preference("perry.brain.localChecks") static var localChecks: Data? = nil
     @Preference("perry.brain.acpAgent") static var acpAgent: Data? = nil

@@ -9,6 +9,7 @@ final class EarlyTurn: Sendable {
         let goal: String
         let done: [EarlySteps.Done]
         let provider: ProviderID
+        let chatGPTModel: String?
         let observationID: String
         let threadID: UUID
         let processID: pid_t?
@@ -18,6 +19,7 @@ final class EarlyTurn: Sendable {
             self.goal = goal
             self.done = done
             self.provider = provider
+            chatGPTModel = provider == .codex ? PerryPreferences.chatGPTModel : nil
             self.threadID = threadID
             observationID = observation.observationID
             processID = observation.processID
@@ -30,18 +32,21 @@ final class EarlyTurn: Sendable {
         let system: String
         let context: [String]
         let images: [AgentCoordinator.FittedImage]
+        let now: String
     }
 
     let opening: Opening
-    let lastMessage: ModelMessage?
+    let request: ModelRequest
+    let chatGPT: CodexAppServerProvider?
     private let events: OSAllocatedUnfairLock<AsyncThrowingStream<ModelEvent, Error>?>
 
     /// Set when the brain runs its tools itself.
     fileprivate let tools: HeldTools?
 
-    init(opening: Opening, lastMessage: ModelMessage?, events: AsyncThrowingStream<ModelEvent, Error>, tools: HeldTools? = nil) {
+    init(opening: Opening, request: ModelRequest, events: AsyncThrowingStream<ModelEvent, Error>, tools: HeldTools? = nil, chatGPT: CodexAppServerProvider? = nil) {
         self.opening = opening
-        self.lastMessage = lastMessage
+        self.request = request
+        self.chatGPT = chatGPT
         self.tools = tools
         self.events = .init(uncheckedState: events)
     }
@@ -70,6 +75,7 @@ final class HeldTools: Sendable {
 
     func run(_ call: ToolCall) async throws -> ToolResult {
         guard let handler = await handler.value else { throw CancellationError() }
+        try Task.checkCancellation()
         ran.withLock { $0 = true }
         return try await handler(call)
     }
@@ -110,7 +116,7 @@ struct EarlyTurnProvider: ModelProvider {
             turn.tools?.drop()
             return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
         }
-        guard let early = turn.take(), isFirst, request.messages.last == turn.lastMessage else {
+        guard let early = turn.take(), isFirst, request == turn.request else {
             turn.tools?.drop()
             return ask()
         }

@@ -67,9 +67,9 @@ final class TalkSession: ObservableObject {
         var preparePlan: ((VerifiedPlanCompiler.Compiled, AgentCoordinator.SpatialContext, UUID, UUID) async -> VerifiedAXSession.LocalPreparation?)?
         var rehearse: ((String, ScreenTargetHint) async -> Void)?
         /// False when the request needs the main brain.
-        var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool) async -> Bool)?
+        var planAhead: ((String, ScreenTargetHint, _ isFinal: Bool, _ mayHold: Bool) async -> Bool)?
         /// Asks the main brain for its first move, which waits until the user lets go.
-        var askAhead: ((_ heard: String, _ done: [EarlySteps.Done], GuideObservation) async -> Void)?
+        var askAhead: ((_ heard: String, _ done: [EarlySteps.Done], GuideObservation, _ firstPause: @escaping @MainActor () -> Bool) async -> Void)?
         var discardAhead: (() -> Void)?
         var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
@@ -419,12 +419,19 @@ final class TalkSession: ObservableObject {
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             self?.plans += 1
-            if canPlan, await plan(goal, pinned, isFinal) { return }
+            let mayHold = canAsk && self?.asks == 0 && self?.isAlwaysOn == false && self?.input?.isPausing == true
+                && self?.phase == .listening && self?.services.targetHint() == pinned && done.isEmpty
+                && pinned.processID != nil && pinned.windowID != nil
+            if canPlan, await plan(goal, pinned, isFinal, mayHold) { return }
             // With a key to let go of, a pause is nearly always the end. Without one, people stop to think.
             if self?.isAlwaysOn == true { try? await Task.sleep(for: Self.thoughtTime, tolerance: .zero) }
             guard canAsk, let self, !Task.isCancelled, input?.isPausing == true, asks < Self.maxAsks else { return }
             asks += 1
-            await services.askAhead?(heard, early.done, observation)
+            await services.askAhead?(heard, early.done, observation) { [weak self] in
+                guard let self else { return false }
+                return asks == 1 && !isAlwaysOn && phase == .listening && input?.isPausing == true
+                    && services.targetHint() == pinned && services.circledArea() == nil && !services.hasSteerableTasks()
+            }
         }
     }
 
@@ -537,6 +544,7 @@ final class TalkSession: ObservableObject {
     }
 
     private func lookAgain() {
+        services.discardAhead?()
         services.repin()
         captureHint = services.targetHint()
         captureStartedAt = services.now()
