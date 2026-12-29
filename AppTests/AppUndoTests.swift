@@ -7,7 +7,11 @@ private final class UndoControl: AppUndoTarget, @unchecked Sendable {
     var value = "after"
 
     func currentValue() async -> String? { value }
-    func restore(_ new: String) async { value = new }
+    func restore(_ new: String, ifCurrent expected: String) async -> Bool {
+        guard value == expected else { return false }
+        value = new
+        return true
+    }
     func isSameControl(as other: any AppUndoTarget) -> Bool { (other as? UndoControl) === self }
 }
 

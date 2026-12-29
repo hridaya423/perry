@@ -613,13 +613,16 @@ final class AgentCoordinator: ObservableObject {
             threadID: threadID.uuidString,
             approve: { call, spec in
                 let elementID = call.arguments.objectValue?["elementID"]?.stringValue
-                let frame = elementID.flatMap {
-                    self.observations.resolveElement($0, runID: runID)?.frame
-                }
-                return await ToolApprovalPresenter.present(
+                let element = elementID.flatMap { self.observations.resolveElement($0, runID: runID) }
+                guard elementID == nil || element != nil else { return .denied }
+                let target = self.observations.target(runID: runID)
+                let decision = await ToolApprovalPresenter.present(
                     call: call, spec: spec, consentScope: scope, consentStore: self.consent,
-                    unattended: unattended, targetFrame: frame
+                    unattended: unattended, targetFrame: element?.frame
                 )
+                guard ToolContext.mayDispatch, self.observations.target(runID: runID) == target,
+                      elementID.flatMap({ self.observations.resolveElement($0, runID: runID) }) == element else { return .denied }
+                return decision
             },
             unattended: unattended
         )

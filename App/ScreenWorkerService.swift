@@ -1,4 +1,5 @@
 import Foundation
+import PerryBrain
 import PerryRuntimes
 
 enum ScreenWorkerScope: Hashable, Sendable {
@@ -129,7 +130,8 @@ actor ScreenWorkerService {
             let result: Result<Value, Error>
             do {
                 let value = try await ScreenWorkerContext.$serviceID.withValue(serviceID) {
-                    try Task.checkCancellation()
+                    try await ToolContext.current?.checkContinuation()
+                    try ToolContext.requireDispatch()
                     return try await operation(handle)
                 }
                 try Task.checkCancellation()
@@ -201,10 +203,10 @@ actor ScreenWorkerService {
         let deadline = ContinuousClock.now + .seconds(90)
         var waiting = false
         defer {
-            if waiting { PerfMark.write(Task.isCancelled ? "worker.cancelled" : "worker.wait_end", runID: runID) }
+            if waiting { PerfMark.write(ToolContext.mayDispatch ? "worker.wait_end" : "worker.cancelled", runID: runID) }
         }
         while true {
-            try Task.checkCancellation()
+            try ToolContext.requireDispatch()
             do { return try check() }
             catch let error as ScreenWorkerError where wait && (error == .resourceBusy || error == .capacityReached) {
                 guard ContinuousClock.now < deadline else { throw error }
@@ -225,13 +227,19 @@ actor ScreenWorkerService {
                     try await Task.sleep(until: deadline, clock: .continuous)
                     self.resume(token)
                 }
-                defer { timeout.cancel() }
-                await withTaskCancellationHandler {
-                    await withCheckedContinuation { queued[token] = $0 }
-                } onCancel: {
-                    Task { await self.resume(token) }
+                let wake: @Sendable () -> Void = { Task { await self.resume(token) } }
+                let remove = ToolContext.current?.onRevocation(wake)
+                defer {
+                    remove?()
+                    timeout.cancel()
                 }
-                try Task.checkCancellation()
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        if ToolContext.mayDispatch { queued[token] = continuation }
+                        else { continuation.resume() }
+                    }
+                } onCancel: { wake() }
+                try ToolContext.requireDispatch()
                 guard ContinuousClock.now < deadline else { throw error }
             }
         }

@@ -40,15 +40,41 @@ public enum ToolApproval: Sendable, Equatable {
 
 /// One dispatch owns this permit. Invalidating it never waits for an application or an actor hop.
 final class DispatchPermit: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: true)
+    private typealias Wake = @Sendable () -> Void
+    private let listeners = OSAllocatedUnfairLock<[UUID: Wake]?>(initialState: [:])
     private let deadline = ContinuousClock.now + .seconds(300)
-    func revoke() { state.withLock { $0 = false } }
-    var active: Bool { state.withLock { $0 } && ContinuousClock.now < deadline }
+    var active: Bool { listeners.withLock { $0 != nil } && ContinuousClock.now < deadline }
+
+    func revoke() {
+        let waiting = listeners.withLock {
+            let current = $0
+            $0 = nil
+            return current
+        }
+        waiting?.values.forEach { $0() }
+    }
+
+    func observe(_ wake: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        let id = UUID()
+        let live = listeners.withLock { callbacks in
+            guard callbacks != nil, ContinuousClock.now < deadline else { return false }
+            callbacks?[id] = wake
+            return true
+        }
+        if !live { wake() }
+        return { [weak self] in self?.listeners.withLock { $0?[id] = nil } }
+    }
 }
 
 public struct ToolContext: Sendable {
     var permit: DispatchPermit?
     public var allowsDispatch: Bool { !Task.isCancelled && permit?.active != false }
+    /// Wake a parked operation on Pause, Stop or a correction. The returned closure unregisters it.
+    public func onRevocation(_ wake: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        if let permit { return permit.observe(wake) }
+        return {}
+    }
+
     public static var mayDispatch: Bool { current?.allowsDispatch ?? !Task.isCancelled }
     public static func requireDispatch() throws {
         guard mayDispatch else { throw CancellationError() }
@@ -59,6 +85,13 @@ public struct ToolContext: Sendable {
     public var threadID: String?
     public var redConfirmed: Bool
     public var approve: (@Sendable (ToolCall, ToolSpec) async -> ToolApproval)?
+    public private(set) var approvalScope: ToolApprovalScope?
+
+    fileprivate func preparing(_ scope: ToolApprovalScope?) -> Self {
+        var copy = self
+        copy.approvalScope = scope
+        return copy
+    }
     public var unattended: Bool
     /// True only when the model had seen every earlier result before it wrote this call.
     public internal(set) var sawLatestResult = false
@@ -118,6 +151,21 @@ public protocol ToolExecutor: Sendable {
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult
 }
 
+/// A read-only preview and the identity it describes, held across the permission prompt.
+public struct ToolApprovalScope: Sendable {
+    public let detail: String
+    public let validate: @Sendable () async throws -> Void
+
+    public init(detail: String, validate: @escaping @Sendable () async throws -> Void) {
+        self.detail = detail
+        self.validate = validate
+    }
+}
+
+public protocol ScopedToolExecutor: ToolExecutor {
+    func scope(for call: ToolCall, context: ToolContext) async throws -> ToolApprovalScope
+}
+
 public final class PerryToolHost: Sendable {
     private let executors: [String: any ToolExecutor]
     private let logger = Logger(subsystem: "ai.perry.brain", category: "tool-host")
@@ -175,24 +223,30 @@ public final class PerryToolHost: Sendable {
         if context.draft == nil, let detail = Self.validate(call.arguments, against: spec.inputSchema) {
             return fail(.schemaViolation(name: call.name, detail: detail))
         }
+        let approved: ToolContext
         switch spec.tier {
         case .green, .yellow:
-            break
-        case .orange:
+            approved = context
+        case .orange, .red:
             guard let approve = context.approve else {
                 return fail(.confirmationRequired(name: call.name, tier: spec.tier))
             }
-            guard await approve(call, spec) != .denied else {
-                return fail(.approvalDenied(name: call.name))
+            do {
+                let scope = try await (executor as? any ScopedToolExecutor)?.scope(for: call, context: context)
+                approved = context.preparing(scope)
+            } catch {
+                return .text(call.id, error.localizedDescription, isError: true)
             }
-        case .red:
-            guard let approve = context.approve else {
-                return fail(.confirmationRequired(name: call.name, tier: spec.tier))
+            let pending = Task {
+                guard approved.allowsDispatch else { return ToolApproval.denied }
+                return await ToolContext.$current.withValue(approved) { await approve(call, spec) }
             }
-            let approval = await approve(call, spec)
-            let typed = approval == .approvedTyped
-                || (approval == .approvedOnce && context.redConfirmed)
-            guard approval != .denied, typed else {
+            let remove = context.onRevocation { pending.cancel() }
+            defer { remove() }
+            let approval = await withTaskCancellationHandler { await pending.value } onCancel: { pending.cancel() }
+            guard !pending.isCancelled, approved.allowsDispatch else { return fail(.cancelled) }
+            let typed = approval == .approvedTyped || (approval == .approvedOnce && context.redConfirmed)
+            guard approval != .denied, spec.tier == .orange || typed else {
                 return fail(approval == .denied
                     ? .approvalDenied(name: call.name)
                     : .confirmationRequired(name: call.name, tier: spec.tier))
@@ -200,9 +254,10 @@ public final class PerryToolHost: Sendable {
         }
         guard context.allowsDispatch else { return fail(.cancelled) }
         do {
-            try await context.checkContinuation()
-            guard context.allowsDispatch else { return fail(.cancelled) }
-            return try await ToolContext.$current.withValue(context) { try await executor.run(call, context: context) }
+            try await approved.checkContinuation()
+            try await approved.approvalScope?.validate()
+            guard approved.allowsDispatch else { return fail(.cancelled) }
+            return try await ToolContext.$current.withValue(approved) { try await executor.run(call, context: approved) }
         } catch {
             logger.warning("tool \(call.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             var result = ToolResult.text(call.id, "\(call.name) failed: \(error.localizedDescription)", isError: true)

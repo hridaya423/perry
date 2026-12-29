@@ -1,6 +1,7 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import PerryBrain
 
 final class ForegroundWorkerLease: @unchecked Sendable {
     private let lock = NSLock()
@@ -40,7 +41,7 @@ func withScreenWorker<Value: Sendable>(
     resources: Set<BackgroundTaskResource>,
     _ body: @escaping @Sendable (ScreenWorkerHandle) async throws -> Value
 ) async throws -> Value {
-    try Task.checkCancellation()
+    try ToolContext.requireDispatch()
     let explained: @Sendable (ScreenWorkerHandle) async throws -> Value = { worker in
         do {
             return try await body(worker)
@@ -52,7 +53,8 @@ func withScreenWorker<Value: Sendable>(
     }
     if let lent = lease?.worker(for: runID) {
         try await lent.claimResources(resources, wait: true)
-        try Task.checkCancellation()
+        try await ToolContext.current?.checkContinuation()
+        try ToolContext.requireDispatch()
         return try await explained(lent)
     }
     return try await workers.withWorker(scope: .background, resources: resources, wait: true, runID: runID, operation: explained)

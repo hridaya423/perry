@@ -228,6 +228,41 @@ final class LocalPlanControlTests: XCTestCase {
         guard case .finished(.failed) = events.last else { return XCTFail("The write is still unconfirmed") }
     }
 
+    func testCorrectionReleasesAQueuedPlanBeforeTheOtherAppFinishes() async throws {
+        let workers = ScreenWorkerService()
+        let app: Set<BackgroundTaskResource> = [.application("com.example.Editor")]
+        let busy = expectation(description: "The other task owns the editor")
+        let other = Task {
+            try await workers.withWorker(scope: .background, resources: app) { _ in
+                busy.fulfill()
+                try await Task.sleep(for: .seconds(3))
+            }
+        }
+        defer { other.cancel() }
+        await fulfillment(of: [busy], timeout: 0.5)
+        let entered = expectation(description: "Perry is trying to use the editor")
+        let stopped = expectation(description: "The correction took effect while the editor was busy")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let rig = try make { call in
+            entered.fulfill()
+            defer { stopped.fulfill() }
+            try await workers.withWorker(scope: .interactive, resources: app, wait: true) { _ in
+                try Data("superseded".utf8).write(to: file)
+            }
+            return .text(call.id, "ok")
+        }
+        let task = start(rig.loop, rig.compiled)
+        await fulfillment(of: [entered], timeout: 0.5)
+        await rig.loop.steer("Leave the editor alone")
+        let status = await XCTWaiter.fulfillment(of: [stopped], timeout: 0.5)
+        other.cancel()
+        _ = await other.result
+        _ = await task.value
+        XCTAssertEqual(status, .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testStopDuringTheCallIsNeverReportedAsCompleted() async throws {
         let rig = try make { call in
             try await Task.sleep(for: .seconds(30))

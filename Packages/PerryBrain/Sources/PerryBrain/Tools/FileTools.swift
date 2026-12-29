@@ -340,7 +340,7 @@ public enum FileToolExecutors {
         }
     }
 
-    private struct SheetTool: ToolExecutor {
+    private struct SheetTool: ScopedToolExecutor {
         let backend: LocalWorkspaceFiles
         let restoring: Bool
 
@@ -358,6 +358,23 @@ public enum FileToolExecutors {
                 inputSchema: .object(["type": .string("object"), "properties": .object(fields),
                                       "required": .array(keys.map(JSONValue.string)), "additionalProperties": .bool(false)]),
                 tier: .orange, surfaces: [.agent])
+        }
+
+        func scope(for call: ToolCall, context: ToolContext) async throws -> ToolApprovalScope {
+            guard !context.unattended else { throw WorkspaceFileError("Workbook edits require your approval.") }
+            let path = try FileToolExecutors.path(call)
+            let url = try backend.resolve(path, create: true)
+            guard url.pathExtension.lowercased() == "xlsx", Self.editable(url),
+                  let version = LocalWorkspaceFiles.revision(of: url) else { throw WorkbookError.changed }
+            var detail = path
+            if !restoring {
+                let source = try FileToolExecutors.path(call, "source"), sheet = try FileToolExecutors.path(call, "sheet")
+                detail += "\nCopy matching rows from “\(source)” to “\(sheet)”."
+            }
+            return ToolApprovalScope(detail: detail) {
+                guard try backend.resolve(path, create: true) == url, Self.editable(url),
+                      LocalWorkspaceFiles.revision(of: url) == version else { throw WorkbookError.changed }
+            }
         }
 
         private static func editable(_ url: URL, replacingWith other: URL? = nil) -> Bool {
@@ -379,6 +396,7 @@ public enum FileToolExecutors {
             let url = try backend.resolve(path, create: true)
             guard url.pathExtension.lowercased() == "xlsx", Self.editable(url), let before = LocalWorkspaceFiles.revision(of: url),
                   let bytes = LocalWorkspaceFiles.stableSnapshot(of: url) else { throw WorkbookError.changed }
+            try await context.approvalScope?.validate()
             let token = try restoring ? FileToolExecutors.path(call, "backup") : UUID().uuidString
             guard UUID(uuidString: token)?.uuidString == token else { throw WorkbookError.changed }
             let folder = url.deletingLastPathComponent()

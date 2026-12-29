@@ -3,7 +3,7 @@ import PerryBrain
 
 /// Only the selected table in the requested foreground document can supply rows.
 /// The source is never modified. A partial Apple event sequence cannot be retried safely.
-struct NumbersSheet: ToolExecutor {
+struct NumbersSheet: ScopedToolExecutor {
     let worker: ToolWorkerContext
     let spec: ToolSpec = {
         let keys = ["document", "source", "table", "sheet", "column", "equals", "number", "order"]
@@ -18,6 +18,19 @@ struct NumbersSheet: ToolExecutor {
             tier: .orange, surfaces: [.agent])
     }()
 
+    func scope(for call: ToolCall, context: ToolContext) async throws -> ToolApprovalScope {
+        guard !context.unattended, let hint = worker.observations.target(runID: context.runID),
+              let bundle = hint.bundleID, SheetTable.takes(bundle), let saved = VerifiedAXSession.frontTarget(hint),
+              let source = call.arguments["source"]?.stringValue, let sheet = call.arguments["sheet"]?.stringValue else {
+            throw ScreenError.targetMismatch
+        }
+        let run = context.runID
+        return ToolApprovalScope(detail: "Copy matching rows from “\(source)” to “\(sheet)”.") {
+            guard worker.observations.target(runID: run) == hint, let live = VerifiedAXSession.frontTarget(hint),
+                  saved.isAt(live), live.title == saved.title, live.bundleID == bundle else { throw ScreenError.targetMismatch }
+        }
+    }
+
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         guard !context.unattended, let target = worker.observations.target(runID: context.runID),
               let bundle = target.bundleID, SheetTable.takes(bundle), let sheet = call.arguments["sheet"]?.stringValue,
@@ -26,6 +39,7 @@ struct NumbersSheet: ToolExecutor {
         }
         return try await worker.withWorker(runID: context.runID, resources: targetResources(bundle)) { _ in
             try await context.checkContinuation()
+            try await context.approvalScope?.validate()
             guard let window = VerifiedAXSession.frontTarget(target) else { throw ScreenError.targetMismatch }
             let app = NSAppleEventDescriptor(bundleIdentifier: bundle)
             guard AEDeterminePermissionToAutomateTarget(app.aeDesc, typeWildCard, typeWildCard, true) == noErr else {
