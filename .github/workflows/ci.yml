@@ -26,6 +26,7 @@ jobs:
     outputs:
       mac: ${{ steps.scope.outputs.mac }}
       packages: ${{ steps.scope.outputs.packages }}
+      self_checks: ${{ steps.scope.outputs.self_checks }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -38,21 +39,24 @@ jobs:
           # A superseded push may never finish, so main must check the whole tree.
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          mac=true packages=true desktop=true
+          mac=true packages=true desktop=true self_checks=true
           files="$RUNNER_TEMP/changes"
           if [[ -n "$BASE" ]] && git diff --no-renames --name-only -z "$BASE" HEAD > "$files" && [[ -s "$files" ]]; then
             mac=false packages=false desktop=false
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then self_checks=false; fi
             while IFS= read -r -d '' file; do
               case "$file" in
                 desktop/*) desktop=true ;;
                 docs/*|launch/*|website/*|.github/assets/*|README.md|DESIGN.md|PRD.md|AGENTS.md) ;;
                 App/*|AppTests/*|AppUITests/*|Helpers/*) mac=true ;;
-                Packages/*) mac=true packages=true ;;
-                *) mac=true packages=true desktop=true ;;
+                Packages/*/Sources/*.swift|Packages/*/Tests/*.swift) mac=true packages=true ;;
+                Packages/*) mac=true packages=true self_checks=true ;;
+                *) mac=true packages=true desktop=true self_checks=true ;;
               esac
             done < "$files"
           fi
           printf 'mac=%s\npackages=%s\ndesktop=%s\n' "$mac" "$packages" "$desktop" >> "$GITHUB_OUTPUT"
+          echo "self_checks=$self_checks" >> "$GITHUB_OUTPUT"
 
       - name: Check desktop run controls
         if: steps.scope.outputs.desktop == 'true'
@@ -76,9 +80,11 @@ jobs:
             !/.github/assets/
 
       - name: Validate release automation
+        if: needs.changes.outputs.self_checks != 'false'
         run: ./scripts/test-release-automation.sh
 
       - name: Check the agent run controls model
+        if: needs.changes.outputs.self_checks != 'false'
         run: ./verification/agent-run-controls/check.sh
 
       - name: Require Apple Silicon
