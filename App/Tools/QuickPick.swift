@@ -451,6 +451,19 @@ enum QuickPick {
 
     static func opens(_ goal: String) -> Bool { OnePartial.answer(.opens(goal)) { launch(goal) != nil } }
 
+    @concurrent static func explicitDocument(_ goal: String, lookup: FileFinder.Lookup) async -> Choice? {
+        guard languageSupported, !SpokenSteps.takesBack(goal), !PreparedText.isSensitive(goal),
+              let match = goal.wholeMatch(of: #/(?i)(?:please )?open (\S+) (?:in|with) ([\p{L}\p{N} _-]+)\.?/#) else { return nil }
+        let token = String(match.1), app = String(match.2)
+        let reference = lookup.reference
+        guard token.lowercased() == reference.name || reference.path.map({ AppTools.path(token)?.standardizedFileURL.path == $0.path }) == true,
+              let chosen = appToLaunch("open " + app, installed: installedApps()),
+              let id = Bundle(url: chosen)?.bundleIdentifier, !TrustGuard().isAppBlocked(id),
+              !NativeDocumentInput.terminals.contains(id),
+              let file = await lookup.result.value, !lookup.result.isCancelled, !Task.isCancelled else { return nil }
+        return NamedStepsTool.one(.open(reference.name + " in " + app), told: "Opened \(file.url.lastPathComponent) in \(app).")
+    }
+
     @concurrent static func explicitLaunch(_ goal: String) async -> Choice? {
         guard let match = goal.lowercased().wholeMatch(of: #/(?:open|launch|switch to) ([\p{L}\p{N} _-]+)\.?/#),
               languageSupported, eligible(goal), !SpokenSteps.takesBack(goal), !PreparedText.isSecret(goal) else { return nil }

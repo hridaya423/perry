@@ -28,12 +28,13 @@ struct NamedStepsTool: DraftedToolExecutor {
         Each step uses the window in front at that point. Use names on future screens and wait for distinctive text where needed. \
         Opening an app can restore existing work. For new work, create a fresh document before writing. \
         Stop before any decision that needs unseen information. Steps:
-        open <app, site the user goes to by its name, web address such as example.com/news, or path such as ~/Downloads/a.pdf>
+        open <app, site, web address or path>. For one document named by the user, open <filename> in <app> or open its folder in <app> works in this same call. A name must identify one file.
         press <name of a button, tab, checkbox, link or list row, or of a column to sort by it; for a menu button or pop-up, press it, then press the choice, in the same call; \
         Name #2 is the second one with that name, from the top>
         write <text> (goes where the cursor is, which in a new document, note, sheet or graph is already the right place, so don't click first; it may have several lines. \
         In a spreadsheet click the first cell, then write the whole table at once, formulas too: a tab goes to the next cell, a new line to the next row)
         type <text> into <field name> (replaces what is there; a search or address field also runs it; into a slider, type a number; into a date box, all of it at once, as in 1 January 2027, 10:45)
+        keep selected text, then paste kept text (two steps in one call, with other steps between them to focus the destination. For plain text, prefer these to cmd+c and cmd+v. No clipboard change.)
         menu <menu> > <command>
         key <Return, Tab, F3, a shortcut such as cmd+b, or a plain key such as g or numpad 7 where the app takes keys as commands; key down 3 times repeats it, hold w 2 seconds keeps it down>
         \(click)
@@ -122,6 +123,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         if wasAsked { EnvironmentProbe.raiseFocusedWindow(target) }
         worker.observations.began(with: { WindowList.copy([])?.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.int64Value }.max() }, runID: runID)
         var lastWindow = began, place: CursorText.Place?, namesBefore: Set<String>?, isDrawn = false, written: [Written?] = []
+        var selection: CursorText.Selection?
         var opened: ScreenTargetHint?
         var emptyArea: CursorText.EmptyArea?
         let readsBack = (feed.isOpen || FinishClaim.sentence(call.arguments) != nil) && !Self.namesPlace(worker.observations.errand(runID: runID).request)
@@ -132,7 +134,11 @@ struct NamedStepsTool: DraftedToolExecutor {
                 try feed.refresh()
                 if let destination = opened, feed.writing != nil || !feed.steps.isEmpty {
                     try await context.checkContinuation()
-                    let writing = if case .type? = feed.steps.first { true } else { feed.steps.isEmpty && feed.writing != nil }
+                    let writing = switch feed.steps.first {
+                    case .type, .pasteText: true
+                    case nil: feed.writing != nil
+                    default: false
+                    }
                     try await checkDestination(destination, writing: writing, request: feed.request, context: context)
                     switch feed.steps.first {
                     case .wait, nil: break
@@ -219,6 +225,34 @@ struct NamedStepsTool: DraftedToolExecutor {
                 if case .type = step, case .key(let keys)? = last, ["return", "enter"].contains(Keys.parse(keys)?.name), now.bundleID.map(AppTools.isBrowser) != true { try await place?.leavesLine(now.processID) }
                 do {
                     switch step {
+                    case .keepText:
+                        guard let here = await front(runID), let pid = here.processID else { throw Copied.Lost.wrongSource }
+                        try mayType(in: here, runID)
+                        guard let captured = CursorText.Selection(pid, request: feed.request) else { throw Copied.Lost.wrongSource }
+                        selection = captured
+                        let source = captured.document.flatMap { url in
+                            feed.request.localizedCaseInsensitiveContains(url.lastPathComponent) ? url.lastPathComponent : nil
+                        } ?? "the current document"
+                        receipts.append("Selected text from \(source) in \(QuickPick.appName(here.bundleID ?? "")).")
+                        PerfMark.write("do.selected_text", runID: runID)
+                        feed.removeFirst()
+                    case .pasteText:
+                        guard let kept = selection, let here = await front(runID) else {
+                            throw Stopped(reason: "Keep the selection and insert it in the same call.")
+                        }
+                        guard let window = try await VerifiedAXSession.readyTarget(here) else { throw Copied.Lost.changedSelection }
+                        try mayType(in: here, runID)
+                        try mayLose(CursorText.selection(window.processID), mayReplace: mayReplace, runID: runID)
+                        guard try await kept.insert(into: window, context: context) else {
+                            throw Copied.Lost.changedSelection
+                        }
+                        selection = nil
+                        worker.observations.wrote(kept.text, runID: runID)
+                        worker.observations.writes(in: here, runID: runID)
+                        receipts.append("Pasted the selected text in \(QuickPick.appName(window.bundleID)) and checked it.")
+                        isProven = true
+                        PerfMark.write("do.inserted_selection", runID: runID)
+                        feed.removeFirst()
                     case .menu(let path):
                         let receipt: String, changed: Bool
                         do { (receipt, changed) = try await choose(path, mayReplace: mayReplace, typesLater: Self.types(feed.steps.dropFirst()), context: context) } catch let button as InWindow {
@@ -291,7 +325,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                         feed.removeFirst()
                         continue
                     case .press, .type:
-                        let named = feed.steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key, .spot, .wait, .hold, .sum, .find, .file: false } }
+                        let named = feed.steps.prefix { switch $0 { case .press, .type: true; case .open, .menu, .key, .spot, .wait, .hold, .sum, .find, .file, .keepText, .pasteText: false } }
                         if receipts.isEmpty, feed.steps.count == 1, case .type(let text) = step,
                            readsBack, text.utf8.count <= 200, Errand.isPromise(text),
                            !PreparedText.isSensitive(text), !PreparedText.isSecret(text),
@@ -711,7 +745,7 @@ struct NamedStepsTool: DraftedToolExecutor {
     private func rest(after last: OnePlan.Step, in front: ScreenTargetHint) async throws {
         switch last {
         case .press, .menu, .open, .key: break
-        case .type, .wait, .hold, .spot, .sum, .find, .file: return
+        case .type, .wait, .hold, .spot, .sum, .find, .file, .keepText, .pasteText: return
         }
         let isPage = front.bundleID.map(AppTools.isBrowser) == true, quiet: Duration = .milliseconds(isPage ? 250 : 100)
         let start = ContinuousClock.now, limit = start + (isPage ? .seconds(2) : .milliseconds(600))
@@ -912,14 +946,15 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     /// A file, a folder, or an app by where it is.
-    private func open(file: URL, in chosen: URL? = nil, context: ToolContext) async throws -> String {
+    private func open(file: URL, in chosen: URL? = nil, expected: FileFinder.Document? = nil, context: ToolContext) async throws -> String {
         let runID = context.runID, before = EnvironmentProbe.frontmostTarget()
         // A folder kept in a cloud can take forever to say what is in it.
         guard let isThere = await AppTools.isThere(file) else { throw Stopped(reason: "\(file.path) doesn't answer, so its disk or cloud folder may be stuck. Tell the user.") }
-        if !isThere, let meant = AppTools.meant(by: file) { return try await open(file: meant, in: chosen, context: context) }
+        if !isThere, expected == nil, let meant = AppTools.meant(by: file) { return try await open(file: meant, in: chosen, context: context) }
         guard isThere else { throw Stopped(reason: "there is no file or folder at \(file.path). \(await AppTools.likeIt(file))If the user gave that place, tell them it isn't there. Don't search the whole Mac for it.") }
         guard file.pathExtension == "app" || !AppTools.runsWhenOpened(file, in: chosen) else { throw Stopped(reason: "\(file.lastPathComponent) is a program or script, and opening it would run it. Open the folder it is in instead.") }
         try await context.checkContinuation()
+        guard expected?.isCurrent != false else { throw Copied.Lost.changedDocument }
         try ToolContext.requireDispatch()
         let opened = if let chosen { try? await NSWorkspace.shared.open([file], withApplicationAt: chosen, configuration: .init()) } else { try? await NSWorkspace.shared.open(file, configuration: .init()) }
         guard let app = opened else { throw Stopped(reason: "\(chosen?.deletingPathExtension().lastPathComponent ?? "no app on this Mac") \(chosen == nil ? "opens" : "doesn't open") \(file.lastPathComponent).") }
@@ -930,7 +965,9 @@ struct NamedStepsTool: DraftedToolExecutor {
         while ContinuousClock.now < deadline {
             let now = EnvironmentProbe.frontmostTarget()
             if now.processID == app.processIdentifier, now.windowID != nil,
-               now.windowID != before.windowID || now.windowTitle?.contains(file.deletingPathExtension().lastPathComponent) == true {
+               expected != nil ? FileStep.open(in: app.processIdentifier)?.standardizedFileURL.path == file.standardizedFileURL.path
+                   : now.windowID != before.windowID || now.windowTitle?.contains(file.deletingPathExtension().lastPathComponent) == true {
+                guard expected?.isCurrent != false else { throw Copied.Lost.changedDocument }
                 worker.observations.writes(in: now, runID: runID)
                 return "Opened \(file.lastPathComponent) in \(app.localizedName ?? "its app")."
             }
@@ -940,6 +977,25 @@ struct NamedStepsTool: DraftedToolExecutor {
     }
 
     private func open(_ app: String, context: ToolContext) async throws -> String {
+        if let lookup = worker.observations.errand(runID: context.runID).fileLookup {
+            let parts = app.wholeMatch(of: #/(?i)(.+?)\s+(?:in|with|using)\s+(?:the )?(.+)/#)
+            let token = Self.plain(parts.map { String($0.1) } ?? app)
+            let name = token.lowercased()
+            let folder = name == "its folder" || lookup.reference.parent.map { name == $0 + " folder" } == true
+            if folder || name == lookup.reference.name || lookup.reference.path.map({ AppTools.path(token)?.standardizedFileURL.path == $0.path }) == true {
+                let chosen = parts.flatMap { QuickPick.appToLaunch("open " + String($0.2), installed: QuickPick.installedApps()) }
+                if parts != nil {
+                    guard let chosen, let id = Bundle(url: chosen)?.bundleIdentifier, !TrustGuard().isAppBlocked(id),
+                          !NativeDocumentInput.terminals.contains(id) else { throw Stopped(reason: "I couldn’t verify which app may open the document.") }
+                }
+                guard let file = await lookup.result.value, !lookup.result.isCancelled,
+                      worker.observations.errand(runID: context.runID).fileLookup?.result == lookup.result else {
+                    throw Stopped(reason: "The name didn’t identify one file. Use find file, then check the exact path before opening.")
+                }
+                return try await open(file: folder ? file.url.deletingLastPathComponent() : file.url,
+                                      in: chosen, expected: file, context: context)
+            }
+        }
         if let address = AppTools.webAddress(app) { return try await open(address, context: context) }
         if let match = app.wholeMatch(of: #/(\S.*?)\s+(?:in|with|using|on)\s+(?:the\s+)?(\S.*)/#) {
             let chosen = AppTools.app(called: String(match.2)), isBrowser = chosen.flatMap(Bundle.init(url:))?.bundleIdentifier.map(AppTools.isBrowser) == true
@@ -962,7 +1018,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         switch step {
         case .menu: true
         case .key(let keys): Keys.parse(keys)?.isPlain == false
-        case .open, .press, .type, .spot, .wait, .hold, .sum, .find, .file: false
+        case .open, .press, .type, .spot, .wait, .hold, .sum, .find, .file, .keepText, .pasteText: false
         }
     }
 
@@ -970,7 +1026,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         switch step {
         case .menu(let path): !CursorText.styles.isDisjoint(with: MenuCommand.words(path.components(separatedBy: MenuCommand.separator).last ?? path))
         case .key(let keys): Keys.parse(keys)?.style != nil
-        case .open, .press, .type, .spot, .wait, .hold, .sum, .find, .file: false
+        case .open, .press, .type, .spot, .wait, .hold, .sum, .find, .file, .keepText, .pasteText: false
         }
     }
 

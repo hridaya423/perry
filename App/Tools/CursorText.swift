@@ -67,8 +67,8 @@ enum CursorText {
         let pid: pid_t
         let windowID: Int64
         private let window: AXUIElement
-        private let field: AXUIElement?
-        private let selection: NSRange?
+        fileprivate let field: AXUIElement?
+        fileprivate let selection: NSRange?
         private let length: Int?
 
         init?(_ pid: pid_t) {
@@ -229,6 +229,56 @@ enum CursorText {
                 guard let value = AXValueCreate(.cfRange, &all), InputDispatch.set(field, kAXSelectedTextRangeAttribute as CFString, value) == .success else { return }
             }
             try await Task.sleep(for: .milliseconds(8))
+        }
+    }
+
+    /// Lives only inside the foreground tool call. The model gets a receipt, never a copy of the selection as a tool argument.
+    struct Selection: @unchecked Sendable {
+        let text: String
+        private let field: AXUIElement
+        private let range: NSRange
+        let document: URL?
+        private let original: FileFinder.Document?
+        private let pid: pid_t
+
+        init?(_ pid: pid_t, request: String) {
+            guard request.firstMatch(of: #/(?i)\b(?:paste|transfer|insert|quote|include|put|copy .+ (?:to|into|over))\b/#) != nil,
+                  request.firstMatch(of: #/(?i)\b(?:don['’]?t|do not|never|without|stop|cancel|before)\s+(?:\w+\s+){0,3}(?:past|transfer|insert|quot|includ|put|copy)/#) == nil,
+                  !PreparedText.isSecret(request), let focus = Focus(pid), let field = focus.field,
+                  AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole,
+                  let attrs = AXQuery.batch(field, [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute]),
+                  let text = attrs[0] as? String, !text.isEmpty, text.utf16.count <= NativeInputPlan.limit,
+                  let range = NativeInputPlan.range(attrs[1]), range == focus.selection, range.length == text.utf16.count,
+                  CursorText.typable(text).utf8.elementsEqual(text.utf8),
+                  !PreparedText.isSecret(text), focus.stillMatches() else { return nil }
+            self.text = text
+            self.field = field
+            self.range = range
+            self.pid = pid
+            self.document = FileStep.open(in: pid)
+            guard FileFinder.Reference.permitsSelection(document, request: request) else { return nil }
+            original = document.flatMap(FileFinder.Document.init)
+            if document != nil && original == nil { return nil }
+        }
+
+        func insert(into target: ScreenWindowTarget, context: ToolContext) async throws -> Bool {
+            guard let focus = Focus(target.processID), focus.windowID == target.windowID, focus.selection?.length == 0,
+                  let editor = focus.field, AXQuery.string(editor, kAXRoleAttribute) == kAXTextAreaRole else { return false }
+            let undo = AppUndoCapture([.init(action: .type(text, into: nil))], pid: target.processID)
+            try await context.checkContinuation()
+            guard original?.isCurrent != false, FileStep.open(in: pid) == document,
+                  let attrs = AXQuery.batch(field, [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute]),
+                  NativeInputPlan.range(attrs[1]) == range, let current = attrs[0] as? String,
+                  current.utf8.elementsEqual(text.utf8), focus.stillMatches() else { return false }
+            do {
+                guard try await NativeDocumentInput.insert(text, into: target, focus: focus, verbatim: true) else { return false }
+            } catch {
+                undo.record(runID: context.runID, succeeded: false)
+                throw error
+            }
+            undo.record(runID: context.runID, succeeded: true)
+            SharedLook.forget()
+            return true
         }
     }
 

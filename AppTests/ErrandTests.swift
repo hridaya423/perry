@@ -162,6 +162,18 @@ final class ErrandTests: XCTestCase {
         for text in ["x.com", "news.ycombinator.com/newest", "https://example.org/a?b=c", "shop.localhost", "localhost:8080/a", "claude.ai", "192.168.1.1", "10.0.0.2:8080/status", "http://printer/setup"] { XCTAssertNotNil(AppTools.webAddress(text), text) }
         for text in ["Safari", "Report.pdf", "notes.txt", "Notes 2.0", "1.2.3", "com.apple.Notes", "budget.numbers", "my browser"] { XCTAssertNil(AppTools.webAddress(text), text) }
         XCTAssertNotNil(AppTools.app(called: "my browser"))
+        let source = URL(filePath: "/Projects/River/report.txt")
+        let other = URL(filePath: "/Archive/River/report.txt")
+        for request in ["Copy /Projects/River/report.txt into Notes", "Open /Projects/River/report.txt in Code and paste it"] {
+            let reference = FileFinder.Reference(request)
+            XCTAssertEqual(reference?.matches(source), true)
+            XCTAssertEqual(reference?.matches(other), false)
+        }
+        let spoken = FileFinder.Reference("Open the River folder, go to report dot txt and paste it into Mail")
+        XCTAssertEqual(spoken?.matches(source), true)
+        XCTAssertEqual(spoken?.matches(URL(filePath: "/Projects/Hill/report.txt")), false)
+        XCTAssertNil(FileFinder.Reference("Open report.txt and budget.txt"))
+        XCTAssertNil(FileFinder.Reference("Open claude.ai and email me@example.com"))
     }
 
     func testDoingTheSameStepsForAWindowAlreadySeenIsNoticed() {
@@ -262,6 +274,13 @@ final class ErrandTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for name in ["a to b.txt", "kept.txt", "one.pdf"] { try Data(name.utf8).write(to: folder.appending(path: name)) }
+        let file = folder.appending(path: "kept.txt").resolvingSymlinksInPath()
+        let request = try XCTUnwrap(FileFinder.Reference("Open \(file.path) in TextEdit"))
+        let found = await FileFinder.Lookup(request).result.value
+        let original = try XCTUnwrap(found)
+        XCTAssertTrue(original.isCurrent)
+        try Data("kept.txt".utf8).write(to: file, options: .atomic)
+        XCTAssertFalse(original.isCurrent)
         func run(_ text: String) async throws { _ = try await XCTUnwrap(FileStep(text), text).run(in: folder, context: context, asked: "") }
         for step in ["copy file a to b.txt to kept", "move file one.pdf to kept.txt", "bin file kept.txt"] {
             do { try await run(step); XCTFail(step) } catch is NamedStepsTool.Stopped {}

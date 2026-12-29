@@ -91,6 +91,7 @@ final class AgentCoordinator: ObservableObject {
         var isAlwaysOn = false
         /// What the window holds, already being read when all that is left is a question about it.
         var reading: Task<WindowLook.View, Never>?
+        var fileLookup: FileFinder.Lookup?
         var picture: (@Sendable (GuideObservation) async -> GuideObservation)?
 
         var circledAreaInWindow: CGRect? {
@@ -533,7 +534,7 @@ final class AgentCoordinator: ObservableObject {
 
     private func localAction(
         _ goal: String, command: VerifiedPlanCompiler.Compiled?, target: ScreenTargetHint?,
-        spatial: SpatialContext?, canPrepare: Bool, foregroundDoTask: Bool, thread: PerryThread, threadID: UUID, runID: UUID
+        spatial: SpatialContext?, lookup: FileFinder.Lookup?, canPrepare: Bool, foregroundDoTask: Bool, thread: PerryThread, threadID: UUID, runID: UUID
     ) async throws -> QuickPick.Choice? {
         guard !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil else { return nil }
         if foregroundDoTask, command == nil, thread.turns.isEmpty,
@@ -545,6 +546,9 @@ final class AgentCoordinator: ObservableObject {
                   quickPickIsEligible(spatial, thread: thread, threadID: threadID),
                   (try? GuideTargetValidator.requireUnprotected(spatial.observation)) != nil else { return nil }
         } else if !canPrepare { return nil }
+        if command == nil, thread.turns.isEmpty, let lookup,
+           let spec = host.spec(named: NamedStepsTool.name), spec.tier == .yellow, spec.isOffered(on: .agent),
+           let open = await QuickPick.explicitDocument(goal, lookup: lookup) { return open }
         if let named = spatial?.named, named.goal.utf8.elementsEqual(goal.utf8),
            named.choice.preparation?.window.hint == target { return named.choice }
         if let command {
@@ -661,14 +665,24 @@ final class AgentCoordinator: ObservableObject {
             && host.spec(named: VerifiedPlanTool.name)?.isOffered(on: .agent) == true
             && host.spec(named: FirstEvidence.toolName)?.isOffered(on: .agent) == true
         let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : spatial.flatMap { Self.speechPlan($0, goal: goal) }
+        let lookup: FileFinder.Lookup? = {
+            guard !unattended, !isSteered(threadID), let reference = FileFinder.Reference(goal) else { return nil }
+            if let early = spatial?.fileLookup, early.reference == reference {
+                PerfMark.write("file.reused_lookup", runID: runID)
+                return early
+            }
+            return FileFinder.Lookup(reference)
+        }()
+        defer { lookup?.result.cancel() }
         if let choice = try await localAction(
-            goal, command: command, target: target, spatial: spatial, canPrepare: canPrepare,
+            goal, command: command, target: target, spatial: spatial, lookup: lookup, canPrepare: canPrepare,
             foregroundDoTask: foregroundDoTask, thread: thread, threadID: threadID, runID: runID
         ), !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil {
             try Task.checkCancellation()
             if earlyTurns.question?.threadID == threadID { discardAhead() }
             observations.begin(goal, for: [.tools, .vision], in: target, runID: runID)
             observations.remember(in: spokenRun.planMemory())
+            if let lookup { observations.prepareFile(lookup, runID: runID) }
             if let local = choice.preparation { observations.prepare(local, runID: runID) }
             let loop = AgentLoop(host: host) { [self] in
                 try await recoverLocalTurn(turn, request: request, thread: thread, spatial: spatial, context: context, tier: routeTier, mode: mode)
@@ -710,6 +724,7 @@ final class AgentCoordinator: ObservableObject {
         PerfMark.mark("agent.provided", runID: runID)
         observations.begin(goal, for: selected.capabilities, aim: Aim(selected), in: !kind.unattended && spatial?.early.isEmpty != false ? target : nil, already: spatial?.early.map(\.receipt) ?? [], runID: runID)
         observations.remember(in: spokenRun.planMemory())
+        if let lookup, !isSteered(threadID) { observations.prepareFile(lookup, runID: runID) }
         let tier: ModelTier = foregroundDoTask && selected.id == .codex && FirstEvidence.simpleClick(goal)
             && FirstEvidence.wanted(goal: goal, target: target) ? .fast : routeTier
         let ahead: EarlyTurn?

@@ -25,6 +25,7 @@ struct OnePlan: Equatable, Sendable {
         /// "budget pdf in Downloads", which is looked up and changes nothing.
         case find(String)
         case file(FileStep)
+        case keepText, pasteText
 
         var name: String {
             switch self {
@@ -32,6 +33,8 @@ struct OnePlan: Equatable, Sendable {
             case .spot(let spot): spot.told
             case .wait(_, let text): text ?? ""
             case .file(let step): step.told
+            case .keepText: "keep selected text"
+            case .pasteText: "paste kept text"
             }
         }
     }
@@ -595,7 +598,7 @@ struct OnePlan: Equatable, Sendable {
         var run: [Step] = [], isAtCursor = false
         for (index, step) in steps.enumerated() {
             switch step {
-            case .open, .spot, .wait, .hold, .sum, .find, .file: return nil
+            case .open, .spot, .wait, .hold, .sum, .find, .file, .keepText, .pasteText: return nil
             case .press(let name):
                 guard !PreparedText.isSensitive(name), !SpokenSteps.isConsequential(name) || wasSaid(name, in: goal) else { return nil }
             case .menu(let path):

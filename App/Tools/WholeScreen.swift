@@ -145,6 +145,9 @@ enum Copied {
         let blockedReason: String?
         var errorDescription: String? { blockedReason }
 
+        static let changedDocument = Lost(blockedReason: "The file changed since I found it. Check which document to use.")
+        static let wrongSource = Lost(blockedReason: "I couldn’t verify the requested document and selection. Nothing was pasted.")
+        static let changedSelection = Lost(blockedReason: "The selection changed or the destination couldn’t accept it. Nothing was pasted.")
         static let missing = Lost(blockedReason: "Copy didn’t put anything new on the clipboard. I stopped before pasting.")
         static let replaced = Lost(blockedReason: "The clipboard changed after Copy. I stopped before pasting.")
     }

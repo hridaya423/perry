@@ -10,6 +10,7 @@ struct Errand: Sendable {
     var done: [String] = []
     var documentWrite: (call: ToolCall, text: String)?
     var typed: [String] = []
+    var fileLookup: FileFinder.Lookup?
     var copyVersion: Int?
 
     func checkPaste(_ current: Int) throws {
@@ -227,7 +228,7 @@ struct Errand: Sendable {
         case .key(let keys): "Pressed \(keys)."
         case .menu(let path): "Chose \(path)."
         case .spot(let spot): [.click, .doubleclick, .tripleclick].contains(spot.action) ? (spot.seen?.point ?? spot.point).map { "Clicked at \(Int($0.x)), \(Int($0.y))." } : nil
-        case .open, .type, .wait, .hold, .sum, .find, .file: nil
+        case .open, .type, .wait, .hold, .sum, .find, .file, .keepText, .pasteText: nil
         }
     }
 

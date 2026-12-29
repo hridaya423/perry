@@ -46,7 +46,7 @@ enum NativeDocumentInput {
     }
 
     /// False when nothing was sent, because the cursor isn't in an editor that says what it holds.
-    static func insert(_ insertion: String, into target: ScreenWindowTarget, focus destination: CursorText.Focus? = nil) async throws -> Bool {
+    static func insert(_ insertion: String, into target: ScreenWindowTarget, focus destination: CursorText.Focus? = nil, verbatim: Bool = false) async throws -> Bool {
         try Task.checkCancellation()
         guard target.isOnScreen, !insertion.isEmpty else { return false }
         PerfMark.write("editor.insert.begin")
@@ -124,7 +124,7 @@ enum NativeDocumentInput {
         }
         func verified() -> Bool {
             guard stillFocused(), let now = AXQuery.words(field) else { return false }
-            return NativeInputPlan.matches(now, expected)
+            return verbatim ? now.utf8.elementsEqual(expected.utf8) : NativeInputPlan.matches(now, expected)
         }
         if !direct || !verified() {
             let landed = try await SettleWait.until(

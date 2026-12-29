@@ -140,6 +140,7 @@ final class TalkSession: ObservableObject {
     private var captureTask: Task<GuideObservation, Error>?
     private var captureRevision: WindowRevision?
     private var labelProbe: Task<Void, Never>?
+    private var fileLookup: FileFinder.Lookup?
     private var rehearsal: Task<Void, Never>?
     private var rehearsing = ""
     private var rehearsals = 0
@@ -389,7 +390,16 @@ final class TalkSession: ObservableObject {
         if retracted {
             cancelPredictions()
         } else {
-            if source == .recognizer { rehearse(text) }
+            if source == .recognizer {
+                rehearse(text)
+                if !isAlwaysOn, phase == .listening, !services.hasSteerableTasks(), services.circledArea() == nil {
+                    let reference = FileFinder.Reference(text).flatMap { $0.canPrepare ? $0 : nil }
+                    if reference != fileLookup?.reference {
+                        fileLookup?.result.cancel()
+                        fileLookup = reference.map(FileFinder.Lookup.init)
+                    }
+                }
+            }
             lookFor(text)
         }
         actEarly(text, from: source)
@@ -698,6 +708,8 @@ final class TalkSession: ObservableObject {
     }
 
     private func cancelPredictions() {
+        fileLookup?.result.cancel()
+        fileLookup = nil
         cancelPlan()
         rehearsal?.cancel()
         rehearsal = nil
@@ -898,6 +910,10 @@ final class TalkSession: ObservableObject {
             spatial.early = early.done
             spatial.unverifiedStep = early.isClosed
             spatial.isAlwaysOn = isAlwaysOn
+            if let fileLookup, fileLookup.reference == FileFinder.Reference(accepted.request.text) {
+                spatial.fileLookup = fileLookup
+                self.fileLookup = nil
+            }
             spatial.reading = reading
             if allowsSpeechPlan, let pinned = captureHint, accepted.request.text.utf8.elementsEqual(transcript.utf8),
                pinned.processID == observation.processID, pinned.windowID == observation.windowID {
