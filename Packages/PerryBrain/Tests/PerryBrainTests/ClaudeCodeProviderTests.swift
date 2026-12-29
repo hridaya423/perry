@@ -97,6 +97,7 @@ final class ClaudeCodeProviderTests: XCTestCase {
         printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}'
         printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
         (sleep 2) &
+        wait
         """)
         let clock = ContinuousClock(), started = clock.now
         var text = "", done = false
@@ -132,14 +133,14 @@ final class ClaudeCodeProviderTests: XCTestCase {
 
     func testALostConnectionEndsTheTurnInsteadOfWaitingForTheCLI() async throws {
         let cases: [(String, ModelProviderError.Kind)] = [
-            ("exec sleep 5", .network),
+            ("sleep 2 & wait", .network),
             ("""
             printf '%s\\n' '{"type":"system","subtype":"api_retry","attempt":2,"error_status":529}'
             printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 busy"}'
             """, .http(529)),
         ]
         for (body, kind) in cases {
-            let tool = try script("cat > /dev/null\n" + body)
+            let tool = try script("while IFS= read -r line; do :; done\n" + body)
             let provider = ClaudeCodeProvider(executable: tool, helper: nil, scopes: nil, silenceLimit: .milliseconds(300))
             do {
                 for try await _ in provider.stream(ModelRequest(messages: [.user([.text("hi")])])) {}

@@ -234,8 +234,7 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         silence.heard()
         let watch = Task {
             while !Task.isCancelled {
-                let left = silence.left
-                if left <= .zero { return silence.expire { process.terminate() } }
+                guard let left = silence.nextCheck() else { return process.terminate() }
                 try? await Task.sleep(for: left)
             }
         }
@@ -287,12 +286,13 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
             throw stop.reason ?? error
         }
         if finished {
-            // The result is terminal, so a CLI or a child that keeps its output open must not hold up the answer.
-            let deadline = ContinuousClock.now + .seconds(1)
-            while process.isRunning, !Task.isCancelled, ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(20))
+            // The CLI can still be cleaning up after its terminal result. Keep its exit grace off the turn.
+            running.runTools(with: nil)
+            if process.isRunning {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+                    if process.isRunning { process.terminate() }
+                }
             }
-            if process.isRunning { process.terminate() }
         } else {
             for await _ in exits {}
         }
@@ -324,13 +324,17 @@ public final class ClaudeCodeProvider: ModelProvider, @unchecked Sendable {
         func heard() { lock.withLock { since = .now } }
         func toolStarted() { lock.withLock { (tools, started) = (tools + 1, started + 1) } }
         func toolEnded() { lock.withLock { (tools, since) = (tools - 1, .now) } }
-        var left: Duration { lock.withLock { tools > 0 ? limit : limit - (.now - since) } }
         var ranTool: Bool { lock.withLock { started > 0 } }
         var expired: Bool { lock.withLock { gaveUp } }
 
-        func expire(_ stop: () -> Void) {
-            lock.withLock { gaveUp = true }
-            stop()
+        func nextCheck() -> Duration? {
+            lock.withLock {
+                if tools > 0 { return limit }
+                let left = limit - (.now - since)
+                if left > .zero { return left }
+                gaveUp = true
+                return nil
+            }
         }
     }
 
