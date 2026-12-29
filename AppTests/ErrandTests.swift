@@ -213,6 +213,16 @@ final class ErrandTests: XCTestCase {
             XCTAssertFalse(Leave.wasAsked(.send, title: "Send", request: request), request)
         }
         XCTAssertTrue(Leave.wasAsked(.send, title: "Send", request: "Paste it and email it to a@example.org"))
+        let address = "a@example.org"
+        func field(_ label: String, _ value: String) -> VerifiedControl {
+            .init(id: label, role: "AXTextField", label: label, value: value, enabled: true, frame: .zero)
+        }
+        let to = field("To", address), other = "b@example.org"
+        XCTAssertEqual(Leave.recipients([to, field("Cc", "")], requested: address), .confirmed)
+        for fields in [[field("To", other), field("Subject", address)], [to, field("Bcc:", other)], [to, field("Cc", other)]] {
+            XCTAssertEqual(Leave.recipients(fields, requested: address), .different)
+        }
+        XCTAssertEqual(Leave.recipients([field("Message", address)], requested: address), .unknown)
         XCTAssertNil(Errand.missing(from: "Type hello in a new script, but don't run it", done: ["Typed hello"], say: "Hello is in a new script."))
         XCTAssertEqual(Errand.missing(from: "Type hello, and don't forget the comma", done: ["Typed hello"], say: nil), "don't forget the comma")
     }

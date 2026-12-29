@@ -1463,6 +1463,19 @@ actor VerifiedAXSession {
         foregroundSession(hint, id: UUID(), spokenLabels: false, quick: true)?.target
     }
 
+    /// Stage Manager can activate a window before its final bounds reach the window server.
+    @concurrent static func readyTarget(_ hint: ScreenTargetHint) async throws -> ScreenWindowTarget? {
+        guard let pid = hint.processID, hint.windowID != nil else { return nil }
+        let deadline = ContinuousClock.now + .milliseconds(900)
+        repeat {
+            try Task.checkCancellation()
+            if let target = frontTarget(hint) { return target }
+            guard EnvironmentProbe.frontmostTarget() == hint else { return nil }
+            await WindowRevision(pid: pid).wait(within: .milliseconds(16))
+        } while ContinuousClock.now < deadline
+        return nil
+    }
+
     /// Retry a pending lookup without rebuilding the observer or losing the container index.
     /// A fresh scan still verifies the focused window and all controls.
     func refresh(_ hint: ScreenTargetHint, budget: Duration) -> QuickView? {
@@ -1475,7 +1488,7 @@ actor VerifiedAXSession {
 
     /// Watching for what a click changes takes the app a dozen answers, so only a session that may click asks for it.
     @concurrent static func open(
-        _ hint: ScreenTargetHint, runID: UUID, budget: Duration, mayClick: Bool = false
+        _ hint: ScreenTargetHint, runID: UUID, budget: Duration, mayClick: Bool = false, valueLabels: Set<String> = []
     ) async -> QuickView {
         if let pid = hint.processID, !Keys.isAnswering(pid) {
             PerfMark.write("quick.app_busy", runID: runID)
@@ -1486,7 +1499,7 @@ actor VerifiedAXSession {
             return .unavailable
         }
         do {
-            let controls = try await session.read(valueLabels: [], budget: budget, watchForClick: mayClick)
+            let controls = try await session.read(valueLabels: valueLabels, budget: budget, watchForClick: mayClick)
             return .controls(controls, session: session, window: session.target, isDialog: await session.isDialog)
         } catch {
             guard let failure = error as? Failure else { return .unavailable }

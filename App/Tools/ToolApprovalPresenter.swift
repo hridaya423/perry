@@ -13,7 +13,8 @@ enum ToolApprovalPresenter {
         targetFrame: CGRect? = nil
     ) async -> ToolApproval {
         guard ToolContext.mayDispatch else { return .denied }
-        if let consentScope,
+        let mayRemember = spec.name != "press.verifyRecipients"
+        if let consentScope, mayRemember,
            spec.tier < .red,
            await consentStore.isGranted(tool: spec.name, threadID: consentScope) {
             return .approvedOnce
@@ -38,7 +39,7 @@ enum ToolApprovalPresenter {
         let approved = await IntentCardPresenter.shared.present(
             card: card,
             isQuiet: unattended,
-            alwaysAllowLabel: consentScope != nil && spec.tier < .red && spec.name != "press.pay" ? "Always approve" : nil,
+            alwaysAllowLabel: mayRemember && consentScope != nil && spec.tier < .red && spec.name != "press.pay" ? "Always approve" : nil,
             onAlwaysAllow: consentScope.map { scope in
                 {
                     guard request?.allowsDispatch != false else { return }
@@ -65,6 +66,7 @@ enum ToolApprovalPresenter {
         case "memory.write": return "Remember this?"
         case "perry.createPerry": return "Make a new helper?"
         case "perry.schedule": return "Schedule this?"
+        case "press.verifyRecipients": return "Send to the recipients shown?"
         case "press.send", "press.pay", "press.remove", "press.goOut": return "Press “\(target ?? "this")”?"
         case "window.look": return "Let Perry use the private page in \(target ?? "this app")?"
         case "terminal.type": return "Let Perry type in \(target ?? "your terminal")?"

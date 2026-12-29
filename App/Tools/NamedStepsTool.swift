@@ -781,9 +781,20 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
     }
 
+    private func checkSendShortcut(_ press: Keys.Press, in front: ScreenTargetHint, context: ToolContext) async throws {
+        let flags = CGEventFlags(rawValue: press.flags)
+        guard ["return", "enter"].contains(press.name) && !flags.isDisjoint(with: [.maskCommand, .maskControl])
+                || front.bundleID == "com.apple.mail" && press.name == "d" && flags.contains([.maskCommand, .maskShift]) else { return }
+        let request = worker.observations.errand(runID: context.runID).request
+        if request.contains("@") || Leave.withholdsSend(request) {
+            try await worker.leave(toPress: "Send", in: front.bundleID, context: context)
+        }
+    }
+
     private func hold(_ keys: String, _ seconds: Double, context: ToolContext) async throws -> String {
         guard let front = await front(context.runID, orApp: true), let pid = front.processID, let press = Keys.parse(keys) else { throw Stopped(reason: Self.noWindow) }
         try await worker.leaveToType(keys, in: front.bundleID, context: context)
+        try await checkSendShortcut(press, in: front, context: context)
         try await context.checkContinuation()
         guard try await Keys.hold(press, for: seconds, in: pid, mayContinue: { try await context.checkContinuation() }) else { throw Stopped(reason: Self.unpressable(keys, pid)) }
         SharedLook.forget()
@@ -1095,11 +1106,6 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let front = await front(runID, orApp: true), let pid = front.processID else { throw Stopped(reason: Self.noWindow) }
         try await worker.leaveToType(keys, in: front.bundleID, context: context)
         let parsed = Keys.parse(keys)
-        if let parsed, ["return", "enter"].contains(parsed.name),
-           !CGEventFlags(rawValue: parsed.flags).isDisjoint(with: [.maskCommand, .maskControl]),
-           Leave.withholdsSend(worker.observations.errand(runID: runID).request) {
-            throw Stopped(reason: "The user asked to hold off. Leave the draft unsent.")
-        }
         let selected = CursorText.selection(pid)
         if parsed?.erases == true { try mayLose(selected, mayReplace: mayReplace, runID: runID) }
         if parsed?.removes == true, selected == nil, !mayReplace, !typesLater, !isOwnDocument(runID), let objection = worker.observations.errand(runID: runID).objection(toRemovingIn: Keys.cursorRole(pid)), Leave.objects(objection, runID: runID) {
@@ -1123,6 +1129,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         let copies = Copied.count
         let paste = parsed?.pastes == true ? worker.observations.errand(runID: runID) : nil
         try paste?.checkPaste(copies)
+        if let parsed { try await checkSendShortcut(parsed, in: front, context: context) }
         guard let parsed, Keys.send(parsed, to: pid, isAnywhere: screen != nil || Keys.isForSystem(parsed), pasteVersion: paste?.copyVersion) else {
             try paste?.checkPaste(Copied.count)
             throw Stopped(reason: Self.unpressable(keys, pid))
