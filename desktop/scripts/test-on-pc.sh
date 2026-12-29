@@ -68,7 +68,6 @@ case ${1:-} in
 esac
 
 case $mode in private | mutate | release) set -- "$crate" ;; esac
-crates="$*"
 systems=${PERRY_PC_SYSTEMS:-both}
 [ "$mode" = regen ] && systems=windows
 case $systems in windows | linux | both) ;; *) usage ;; esac
@@ -77,18 +76,21 @@ pc_dir=perry-desktop
 runner=pc-run.sh
 desktop=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(dirname "$desktop")
-suffix=${crates:+-${crates// /-}}
-[ "$mode" = shared ] || suffix+=-$mode
-evidence=$repo/build/evidence/pc-tests/$(date +%Y%m%d-%H%M%S)$suffix
-run=$(hostname -s)/$(basename "$evidence")/$$
-inbox=/d/$pc_dir/inbox/$(basename "$evidence")-$$
-
+needs_ui=0
+[ "$#" -ne 0 ] || needs_ui=1
 for name in "$@"; do
     if [[ ! $name =~ ^[a-zA-Z0-9_-]+$ ]] || [ ! -f "$desktop/crates/$name/Cargo.toml" ]; then
         echo "no crate named $name in $desktop/crates" >&2
         exit 2
     fi
+    [ "$name" != perry-app ] || needs_ui=1
 done
+crates="$*"
+suffix=${crates:+-${crates// /-}}
+[ "$mode" = shared ] || suffix+=-$mode
+evidence=$repo/build/evidence/pc-tests/$(date +%Y%m%d-%H%M%S)$suffix
+run=$(hostname -s)/$(basename "$evidence")/$$
+inbox=/d/$pc_dir/inbox/$(basename "$evidence")-$$
 for patch in ${patches[@]+"${patches[@]}"}; do
     if ! patch -p1 --dry-run --silent -d "$desktop" < "$patch" > /dev/null; then
         echo "patch does not apply to $desktop: $patch" >&2
@@ -134,7 +136,7 @@ build_ui() {
     ssh "$host" "rm -rf $ui_lock"
     rm "$stage/ui.tar" "$stage/dist.tar"
 }
-if [[ $mode != regen && ( -z $crates || " $crates " == *" perry-app "* ) ]]; then
+if [ "$mode" != regen ] && [ "$needs_ui" = 1 ]; then
     build_ui
 fi
 
@@ -187,7 +189,7 @@ COPYFILE_DISABLE=1 tar -C "$repo" --no-xattrs --no-mac-metadata -cf "$stage/swif
 rm "$stage/swift-files"
 cp "$desktop/scripts/$runner" "$stage/pc-run.sh"
 echo "$mode" > "$stage/mode"
-[ -n "${PERRY_PC_DESKTOP:-}" ] && touch "$stage/desktop"
+[ "${PERRY_PC_DESKTOP:-}" = 1 ] && touch "$stage/desktop"
 [ "$mode" = release ] && echo "$(git -C "$repo" rev-parse --short HEAD) $(date +%Y-%m-%d)" > "$stage/build"
 if [ "$mode" = mutate ]; then
     mkdir "$stage/patches"

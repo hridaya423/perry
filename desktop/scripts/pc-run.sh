@@ -281,12 +281,20 @@ fi
 
 cd "$src" || exit 1
 prune_target
-scope=()
-for name in "${@:4}"; do scope+=(-p "$name"); done
-[ -n "$crate" ] || scope=(--workspace)
+scope=(--workspace)
+if [ -n "$crate" ]; then
+    crates=("${@:4}")
+    scope=()
+    for name in "${crates[@]}"; do scope+=(-p "$name"); done
+fi
 
 includes_crate() {
-    [ -z "$crate" ] || [[ " ${scope[*]} " = *" $1 "* ]]
+    local name
+    [ -n "$crate" ] || return 0
+    for name in "${crates[@]}"; do
+        [ "$name" != "$1" ] || return 0
+    done
+    return 1
 }
 
 step() {
