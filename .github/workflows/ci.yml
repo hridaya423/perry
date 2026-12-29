@@ -25,7 +25,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 2
-          sparse-checkout: desktop/verification/run-controls
+          sparse-checkout: |
+            desktop/verification/run-controls
+            scripts
+
+      - name: Check the Mac mini test scripts
+        run: |
+          for script in scripts/test-all.sh scripts/test-on-mini.sh; do
+            test -x "$script"
+            bash -n "$script"
+          done
 
       - name: Select checks for this revision
         id: scope
@@ -38,6 +47,7 @@ jobs:
             mac=false packages=false desktop=false
             while IFS= read -r -d '' file; do
               case "$file" in
+                scripts/test-all.sh|scripts/test-on-mini.sh) ;;
                 desktop/*) desktop=true ;;
                 docs/*|launch/*|website/*|.github/assets/*|README.md|DESIGN.md|PRD.md|AGENTS.md) ;;
                 App/*|AppTests/*|AppUITests/*|Helpers/*) mac=true ;;
