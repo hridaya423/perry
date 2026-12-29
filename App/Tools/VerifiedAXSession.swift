@@ -94,6 +94,11 @@ actor VerifiedAXSession {
         return changes.changeCount == readMark && scannedAt.duration(to: .now) < lifetime
     }
 
+    private func changedSinceRead(within limit: Duration) async -> Bool {
+        guard let readMark, limit > .zero else { return false }
+        return await changes.wait(after: readMark, within: limit)
+    }
+
     func waitForUpdate(runID: UUID, within limit: Duration = .milliseconds(30)) async throws {
         guard let readMark else { return try await Task.sleep(for: limit) }
         PerfMark.write("surface.wait", runID: runID)
@@ -1169,6 +1174,10 @@ actor VerifiedAXSession {
         fileprivate let captured: ContinuousClock.Instant
 
         var isFresh: Bool { captured.duration(to: .now) < .milliseconds(200) }
+
+        func changed(within limit: Duration) async -> Bool {
+            await session.changedSinceRead(within: limit)
+        }
 
         func match(_ command: VerifiedPlanCompiler.Compiled, target: ScreenTargetHint) async -> LocalPreparation? {
             guard isFresh, session.target.hint == target, !Task.isCancelled else { return nil }

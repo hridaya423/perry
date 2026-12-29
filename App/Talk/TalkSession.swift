@@ -636,8 +636,15 @@ final class TalkSession: ObservableObject {
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             let hint = ScreenTargetHint(bundleID: pinned.bundleID, processID: pinned.processID,
                                         windowID: pinned.windowID, windowTitle: pinned.windowTitle ?? observation.snapshot.windowTitle)
-            let scan = await VerifiedAXSession.scanLabels(hint: hint)
-            if !Task.isCancelled { self?.scannedLabels = scan }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !Task.isCancelled, ContinuousClock.now < deadline, self?.captureHint == pinned {
+                guard let scan = await VerifiedAXSession.scanLabels(hint: hint), !Task.isCancelled else { return }
+                self?.scannedLabels = scan
+                guard await scan.changed(within: deadline - .now), !Task.isCancelled else { return }
+                self?.scannedLabels = nil
+                // Coalesce a burst from one layout pass without retaining the old labels.
+                try? await Task.sleep(for: .milliseconds(16))
+            }
         }
     }
 
@@ -777,6 +784,7 @@ final class TalkSession: ObservableObject {
                 spatial.allowsSpeechPlan = true
                 spatial.preparedSpeech = preparedSpeech
                 if hint == pinned {
+                    labelProbe?.cancel()
                     spatial.earlyLabels = scannedLabels
                     if let prepare = services.preparePlan, VerifiedPlanTool.enabled, spatial.circledArea == nil,
                        pinned.processID != nil, pinned.windowID != nil, spatial.target == pinned,

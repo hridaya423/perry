@@ -315,10 +315,15 @@ struct VerifiedPlan: Sendable {
             if acted, case .setValue(let label, _, _) = steps[index] { valueLabels.insert(label) }
             if case .press(let label, _) = steps[index] { valueLabels.insert(label) }
             let start = acted ? index + 1 : index
-            for step in steps[start...] {
-                if case .wait = step { continue }
-                if case .setValue(let label, _, _) = step { valueLabels.insert(label) }
-                break
+            // Until the outcome is known neither alternative may inspect field values.
+            if acted, case .click(_, _, .some) = steps[index] {
+                valueLabels.removeAll()
+            } else {
+                for step in steps[start...] {
+                    if case .wait = step { continue }
+                    if case .setValue(let label, _, _) = step { valueLabels.insert(label) }
+                    break
+                }
             }
             do { return try await read(valueLabels) } catch let error as CancellationError {
                 throw error
@@ -465,7 +470,7 @@ struct VerifiedPlan: Sendable {
                         if !first { next = second }
                         conditions.append(first ? (expectLabel, alternative) : (alternative, expectLabel))
                         // Fetch values only from the selected branch, never the losing branch.
-                        if case .setValue = steps[next] { evidence = nil }
+                        evidence = nil
                     }
                 case .press(let label, let role):
                     var before: [VerifiedControl] = []

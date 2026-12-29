@@ -469,7 +469,9 @@ final class SFSpeechInput: TalkSpeechInput {
 
     private func scheduleSettlement(afterRelease: Bool) {
         settlement?.cancel()
-        guard !settled, !latestTranscript.isEmpty else { return }
+        // The recognizer's own timeout bounds this wait. A partial may answer a question,
+        // but cancelling recognition here forfeits confirmation for a prepared action.
+        guard !settled, !latestTranscript.isEmpty, !plan.hasCandidate else { return }
         let delay = Duration.seconds(stability.settleDelay(afterRelease: afterRelease, now: ProcessInfo.processInfo.systemUptime))
         settlement = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
