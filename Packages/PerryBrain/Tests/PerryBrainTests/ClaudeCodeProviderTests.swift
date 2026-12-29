@@ -24,9 +24,9 @@ final class ClaudeCodeProviderTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: log) }
         let tool = try script("""
         echo start >> '\(log.path)'
-        sleep 0.3
-        cat > /dev/null
+        while IFS= read -r line; do :; done
         printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}},"parent_tool_use_id":null}'
+        while [ -e '\(log.path).waiting' ]; do sleep 0.01; done
         printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
         """)
         func starts() -> Int { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").count }
@@ -40,16 +40,21 @@ final class ClaudeCodeProviderTests: XCTestCase {
         }
         let provider = ClaudeCodeProvider(executable: tool, helper: nil, scopes: nil)
         let coming = ModelRequest(system: "plan", messages: [.user([.text("")])])
+        func waitForStarts(_ count: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(1)
+            while starts() < count, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(starts(), count)
+        }
         await provider.prepare(for: coming)
         await provider.prepare(for: coming)
-        try await Task.sleep(for: .milliseconds(450))
-        XCTAssertEqual(starts(), 2)
+        try await waitForStarts(2)
         let ready = try await ask(provider, "plan")
         XCTAssertEqual(ready.0, "Hello")
         XCTAssertLessThan(ready.1, .milliseconds(250))
         XCTAssertEqual(starts(), 2)
 
         await provider.prepare(for: coming)
+        try await waitForStarts(3)
         let other = try await ask(provider, "something else")
         XCTAssertEqual(other.0, "Hello")
         XCTAssertEqual(starts(), 4, "A start with other instructions is never reused")
@@ -57,11 +62,17 @@ final class ClaudeCodeProviderTests: XCTestCase {
         let scopes = Scopes(), agent = ClaudeCodeProvider(executable: tool, helper: tool, scopes: scopes)
         let press = ToolSpec(name: "ui.press", description: "", inputSchema: .object([:]), tier: .green, surfaces: [.talk])
         let task = ModelRequest(system: "do", messages: [.user([.text("")])], tools: [press])
+        let waiting = log.appendingPathExtension("waiting")
+        try Data().write(to: waiting)
+        defer { try? FileManager.default.removeItem(at: waiting) }
         await agent.prepare(for: task)
         let events = agent.stream(task) { .text($0.id, "This request’s own") }
         var answered: ToolResult?
         for try await event in events {
-            if case .textDelta = event { answered = try await scopes.first?.call(name: "ui_press", arguments: .object([:])) }
+            if case .textDelta = event {
+                answered = try await scopes.first?.call(name: "ui_press", arguments: .object([:]))
+                try FileManager.default.removeItem(at: waiting)
+            }
         }
         XCTAssertEqual(answered?.content, [.text("This request’s own")], "The start that was waiting has to run the tools of the request it is given")
     }
