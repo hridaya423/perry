@@ -84,11 +84,12 @@ final class RealtimeTalkVoice {
     func ensureListening() async -> Bool {
         let session = ensureSession()
         if session.state == .idle { session.start() }
-        let deadline = CACurrentMediaTime() + connectBudget
-        while session.state == .connecting, CACurrentMediaTime() < deadline {
-            try? await Task.sleep(for: .milliseconds(40))
+        let deadline = ContinuousClock.now + .seconds(connectBudget)
+        while session.state == .connecting, !Task.isCancelled, ContinuousClock.now < deadline {
+            let mark = session.stateChanges.revision
+            await session.stateChanges.wait(after: mark, within: deadline - .now)
         }
-        return session.state == .listening
+        return !Task.isCancelled && session.state == .listening
     }
 
     private func ensureSession() -> RealtimeVoiceSession {
@@ -230,11 +231,11 @@ final class RealtimeTalkOutput: TalkSpeechOutput {
         self.voice = voice
     }
 
-    private var queued: [String] = []
+    private var queued: [(String, SpeechTrace?)] = []
     private var awaitingResponse = false
 
     func waitUntilFinished(limit: Duration) async {
-        guard isRealtimeActive() else {
+        guard isRealtimeActive() || voice?.session.hasBufferedOutput == true else {
             await fallback.waitUntilFinished(limit: limit)
             return
         }
@@ -246,6 +247,7 @@ final class RealtimeTalkOutput: TalkSpeechOutput {
     }
 
     var isSpeaking: Bool {
+        if voice?.session.hasBufferedOutput == true { return true }
         guard isRealtimeActive() else { return fallback.isSpeaking }
         guard let session = voice?.session else { return false }
         switch session.state {
@@ -261,7 +263,7 @@ final class RealtimeTalkOutput: TalkSpeechOutput {
             return
         }
         if awaitingResponse {
-            queued.append(sentence)
+            queued.append((sentence, SpeechTrace.current))
         } else {
             send(sentence)
         }
@@ -272,7 +274,8 @@ final class RealtimeTalkOutput: TalkSpeechOutput {
         case .responseFinished:
             awaitingResponse = false
             while !awaitingResponse, !queued.isEmpty {
-                send(queued.removeFirst())
+                let (sentence, trace) = queued.removeFirst()
+                SpeechTrace.$current.withValue(trace) { send(sentence) }
             }
             SpeechCompletionSignal.shared.fire()
         case .responseInterrupted, .error:
@@ -319,6 +322,7 @@ final class TalkSpeechOutputRouter: TalkSpeechOutput {
     }
 
     func speak(_ sentence: String) {
+        SpeechTrace.current?.first("speech.requested")
         if let realtime = realtime(), realtime.isRealtimeActive() {
             realtime.speak(sentence)
         } else {

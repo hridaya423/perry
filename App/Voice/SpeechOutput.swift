@@ -295,15 +295,16 @@ extension VoiceController {
         return Float(0.42 + ((clamped - 0.5) / 1.0) * 0.24)
     }
 
-    var isSpeaking: Bool { synthesizer.isSpeaking || neuralSpeech.isSpeaking }
+    var isSpeaking: Bool { !systemSpeech.isEmpty || synthesizer.isSpeaking || neuralSpeech.isSpeaking }
 
     func shutUp() {
-        stopSpeech(at: .immediate)
+        stopSpeech()
         currentSpeechText = nil
     }
 
-    func stopSpeech(at boundary: AVSpeechBoundary) {
-        synthesizer.stopSpeaking(at: boundary)
+    func stopSpeech() {
+        systemSpeech.removeAll()
+        synthesizer.stopSpeaking(at: .immediate)
         neuralSpeech.stop()
         speechStream = SpeechText.Stream()
     }
@@ -479,7 +480,7 @@ extension VoiceController {
             }
             return
         }
-        stopSpeech(at: .immediate)
+        stopSpeech()
         currentSpeechText = cleaned
         let route = Self.speechRoute(for: lastDictationLanguageIdentifier)
         play(cleaned, route: route, rate: preferences.rateMultiplier)
@@ -538,6 +539,9 @@ extension VoiceController {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
         utterance.rate = Self.speechRate(for: rate)
+        let trace = SpeechTrace.current
+        systemSpeech[ObjectIdentifier(utterance)] = SystemUtterance(trace: trace)
+        trace?.first("speech.system")
         synthesizer.speak(utterance)
     }
 
@@ -567,7 +571,7 @@ extension VoiceController {
     func preview(_ text: String, engine: SpeechEngineChoice, voiceID: String? = nil) {
         guard previewIsAudible() else { return }
         if engine == .kokoro { KokoroHelper.shared.forgiveCrash() }
-        stopSpeech(at: .immediate)
+        stopSpeech()
         let route = Self.speechRoute(engine: engine, voiceID: voiceID)
         switch route {
         case .silent: return voicePreview.failed("That voice isn’t ready yet.")
@@ -579,7 +583,7 @@ extension VoiceController {
 
     func previewSpeechVoice(_ voice: AVSpeechSynthesisVoice, text: String) {
         guard previewIsAudible() else { return }
-        stopSpeech(at: .immediate)
+        stopSpeech()
         speakWithSystem(text, voice: voice, rate: Self.currentSpeechPreferences().rateMultiplier)
     }
 
@@ -591,8 +595,7 @@ extension VoiceController {
     }
 
     func copyReplyToClipboard(_ text: String, status: String) {
-        synthesizer.stopSpeaking(at: .immediate)
-        currentSpeechText = nil
+        shutUp()
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         hooks.setStatus(status)
@@ -606,37 +609,32 @@ extension VoiceController {
 
 extension VoiceController: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        let voiceID = utterance.voice?.identifier
-        let token = ObjectIdentifier(synthesizer)
+        let voiceID = utterance.voice?.identifier, id = ObjectIdentifier(utterance)
+        let started = DispatchTime.now().uptimeNanoseconds
         Task { @MainActor [weak self] in
-            PerfMark.mark("talk.speak.audible")
-            guard let self, let voiceID, ObjectIdentifier(self.synthesizer) == token else { return }
-            self.systemWarmth.record(voiceID: voiceID)
+            guard let self, let current = self.systemSpeech[id] else { return }
+            current.trace?.first("speech.system_started", at: started)
+            if let voiceID { self.systemWarmth.record(voiceID: voiceID) }
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            PerfMark.mark("talk.speak.end")
-            if !self.synthesizer.isSpeaking { SpeechCompletionSignal.shared.fire() }
-            if !self.dictation.isRunning {
-                self.overlayState.voiceState = .idle
-            }
-            if !self.synthesizer.isSpeaking {
-                self.overlayState.expireTaskBubble(after: 1.5)
-            }
-        }
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor [weak self] in self?.finishSpeech(id, cancelled: false) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if !self.synthesizer.isSpeaking { SpeechCompletionSignal.shared.fire() }
-            if !self.synthesizer.isSpeaking {
-                self.overlayState.expireTaskBubble(after: 1.5)
-            }
-        }
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor [weak self] in self?.finishSpeech(id, cancelled: true) }
+    }
+
+    private func finishSpeech(_ id: ObjectIdentifier, cancelled: Bool) {
+        guard let current = systemSpeech.removeValue(forKey: id) else { return }
+        if !cancelled { PerfMark.mark("talk.speak.end", runID: current.trace?.id) }
+        guard systemSpeech.isEmpty, !isSpeaking else { return }
+        SpeechCompletionSignal.shared.fire()
+        if !dictation.isRunning { overlayState.voiceState = .idle }
+        overlayState.expireTaskBubble(after: 1.5)
     }
 }
 

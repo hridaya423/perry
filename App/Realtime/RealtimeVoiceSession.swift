@@ -12,6 +12,9 @@ final class RealtimeVoiceSession {
     private let transcriptBarrier = RealtimeVoiceCommitBarrier()
     private let audioEngine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let playout = SpeechPlayout()
+    private var renderProbe: SpeechRenderProbe?
+    private var outputTrace: SpeechTrace?
 #if DEBUG
     var audioStartOverrideForTesting: (() throws -> Void)?
     var outputScheduleOverrideForTesting: ((Int, @escaping () -> Void) -> Void)?
@@ -35,7 +38,11 @@ final class RealtimeVoiceSession {
     private var inputGeneration = 0
     private var responseTracker = RealtimeVoiceResponseTracker()
     private var sessionGeneration = 0
-    private(set) var state: RealtimeVoiceSessionState = .idle
+    let stateChanges = SurfaceChanges()
+    private(set) var state: RealtimeVoiceSessionState = .idle {
+        didSet { if state != oldValue { stateChanges.signal() } }
+    }
+    var hasBufferedOutput: Bool { outputReservations.reservedFrames > 0 || playout.isDraining }
     private var meteredHangUp: Task<Void, Never>?
     var meteredIdleTimeout: Duration = .seconds(30)
     var isShutDown: Bool { shutdownRequested }
@@ -165,6 +172,7 @@ final class RealtimeVoiceSession {
         commitTask?.cancel()
         commitTask = nil
         let wasResponding = state == .responding
+        let interrupting = wasResponding || hasBufferedOutput
         let cancelResponse = wasResponding
             || responseTracker.authorizedRequestCount > 0
             || operationPipeline.hasQueuedResponseCancellation
@@ -181,15 +189,13 @@ final class RealtimeVoiceSession {
         inputFinished = false
         inputHasAudio = false
         audioSendFailed = false
-        if state == .listening || wasResponding {
-            if wasResponding {
+        if state == .listening || interrupting {
+            if interrupting {
                 PerfMark.mark("voice.barge_in_requested")
             }
             flushPlayer()
         }
-        if wasResponding {
-            onEvent(.responseInterrupted(nil))
-        }
+        if interrupting { onEvent(.responseInterrupted(nil)) }
         operationPipeline.advance(
             sessionID: sessionGeneration,
             utteranceGeneration: generation
@@ -221,7 +227,7 @@ final class RealtimeVoiceSession {
         commitTask?.cancel()
         commitTask = nil
         let previousTag = currentTag
-        outputReservations.invalidate(tag: previousTag)
+        if hasBufferedOutput { flushPlayer() }
         responseTracker.cancel(tag: previousTag)
         inputGeneration += 1
         let generation = inputGeneration
@@ -283,6 +289,9 @@ final class RealtimeVoiceSession {
         commitTask = nil
         audioSendFailed = true
         stopInputAudio()
+        renderProbe?.cancel()
+        playout.cancel()
+        outputTrace = nil
         outputReservations.invalidateAll()
         audioEngine.stop()
         player.stop()
@@ -390,13 +399,13 @@ final class RealtimeVoiceSession {
     }
 
     func cancelCurrentResponse() {
-        guard state == .responding || responseTracker.authorizedRequestCount > 0 else { return }
-        let tag = currentTag
-        outputReservations.invalidate(tag: tag, responseID: responseTracker.activeResponseID)
+        let remote = state == .responding || responseTracker.authorizedRequestCount > 0
+        guard remote || hasBufferedOutput else { return }
         responseTracker.cancel()
         flushPlayer()
         state = .listening
         onEvent(.responseInterrupted(nil))
+        guard remote else { return }
         _ = operationPipeline.enqueue(
             .cancelResponse,
             sessionID: sessionGeneration,
@@ -410,7 +419,7 @@ final class RealtimeVoiceSession {
         meteredHangUp = Task { [weak self, meteredIdleTimeout] in
             try? await Task.sleep(for: meteredIdleTimeout)
             guard !Task.isCancelled, let self else { return }
-            if state == .responding || inputHasAudio {
+            if state == .responding || hasBufferedOutput || inputHasAudio {
                 scheduleMeteredHangUp()
             } else {
                 stop()
@@ -430,13 +439,9 @@ final class RealtimeVoiceSession {
         scheduleMeteredHangUp()
         let cancelResponse = interrupting && (state == .responding || responseTracker.authorizedRequestCount > 0)
         let tag = currentTag
-        if interrupting {
-            outputReservations.invalidate(tag: tag)
-            flushPlayer()
-        }
+        if interrupting { flushPlayer() }
         if cancelResponse {
             responseTracker.cancel(tag: tag)
-            flushPlayer()
             state = .listening
             onEvent(.responseInterrupted(nil))
         }
@@ -460,13 +465,21 @@ final class RealtimeVoiceSession {
             responseTracker.cancel(responseRequest)
             return false
         }
+        outputTrace = SpeechTrace.current
+        outputTrace?.first("speech.realtime")
         return true
     }
 
     private func flushPlayer() {
-        guard audioGraphInstalled else { return }
-        player.stop()
-        player.play()
+        renderProbe?.cancel()
+        playout.cancel()
+        outputTrace = nil
+        outputReservations.invalidateAll()
+        if audioGraphInstalled {
+            player.stop()
+            player.play()
+        }
+        SpeechCompletionSignal.shared.fire()
     }
 
     private func startAudio() throws {
@@ -500,6 +513,7 @@ final class RealtimeVoiceSession {
             }
             audioEngine.attach(player)
             audioEngine.connect(player, to: audioEngine.mainMixerNode, format: Self.wireFormat)
+            renderProbe = SpeechRenderProbe(player)
             audioGraphInstalled = true
         }
         guard !audioEngineStarted || !audioEngine.isRunning else { return }
@@ -676,22 +690,7 @@ final class RealtimeVoiceSession {
                     onEvent(.speechStopped)
                 case .speechStarted:
                     guard inputGeneration == receivedGeneration else { continue }
-                    if state == .responding {
-                        outputReservations.invalidate(
-                            tag: RealtimeVoicePacketTag(
-                                sessionID: sessionID,
-                                utteranceGeneration: receivedGeneration
-                            ),
-                            responseID: responseTracker.activeResponseID
-                        )
-                        flushPlayer()
-                        responseTracker.cancel()
-                        _ = operationPipeline.enqueue(
-                            .cancelResponse,
-                            sessionID: sessionID,
-                            utteranceGeneration: receivedGeneration
-                        )
-                    }
+                    cancelCurrentResponse()
                     state = .listening
                     onEvent(.speechStarted)
                 case .audio(let data, let responseID):
@@ -700,6 +699,7 @@ final class RealtimeVoiceSession {
                           responseTag == currentTag,
                           responseTracker.accepts(responseID, tag: currentTag) else { continue }
                     state = .responding
+                    if !data.isEmpty { outputTrace?.first("speech.packet") }
                     scheduleAudio(data, responseID: responseID, tag: responseTag)
                 case .responseStarted(let responseID, let metadata):
                     switch responseTracker.admit(responseID, metadata: metadata) {
@@ -724,6 +724,7 @@ final class RealtimeVoiceSession {
                     guard responseTracker.finish(responseID) else { continue }
                     state = .listening
                     scheduleMeteredHangUp()
+                    outputTrace = nil
                     onEvent(.responseFinished(responseID))
                 case .responseInterrupted(let responseID):
                     guard let responseTag = responseTracker.activeRequest?.tag,
@@ -812,24 +813,21 @@ final class RealtimeVoiceSession {
             outputScheduleOverrideForTesting(frameCount) { [weak self] in
                 self?.completeOutputReservation(reservation)
             }
-        } else {
-            player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.completeOutputReservation(reservation)
-                }
-            }
+            return
         }
-#else
-        player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
+#endif
+        player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.completeOutputReservation(reservation)
             }
         }
-#endif
+        renderProbe?.arm(outputTrace)
     }
 
     private func completeOutputReservation(_ reservation: RealtimeVoiceOutputReservation) {
-        outputReservations.complete(reservation)
+        guard outputReservations.complete(reservation), outputReservations.reservedFrames == 0 else { return }
+        guard audioGraphInstalled, audioEngine.isRunning else { return SpeechCompletionSignal.shared.fire() }
+        playout.drain(player, format: Self.wireFormat) { SpeechCompletionSignal.shared.fire() }
     }
 
     private func failOutputAudio(responseID: String, error: RealtimeVoiceError) {
@@ -853,6 +851,9 @@ final class RealtimeVoiceSession {
         guard state != .listening || (!inputFinishRequested && !inputFinished) else { return }
         let wasListening = state == .listening
         stopInputAudio()
+        renderProbe?.cancel()
+        playout.cancel()
+        outputTrace = nil
         outputReservations.invalidateAll()
         audioEngine.stop()
         audioEngineStarted = false

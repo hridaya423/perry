@@ -168,7 +168,7 @@ final class TalkSession: ObservableObject {
     private var trim: (String) -> String = { $0 }
     var isHearing: Bool { input != nil }
     private var firstTextMarked = false
-    private var firstAudioMarked = false
+    private var speechRequested = false
 
     var onTurnCompleted: (() -> Void)?
 
@@ -304,7 +304,7 @@ final class TalkSession: ObservableObject {
         overlayState.buddyState = .thinking
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = true }
         let trace = tracer.stop()
-        services.output.prewarm()
+        if let holdNS, releasedAt - holdNS >= 12_000_000_000 { services.output.prewarm() }
         turnTask = Task.now { [weak self] in
             await self?.run(trace: trace, releasedAt: releasedAt)
         }
@@ -313,7 +313,7 @@ final class TalkSession: ObservableObject {
     func bargeIn() {
         PerfMark.mark("talk.bargein")
         abortActiveWork()
-        PerfMark.mark("bargein.silence")
+        PerfMark.mark("bargein.stop_returned")
     }
 
     func holdCancelled() {
@@ -918,7 +918,9 @@ final class TalkSession: ObservableObject {
             let run = services.run(accepted, spatial)
             presentationTask = run.completion
             sessionController.updateTalk { $0.threadID = run.threadID }
-            try await stream(events: run.events, request: transcript, observation: observation)
+            try await SpeechTrace.$current.withValue(SpeechTrace(runID)) {
+                try await stream(events: run.events, request: transcript, observation: observation)
+            }
             if answerText.count > Self.bubbleCapacity, !VoiceController.speechIsAudible() {
                 output?.guideReportFailure("Your sound is off, so the full answer is in our conversation.", recovery: .thread(run.threadID))
             }
@@ -1017,16 +1019,16 @@ final class TalkSession: ObservableObject {
         defer { preview.flush() }
         firstTextMarked = false
         marks.beginTurn()
-        firstAudioMarked = false
+        speechRequested = false
         for await event in events {
             try Task.checkCancellation()
             switch event {
             case .textDelta(let delta):
                 answerText += answerText.isEmpty ? String(delta.drop(while: \.isWhitespace)) : delta
                 preview.submit(answerText)
-                if !firstTextMarked {
+                if !firstTextMarked, !answerText.isEmpty {
                     firstTextMarked = true
-                    PerfMark.mark("answer.first_text")
+                    PerfMark.mark("answer.first_text", runID: SpeechTrace.current?.id)
                 }
                 if speaks, !isActing { chunker.feed(delta).forEach(speak) }
             case .draw(let command):
@@ -1058,7 +1060,7 @@ final class TalkSession: ObservableObject {
         }
         if speaks {
             if isActing {
-                if !endedActing || !firstAudioMarked, !answerText.isEmpty { speak(answerText) }
+                if !endedActing || !speechRequested, !answerText.isEmpty { speak(answerText) }
             } else if let remainder = chunker.finish() { speak(remainder) }
         } else if Self.needsHearing(answerText) {
             speak(answerText)
@@ -1075,9 +1077,9 @@ final class TalkSession: ObservableObject {
     }
 
     private func speak(_ sentence: String) {
-        if !firstAudioMarked {
-            firstAudioMarked = true
-            PerfMark.mark("talk.first_audio")
+        if !speechRequested {
+            speechRequested = true
+            SpeechTrace.current?.first("speech.requested")
         }
         phase = .speaking
         overlayState.voiceState = .responding
@@ -1314,10 +1316,13 @@ final class TalkSession: ObservableObject {
         clickState = .thinking
         clickInput = nil
         clickSpeech.prewarm()
-        let run = services.run(services.acceptInput(trimmed, nil, nil), nil)
+        let accepted = services.acceptInput(trimmed, nil, nil)
+        let run = services.run(accepted, nil)
         clickThreadID = run.threadID
         clickTurnTask = Task { [weak self] in
-            await self?.consumeClick(events: run.events, request: trimmed, generation: generation)
+            await SpeechTrace.$current.withValue(SpeechTrace(accepted.request.id)) {
+                await self?.consumeClick(events: run.events, request: trimmed, generation: generation)
+            }
         }
     }
 
@@ -1334,6 +1339,7 @@ final class TalkSession: ObservableObject {
             case .textDelta(let delta):
                 let result = markup.feed(delta)
                 if !result.text.isEmpty {
+                    SpeechTrace.current?.first("answer.first_text")
                     answer += result.text
                     for sentence in chunker.feed(result.text) where speaks {
                         clickState = .speaking

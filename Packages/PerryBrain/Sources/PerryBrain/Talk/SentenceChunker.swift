@@ -6,9 +6,9 @@ public struct SentenceChunker: Sendable {
 
     public init() {}
 
-    private static let terminators: Set<Character> = [".", "?", "!", "…", "。", "！", "？"]
+    private static let terminators: Set<Character> = [".", "?", "!", "…"]
+    private static let immediateTerminators: Set<Character> = ["\n", "。", "！", "？"]
     private static let clauseMarks: Set<Character> = [",", ";", ":", "—", "，", "；", "："]
-    private static let firstClauseMinimum = 28
 
     public mutating func feed(_ text: String) -> [String] {
         // Appending can extend the final grapheme and change the preceding mark's lookahead.
@@ -50,8 +50,7 @@ public struct SentenceChunker: Sendable {
                 lastBoundary = next
             } else if !started, lastBoundary == nil, firstClause == nil,
                       Self.clauseMarks.contains(buffer[index]),
-                      next < buffer.endIndex, buffer[next].isWhitespace,
-                      buffer.index(buffer.startIndex, offsetBy: Self.firstClauseMinimum, limitedBy: next) != nil {
+                      readyToSpeak(through: next) {
                 firstClause = next
             }
             index = next
@@ -59,9 +58,17 @@ public struct SentenceChunker: Sendable {
         return lastBoundary ?? firstClause
     }
 
+    private func readyToSpeak(through end: String.Index) -> Bool {
+        let prefix = buffer[..<end]
+        if let last = prefix.last, "，；：".contains(last) { return prefix.count >= 8 }
+        guard end < buffer.endIndex, buffer[end].isWhitespace else { return false }
+        if prefix.index(prefix.startIndex, offsetBy: 28, limitedBy: end) != nil { return true }
+        return prefix.count >= 12 && prefix.split(maxSplits: 2, whereSeparator: \.isWhitespace).count == 3
+    }
+
     private func isBoundary(in text: String, at index: String.Index, next: String.Index) -> Bool {
         let ch = text[index]
-        if ch == "\n" { return true }
+        if Self.immediateTerminators.contains(ch) { return true }
         guard Self.terminators.contains(ch), next < text.endIndex else { return false }
         return text[next].isWhitespace
     }

@@ -532,7 +532,10 @@ final class SharedTalkOutput: TalkSpeechOutput {
 
     var isSpeaking: Bool { voice.isSpeaking }
 
-    func speak(_ sentence: String) { voice.enqueueSpeech(sentence) }
+    func speak(_ sentence: String) {
+        SpeechTrace.current?.first("speech.requested")
+        voice.enqueueSpeech(sentence)
+    }
 
     func shutUp() { voice.shutUp() }
 

@@ -27,7 +27,7 @@ struct NeuralSpeechError: LocalizedError {
 }
 
 struct PCMChunker {
-    static let firstBytes = 1_200
+    static let firstBytes = 960
     static let steadyBytes = 4_800
 
     private var carry = Data()
@@ -48,19 +48,20 @@ struct PCMChunker {
 }
 
 struct PCMBufferTuner {
-    static let firstCeiling = 9_600
-    static let steadyCeiling = 19_200
+    private var firstBytes = PCMChunker.firstBytes
 
-    private(set) var firstBytes = PCMChunker.firstBytes
-    private(set) var steadyBytes = PCMChunker.steadyBytes
-    private(set) var underruns = 0
-
-    func minimum(pendingBuffers: Int) -> Int { pendingBuffers == 0 ? firstBytes : steadyBytes }
+    func minimum(scheduledFrames: Int) -> Int {
+        guard scheduledFrames > 0 else { return firstBytes }
+        // Completion trails rendering. Never wait for a full packet while the queue is shallow.
+        return min(PCMChunker.steadyBytes, max(384, scheduledFrames / 3))
+    }
 
     mutating func recordUnderrun() {
-        underruns += 1
-        firstBytes = min(firstBytes * 2, Self.firstCeiling)
-        steadyBytes = min(steadyBytes * 2, Self.steadyCeiling)
+        firstBytes = min(firstBytes * 2, 4_800)
+    }
+
+    mutating func recordSmoothPlayback() {
+        firstBytes = max(PCMChunker.firstBytes, firstBytes / 2)
     }
 
     mutating func reset() { self = PCMBufferTuner() }
@@ -103,9 +104,36 @@ final class SpeechCompletionSignal {
     }
 }
 
+/// Asking for device completion on every packet makes AVAudioPlayerNode.stop block
+/// on every pending packet. Only the end of the queue needs a device acknowledgement.
+@MainActor
+final class SpeechPlayout {
+    private var last: UUID?
+    var isDraining: Bool { last != nil }
+
+    func cancel() { last = nil }
+
+    func drain(_ player: AVAudioPlayerNode, format: AVAudioFormat, finished: @escaping @MainActor @Sendable () -> Void) {
+        guard let end = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1) else { return finished() }
+        end.frameLength = 1
+        if let sample = end.floatChannelData?[0] { sample[0] = 0 }
+        else if let sample = end.int16ChannelData?[0] { sample[0] = 0 }
+        else { return finished() }
+        let id = UUID()
+        last = id
+        player.scheduleBuffer(end, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, last == id else { return }
+                last = nil
+                finished()
+            }
+        }
+    }
+}
+
 @MainActor
 final class NeuralSpeechPlayer {
-    static let maxScheduledAheadFrames = 24_000 * 5
+    nonisolated static let maxScheduledAheadFrames = 24_000 * 5
     /// Short enough that a piece played again after the sound moves to another device isn't noticed as a repeat.
     private static let pieceBytes = 9_600
     /// How long after the last sentence a cloud voice that failed is left alone.
@@ -114,12 +142,14 @@ final class NeuralSpeechPlayer {
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
     var onIdle: () -> Void = {}
-    var onAudible: () -> Void = {}
+    var onScheduled: () -> Void = {}
     var onError: (String) -> Void = { _ in }
     var onFailure: (String, Error) -> Void = { _, _ in }
 
     let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let playout = SpeechPlayout()
+    private var renderProbe: SpeechRenderProbe?
     private var generation = 0
     private var chain: Task<Void, Never>?
     private var queuedSentences = 0
@@ -137,6 +167,7 @@ final class NeuralSpeechPlayer {
     init() {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: Self.format)
+        renderProbe = SpeechRenderProbe(player)
         let notices = NotificationCenter.default.notifications(named: .AVAudioEngineConfigurationChange, object: engine)
         changes = Task { [weak self] in
             for await _ in notices.map({ _ in () }) { self?.resumeAfterRouteChange() }
@@ -148,7 +179,7 @@ final class NeuralSpeechPlayer {
     private var pendingBuffers: Int { unplayed.count }
     private var scheduledFrames: Int { unplayed.reduce(0) { $0 + Int($1.frameLength) } }
 
-    var isSpeaking: Bool { queuedSentences > 0 || pendingBuffers > 0 }
+    var isSpeaking: Bool { queuedSentences > 0 || pendingBuffers > 0 || playout.isDraining }
 
     func prewarm(voice: (any NeuralVoice)? = nil, routeKey: String? = nil) {
         guard !isSpeaking else { return }
@@ -160,6 +191,7 @@ final class NeuralSpeechPlayer {
             PerfMark.mark("tts.engine_start.end")
             guard started else { return }
         }
+        if !player.isPlaying { player.play() }
         scheduleShutdown(after: 15)
     }
 
@@ -170,6 +202,7 @@ final class NeuralSpeechPlayer {
     func enqueue(_ text: String, voice: any NeuralVoice, routeKey: String? = nil) {
         if let routeKey, let current = active?.routeKey, current != routeKey { tuner.reset() }
         active = (voice, routeKey)
+        SpeechTrace.current?.first("speech.neural")
         let previous = previousText
         previousText = text
         let generation = generation
@@ -191,17 +224,29 @@ final class NeuralSpeechPlayer {
             do {
                 var chunker = PCMChunker()
                 var sawFirstChunk = false
+                var scheduled = false
+                var underrun = false
                 for try await chunk in stream {
                     guard self.generation == generation else { return }
-                    if !sawFirstChunk {
+                    if !sawFirstChunk, !chunk.isEmpty {
                         sawFirstChunk = true
-                        PerfMark.mark("tts.first_chunk")
+                        SpeechTrace.current?.first("speech.packet")
+                        PerfMark.mark("tts.first_chunk", runID: SpeechTrace.current?.id)
                     }
-                    let minimum = self.tuner.minimum(pendingBuffers: self.pendingBuffers)
-                    if let pcm = chunker.append(chunk, minimum: minimum) { self.schedule(pcm, generation: generation) }
+                    if scheduled, self.pendingBuffers == 0, !underrun, !chunk.isEmpty {
+                        underrun = true
+                        self.tuner.recordUnderrun()
+                        PerfMark.mark("tts.underrun", runID: SpeechTrace.current?.id)
+                    }
+                    let minimum = self.tuner.minimum(scheduledFrames: self.scheduledFrames)
+                    if let pcm = chunker.append(chunk, minimum: minimum) {
+                        self.schedule(pcm, generation: generation)
+                        scheduled = true
+                    }
                 }
                 guard self.generation == generation else { return }
                 if let tail = chunker.finish() { self.schedule(tail, generation: generation) }
+                if scheduled, !underrun { self.tuner.recordSmoothPlayback() }
             } catch {
                 guard self.generation == generation else { return }
                 // The player cannot hear the system voice, so a later cloud sentence would talk over it.
@@ -218,7 +263,7 @@ final class NeuralSpeechPlayer {
     }
 
     private func waitForRoom(generation: Int, frames: Int = maxScheduledAheadFrames) async {
-        while self.generation == generation, scheduledFrames > frames, !Task.isCancelled {
+        while self.generation == generation, scheduledFrames > frames || (frames == 0 && playout.isDraining), !Task.isCancelled {
             await withCheckedContinuation { roomWaiter = $0 }
         }
     }
@@ -239,7 +284,9 @@ final class NeuralSpeechPlayer {
         previousText = nil
         active = nil
         failed = nil
-        player.stop()
+        renderProbe?.cancel()
+        playout.cancel()
+        if player.isPlaying { player.stop() }
         releaseRoomWaiter()
         scheduleShutdown()
         SpeechCompletionSignal.shared.fire()
@@ -283,10 +330,7 @@ final class NeuralSpeechPlayer {
         if !engine.isRunning {
             do { try engine.start() } catch { return onError(error.localizedDescription) }
         }
-        if pendingBuffers == 0 {
-            PerfMark.mark("talk.speak.audible")
-            onAudible()
-        }
+        let starting = pendingBuffers == 0
         for start in stride(from: 0, to: pcm.count, by: Self.pieceBytes) {
             let piece = pcm.dropFirst(start).prefix(Self.pieceBytes)
             let frames = AVAudioFrameCount(piece.count / 2)
@@ -295,25 +339,28 @@ final class NeuralSpeechPlayer {
             Self.convertInt16PCMToFloat32(piece, into: buffer.floatChannelData![0], frames: Int(frames))
             unplayed.append(buffer)
             play(buffer)
+            if starting, start == 0 { renderProbe?.arm(SpeechTrace.current) }
         }
         if !player.isPlaying { player.play() }
+        if starting { onScheduled() }
     }
 
     private func play(_ buffer: AVAudioPCMBuffer) {
         let playback = playback
         let id = ObjectIdentifier(buffer)
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.playback == playback, let index = self.unplayed.firstIndex(where: { ObjectIdentifier($0) == id }) else { return }
                 // A stopped engine reports everything it still held as played.
                 guard self.engine.isRunning else { return self.resumeAfterRouteChange() }
                 self.unplayed.remove(at: index)
-                if self.pendingBuffers == 0, self.queuedSentences > 0 {
-                    self.tuner.recordUnderrun()
-                    PerfMark.mark("tts.underrun")
+                if self.unplayed.isEmpty {
+                    self.playout.drain(self.player, format: Self.format) { [weak self] in
+                        self?.releaseRoomWaiter()
+                        self?.settleIfIdle()
+                    }
                 }
                 if self.scheduledFrames <= Self.maxScheduledAheadFrames { self.releaseRoomWaiter() }
-                self.settleIfIdle()
             }
         }
     }
@@ -322,7 +369,9 @@ final class NeuralSpeechPlayer {
     private func resumeAfterRouteChange(attempt: Int = 0) {
         guard isSpeaking else { return }
         playback += 1
+        playout.cancel()
         player.stop()
+        guard !unplayed.isEmpty else { settleIfIdle(); releaseRoomWaiter(); return }
         do {
             engine.prepare()
             try engine.start()

@@ -29,6 +29,10 @@ final class VoiceController: NSObject, ObservableObject {
     var synthesizer = AVSpeechSynthesizer()
     var warmingSynthesizer: AVSpeechSynthesizer?
     var systemWarmth = SystemVoiceWarmth()
+    struct SystemUtterance {
+        let trace: SpeechTrace?
+    }
+    var systemSpeech: [ObjectIdentifier: SystemUtterance] = [:]
     let neuralSpeech = NeuralSpeechPlayer()
     let voicePreview = VoicePreview()
     var speechStream = SpeechText.Stream()
@@ -181,7 +185,7 @@ final class VoiceController: NSObject, ObservableObject {
             self?.voicePreview.settled()
             self?.neuralSpeechFinished()
         }
-        neuralSpeech.onAudible = { [weak self] in self?.voicePreview.settled() }
+        neuralSpeech.onScheduled = { [weak self] in self?.voicePreview.settled() }
         neuralSpeech.onError = { [weak self] message in
             self?.voicePreview.failed(message)
             self?.hooks.setStatus(message)
@@ -231,7 +235,7 @@ final class VoiceController: NSObject, ObservableObject {
             switch realtimeVoiceSession.state {
             case .connecting, .listening, .responding:
                 wakeWordListener.stop()
-                stopSpeech(at: .immediate)
+                stopSpeech()
                 realtimeTranscriptBuffer = ""
                 realtimeCommandDispatched = false
                 realtimeVoiceSession.beginInput()
@@ -266,7 +270,7 @@ final class VoiceController: NSObject, ObservableObject {
             }
             if let apiKey, !apiKey.isEmpty {
                 wakeWordListener.stop()
-                stopSpeech(at: .word)
+                stopSpeech()
                 lastDictationLanguageIdentifier = nil
                 hooks.setStatus("Connecting to realtime voice…")
                 let session = makeRealtimeVoiceSession(configuration, apiKey) { [weak self] event in
@@ -285,7 +289,7 @@ final class VoiceController: NSObject, ObservableObject {
         overlayState.buddyState = .idle
         hooks.setStatus("Getting the microphone ready…")
         wakeWordListener.stop()
-        stopSpeech(at: .word)
+        stopSpeech()
         lastDictationLanguageIdentifier = nil
         do {
             dictation.configure(try currentDictationPreferences())
