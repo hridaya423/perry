@@ -50,6 +50,9 @@ enum ToolApprovalPresenter {
         let file = target.map { URL(fileURLWithPath: $0).lastPathComponent }
         switch call.name {
         case "app.launch": return "Open \(target ?? "this app")?"
+        case "numbers.sheet": return "Copy matching rows from \(call.arguments["table"]?.stringValue ?? "the selection") to a new sheet in \(call.arguments["document"]?.stringValue ?? "Numbers")?"
+        case "files.sheet": return "Add a worksheet to \(file ?? "this workbook")?"
+        case "files.undoSheet": return "Restore the previous version of \(file ?? "this workbook")?"
         case "files.write": return "Create \(file ?? "a file")?"
         case "files.overwrite": return "Replace \(file ?? "this file")?"
         case "files.move": return "Move \(file ?? "this file")?"

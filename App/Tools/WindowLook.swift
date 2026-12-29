@@ -93,6 +93,7 @@ enum WindowLook {
     private static func view(observations: AgentObservationStore?, runID: UUID, screenIsChanging: Bool, waitsForList: Bool, isThorough: Bool, first: (@Sendable (View) -> Void)?) async -> View {
         let clock = ContinuousClock(), began = clock.now, listDeadline = clock.now + (waitsForList ? listLimit : .zero), busyUntil = clock.now + (screenIsChanging ? Keys.patience(observations?.target(runID: runID)?.processID, busyLimit) : .milliseconds(300))
         var deadline = clock.now.advanced(by: .milliseconds(screenIsChanging ? 900 : 0))
+        let changes = AXAppChangeMonitor()
         var last: [String]?, steadySince = clock.now, still = Stillness(), first = first, newPage: String?
         while true {
             if screenIsChanging, let tell = first, case let hint = EnvironmentProbe.frontmostTarget(), hint.windowID == nil, let pid = hint.processID, Keys.isAnswering(pid) {
@@ -122,7 +123,18 @@ enum WindowLook {
             let isLast = clock.now >= deadline || Task.isCancelled
             if isLast { PerfMark.write("do.look.waited_out.\(last == nil ? "unread" : "restless")", runID: runID) }
             let document = CursorText.document(front.processID).map { Self.told($0, isThorough: isThorough) } ?? CursorText.floating(front.processID).map { "The cursor is in a name being edited: “\($0)”. type \"<text>\" replaces it, then key Return keeps it." }
+            let mark = screenIsChanging && !isLast ? front.processID.flatMap { changes.arm(pid: $0) } : nil
             let opened = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit)
+            if let mark, case .controls(_, _, let window, _) = opened {
+                WindowFeed.live(for: window)?.observe(changes, for: window)
+                if changes.changeCount != mark { PerfMark.write("surface.changed_during_scan", runID: runID) }
+            }
+            func wait(_ limit: Duration) async {
+                guard let mark else { try? await Task.sleep(for: limit); return }
+                PerfMark.write("surface.wait", runID: runID)
+                let changed = await changes.wait(after: mark, within: limit)
+                PerfMark.write(changed ? "surface.event" : "surface.fallback", runID: runID)
+            }
             let isReadable = if case .controls(let controls, _, let window, _) = opened { document != nil || !QuickPick.isBlind(controls, in: window) } else { false }
             let isStill = if isReadable || opened.isUnavailable { false } else { await still.time(at: front) >= .milliseconds(150) }
             if case .controls(let controls, let session, let window, _) = opened, isReadable {
@@ -185,7 +197,7 @@ enum WindowLook {
                     let (view, isEmptyList) = await view()
                     if isEmptyList, !Task.isCancelled, clock.now < (emptyWindow.withLock { $0 } == window.windowID ? min(listDeadline, began + knownEmptyLimit) : listDeadline) {
                         PerfMark.write("do.look.empty_list", runID: runID)
-                        try? await Task.sleep(for: .milliseconds(100))
+                        await wait(.milliseconds(100))
                         continue
                     }
                     if isEmptyList, clock.now >= listDeadline { emptyWindow.withLock { $0 = window.windowID } }
@@ -203,7 +215,7 @@ enum WindowLook {
                 if isLast, !opened.isUnavailable, screenIsChanging, let bundleID = front.bundleID { WindowEyes.remember(bundleID, isBlind: true) }
                 return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then click takes places from its picture.", isReadable: false, unreadableWindow: front)
             }
-            try? await Task.sleep(for: .milliseconds(30))
+            await wait(.milliseconds(30))
         }
     }
 

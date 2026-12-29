@@ -1,9 +1,12 @@
 import AppKit
+import PerryBrain
 
 /// The clipboard for the length of one paste. What the user had copied is back afterwards.
 @MainActor
 enum Clipboard {
-    /// False when the app didn't take any of it.
+    struct Unconfirmed: Error {}
+
+    /// False only before dispatch. A timeout after Command-V is not permission to type again.
     static func lend(_ things: [[NSPasteboard.PasteboardType: String]], to pid: pid_t, within limit: Duration) async throws -> Bool {
         let board = NSPasteboard.general
         let kept = (board.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
@@ -14,9 +17,8 @@ enum Clipboard {
             item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
             return item
         }
-        board.clearContents()
-        guard board.writeObjects(items) else { return false }
-        let own = board.changeCount
+        try ToolContext.requireDispatch()
+        var own = board.clearContents()
         defer {
             // Something the user copied in the meantime stays.
             if board.changeCount == own {
@@ -28,10 +30,12 @@ enum Clipboard {
                 })
             }
         }
+        guard board.writeObjects(items) else { return false }
+        own = board.changeCount
         guard Keys.send(Keys.Press(name: "v", flags: CGEventFlags.maskCommand.rawValue), to: pid) else { return false }
         let deadline = ContinuousClock.now + limit
         while !givers.contains(where: \.isTaken) {
-            guard ContinuousClock.now < deadline else { return false }
+            guard ContinuousClock.now < deadline else { throw Unconfirmed() }
             try await Task.sleep(for: .milliseconds(5))
         }
         // It has read it all once it answers again.

@@ -289,13 +289,17 @@ struct SpokenRun {
         let clock = ContinuousClock(), started = clock.now
         var isSum = plan.result != nil
         while !Task.isCancelled {
-            let controls = await shown(runID: runID), shown = OnePlan.texts(controls)
+            let view = if let front = await frontWindow(runID: runID) {
+                await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit, mayClick: true)
+            } else { VerifiedAXSession.QuickView.unavailable }
+            let controls = if case .controls(let items, _, _, _) = view { items } else { [VerifiedControl]() }
+            let shown = OnePlan.texts(controls)
             isSum = isSum || OnePlan.isCalculator(controls)
             if let result = plan.result {
                 if let number = result.read(from: shown) { return .finished("\(say) \(number).") }
             } else if OnePlan.isBorneOut(say, goal: plan.goal, by: plan.seen + shown) { return .finished(say) }
             guard clock.now - started < Self.nameLimit else { break }
-            try? await Task.sleep(for: .milliseconds(20))
+            try? await view.waitForUpdate(runID: runID, within: .milliseconds(20))
         }
         return isSum || steps == nil ? .stuck : .finished(steps)
     }
@@ -360,7 +364,8 @@ struct SpokenRun {
                 return .press(choice)
             }
             var isLoading = false
-            if case .controls(let controls, let session, let window, false) = await SharedLook.open(front, runID: runID) {
+            let view = await SharedLook.open(front, runID: runID)
+            if case .controls(let controls, let session, let window, false) = view {
                 isLoading = queue.screenIsChanging ? await session.isLoadingPage() : false
                 readableSince = isLoading ? nil : readableSince ?? clock.now
                 if let batch = OnePlan.batch(available, goal: plan.goal, in: controls) {
@@ -387,7 +392,7 @@ struct SpokenRun {
             }
             guard queue.screenIsChanging, clock.now - started < (isLoading ? Self.pageLimit : Self.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? true else { return .stuck }
             SharedLook.forget()
-            try? await Task.sleep(for: .milliseconds(30))
+            try? await view.waitForUpdate(runID: runID)
         }
         return .stuck
     }
@@ -421,16 +426,19 @@ struct SpokenRun {
             return scroll
         }
         var readableSince: ContinuousClock.Instant?, isLoading = false
+        var session: VerifiedAXSession?
         while !Task.isCancelled {
             guard let front = await frontWindow(runID: runID) else { return nil }
-            switch await QuickPick.find(request, hint: front, runID: runID) {
+            switch await QuickPick.find(request, hint: front, runID: runID, continuing: session) {
             case .found(let choice): return ready(choice, runID: runID)
-            case .missing(true): (isLoading, readableSince) = (true, nil)
-            case .missing(false): (isLoading, readableSince) = (false, readableSince ?? clock.now)
-            case .unreadable: break
+            case .missing(let loading, let observed):
+                (isLoading, readableSince, session) = (loading, loading ? nil : readableSince ?? clock.now, observed)
+            case .unreadable: session = nil
             }
             guard screenIsChanging, clock.now - started < (isLoading ? Self.pageLimit : Self.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? !WindowEyes.isBlind(front.bundleID) else { break }
-            try? await Task.sleep(for: .milliseconds(30))
+            SharedLook.forget()
+            if let session { try? await session.waitForUpdate(runID: runID) }
+            else { try? await Task.sleep(for: .milliseconds(30)) }
         }
         guard !Task.isCancelled else { return nil }
         if let launch = QuickPick.launch(request, bySound: true) { return launch }
@@ -444,8 +452,8 @@ struct SpokenRun {
     private func pageArrives(runID: UUID) async {
         let deadline = ContinuousClock.now + Self.pageLimit
         while !Task.isCancelled, ContinuousClock.now < deadline, let front = await frontWindow(runID: runID),
-              case .controls(_, let session, _, _) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit), await session.isLoadingPage() {
-            try? await Task.sleep(for: .milliseconds(30))
+              case .controls(_, let session, _, _) = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit, mayClick: true), await session.isLoadingPage() {
+            try? await session.waitForUpdate(runID: runID)
         }
     }
 

@@ -85,7 +85,7 @@ struct FileStep: Equatable, Sendable {
                 }
                 try await context.checkContinuation()
             }
-            try await Self.work { for file in files { try FileManager.default.trashItem(at: file, resultingItemURL: nil) } }
+            try await Self.work { for file in files { try ToolContext.requireDispatch(); try FileManager.default.trashItem(at: file, resultingItemURL: nil) } }
             return "Put in the Bin: \(names)."
         }
         if action == .attach {
@@ -102,7 +102,7 @@ struct FileStep: Equatable, Sendable {
         let placed: [URL] = try await Self.work {
             var isFolder: ObjCBool = false
             let isInside = FileManager.default.fileExists(atPath: goal.path, isDirectory: &isFolder) && isFolder.boolValue
-            if !isInside, isMany || to.hasSuffix("/") { try FileManager.default.createDirectory(at: goal, withIntermediateDirectories: true) }
+            if !isInside, isMany || to.hasSuffix("/") { try ToolContext.requireDispatch(); try FileManager.default.createDirectory(at: goal, withIntermediateDirectories: true) }
             let pairs = files.map { file -> (from: URL, to: URL) in
                 if isInside || isMany || to.hasSuffix("/") { return (file, goal.appending(path: file.lastPathComponent)) }
                 // "Call it budget 2027" leaves the kind of file out, and it stays what it was.
@@ -113,6 +113,7 @@ struct FileStep: Equatable, Sendable {
                 throw NamedStepsTool.Stopped(reason: "there already is a \(Self.short(pair.to)), and Perry doesn't write over it by itself. Give another name, or if the user wants that one replaced, bin it first. Nothing was changed.")
             }
             for pair in pairs {
+                try ToolContext.requireDispatch()
                 if action == .copy { try FileManager.default.copyItem(at: pair.from, to: pair.to) } else { try FileManager.default.moveItem(at: pair.from, to: pair.to) }
             }
             return pairs.map(\.to)
@@ -140,7 +141,10 @@ struct FileStep: Equatable, Sendable {
 
     /// macOS can hold this up for as long as it asks the user whether Perry may touch a folder.
     private static func work<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        do { return try await Task.detached(priority: .userInitiated, operation: body).value } catch let error as CocoaError where [.fileReadNoPermission, .fileWriteNoPermission].contains(error.code) {
+        do { return try await Task(priority: .userInitiated) {
+            try ToolContext.requireDispatch()
+            return try body()
+        }.value } catch let error as CocoaError where [.fileReadNoPermission, .fileWriteNoPermission].contains(error.code) {
             throw NamedStepsTool.Stopped(reason: "macOS doesn't let Perry touch that folder. Do it in Finder instead, where it can: select the file and use the menus.")
         } catch let error as CocoaError {
             throw NamedStepsTool.Stopped(reason: "that didn't work: \(error.localizedDescription)")
