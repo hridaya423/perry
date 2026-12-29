@@ -218,6 +218,16 @@ final class LocalPlanControlTests: XCTestCase {
         XCTAssertTrue(rig.provider.requests.isEmpty)
     }
 
+    func testAnUnconfirmedWriteCannotBeRepeatedOrReportedAsDone() async throws {
+        let rig = try make { _ in
+            throw VerifiedPlanError(reason: .readbackMismatch, step: 0, verified: 0, possibleSideEffect: true, detail: nil)
+        }
+        let events = await start(rig.loop, rig.compiled).value
+        XCTAssertEqual(rig.counter.value, 1)
+        XCTAssertTrue(rig.provider.requests.isEmpty)
+        guard case .finished(.failed) = events.last else { return XCTFail("The write is still unconfirmed") }
+    }
+
     func testStopDuringTheCallIsNeverReportedAsCompleted() async throws {
         let rig = try make { call in
             try await Task.sleep(for: .seconds(30))

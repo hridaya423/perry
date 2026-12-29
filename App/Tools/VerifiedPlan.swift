@@ -36,7 +36,7 @@ struct NothingSent: Error {}
 
 /// Describes the failing step only: `verified` steps before it are done, and `possibleSideEffect` says whether the
 /// failing step may already have changed the app. Never carries labels or values from the screen or the plan.
-struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
+struct VerifiedPlanError: ToolEffectError, Equatable, Sendable, CustomStringConvertible, LocalizedError {
     enum Reason: String, Sendable {
         case invalidPlan, sensitiveTarget
         case labelMissing, labelAmbiguous, wrongRole, disabled
@@ -50,6 +50,7 @@ struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, L
     let step: Int?
     let verified: Int
     let possibleSideEffect: Bool
+    var needsReconciliation: Bool { possibleSideEffect || verified > 0 }
     let detail: String?
 
     var description: String {
@@ -330,7 +331,7 @@ struct VerifiedPlan: Sendable {
             } catch {
                 try Task.checkCancellation()
                 let failure = error as? VerifiedAXSession.Failure
-                throw Abort(.readFailed, leftWindow: VerifiedAXSession.Failure.leftWindow.contains { $0 == failure }, midChange: failure == .staleControl)
+                throw Abort(.readFailed, leftWindow: failure == .windowChanged || failure == .modalPresent, midChange: failure == .staleControl)
             }
         }
 
@@ -494,7 +495,7 @@ struct VerifiedPlan: Sendable {
                             return controls.elementsEqual(before) { $0.looksLike($1) } ? .pending(.nothingChanged) : .done(())
                         }
                     } catch let abort as Abort where abort.leftWindow {
-                        // A dialog, menu, new window or app switch is the change.
+                        // A dialog or a new window in the same app can be the result.
                         evidence = nil
                     } catch let abort as Abort where abort.reason == .nothingChanged && Self.isHarmlessClear(label) {
                         // It was already clear.

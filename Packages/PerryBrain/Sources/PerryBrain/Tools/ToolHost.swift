@@ -2,10 +2,16 @@ import Foundation
 import OSLog
 import PerryCore
 
+/// A dispatched write must be reconciled against the app before anyone can repeat it.
+public protocol ToolEffectError: Error {
+    var needsReconciliation: Bool { get }
+}
+
 public struct ToolResult: Sendable, Equatable {
     public var callID: String
     public var content: [ModelContentPart]
     public var isError: Bool
+    public internal(set) var needsReconciliation = false
     /// The model has gone on as before after being told that it gets nowhere, so another one may have to take over.
     public var isStuck = false
     /// Nothing more can come of this, whoever goes on. All that is left is to tell the user how it turned out.
@@ -193,7 +199,9 @@ public final class PerryToolHost: Sendable {
             return try await ToolContext.$current.withValue(context) { try await executor.run(call, context: context) }
         } catch {
             logger.warning("tool \(call.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            return .text(call.id, "\(call.name) failed: \(error.localizedDescription)", isError: true)
+            var result = ToolResult.text(call.id, "\(call.name) failed: \(error.localizedDescription)", isError: true)
+            result.needsReconciliation = (error as? any ToolEffectError)?.needsReconciliation == true
+            return result
         }
     }
 

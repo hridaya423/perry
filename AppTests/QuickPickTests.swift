@@ -46,12 +46,16 @@ final class QuickPickTests: XCTestCase {
     }
 
     func testNoVisibleChangeFailsAfterOnePress() async throws {
-        let screen = Screen([.success([control("Reply")])])
-        do { _ = try await run(screen); XCTFail("expected a failure") } catch let error as VerifiedPlanError {
-            XCTAssertEqual(error.reason, .nothingChanged)
+        let same = Result<[VerifiedControl], VerifiedAXSession.Failure>.success([control("Reply")])
+        for after in [same, .failure(.notFrontmost), .failure(.ambiguousWindow)] {
+            let screen = Screen([same, after])
+            do { _ = try await run(screen); XCTFail("A lost target cannot prove a click") } catch let error as VerifiedPlanError {
+                if case .success = after { XCTAssertEqual(error.reason, .nothingChanged) }
+                XCTAssertTrue(error.possibleSideEffect)
+            }
+            let presses = await screen.presses
+            XCTAssertEqual(presses, ["Reply"])
         }
-        let presses = await screen.presses
-        XCTAssertEqual(presses, ["Reply"])
     }
 
     func testAMissingDisabledOrRepeatedTargetIsNeverPressed() async throws {
