@@ -101,9 +101,15 @@ final class ToolExecutorCoreTests: XCTestCase {
             "column": .string("Status"), "equals": .string("Overdue"), "number": .string("Amount"),
             "over": .string("500"), "order": .string("descending"),
         ])
+        try FileManager.default.setAttributes([.posixPermissions: 0o440], ofItemAtPath: path.path)
+        let blocked = await host.handle(export, context: context)
+        XCTAssertTrue(blocked.isError)
+        XCTAssertEqual(try Data(contentsOf: path), original)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: path.path)
         for changed in [false, true] {
             let result = await host.handle(export, context: context)
             guard !result.isError else { return XCTFail(String(describing: result.content)) }
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path.path)[.posixPermissions] as? Int, 0o640)
             let extract = Process(), pipe = Pipe()
             extract.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
             extract.arguments = ["-p", path.path, "xl/worksheets/sheet2.xml"]

@@ -360,11 +360,24 @@ public enum FileToolExecutors {
                 tier: .orange, surfaces: [.agent])
         }
 
+        private static func editable(_ url: URL, replacingWith other: URL? = nil) -> Bool {
+            var info = Darwin.stat()
+            let folder = url.deletingLastPathComponent()
+            let locks = ["~$" + url.lastPathComponent, ".~lock." + url.lastPathComponent + "#"]
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+                  info.st_uid == geteuid(), access(url.path, W_OK) == 0,
+                  !locks.contains(where: { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }) else { return false }
+            guard let other else { return true }
+            var replacement = Darwin.stat()
+            return lstat(other.path, &replacement) == 0 && replacement.st_nlink == 1 &&
+                replacement.st_uid == info.st_uid && replacement.st_gid == info.st_gid && replacement.st_mode == info.st_mode
+        }
+
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             guard !context.unattended else { throw WorkspaceFileError("Workbook edits require your approval.") }
             let path = try FileToolExecutors.path(call)
             let url = try backend.resolve(path, create: true)
-            guard url.pathExtension.lowercased() == "xlsx", let before = LocalWorkspaceFiles.revision(of: url),
+            guard url.pathExtension.lowercased() == "xlsx", Self.editable(url), let before = LocalWorkspaceFiles.revision(of: url),
                   let bytes = LocalWorkspaceFiles.stableSnapshot(of: url) else { throw WorkbookError.changed }
             let token = try restoring ? FileToolExecutors.path(call, "backup") : UUID().uuidString
             guard UUID(uuidString: token)?.uuidString == token else { throw WorkbookError.changed }
@@ -394,6 +407,11 @@ public enum FileToolExecutors {
                     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                     defer { try? handle.close() }
                     try handle.write(contentsOf: replacement)
+                    let source = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+                    guard source >= 0 else { throw WorkbookError.changed }
+                    defer { Darwin.close(source) }
+                    guard fcopyfile(source, descriptor, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0,
+                          futimes(descriptor, nil) == 0 else { throw WorkbookError.changed }
                     try handle.synchronize()
                 } catch {
                     try? FileManager.default.removeItem(at: other)
@@ -405,7 +423,8 @@ public enum FileToolExecutors {
             defer { if !restoring && !exchanged && LocalWorkspaceFiles.revision(of: other) == prepared { try? FileManager.default.removeItem(at: other) } }
             var error: NSError?
             NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &error) { current in
-                guard current.path == url.path, LocalWorkspaceFiles.revision(of: current) == before,
+                guard current.path == url.path, Self.editable(current, replacingWith: other),
+                      LocalWorkspaceFiles.revision(of: current) == before,
                       LocalWorkspaceFiles.stableSnapshot(of: current) == bytes,
                       LocalWorkspaceFiles.revision(of: other) == prepared, LocalWorkspaceFiles.stableSnapshot(of: other) == replacement,
                       ToolContext.mayDispatch else { return }
