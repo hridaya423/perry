@@ -26,7 +26,22 @@ public enum ToolApproval: Sendable, Equatable {
     case denied, approvedOnce, approvedTyped
 }
 
+/// One dispatch owns this permit. Invalidating it never waits for an application or an actor hop.
+final class DispatchPermit: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: true)
+    private let deadline = ContinuousClock.now + .seconds(300)
+    func revoke() { state.withLock { $0 = false } }
+    var active: Bool { state.withLock { $0 } && ContinuousClock.now < deadline }
+}
+
 public struct ToolContext: Sendable {
+    var permit: DispatchPermit?
+    public var allowsDispatch: Bool { !Task.isCancelled && permit?.active != false }
+    public static var mayDispatch: Bool { current?.allowsDispatch ?? !Task.isCancelled }
+    public static func requireDispatch() throws {
+        guard mayDispatch else { throw CancellationError() }
+    }
+
     public let runID: UUID
     public var surface: ToolSurface
     public var threadID: String?
@@ -134,7 +149,7 @@ public final class PerryToolHost: Sendable {
         func fail(_ error: ToolHostError) -> ToolResult {
             .text(call.id, error.localizedDescription, isError: true)
         }
-        guard !Task.isCancelled else { return fail(.cancelled) }
+        guard context.allowsDispatch else { return fail(.cancelled) }
         guard let executor = executors[call.name] else {
             return fail(.unknownTool(call.name))
         }
@@ -171,8 +186,10 @@ public final class PerryToolHost: Sendable {
                     : .confirmationRequired(name: call.name, tier: spec.tier))
             }
         }
-        guard !Task.isCancelled else { return fail(.cancelled) }
+        guard context.allowsDispatch else { return fail(.cancelled) }
         do {
+            try await context.checkContinuation()
+            guard context.allowsDispatch else { return fail(.cancelled) }
             return try await ToolContext.$current.withValue(context) { try await executor.run(call, context: context) }
         } catch {
             logger.warning("tool \(call.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")

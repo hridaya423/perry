@@ -327,6 +327,12 @@ struct NamedStepsTool: DraftedToolExecutor {
                 screenIsChanging = true
             }
             if feed.isCut { return .text(call.id, "Done: \(receipts.joined(separator: " ")) The rest of these steps never arrived, so they were not done.", isError: true) }
+        } catch is Clipboard.Unconfirmed {
+            SharedLook.forget()
+            receipts.append("Perry sent Paste but could not verify the result. Check the destination before continuing.")
+            var result = ToolResult.text(call.id, receipts.joined(separator: " "), isError: true)
+            result.isOver = true
+            return result
         } catch let stopped as Stopped {
             receipts += stopped.done
             let done = receipts.isEmpty ? (stopped.hasActed ? "" : "Nothing was done.\n") : "Done: \(receipts.joined(separator: " "))\n"
@@ -806,6 +812,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let browser = chosen ?? atHand, let bundleID = Bundle(url: browser)?.bundleIdentifier else { throw Stopped(reason: "there is no browser to open \(address.absoluteString) in.") }
         try await context.checkContinuation()
         let name = QuickPick.appName(bundleID), title = EnvironmentProbe.frontmostTarget().windowTitle
+        try ToolContext.requireDispatch()
         guard let app = try? await NSWorkspace.shared.open([address], withApplicationAt: browser, configuration: .init()) else { throw Stopped(reason: "\(name) didn't open \(address.absoluteString).") }
         worker.observations.acted(runID: runID)
         SharedLook.forget()
@@ -902,6 +909,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard isThere else { throw Stopped(reason: "there is no file or folder at \(file.path). \(await AppTools.likeIt(file))If the user gave that place, tell them it isn't there. Don't search the whole Mac for it.") }
         guard file.pathExtension == "app" || !AppTools.runsWhenOpened(file, in: chosen) else { throw Stopped(reason: "\(file.lastPathComponent) is a program or script, and opening it would run it. Open the folder it is in instead.") }
         try await context.checkContinuation()
+        try ToolContext.requireDispatch()
         let opened = if let chosen { try? await NSWorkspace.shared.open([file], withApplicationAt: chosen, configuration: .init()) } else { try? await NSWorkspace.shared.open(file, configuration: .init()) }
         guard let app = opened else { throw Stopped(reason: "\(chosen?.deletingPathExtension().lastPathComponent ?? "no app on this Mac") \(chosen == nil ? "opens" : "doesn't open") \(file.lastPathComponent).") }
         worker.observations.acted(runID: runID)
@@ -1444,7 +1452,8 @@ struct NamedStepsTool: DraftedToolExecutor {
             if case .type(let text) = steps[0], screenIsChanging, place?.hasLeft(forBoxIn: front.processID) == true, let receipt = try await write(text, isInField: true, context: context) { return (receipt, 1, true, nil) }
             // A sheet or a page that has just opened with the cursor in it. Reading its names first can take seconds and says nothing about the cursor.
             let isNewCanvas = if !isAtCursor, screenIsChanging, case .type = steps[0], front.windowID != window, let pid = front.processID { Keys.isInCanvas(pid) } else { false }
-            if !isAtCursor, !isNewCanvas, case .controls(let controls, let session, let window, _) = await SharedLook.open(front, runID: runID) {
+            let view = isAtCursor || isNewCanvas ? .unavailable : await SharedLook.open(front, runID: runID)
+            if case .controls(let controls, let session, let window, _) = view {
                 readableSince = readableSince ?? clock.now
                 if case .press(let name) = steps[0], let bar = Self.addressBar(name, among: controls, in: window), bar != name { (steps[0], goal) = (.press(bar), Self.goal([.press(bar)] + steps.dropFirst())) }
                 if case .press(let name) = steps[0], let slid = try await slide(name, steps.dropFirst().first, among: controls, session: session, window: window, context: context) { return slid }
@@ -1456,7 +1465,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                     }
                     if !hasTicked { (hasTicked, started) = (true, clock.now) }
                     SharedLook.forget()
-                    try await Task.sleep(for: .milliseconds(30))
+                    try await view.waitForUpdate(runID: runID)
                     continue
                 }
                 if case .press(let name) = steps[0], let set = try await setDate(name, steps.dropFirst().first, among: controls, session: session, window: window, context: context) { return set }
@@ -1529,14 +1538,14 @@ struct NamedStepsTool: DraftedToolExecutor {
                 if batch?.isGuess == true, case .press(let name)? = last, let place, CursorText.isInField(front.processID), !place.hasLeft(forBoxIn: front.processID), clock.now - started < .milliseconds(1500),
                    !SpotRunner.called(name, in: controls).contains(where: { VerifiedPlan.isBox($0.role) }) {
                     SharedLook.forget()
-                    try await Task.sleep(for: .milliseconds(30))
+                    try await view.waitForUpdate(runID: runID)
                     continue
                 }
                 // What was pressed can be opening a window of its own for the words, while the old one still offers its search box.
                 if batch?.isGuess == true, case .press(let name)? = last, front.windowID == pressedIn, !CursorText.isInField(front.processID) {
                     if clock.now - started < WindowLook.settleLimit {
                         SharedLook.forget()
-                        try await Task.sleep(for: .milliseconds(30))
+                        try await view.waitForUpdate(runID: runID)
                         continue
                     }
                     if Leave.objects("no box after \(name)", runID: runID) {
@@ -1553,7 +1562,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                     guard let values = batch.fields.isEmpty ? [:] : await values(batch.fields, session: session) else {
                         guard clock.now - started < WindowLook.settleLimit else { return try await pressInPlace(steps[0].name) }
                         SharedLook.forget()
-                        try await Task.sleep(for: .milliseconds(30))
+                        try await view.waitForUpdate(runID: runID)
                         continue
                     }
                     if let wanted = batch.typed, batch.fields.contains(where: { values[$0] == wanted }) { return (batch.receipt, batch.count, true, nil) }
@@ -1572,13 +1581,13 @@ struct NamedStepsTool: DraftedToolExecutor {
                         if [.actionFailed, .valueMismatch, .readFailed, .labelMissing].contains(error.reason), error.verified == 0, !error.possibleSideEffect, clock.now - started < WindowLook.settleLimit {
                             PerfMark.write("do.again", runID: runID)
                             SharedLook.forget()
-                            try await Task.sleep(for: .milliseconds(30))
+                            try await view.waitForUpdate(runID: runID)
                             continue
                         }
                         if error.reason != .nothingChanged, !error.possibleSideEffect, error.verified > 0, error.verified < batch.count, batch.found.count == batch.count, batch.wire.count == batch.count {
                             return (batch.found.prefix(error.verified).compactMap { if case .press(let name) = $0 { "Clicked \(name)." } else { nil } }.joined(separator: " "), error.verified, true, nil)
                         }
-                        if let text = batch.typed, let field = batch.fields.first, error.reason != .nothingChanged, error.verified == 0, let box = controls.first(where: { $0.label == field }),
+                        if let text = batch.typed, let field = batch.fields.first, error.reason != .nothingChanged, error.verified == 0, !error.possibleSideEffect, let box = controls.first(where: { $0.label == field }),
                            let typed = try await typeByHand(text, into: box, of: session, pressing: { try await pressInPlace($0) }, context: context) { return (typed, batch.count, false, nil) }
                         if error.reason != .nothingChanged, error.verified == 0, !error.possibleSideEffect, case .press(let name) = steps[0] { return try await pressInPlace(name) }
                         guard error.reason == .nothingChanged, let index = error.step, index < batch.count, batch.found.count == batch.wire.count, batch.wire.count == batch.count else {
@@ -1598,7 +1607,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                         let limit = isHere ? clock.now + .milliseconds(300) : started + WindowLook.settleLimit
                         while !goesOn, clock.now < limit {
                             goesOn = await before?.hasChanged() == true || EnvironmentProbe.frontmostTarget().windowID != front.windowID
-                            if !goesOn { try await Task.sleep(for: .milliseconds(30)) }
+                            if !goesOn { try await view.waitForUpdate(runID: runID) }
                         }
                         guard goesOn || isHere else { throw Stopped(reason: "\(receipt) The steps after that were not done.", needsPicture: true, hasActed: true) }
                         return (receipt, index + 1, false, nil)
@@ -1666,7 +1675,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                 throw Stopped(reason: readableSince == nil && !isAtCursor ? "Perry can't read this window by name." : Self.missing(steps[0]) + (near.isEmpty ? "" : " Nearest by name: \(near.map { "[\($0)]" }.joined(separator: " "))."), needsPicture: true)
             }
             SharedLook.forget()
-            try await Task.sleep(for: .milliseconds(30))
+            try await view.waitForUpdate(runID: runID)
         }
     }
 

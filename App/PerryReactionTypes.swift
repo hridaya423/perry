@@ -60,6 +60,10 @@ struct PerryReactionPolicy: Sendable {
     var primerSettle: Duration = .milliseconds(12)
     /// Whether another app's window over the point ends it. The clicks are addressed to the target window, so they can't land on the other one.
     var mindsOtherApps = true
+
+    static func chase(times: Int) -> Self {
+        Self(maxActions: times, expiresAfter: .seconds(max(60, times)), effectDeadline: .seconds(1), mindsOtherApps: false)
+    }
 }
 
 struct PerryReactionDecision: Sendable {

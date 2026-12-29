@@ -146,10 +146,9 @@ final class SpokenStepsTests: XCTestCase {
     private struct Press: ToolExecutor {
         var name = "press"
         var spec: ToolSpec { ToolSpec(name: name, description: "", inputSchema: .object([:]), tier: .yellow, surfaces: [.agent]) }
-        let log: @Sendable (String) -> Bool
+        let log: @Sendable (String) async -> Bool
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
-            let isFine = log(call.id)
-            try await Task.sleep(for: .milliseconds(50))
+            let isFine = await log(call.id)
             return .text(call.id, "ok", isError: !isFine)
         }
     }
@@ -173,13 +172,21 @@ final class SpokenStepsTests: XCTestCase {
             placed.add("")
             return .press(.init(call: ToolCall(id: "\(step)", name: line == nil ? "press" : NamedStepsTool.name, arguments: .object(line.map { ["steps": .array([.string($0)]), "quiet": .bool(true)] } ?? [:])), receipt: "Clicked \(step).", preparation: nil))
         }
-        let host = PerryToolHost(executors: [Press(name: line == nil ? "press" : NamedStepsTool.name) { id in pressed.add(id); return id != failing }])
+        let steering = AsyncStream<AgentLoop>.makeStream()
+        let host = PerryToolHost(executors: [Press(name: line == nil ? "press" : NamedStepsTool.name) { id in
+            pressed.add(id)
+            if let steerAfter, id == String(steerAfter) {
+                for await loop in steering.stream { await loop.steer("Stop there and tell me the time") }
+            }
+            return id != failing
+        }])
         let loop = AgentLoop(provider: provider, host: host)
+        if steerAfter != nil { steering.continuation.yield(loop) }
+        steering.continuation.finish()
         var text = "", finish: AgentFinish?
         for await event in loop.run(system: "", messages: [.user([.text("go")])], context: ToolContext(surface: .agent, runID: UUID())) {
             if case .textDelta(let delta) = event { text += delta }
             if case .finished(let reason) = event { finish = reason }
-            if case .toolCallStarted(let call) = event, let steerAfter, call.id == "\(steerAfter)" { await loop.steer("Stop there and tell me the time") }
         }
         return (text, finish, pressed.all, asked.all.count)
     }

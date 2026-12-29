@@ -47,6 +47,7 @@ struct AppTools {
                 // macOS waits for a busy app to answer, long after its window has come to the front.
                 if let running {
                     let isOpen = OSAllocatedUnfairLock(initialState: false)
+                    try ToolContext.requireDispatch()
                     NSWorkspace.shared.openApplication(at: resolved, configuration: .init()) { _, _ in isOpen.withLock { $0 = true } }
                     let limit = ContinuousClock.now + .seconds(6)
                     while !isOpen.withLock(\.self) {
@@ -59,6 +60,7 @@ struct AppTools {
                         try await Task.sleep(for: .milliseconds(15))
                     }
                 }
+                try ToolContext.requireDispatch()
                 do { app = try await NSWorkspace.shared.openApplication(at: resolved, configuration: .init()) } catch {
                     // macOS gives up on an app that is too busy to answer, though it is open.
                     guard let open = Bundle(url: resolved)?.bundleIdentifier.flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }) else { throw error }

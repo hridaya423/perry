@@ -81,7 +81,7 @@ final class AgentCoordinator: ObservableObject {
         var circledArea: CGRect? = nil
         var allowsSpeechPlan = false
         var preparedSpeech: VerifiedPlanCompiler.Compiled? = nil
-        var earlyClick: VerifiedAXSession.ClickScan?
+        var earlyLabels: VerifiedAXSession.LabelScan?
         var preparedPlan: PreparedPlan?
         /// What Perry did while the user was still talking, in this window or on the way to it.
         var early: [EarlySteps.Done] = []
@@ -1068,7 +1068,7 @@ final class AgentCoordinator: ObservableObject {
                 )
             }
             guard !Task.isCancelled else { return nil }
-            if let scanned = spatial.earlyClick?.match(command, target: target) {
+            if let scanned = await spatial.earlyLabels?.match(command, target: target) {
                 PerfMark.write("plan.preflight_reused", runID: runID)
                 return scanned
             }

@@ -25,6 +25,9 @@ struct VerifiedPlanTool: ToolExecutor {
             Each step is an array of strings. Use exact unique labels.
             ["set","Field","old","new"] checks the old text, writes and verifies. Use "" for empty.
             ["click","Button","New label"] requires the new label to appear. ["wait","Label"] waits for it.
+            For two possible views after one click, use ["branch","Button","A","B"], steps for A,
+            ["else","B"], steps for B, ["end","Button"], then shared steps. Exactly one new label must appear.
+            Both routes must be authorized. Omit say for branches.
             If the steps do everything the user asked, put a word or two for the user in say: Perry ends the task
             once every step is verified. Leave it out if anything is left to do or read back.
             No secrets, submissions, destructive actions or switching windows. On failure observe again before continuing.
@@ -83,7 +86,7 @@ struct VerifiedPlanTool: ToolExecutor {
             let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, read: { valueLabels in
                 try await context.checkContinuation()
                 do {
-                    return try await session.read(valueLabels: valueLabels)
+                    return try await session.read(valueLabels: valueLabels, watchForClick: true)
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("plan.read_failed.\(failure)", runID: runID)
                     throw failure
@@ -114,7 +117,7 @@ struct VerifiedPlanTool: ToolExecutor {
             })
             try Task.checkCancellation()
             PerfMark.write("plan.verified", runID: runID)
-            if local == nil, let say = FinishClaim.sentence(call.arguments) {
+            if local == nil, !plan.branches, let say = FinishClaim.sentence(call.arguments) {
                 store.markFinished(callID: call.id, text: say, runID: runID)
             }
             return .text(call.id, "Verified all \(count) steps in order. Observe again before using element IDs.")
