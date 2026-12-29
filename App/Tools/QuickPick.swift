@@ -547,6 +547,10 @@ enum QuickPick {
 
     /// Finds the control while the user is still saying its name. Pressing it checks that it hasn't changed since.
     @concurrent static func lookFor(_ step: String, hint: ScreenTargetHint) async {
+        if literal(step) != nil {
+            await SharedLook.take(hint)
+            return
+        }
         guard languageSupported, bareNames(step).last?.isEmpty == false, launch(step) == nil else { return }
         await SharedLook.take(hint)
         guard !Task.isCancelled else { return }

@@ -172,6 +172,11 @@ struct VerifiedPlan: Sendable {
     private var steps: [Step]
     private let timing: Timing
     private let jumps: [Int: Int]
+    private struct Reads: Sendable {
+        var before = Set<String>()
+        var after = Set<String>()
+    }
+    private let reads: [Reads]
     var branches: Bool { !jumps.isEmpty }
 
     init(wire: JSONValue, timing: Timing = .live) throws {
@@ -201,6 +206,22 @@ struct VerifiedPlan: Sendable {
         }
         guard open.isEmpty else { throw Self.invalid(nil, "incomplete branch") }
         jumps = edges
+
+        // Walk the forward graph backwards. Read only the current proof and the next
+        // precondition on this path. A branch has no successor until the app chooses one.
+        var reads = Array(repeating: Reads(), count: steps.count + 1)
+        for i in steps.indices.reversed() {
+            let next = reads[i + 1].before
+            switch steps[i] {
+            case .otherwise: reads[i].before = reads[edges[i] ?? steps.count].before
+            case .join, .wait: reads[i].before = next
+            case .setValue(let label, _, _), .press(let label, _):
+                reads[i] = Reads(before: [label], after: next.union([label]))
+            case .click(_, _, nil): reads[i].after = next
+            case .click: break
+            }
+        }
+        self.reads = reads
     }
 
     var count: Int { steps.count }
@@ -293,6 +314,8 @@ struct VerifiedPlan: Sendable {
     /// Returns the number of verified steps, which is every step on success. Both closures must honor cancellation.
     func run(
         spokenLabels: Bool = false,
+        runID: UUID? = nil,
+        confirmPress: (@Sendable (VerifiedControl) async throws -> Bool)? = nil,
         read: @Sendable (_ valueLabels: Set<String>) async throws -> [VerifiedControl],
         perform: @Sendable (VerifiedAction, VerifiedControl) async throws -> Void,
         wake: (@Sendable (Duration) async throws -> Void)? = nil
@@ -311,21 +334,7 @@ struct VerifiedPlan: Sendable {
 
         func snapshot() async throws -> [VerifiedControl] {
             try Task.checkCancellation()
-            // Waits share the same evidence. Only the last write and the next mutation can need field values.
-            var valueLabels = Set<String>()
-            if acted, case .setValue(let label, _, _) = steps[index] { valueLabels.insert(label) }
-            if case .press(let label, _) = steps[index] { valueLabels.insert(label) }
-            let start = acted ? index + 1 : index
-            // Until the outcome is known neither alternative may inspect field values.
-            if acted, case .click(_, _, .some) = steps[index] {
-                valueLabels.removeAll()
-            } else {
-                for step in steps[start...] {
-                    if case .wait = step { continue }
-                    if case .setValue(let label, _, _) = step { valueLabels.insert(label) }
-                    break
-                }
-            }
+            let valueLabels = acted ? reads[index].after : reads[index].before
             do { return try await read(valueLabels) } catch let error as CancellationError {
                 throw error
             } catch {
@@ -393,6 +402,7 @@ struct VerifiedPlan: Sendable {
                 next += 1
                 index = position
                 acted = false
+                if let runID, PerfMark.isRecording { PerfMark.write("plan.step.\(position).begin", runID: runID) }
                 switch step {
                 case .setValue(let label, let value, let expected):
                     var before: [VerifiedControl] = []
@@ -470,8 +480,7 @@ struct VerifiedPlan: Sendable {
                     if let alternative, let second = jumps[position] {
                         if !first { next = second }
                         conditions.append(first ? (expectLabel, alternative) : (alternative, expectLabel))
-                        // Fetch values only from the selected branch, never the losing branch.
-                        evidence = nil
+                        if !reads[next].before.isEmpty { evidence = nil }
                     }
                 case .press(let label, let role):
                     var before: [VerifiedControl] = []
@@ -485,6 +494,11 @@ struct VerifiedPlan: Sendable {
                         return .done(control)
                     }
                     try await act(.click, control)
+                    if steps.count == 1, try await confirmPress?(control) == true {
+                        try Task.checkCancellation()
+                        guard timing.now() < planDeadline else { throw Abort(.planTimedOut) }
+                        break
+                    }
                     do {
                         try await poll(afterPress: true, within: Self.isHarmlessClear(label) ? timing.clearTimeout : timing.pressTimeout, rereads: true) { controls -> Poll<Void> in
                             // A selectable control proves itself: it must end up selected, or a checkbox must flip.
@@ -509,6 +523,7 @@ struct VerifiedPlan: Sendable {
                     }
                 }
                 verified += 1
+                if let runID, PerfMark.isRecording { PerfMark.write("plan.step.\(position).verified", runID: runID) }
             }
             return verified
         } catch let abort as Abort {

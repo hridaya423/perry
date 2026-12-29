@@ -609,14 +609,17 @@ final class TalkSession: ObservableObject {
         lookTask = Task { await look(steps[0], pinned) }
     }
 
-    /// Once the key is up the last step is certain too. Harmless ones are pressed at once, while the request is being saved.
-    /// True when nothing is left to do.
-    private func actOnTheRest(of transcript: String) async -> Bool {
+    /// A single named control goes through the regular saved turn and its live preflight.
+    /// Keep early lookup for a menu, launch or the remaining steps of a longer command.
+    private func actOnTheRest(of transcript: String, runID: UUID) async -> Bool {
         let spoken = SpokenSteps(transcript)
         guard !planningInBrowser(transcript), let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
               spoken.isLiteral, !spoken.pointsAtSomething, !SpokenSteps.takesBack(transcript), captureHint != nil else { return false }
         let left = spoken.remaining(after: early.done.map(\.step))
         guard !left.isEmpty, left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }
+        if !isAlwaysOn, early.done.isEmpty, left.count == 1, let hint = captureHint,
+           let bundle = hint.bundleID, !AppTools.isBrowser(bundle), let name = QuickPick.literal(transcript),
+           await SharedLook.hasCandidate(name, hint: hint, runID: runID) { return false }
         for step in left {
             guard !Task.isCancelled, !services.hasSteerableTasks(), services.circledArea() == nil else { return false }
             let outcome = await act(step, !early.done.isEmpty)
@@ -802,7 +805,7 @@ final class TalkSession: ObservableObject {
             var isDone = false
             if allowsSpeechPlan, guide == nil {
                 let before = early.done.count
-                isDone = await actOnTheRest(of: transcript)
+                isDone = await actOnTheRest(of: transcript, runID: runID)
                 try Task.checkCancellation()
                 if !isDone {
                     if early.done.count > before {

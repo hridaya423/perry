@@ -42,6 +42,13 @@ enum SharedLook {
         }
     }
 
+    static func hasCandidate(_ name: String, hint: ScreenTargetHint, runID: UUID) async -> Bool {
+        guard let read = last.withLock({ $0 }), read.hint == hint, read.revision?.isCurrent == true,
+              !Task.isCancelled, !read.task.isCancelled else { return false }
+        let match = await QuickPick.exact(name, in: read.task.value, runID: runID)
+        return match != nil && read.revision?.isCurrent == true && !read.task.isCancelled
+    }
+
     /// Only a hint for a literal request. The worker always reads every live match again before dispatch.
     @concurrent static func named(_ name: String, hint: ScreenTargetHint, runID: UUID) async -> QuickPick.Choice? {
         guard !Task.isCancelled else { return nil }

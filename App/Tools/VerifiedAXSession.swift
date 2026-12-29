@@ -11,8 +11,6 @@ actor VerifiedAXSession {
         case notFrontmost, windowChanged, ambiguousWindow, modalPresent
         case timedOut, staleControl, controlChanged, unsupported, rejected, cancelled
 
-        static let leftWindow: [Self] = [.notFrontmost, .windowChanged, .ambiguousWindow, .modalPresent]
-
         var errorDescription: String? {
             switch self {
             case .notFrontmost: "The app's window is not in front."
@@ -110,6 +108,7 @@ actor VerifiedAXSession {
     }
 
     private var awaitingClick = false
+    private var directPress: (entry: Held, window: AXUIElement)?
     private var generation = 0
     /// True when the last read was of a dialog or sheet, which only quick picks may read.
     private(set) var isDialog = false
@@ -946,6 +945,7 @@ actor VerifiedAXSession {
         held.removeAll(keepingCapacity: true)
         readWindow = nil
         awaitingClick = false
+        directPress = nil
 
         switch action {
         case .click:
@@ -984,18 +984,34 @@ actor VerifiedAXSession {
         guard CFEqual(last.window, window) else { throw Failure.windowChanged }
 
         try Self.check(deadline)
-        if let runID { WindowFeed.watchDelivery(in: target, runID: runID) }
         let result: AXError
         switch action {
         case .click where owner != target.processID && !takesPress:
+            try armDelivery(runID)
             guard PanelItem(element).press() else { throw Failure.unsupported }
             result = .success
         case .click:
             // Embedded panes and sheets can swallow a posted click, so they get the accessibility press.
             // One that takes no accessibility press can only be clicked.
             let isPanel = PanelItem.isPanel(window)
+            if takesPress, owner == target.processID, control.role == kAXButtonRole, entry.palette == nil, !embedded,
+               !isDialog, !isPanel, !entry.isInPage, directControls.contains(element), let runID,
+               let hit = AXQuery.hit(app, at: CGPoint(x: control.frame.midX, y: control.frame.midY)), CFEqual(hit, element) {
+                guard !Self.userIsPressing else { throw Failure.controlChanged }
+                try Self.check(deadline)
+                // AppKit can hold the reply for 100 ms after invoking a button. Never resend a timed-out
+                // press. A live postcondition must settle the outcome even when the reply was prompt.
+                AXUIElementSetMessagingTimeout(element, 0.008)
+                defer { AXUIElementSetMessagingTimeout(element, Self.messagingTimeout) }
+                try armDelivery(runID)
+                PerfMark.write("plan.semantic", runID: runID)
+                result = InputDispatch.perform(element, kAXPressAction as CFString)
+                if result == .success || result == .cannotComplete { directPress = (entry, window) }
+                break
+            }
             if !takesPress && !isPanel || (!isDialog && !isPanel && !embedded && control.role != kAXMenuItemRole),
-               try postClick(element, frame: control.frame, window: last.frame, palette: entry.palette, deadline: deadline) { return }
+               try postClick(element, frame: control.frame, window: last.frame, palette: entry.palette, deadline: deadline, runID: runID) { return }
+            try armDelivery(runID)
             if !takesPress, control.role == kAXImageRole, PanelItem(element).press() { return }
             if control.role == "AXRow", PanelItem(element).select() { return }
             guard takesPress else { throw Failure.unsupported }
@@ -1007,20 +1023,51 @@ actor VerifiedAXSession {
             // One holding an amount keeps the old one until the new one is entered. A page takes the words without the cursor
             // and drops them.
             let runs = VerifiedPlan.runsWhenFilled(control) || (!embedded && VerifiedPlan.amount(control.value ?? "") != nil && VerifiedPlan.amount(text) != nil)
+            try armDelivery(runID)
             if runs || entry.isInPage { InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
             AXUIElementSetMessagingTimeout(element, 1)
             result = InputDispatch.set(element, kAXValueAttribute as CFString, text as CFString)
             if result == .success, runs { InputDispatch.perform(element, kAXConfirmAction as CFString) }
         }
-        if result != .success { PerfMark.markDynamic("plan.ax_error.\(result.rawValue)") }
+        if result == .cannotComplete, directPress != nil, let runID {
+            PerfMark.write("plan.reply_pending", runID: runID)
+        } else if result != .success {
+            PerfMark.markDynamic("plan.ax_error.\(result.rawValue)")
+        }
         // An app that replaces the button while handling the press can answer "cannot complete" after doing it.
         // The plan's proof decides, and nothing is pressed twice.
         guard result == .success || (action == .click && [.cannotComplete, .attributeUnsupported].contains(result)) else { throw Failure.rejected }
     }
 
-    // AXPress can hold its caller for 100 ms after AppKit has invoked the button handler.
+    /// A renamed native button at the same point proves a plain press. Explicit outcomes, sheets,
+    /// changes elsewhere and every subsequent step still require a complete live read.
+    func confirmsPress(_ before: VerifiedControl) -> Bool {
+        defer { directPress = nil }
+        guard let (entry, window) = directPress, entry.control == before, ToolContext.mayDispatch,
+              running?.isTerminated == false, AXIsProcessTrusted(),
+              Self.isFrontWindow(pid: target.processID, windowID: target.windowID),
+              let current = try? Node(entry.element, extra: .window(window)), !current.embedded,
+              let after = current.reading(id: before.id, clip: entry.clip),
+              after.role == before.role, !after.label.isEmpty, after.label != before.label,
+              Self.near(after.frame, before.frame),
+              let focus = AXQuery.batch(app, [kAXFrontmostAttribute, kAXFocusedWindowAttribute]),
+              focus[0] as? Bool == true, let live = AXQuery.element(focus[1]), CFEqual(live, window),
+              AXQuery.windowID(live) == target.windowID, AXQuery.raw(live, "AXModal") as? Bool != true,
+              let hit = AXQuery.hit(app, at: CGPoint(x: before.frame.midX, y: before.frame.midY)) else { return false }
+        return CFEqual(hit, entry.element) && ToolContext.mayDispatch
+    }
+
+    private func armDelivery(_ runID: UUID?) throws {
+        try ToolContext.requireDispatch()
+        if readMark != nil { readMark = changes.changeCount }
+        if let runID {
+            WindowFeed.watchDelivery(in: target, runID: runID)
+            PerfMark.write("plan.input", runID: runID)
+        }
+    }
+
     // Returning false is permitted only before posting. Never retry an unconfirmed click.
-    private func postClick(_ element: AXUIElement, frame: CGRect, window: CGRect, palette: Palette?, deadline: ContinuousClock.Instant) throws -> Bool {
+    private func postClick(_ element: AXUIElement, frame: CGRect, window: CGRect, palette: Palette?, deadline: ContinuousClock.Instant, runID: UUID?) throws -> Bool {
         let point = CGPoint(x: frame.midX, y: frame.midY)
         guard Self.useWindowEvents, let events = Self.clickEvents(at: point, in: target, window: window, palette: palette.map { ($0.id, $0.frame) }) else { return false }
         // Ask this app, never the whole screen: a system-wide question about a point under Perry's own notch is answered by
@@ -1030,7 +1077,7 @@ actor VerifiedAXSession {
         guard let hit = AXQuery.hit(app, at: point), Self.hits(hit, element) else { return false }
         guard !Self.userIsPressing else { throw Failure.controlChanged }
         try Self.check(deadline)
-        if readMark != nil { readMark = changes.changeCount }
+        try armDelivery(runID)
         awaitingClick = true
         for event in events { event.sendInput(to: target.processID) }
         return true

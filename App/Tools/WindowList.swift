@@ -8,6 +8,7 @@ import os
 /// timeout. While the main thread sleeps no redraw is unfinished, and on the main thread the call falls between them.
 enum WindowList {
     static func copy(_ options: CGWindowListOption, _ window: CGWindowID = kCGNullWindowID) -> [[String: Any]]? {
+        if let saved = cached(options, window, at: .now) { return saved.windows }
         guard !Thread.isMainThread, !MainThread.isAsleep else { return read(options, window) }
         let answer = Answer()
         DispatchQueue.main.async(qos: .userInteractive, flags: .enforceQoS) {
@@ -25,9 +26,13 @@ enum WindowList {
     /// One step asks some 40 times, often several at once, and each answer takes about 2 ms. No window opens and draws in less than this.
     private static let life: Duration = .milliseconds(4)
 
+    private static func cached(_ options: CGWindowListOption, _ window: CGWindowID, at time: ContinuousClock.Instant) -> Taken? {
+        recent.withLock { $0.first { $0.options == options && $0.window == window && $0.at.duration(to: time) < life } }
+    }
+
     private static func read(_ options: CGWindowListOption, _ window: CGWindowID) -> [[String: Any]]? {
         let asked = ContinuousClock.now
-        if let taken = recent.withLock({ $0.first { $0.options == options && $0.window == window && $0.at.duration(to: asked) < life } }) { return taken.windows }
+        if let taken = cached(options, window, at: asked) { return taken.windows }
         let windows = CGWindowListCopyWindowInfo(options, window) as? [[String: Any]]
         recent.withLock { $0 = $0.filter { $0.at.duration(to: asked) < life } + [Taken(windows: windows, options: options, window: window, at: asked)] }
         return windows

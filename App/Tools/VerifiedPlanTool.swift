@@ -83,9 +83,16 @@ struct VerifiedPlanTool: ToolExecutor {
             let sent = OSAllocatedUnfairLock(initialState: 0)
             PerfMark.write("plan.begin", runID: runID)
             defer { PerfMark.write("plan.end", runID: runID) }
-            let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, read: { valueLabels in
+            let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, runID: runID, confirmPress: { control in
+                try await context.checkContinuation()
+                guard await session.confirmsPress(control) else { return false }
+                PerfMark.write("plan.target_proof", runID: runID)
+                return true
+            }, read: { valueLabels in
                 try await context.checkContinuation()
                 do {
+                    PerfMark.write("plan.read", runID: runID)
+                    defer { PerfMark.write("plan.readback", runID: runID) }
                     return try await session.readForPlan(valueLabels: valueLabels)
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("plan.read_failed.\(failure)", runID: runID)
