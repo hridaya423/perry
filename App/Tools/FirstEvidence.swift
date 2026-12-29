@@ -8,10 +8,14 @@ enum FirstEvidence {
         "selected", "highlighted", "screen", "window", "button", "dialog", "popup", "sidebar", "toolbar", "checkbox",
         "click", "tap", "scroll", "drag", "paste",
     ]
+    private static let inspectionPattern = #/(?i:(?:observe|describe|read|summarize|summarise|inspect) (?:this|the|my) (?:screen|window|dialog|popup)|what(?:'s| is) (?:on|in) (?:this|the|my) (?:screen|window|dialog|popup))[.?]?/#
+    private static let selectFilePattern = #/(?i:select) [^\/.][^\/]*\.[\p{L}\p{N}]{1,10}\.?/#
+    private static let simpleClickPattern = #/(?i:click|tap) (?:(?i:the) )?[\p{L}\p{N}_-]+(?: (?i:button))?\.?/#
+    private static let verifiedClickPattern = #/(?i:click|tap) ([\p{L}\p{N}_-]+|"[\p{L}\p{N}_ -]+") (?i:and wait for) ([\p{L}\p{N}_-]+|"[\p{L}\p{N}_ -]+")\.?/#
 
     static func inspectionOnly(_ goal: String) -> Bool {
         guard goal.utf8.count <= 192 else { return false }
-        return goal.wholeMatch(of: #/(?i:(?:observe|describe|read|summarize|summarise|inspect) (?:this|the|my) (?:screen|window|dialog|popup)|what(?:'s| is) (?:on|in) (?:this|the|my) (?:screen|window|dialog|popup))[.?]?/#) != nil
+        return goal.wholeMatch(of: inspectionPattern) != nil
     }
 
     static func call(runID: UUID) -> ToolCall {
@@ -28,7 +32,7 @@ enum FirstEvidence {
         if words.contains(where: screenWords.contains) { return true }
         if let verb = words.first, ["rename", "move", "copy", "save", "open", "close", "delete", "select"].contains(verb),
            words.dropFirst().first.map({ ["this", "that", "these", "those"].contains($0) }) == true { return true }
-        if goal.wholeMatch(of: #/(?i:select) [^\/.][^\/]*\.[\p{L}\p{N}]{1,10}\.?/#) != nil { return true }
+        if goal.wholeMatch(of: selectFilePattern) != nil { return true }
         guard let bundleID = target.bundleID,
               let name = bundleID.split(separator: ".").last?.lowercased(), name.count >= 4 else { return false }
         return words.contains(name)
@@ -36,12 +40,12 @@ enum FirstEvidence {
 
     static func simpleClick(_ goal: String) -> Bool {
         guard goal.utf8.count <= 96, !PreparedText.isSensitive(goal) else { return false }
-        return goal.wholeMatch(of: #/(?i:click|tap) (?:(?i:the) )?[\p{L}\p{N}_-]+(?: (?i:button))?\.?/#) != nil
+        return goal.wholeMatch(of: simpleClickPattern) != nil
     }
 
     static func verifiedClick(_ goal: String) -> (button: String, expected: String, call: ToolCall, receipt: String)? {
         guard goal.utf8.count <= 192,
-              let match = goal.wholeMatch(of: #/(?i:click|tap) ([\p{L}\p{N}_-]+|"[\p{L}\p{N}_ -]+") (?i:and wait for) ([\p{L}\p{N}_-]+|"[\p{L}\p{N}_ -]+")\.?/#) else { return nil }
+              let match = goal.wholeMatch(of: verifiedClickPattern) else { return nil }
         let button = String(match.1).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         let expected = String(match.2).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         guard !PreparedText.isSensitive(expected), PreparedText.key(button) != PreparedText.key(expected) else { return nil }

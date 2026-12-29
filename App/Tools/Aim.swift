@@ -6,6 +6,7 @@ import PerryBrain
 /// its own, with nothing but the picture, unless the Mac can read the place there itself.
 struct Aim: Sendable {
     static let limit: Duration = .milliseconds(1800)
+    private static let coordinate = #/(\d{1,4})(?:\.\d+)?\s*,\s*(\d{1,4})(?:\.\d+)?/#
 
     let provider: any ModelProvider
 
@@ -33,7 +34,7 @@ struct Aim: Sendable {
     }
 
     static func place(_ reply: String) -> CGPoint? {
-        guard let match = reply.firstMatch(of: #/(\d{1,4})(?:\.\d+)?\s*,\s*(\d{1,4})(?:\.\d+)?/#), let x = Double(match.1), let y = Double(match.2), x <= 1000, y <= 1000 else { return nil }
+        guard let match = reply.firstMatch(of: coordinate), let x = Double(match.1), let y = Double(match.2), x <= 1000, y <= 1000 else { return nil }
         return CGPoint(x: x, y: y)
     }
 }

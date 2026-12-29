@@ -117,21 +117,24 @@ public final class AppActionJournal: @unchecked Sendable {
 public struct AppUndoRequest: Equatable, Sendable {
     public let target: String?
 
+    private static let leading = #/^(?:(?:hey|ok|okay) )?(?:perry )?(?:(?:can|could|would) you )?(?:please )?/#
+    private static let trailing = #/(?: for me)?(?: please)?(?: perry)?$/#
+    private static let general = #/undo(?: (?:that|this|it|that one|that last one|the last one|the last thing|the last change|that change|those changes|your changes|your last change|what you did|what you just did|the last thing you did))?/#
+    private static let named = #/undo (?:the )?([\p{L}\p{N}'\-]+(?: [\p{L}\p{N}'\-]+){0,2}?) (?:one|task|change|changes)/#
+    private static let within = #/undo (?:that|it|the changes|your changes|what you did) in ([\p{L}\p{N}'\-]+(?: [\p{L}\p{N}'\-]+){0,2})/#
+
     public init?(_ text: String) {
         var words = text.lowercased()
             .replacingOccurrences(of: "’", with: "'")
             .split { $0.isWhitespace || ",.!?".contains($0) }
             .joined(separator: " ")
-        words = words.replacing(#/^(?:(?:hey|ok|okay) )?(?:perry )?(?:(?:can|could|would) you )?(?:please )?/#, with: "")
-        words = words.replacing(#/(?: for me)?(?: please)?(?: perry)?$/#, with: "")
-        let general = #/undo(?: (?:that|this|it|that one|that last one|the last one|the last thing|the last change|that change|those changes|your changes|your last change|what you did|what you just did|the last thing you did))?/#
-        if words.wholeMatch(of: general) != nil {
+        words = words.replacing(Self.leading, with: "")
+        words = words.replacing(Self.trailing, with: "")
+        if words.wholeMatch(of: Self.general) != nil {
             target = nil
             return
         }
-        let named = #/undo (?:the )?([\p{L}\p{N}'\-]+(?: [\p{L}\p{N}'\-]+){0,2}?) (?:one|task|change|changes)/#
-        let within = #/undo (?:that|it|the changes|your changes|what you did) in ([\p{L}\p{N}'\-]+(?: [\p{L}\p{N}'\-]+){0,2})/#
-        guard let name = (words.wholeMatch(of: named)?.1 ?? words.wholeMatch(of: within)?.1).map(String.init) else { return nil }
+        guard let name = (words.wholeMatch(of: Self.named)?.1 ?? words.wholeMatch(of: Self.within)?.1).map(String.init) else { return nil }
         target = ["last", "previous", "latest"].contains(name) ? nil : name
     }
 }

@@ -10,14 +10,22 @@ struct FileStep: Equatable, Sendable {
     /// "copy a to b to c" can be cut in two places, and only what is on the disk says which.
     private let words: String
 
+    private static let folderPattern = #/(?i)(?:make|create|new|add)\s+(?:a\s+)?(?:new\s+)?folder\s+(?:called\s+|named\s+|at\s+)?(["“']?[~\/].+)/#
+    private static let binPattern = #/(?i)(?:bin|trash)\s+(?:the\s+)?(?:files?|folders?)?\s*(["“']?\S.*)/#
+    private static let attachPattern = #/(?i)(?:attach|insert|paste)\s+(?:the\s+)?(?:files?\s+)?(["“']?\S.*)/#
+    private static let movePattern = #/(?i)(copy|duplicate|move|rename)\s+(?:the\s+)?((?:files?|folders?)\s+)?(\S.*?)\s+(?:to|as|into)\s+(\S.*)/#
+    private static let pathStart = #/^["“']?[~\/]/#
+    private static let fileEnd = #/\.\w{1,5}["”']?$/#
+    private static let destinationSeparator = #/(?i)\s+(?:to|as|into)\s+/#
+
     init?(_ text: String) {
-        if let match = text.wholeMatch(of: #/(?i)(?:make|create|new|add)\s+(?:a\s+)?(?:new\s+)?folder\s+(?:called\s+|named\s+|at\s+)?(["“']?[~\/].+)/#) {
+        if let match = text.wholeMatch(of: Self.folderPattern) {
             (action, from, to, words) = (.folder, Self.bare(String(match.1)), nil, "")
-        } else if let match = text.wholeMatch(of: #/(?i)(?:bin|trash)\s+(?:the\s+)?(?:files?|folders?)?\s*(["“']?\S.*)/#), Self.isFile(String(match.1)) {
+        } else if let match = text.wholeMatch(of: Self.binPattern), Self.isFile(String(match.1)) {
             (action, from, to, words) = (.bin, Self.bare(String(match.1)), nil, "")
-        } else if let match = text.wholeMatch(of: #/(?i)(?:attach|insert|paste)\s+(?:the\s+)?(?:files?\s+)?(["“']?\S.*)/#), Self.isPath(String(match.1)) || text.lowercased().hasPrefix("attach file ") {
+        } else if let match = text.wholeMatch(of: Self.attachPattern), Self.isPath(String(match.1)) || text.lowercased().hasPrefix("attach file ") {
             (action, from, to, words) = (.attach, Self.bare(String(match.1)), nil, "")
-        } else if let match = text.wholeMatch(of: #/(?i)(copy|duplicate|move|rename)\s+(?:the\s+)?((?:files?|folders?)\s+)?(\S.*?)\s+(?:to|as|into)\s+(\S.*)/#), match.2 != nil || Self.isPath(String(match.3)) {
+        } else if let match = text.wholeMatch(of: Self.movePattern), match.2 != nil || Self.isPath(String(match.3)) {
             (action, from, to) = (["copy", "duplicate"].contains(match.1.lowercased()) ? .copy : .move, Self.bare(String(match.3)), Self.bare(String(match.4)))
             words = String(text[match.3.startIndex...])
         } else {
@@ -28,8 +36,8 @@ struct FileStep: Equatable, Sendable {
     var told: String { to == nil ? "\(action.rawValue) \(action == .folder ? "" : "file ")\(from)" : "\(action.rawValue) file \(from) to \(to ?? "")" }
 
     private static func bare(_ text: String) -> String { NamedStepsTool.plain(text.trimmingCharacters(in: .whitespaces)).trimmingCharacters(in: ["'"]) }
-    private static func isPath(_ text: String) -> Bool { text.firstMatch(of: #/^["“']?[~\/]/#) != nil }
-    private static func isFile(_ text: String) -> Bool { isPath(text) || text.firstMatch(of: #/\.\w{1,5}["”']?$/#) != nil }
+    private static func isPath(_ text: String) -> Bool { text.firstMatch(of: pathStart) != nil }
+    private static func isFile(_ text: String) -> Bool { isPath(text) || text.firstMatch(of: fileEnd) != nil }
 
     /// The file an app has open, or the folder Finder shows. Finder only says where the things in it are.
     static func open(in pid: pid_t) -> URL? {
@@ -61,7 +69,7 @@ struct FileStep: Equatable, Sendable {
         }
         var to = to
         if !source.lastPathComponent.contains("*"), await AppTools.isThere(source) != true {
-            for cut in words.ranges(of: #/(?i)\s+(?:to|as|into)\s+/#) {
+            for cut in words.ranges(of: Self.destinationSeparator) {
                 guard let file = place(Self.bare(String(words[..<cut.lowerBound]))), await AppTools.isThere(file) == true else { continue }
                 (source, to) = (file, Self.bare(String(words[cut.upperBound...])))
                 break
