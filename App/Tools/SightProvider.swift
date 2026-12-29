@@ -120,14 +120,20 @@ struct SightProvider: ModelProvider {
 
     // MARK: The answer
 
+    private static let markup = #/<\/?(?i:steps?|action|answer)\b[^>\n]*>/#
+    private static let bullet = #/^\s*(?:[-*•]\s+|\d+[.)]\s+)/#
+    private static let doneLine = #/(?i)done\b[\s:.,–—-]*(.*)/#
+    private static let stepStart = #/^(?i)(?:(?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*(?:double|triple|right)?[- ]?click|press|hover|drag|write|type|key|hold|menu|scroll|open|wait|chase)\b/#
+    private static let writeLine = #/(?i)(?:write|type)\s+(".*")([^"]*)/#
+
     enum Reply: Equatable {
         case steps([String], say: String, replaces: Bool), done(String), needsTools
 
         init(_ text: String) {
             var steps: [String] = [], say: String?, replaces = false
-            for raw in text.replacing(#/<\/?(?i:steps?|action|answer)\b[^>\n]*>/#, with: "\n").replacing("```", with: "").split(separator: "\n") {
-                let line = raw.replacing(#/^\s*(?:[-*•]\s+|\d+[.)]\s+)/#, with: "").trimmingCharacters(in: .whitespaces)
-                if let match = line.wholeMatch(of: #/(?i)done\b[\s:.,–—-]*(.*)/#) {
+            for raw in text.replacing(SightProvider.markup, with: "\n").replacing("```", with: "").split(separator: "\n") {
+                let line = raw.replacing(SightProvider.bullet, with: "").trimmingCharacters(in: .whitespaces)
+                if let match = line.wholeMatch(of: SightProvider.doneLine) {
                     say = String(match.1)
                     break
                 }
@@ -142,8 +148,8 @@ struct SightProvider: ModelProvider {
 
     /// `write "a\nb"` holds its text as JSON, so that it stays on one line here. `ui.do` takes the text itself.
     private static func step(_ line: String) -> (String, isReplacing: Bool)? {
-        guard line.contains(#/^(?i)(?:(?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*(?:double|triple|right)?[- ]?click|press|hover|drag|write|type|key|hold|menu|scroll|open|wait|chase)\b/#) else { return nil }
-        guard let match = line.wholeMatch(of: #/(?i)(?:write|type)\s+(".*")([^"]*)/#) else { return (line, false) }
+        guard line.contains(SightProvider.stepStart) else { return nil }
+        guard let match = line.wholeMatch(of: SightProvider.writeLine) else { return (line, false) }
         let text = (try? JSONDecoder().decode(String.self, from: Data(String(match.1).utf8))) ?? String(match.1.dropFirst().dropLast())
         return ("write " + text, match.2.localizedCaseInsensitiveContains("replac"))
     }
