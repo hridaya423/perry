@@ -28,7 +28,7 @@ enum AppToolHost {
             ))] : [])
             + DocumentTools(workers: workers, lease: lease, observations: observations).executors
             + AppTools(observations: observations).executors
-            + [CalendarTool()]
+            + [CalendarTool(), NumbersSheet(worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations))]
             + PerryWork.tools(work)
             + BrowserTools(lane: .shared, worker: ToolWorkerContext(workers: workers, lease: lease, observations: observations)).executors
             + packageExecutors(

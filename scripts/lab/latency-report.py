@@ -49,6 +49,10 @@ DEFAULT_PAIRS = [
     ("voice.routed", "plan.begin"),
     ("plan.begin", "plan.dispatched"),
     ("plan.dispatched", "plan.verified"),
+    ("browser.dispatch", "browser.verified"),
+    ("browser.dispatch", "browser.unresolved"),
+    ("surface.wait", "surface.event"),
+    ("surface.wait", "surface.fallback"),
     ("voice.released", "plan.verified"),
     ("voice.last_buffer", "plan.verified"),
 ]

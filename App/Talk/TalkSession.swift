@@ -134,7 +134,7 @@ final class TalkSession: ObservableObject {
     private var input: (any TalkSpeechInput)?
     private var warmTask: Task<Void, Never>?
     private var captureTask: Task<GuideObservation, Error>?
-    private var clickProbe: Task<Void, Never>?
+    private var labelProbe: Task<Void, Never>?
     private var rehearsal: Task<Void, Never>?
     private var rehearsing = ""
     private var rehearsals = 0
@@ -145,9 +145,10 @@ final class TalkSession: ObservableObject {
     private var asks = 0
     private var early = TalkSession.noEarlySteps
     private var earlyTask: Task<Void, Never>?
-    private var actingEarly = false
+    private var pendingStep: (name: String, task: Task<EarlySteps.Outcome, Never>)?
+    private var steadyWait: Task<Void, Error>?
     private var screenChangedAt: ContinuousClock.Instant?
-    private var scannedClick: VerifiedAXSession.ClickScan?
+    private var scannedLabels: VerifiedAXSession.LabelScan?
     var turnTask: Task<Void, Never>?
     var presentationTask: Task<Void, Never>?
     var askTransitionTask: Task<Void, Never>?
@@ -229,9 +230,9 @@ final class TalkSession: ObservableObject {
         let speech = running ?? services.makeInput()
         input = speech
         self.trim = trim
-        (speech as? SFSpeechInput)?.onClickCandidate = { [weak self, weak speech] in
+        (speech as? SFSpeechInput)?.onPlanCandidate = { [weak self, weak speech] in
             guard let self, self.phase == .listening, self.input === speech else { return }
-            self.probeClick()
+            self.probeLabels()
         }
         forgetRehearsal()
         forgetEarlySteps()
@@ -294,7 +295,7 @@ final class TalkSession: ObservableObject {
         guard phase == .listening else { return }
         let releasedAt = DispatchTime.now().uptimeNanoseconds
         phase = .thinking
-        if !actingEarly {
+        if pendingStep == nil {
             earlyTask?.cancel()
             earlyTask = nil
         }
@@ -340,27 +341,27 @@ final class TalkSession: ObservableObject {
 
     private func abortActiveWork() {
         turnGeneration += 1
+        services.output.shutUp()
+        forgetEarlySteps()
         captureHint = nil
         captureStartedAt = nil
         turnTask?.cancel()
         turnTask = nil
         warmTask?.cancel()
         warmTask = nil
-        clearClickProbe()
+        clearLabelProbe()
         captureTask?.cancel()
         captureTask = nil
         input?.cancel()
         input = nil
         forgetRehearsal()
-        forgetEarlySteps()
-        services.output.shutUp()
         sessionController.updateTalk { $0.isListening = false; $0.isWorking = false }
         overlayState.voiceState = .idle
         phase = .idle
     }
 
     private func inputFailed(_ error: Error) {
-        clearClickProbe()
+        clearLabelProbe()
         PerfMark.mark("talk.input_failed")
         input?.cancel()
         input = nil
@@ -487,7 +488,11 @@ final class TalkSession: ObservableObject {
             }
             let waited = ContinuousClock.now - started
             if waited >= limit || waited >= Self.pausedSteadyTime && input?.isPausing == true { return true }
-            guard (try? await Task.sleep(for: min(limit - waited, .milliseconds(20)), tolerance: .zero)) != nil else { return false }
+            let delay = min(limit - waited, max(.milliseconds(20), Self.pausedSteadyTime - waited))
+            let timer = Task { try await Task.sleep(for: delay, tolerance: .zero) }
+            steadyWait = timer
+            _ = await withTaskCancellationHandler { try? await timer.value } onCancel: { timer.cancel() }
+            if steadyWait == timer { steadyWait = nil }
         }
         return false
     }
@@ -495,9 +500,21 @@ final class TalkSession: ObservableObject {
     /// A site goes on drawing itself after the browser says it has loaded.
     private static let drawingTime: Duration = .seconds(6)
 
-    /// Does each step once the user has moved on from it, or paused after it.
+    private func revokeIfChanged(_ heard: String) {
+        guard let pendingStep, !pendingStep.task.isCancelled else { return }
+        let steps = SpokenSteps(heard).steps
+        guard SpokenSteps.isTakenBack(heard) || steps.count <= early.done.count ||
+                steps[early.done.count] != pendingStep.name || !zip(early.done, steps).allSatisfy({ $0.step == $1 }) ||
+                services.hasSteerableTasks() || services.circledArea() != nil else { return }
+        pendingStep.task.cancel()
+        PerfMark.mark("talk.step.revoked")
+    }
+
     private func actEarly(_ heard: String, from source: EarlySteps.Source) {
+        let previous = early.changes
         early.hear(heard, from: source)
+        if previous != early.changes { steadyWait?.cancel() }
+        revokeIfChanged(heard)
         guard !planningInBrowser(heard), let act = services.actEarly, earlyTask == nil, early.hasCandidate, phase == .listening,
               !services.hasSteerableTasks(), services.circledArea() == nil else { return }
         earlyTask = Task { @MainActor [weak self] in
@@ -506,10 +523,17 @@ final class TalkSession: ObservableObject {
                 guard await self?.waitUntilSteady(step) == true else { break }
                 guard self?.early.next == step || wasCertain == false && self?.early.beingSaid?.step == step else { continue }
                 if let self, self.planningInBrowser(self.early.latest) { break }
-                self?.actingEarly = true
-                let outcome = await act(step, self?.early.done.isEmpty == false)
-                guard !Task.isCancelled, let self else { return }
-                actingEarly = false
+                guard let self, !Task.isCancelled, phase == .listening, !services.hasSteerableTasks(), services.circledArea() == nil else { break }
+                let moving = !early.done.isEmpty
+                let task = Task { @MainActor () -> EarlySteps.Outcome in
+                    guard !Task.isCancelled else { return .notFound }
+                    return await act(step, moving)
+                }
+                pendingStep = (step, task)
+                let outcome = await task.value
+                guard !Task.isCancelled else { return }
+                pendingStep = nil
+                if task.isCancelled, outcome == .notFound { break }
                 if outcome == .notFound, early.next == step, let changedAt = screenChangedAt, .now - changedAt < Self.drawingTime { continue }
                 early.finish(step, outcome)
                 guard case .done(let receipt) = outcome else { continue }
@@ -543,6 +567,7 @@ final class TalkSession: ObservableObject {
         let left = spoken.remaining(after: early.done.map(\.step))
         guard !left.isEmpty, left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }
         for step in left {
+            guard !Task.isCancelled, !services.hasSteerableTasks(), services.circledArea() == nil else { return false }
             let outcome = await act(step, !early.done.isEmpty)
             guard !Task.isCancelled else { return false }
             early.finish(step, outcome)
@@ -568,13 +593,16 @@ final class TalkSession: ObservableObject {
         captureStartedAt = services.now()
         captureTask?.cancel()
         captureTask = Task { @MainActor [services] in try await services.capture() }
-        clearClickProbe()
+        clearLabelProbe()
     }
 
     private func forgetEarlySteps() {
         earlyTask?.cancel()
         earlyTask = nil
-        actingEarly = false
+        pendingStep?.task.cancel()
+        pendingStep = nil
+        steadyWait?.cancel()
+        steadyWait = nil
         screenChangedAt = nil
         early = Self.noEarlySteps
     }
@@ -598,24 +626,33 @@ final class TalkSession: ObservableObject {
         QuickPick.forgetRehearsal()
     }
 
-    // A partial can trigger one label-only read. The turn never waits for it.
-    private func probeClick() {
-        guard clickProbe == nil, VerifiedPlanTool.enabled, let captureTask, let pinned = captureHint else { return }
-        clickProbe = Task { @MainActor [weak self] in
+    private func probeLabels() {
+        if scannedLabels?.isFresh == false { clearLabelProbe() }
+        guard labelProbe == nil, VerifiedPlanTool.enabled, !services.hasSteerableTasks(), services.circledArea() == nil,
+              let captureTask, let pinned = captureHint else { return }
+        labelProbe = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.labelProbe = nil } }
             guard let observation = try? await captureTask.value, !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
             let hint = ScreenTargetHint(bundleID: pinned.bundleID, processID: pinned.processID,
                                         windowID: pinned.windowID, windowTitle: pinned.windowTitle ?? observation.snapshot.windowTitle)
-            let scan = await VerifiedAXSession.scanClick(hint: hint)
-            if !Task.isCancelled { self?.scannedClick = scan }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !Task.isCancelled, ContinuousClock.now < deadline, self?.captureHint == pinned {
+                guard let scan = await VerifiedAXSession.scanLabels(hint: hint), !Task.isCancelled else { return }
+                self?.scannedLabels = scan
+                guard await scan.changed(within: deadline - .now), !Task.isCancelled else { return }
+                self?.scannedLabels = nil
+                // Coalesce a burst from one layout pass without retaining the old labels.
+                try? await Task.sleep(for: .milliseconds(16))
+            }
         }
     }
 
-    private func clearClickProbe() {
-        clickProbe?.cancel()
-        clickProbe = nil
-        scannedClick = nil
+    private func clearLabelProbe() {
+        labelProbe?.cancel()
+        labelProbe = nil
+        scannedLabels = nil
     }
 
     private func run(trace: [TraceSample], releasedAt: UInt64) async {
@@ -623,11 +660,10 @@ final class TalkSession: ObservableObject {
         do {
             try Task.checkCancellation()
             guard let speech = input else { throw CancellationError() }
-            if scannedClick?.isFresh == false { clearClickProbe() }
-            if speech.anticipatingClick { probeClick() }
+            if speech.needsLabels { probeLabels() }
             defer {
                 if generation == turnGeneration {
-                    clearClickProbe()
+                    clearLabelProbe()
                     forgetRehearsal()
                 }
             }
@@ -643,6 +679,7 @@ final class TalkSession: ObservableObject {
             let allowsSpeechPlan = speech.allowsSpeechPlan
             let preparedSpeech = speech.preparedSpeech
             PerfMark.mark("talk.stt.final")
+            revokeIfChanged(transcript)
             input = nil
             if let earlyTask {
                 let giveUp = Task { [services] in
@@ -747,12 +784,13 @@ final class TalkSession: ObservableObject {
                 spatial.allowsSpeechPlan = true
                 spatial.preparedSpeech = preparedSpeech
                 if hint == pinned {
-                    spatial.earlyClick = scannedClick
+                    labelProbe?.cancel()
+                    spatial.earlyLabels = scannedLabels
                     if let prepare = services.preparePlan, VerifiedPlanTool.enabled, spatial.circledArea == nil,
                        pinned.processID != nil, pinned.windowID != nil, spatial.target == pinned,
                        let command = AgentCoordinator.speechPlan(spatial, goal: transcript),
-                       scannedClick?.isFresh != true {
-                        clearClickProbe()
+                       scannedLabels?.isFresh != true {
+                        clearLabelProbe()
                         spatial.preparedSpeech = command
                         let context = spatial
                         spatial.preparedPlan = .init(command: command, preparation: Task {

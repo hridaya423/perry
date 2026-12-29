@@ -61,7 +61,7 @@ struct PanelItem: @unchecked Sendable {
             if item == nil, AXQuery.string(holder, kAXRoleAttribute) == kAXListRole { item = current }
             var isSettable: DarwinBoolean = false
             if let item, AXUIElementIsAttributeSettable(holder, kAXSelectedChildrenAttribute as CFString, &isSettable) == .success, isSettable.boolValue {
-                return AXUIElementSetAttributeValue(holder, kAXSelectedChildrenAttribute as CFString, [item] as CFArray) == .success
+                return InputDispatch.set(holder, kAXSelectedChildrenAttribute as CFString, [item] as CFArray) == .success
             }
             current = holder
         }
@@ -73,13 +73,13 @@ struct PanelItem: @unchecked Sendable {
         guard AXQuery.string(element, kAXRoleAttribute) == kAXRowRole, let list = AXQuery.element(element, kAXParentAttribute) else { return false }
         var isSettable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(list, kAXSelectedRowsAttribute as CFString, &isSettable) == .success, isSettable.boolValue else { return false }
-        return AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [element] as CFArray) == .success
+        return InputDispatch.set(list, kAXSelectedRowsAttribute as CFString, [element] as CFArray) == .success
     }
 
     private func perform(_ action: String, _ element: AXUIElement) -> Bool {
         var names: CFArray?
         guard AXUIElementCopyActionNames(element, &names) == .success, (names as? [String])?.contains(action) == true else { return false }
-        let sent = AXUIElementPerformAction(element, action as CFString)
+        let sent = InputDispatch.perform(element, action as CFString)
         // Opening a file closes the panel before it can answer.
         return sent == .success || sent == .cannotComplete
     }

@@ -224,9 +224,10 @@ actor ChromeDevTools {
 
     private struct PageState {
         let target: String
-        var metadata = 0
+        let changes = SurfaceChanges()
+        var metadata = 0 { didSet { changes.signal() } }
         var document = 0
-        var detached = false
+        var detached = false { didSet { changes.signal() } }
     }
 
     private let discover: @Sendable () async throws -> URL
@@ -333,6 +334,11 @@ actor ChromeDevTools {
         self.epoch == epoch && pages[session].map { !$0.detached } == true
     }
 
+    func pageChanges(session: String, epoch: Int) throws -> SurfaceChanges {
+        guard isLive(session: session, epoch: epoch), let page = pages[session] else { throw BrowserError.tabClosed }
+        return page.changes
+    }
+
     func snapshot(session: String) -> PageSnapshot? {
         guard discovering, socket?.state == .running, let page = pages[session], !page.detached else { return nil }
         return PageSnapshot(epoch: epoch, metadata: page.metadata, document: page.document)
@@ -380,6 +386,9 @@ actor ChromeDevTools {
         let id = nextID
         message["id"] = .number(Double(id))
         let text = String(decoding: try JSONEncoder().encode(JSONValue.object(message)), as: UTF8.self)
+        let release = method == "Input.dispatchMouseEvent" && params["type"]?.stringValue == "mouseReleased"
+            || method == "Input.dispatchKeyEvent" && params["type"]?.stringValue == "keyUp"
+        if !release { try ToolContext.requireDispatch() }
         let (stream, continuation) = AsyncThrowingStream<JSONValue, Error>.makeStream()
         let timer = Task { [weak self] in
             try await Task.sleep(for: timeout)
@@ -409,18 +418,22 @@ actor ChromeDevTools {
     }
 
     private func receive(on task: URLSessionWebSocketTask) {
-        task.receive { [weak self] result in
-            guard let self else { return }
-            Task {
-                switch result {
-                case .success(let message):
-                    await self.handle(message)
-                    await self.receive(on: task)
-                case .failure:
-                    await self.closed(task)
+        Task { [weak self] in
+            do {
+                while true {
+                    let message = try await task.receive()
+                    guard await self?.accept(message, on: task) == true else { return }
                 }
+            } catch {
+                await self?.closed(task)
             }
         }
+    }
+
+    private func accept(_ message: URLSessionWebSocketTask.Message, on task: URLSessionWebSocketTask) -> Bool {
+        guard socket === task else { return false }
+        handle(message)
+        return true
     }
 
     private func handle(_ message: URLSessionWebSocketTask.Message) {
@@ -449,6 +462,8 @@ actor ChromeDevTools {
             if let session { dialogs.removeValue(forKey: session) }
         case "Input.dragIntercepted":
             if let session { dragData[session] = params?["data"] }
+        case "Page.domContentEventFired", "Page.loadEventFired":
+            if let session { pages[session]?.changes.signal() }
         case "Page.frameNavigated":
             if let session, params?["frame"]?["parentId"] == nil {
                 pages[session]?.document += 1
@@ -501,6 +516,7 @@ actor ChromeDevTools {
         discovering = false
         dialogs.removeAll()
         dragData.removeAll()
+        for page in pages.values { page.changes.signal() }
         pages.removeAll()
         knownInfo.removeAll()
         let waiting = pending

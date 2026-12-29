@@ -144,9 +144,15 @@ actor BrowserLane {
     }
 
     func begin(run: UUID, pinMetadata: Bool = false) async throws -> Gate {
-        let (attachment, _) = try await verified(run: run, .fresh)
-        return Gate(session: attachment.session, epoch: attachment.epoch, document: attachment.verified?.document,
-                    metadata: pinMetadata ? attachment.verified?.metadata : nil)
+        try await beginWithTab(run: run, pinMetadata: pinMetadata).gate
+    }
+
+    func beginWithTab(run: UUID, pinMetadata: Bool = true) async throws -> (gate: Gate, tab: Tab) {
+        let (attachment, tab) = try await verified(run: run, .fresh)
+        guard let tab else { throw BrowserError.tabClosed }
+        let gate = Gate(session: attachment.session, epoch: attachment.epoch, document: attachment.verified?.document,
+                        metadata: pinMetadata ? attachment.verified?.metadata : nil)
+        return (gate, tab)
     }
 
     func session(run: UUID) async throws -> String {
@@ -223,6 +229,9 @@ actor BrowserLane {
         let before = await snapshot(of: current)
         let tab = try await info(of: current.target)
         try await Self.ensureAllowed(tab)
+        guard attachments[run]?.session == current.session, attachments[run]?.epoch == current.epoch else {
+            throw BrowserError.tabClosed
+        }
         current.verified = before
         attachments[run] = current
         return (current, tab)
