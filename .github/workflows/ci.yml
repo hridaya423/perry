@@ -80,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           for package in PerryCore PerryRuntimes PerryOverlay PerryGuide; do
-            swift test --disable-index-store --package-path "Packages/${package}"
+            swift test --disable-index-store --scratch-path "$RUNNER_TEMP/perry-packages" --package-path "Packages/${package}"
           done
 
       - name: Generate Xcode project
