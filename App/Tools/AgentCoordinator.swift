@@ -86,6 +86,7 @@ final class AgentCoordinator: ObservableObject {
         var preparedPlan: PreparedPlan?
         /// What Perry did while the user was still talking, in this window or on the way to it.
         var early: [EarlySteps.Done] = []
+        var unverifiedStep = false
         /// Nobody pressed a key to say this.
         var isAlwaysOn = false
         /// What the window holds, already being read when all that is left is a question about it.
@@ -595,7 +596,26 @@ final class AgentCoordinator: ObservableObject {
         let runID = request.runID
         let threadID = request.threadID
         let target = request.target
+        if kind.spatial?.unverifiedStep == true {
+            turn.finish = .failed("I couldn’t confirm the last step. Check the app before trying again.")
+            return
+        }
         let spatial = Self.shown(kind.spatial, for: goal, runID: runID)
+        let earlyReceipts = spatial?.early.map(\.receipt) ?? []
+        if let spatial, !earlyReceipts.isEmpty, spatial.allowsSpeechPlan,
+           !SpokenSteps.takesBack(goal), !isSteered(threadID), !pausedThreads.contains(threadID),
+           pendingSteers[threadID] == nil, speechPlanIsEligible(spatial, thread: thread, threadID: threadID) {
+            let spoken = SpokenSteps(goal)
+            if spoken.steps.count == spatial.early.count, spoken.remaining(after: spatial.early.map(\.step)).isEmpty {
+                try Task.checkCancellation()
+                if earlyTurns.question?.threadID == threadID { discardAhead() }
+                turn.answer = earlyReceipts.joined(separator: " ")
+                sink(.textDelta(turn.answer))
+                turn.finish = .completed
+                PerfMark.write("agent.early_receipt", runID: runID)
+                return
+            }
+        }
         let routeTier = kind.tier
         let mode = kind.promptMode(perryThread: thread.perryID != nil)
         if !kind.unattended, let undo = AppUndoRequest(goal) {
@@ -717,7 +737,6 @@ final class AgentCoordinator: ObservableObject {
         }
         if ahead == nil, kind.isDoTask, command == nil, quick == nil { Task { await selected.warm() } }
         var steps: SpokenRun.StepQueue?
-        let earlyReceipts = spatial?.early.map(\.receipt) ?? []
         let opensApp = ahead == nil && OnePlan.firstApp(goal) != nil
         var rest = goal, mayPlan = spatial != nil || opensApp
         /// What to say when a plan finds its words already in the box.
@@ -728,12 +747,6 @@ final class AgentCoordinator: ObservableObject {
         if ahead == nil, !declinedBrowserPlan, quick == nil, !isBusy, command == nil, target != nil, selected.capabilities.isSuperset(of: [.tools, .vision]), QuickPick.languageSupported,
            let spatial, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID) {
             let spoken = SpokenSteps(goal), left = spoken.remaining(after: spatial.early.map(\.step))
-            if left.isEmpty, !earlyReceipts.isEmpty {
-                turn.answer = earlyReceipts.joined(separator: " ")
-                sink(.textDelta(turn.answer))
-                turn.finish = .completed
-                return
-            }
             if !earlyReceipts.isEmpty { rest = SpokenSteps.joined(left) }
             nothingLeft = await spokenRun.sum(rest, runID: runID)
             if nothingLeft == nil, let front = await spokenRun.frontWindow(runID: runID), let bundleID = front.bundleID {

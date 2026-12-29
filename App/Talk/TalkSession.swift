@@ -651,7 +651,8 @@ final class TalkSession: ObservableObject {
         guard !planningInBrowser(transcript), let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
               spoken.isLiteral, !spoken.pointsAtSomething, !SpokenSteps.takesBack(transcript), captureHint != nil else { return false }
         let left = spoken.remaining(after: early.done.map(\.step))
-        guard !left.isEmpty, left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }
+        if left.isEmpty { return !early.done.isEmpty && early.done.count == spoken.steps.count }
+        guard left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }
         for step in left {
             guard !Task.isCancelled, !services.hasSteerableTasks(), services.circledArea() == nil else { return false }
             let outcome = await act(step, !early.done.isEmpty)
@@ -885,6 +886,7 @@ final class TalkSession: ObservableObject {
             )
             if !isDone, !needsPicture { spatial.picture = services.picture }
             spatial.early = early.done
+            spatial.unverifiedStep = early.isClosed
             spatial.isAlwaysOn = isAlwaysOn
             spatial.reading = reading
             if allowsSpeechPlan, let pinned = captureHint, accepted.request.text.utf8.elementsEqual(transcript.utf8),

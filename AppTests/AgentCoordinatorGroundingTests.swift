@@ -214,6 +214,16 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         XCTAssertEqual(events.last, .finished(.completed))
         XCTAssertEqual(counter.value, 1)
         XCTAssertEqual(saved?.turns.last?.answer, command.receipt)
+
+        spatial.preparedPlan = nil
+        spatial.early = [.init(step: "open calendar", receipt: "Opened Calendar.")]
+        let done = await collect(coordinator.run(threadID: id, goal: "Open Calendar", kind: .talk(spatial)))
+        XCTAssertEqual(done.last, .finished(.completed))
+        let reopened = await ThreadStore(directory: root).thread(id: id)
+        XCTAssertEqual(reopened?.turns.last?.answer, spatial.early[0].receipt)
+        let extra = await collect(coordinator.run(threadID: id, goal: "Open Calendar and explain the next event", kind: .talk(spatial)))
+        XCTAssertNotEqual(extra.last, .finished(.completed))
+        XCTAssertEqual(counter.value, 1)
     }
 
     func testSpokenPlanNeedsAllowedProvenanceAndExactWording() {
