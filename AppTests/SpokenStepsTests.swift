@@ -221,6 +221,14 @@ final class SpokenStepsTests: XCTestCase {
 
     /// The files of these are called VoiceMemos, FindMy and Digital Color Meter, and what Finder shows depends on the language.
     func testAnAppOpensByTheNamePeopleSee() {
+        let editor = URL(filePath: "/Applications/Visual Studio Code.app")
+        let workbook = URL(filePath: "/Applications/North Star Sheets.app")
+        let other = URL(filePath: "/Applications/Night Sky Sheets.app")
+        for (said, app) in [("go to vs code", editor), ("open NS Sheets", workbook), ("go to north star sheets", workbook)] {
+            XCTAssertEqual(QuickPick.appToLaunch(said, installed: [editor, workbook]), app, said)
+        }
+        XCTAssertNil(QuickPick.appToLaunch("go to NS Sheets", installed: [other, workbook]))
+        XCTAssertNil(QuickPick.appToLaunch("go to Sheets", installed: [workbook]))
         let apps = ["Keynote", "Clock"].map { URL(filePath: "/Applications/\($0).app") }
         XCTAssertNil(QuickPick.appThatSoundsLike("switch to my work account", installed: apps))
         XCTAssertEqual(QuickPick.appThatSoundsLike("open Clark", installed: apps), apps[1])

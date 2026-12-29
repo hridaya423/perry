@@ -226,6 +226,7 @@ struct AppTools {
         // An app can be open from anywhere, such as a disk image or a build folder.
         return apps.first { file($0) == wanted } ?? apps.first { bare(QuickPick.shownName($0)) == wanted }
             ?? NSWorkspace.shared.runningApplications.first { $0.activationPolicy == .regular && $0.localizedName.map(bare) == wanted }?.bundleURL
+            ?? QuickPick.abbreviatedApp(PreparedText.key(name), in: apps)
             ?? apps.first { PreparedText.gist($0.deletingPathExtension().lastPathComponent) == PreparedText.gist(name) }
             ?? apps.first { file($0).contains(wanted) }
     }

@@ -156,16 +156,49 @@ enum QuickPick {
         return [said, bare]
     }
 
+    /// A button in the front window cannot finish a request directed to another app.
+    @concurrent static func namesAnotherApp(_ goal: String, window: ScreenTargetHint) async -> Bool {
+        guard let current = window.bundleID, goal.utf8.count <= maxGoalBytes,
+              let phrase = spokenGoal(goal).firstMatch(of: #/.*\b(?:in|into|using|via) (?:the )?([\p{L}\p{N} -]{2,65}?)(?: app)?$/#)
+        else { return false }
+        let wanted = phrase.1.filter { $0 != " " }
+        return NSWorkspace.shared.runningApplications.contains { app in
+            guard app.activationPolicy == .regular, let id = app.bundleIdentifier, id != current else { return false }
+            return [app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent].contains { name in
+                name?.lowercased().filter { $0 != " " } == wanted
+            }
+        }
+    }
+
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
     static func appToLaunch(_ goal: String, installed: @autoclosure () -> [URL]) -> URL? {
-        if goal.hasPrefix("go to "), let browser = AppTools.browser(called: String(goal.dropFirst(6))) { return browser }
-        guard let wanted = appName(in: goal) else { return nil }
+        let words = spokenGoal(goal)
+        let going = words.hasPrefix("go to ")
+        guard let wanted = going ? String(words.dropFirst(6)) : appName(in: goal) else { return nil }
         if let browser = AppTools.browser(called: wanted) { return browser }
+        if going, !wanted.contains(" ") || site(in: goal) != nil || wanted.hasPrefix("the ") { return nil }
         let installed = installed()
         func name(_ url: URL) -> String { OnePartial.answer(.appName(url)) { PreparedText.key(url.deletingPathExtension().lastPathComponent) } }
-        if let exact = installed.first(where: { name($0) == wanted }) ?? installed.first(where: { PreparedText.key(shownName($0)) == wanted }) { return exact }
+        var exact = installed.filter { name($0) == wanted }
+        if exact.isEmpty { exact = installed.filter { PreparedText.key(shownName($0)) == wanted } }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
+        if let app = abbreviatedApp(wanted, in: installed) { return app }
+        guard !going else { return nil }
         let ending = installed.filter { name($0).hasSuffix(" " + wanted) }
         return ending.count == 1 ? ending[0] : nil
+    }
+
+    /// “VS Code” keeps the last word. Initials alone also name documents, tabs and controls.
+    static func abbreviatedApp(_ name: String, in installed: [URL]) -> URL? {
+        let words = name.split(separator: " ")
+        guard words.count >= 2, let prefix = words.first, (2...5).contains(prefix.count),
+              prefix.allSatisfy(\.isLetter), let last = words.last, last.count >= 3 else { return nil }
+        let matches = installed.filter { url in
+            let full = url.deletingPathExtension().lastPathComponent.lowercased().split(separator: " ")
+            return full.count == prefix.count + words.count - 1 && full.dropFirst(prefix.count).elementsEqual(words.dropFirst())
+                && full.prefix(prefix.count).compactMap(\.first).elementsEqual(prefix)
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     private static func appName(in goal: String) -> String? {
