@@ -82,7 +82,7 @@ final class AgentCoordinator: ObservableObject {
         var allowsSpeechPlan = false
         var preparedSpeech: VerifiedPlanCompiler.Compiled? = nil
         var earlyLabels: VerifiedAXSession.LabelScan?
-        var named: QuickPick.Choice?
+        var named: (goal: String, choice: QuickPick.Choice)?
         var preparedPlan: PreparedPlan?
         /// What Perry did while the user was still talking, in this window or on the way to it.
         var early: [EarlySteps.Done] = []
@@ -542,6 +542,8 @@ final class AgentCoordinator: ObservableObject {
                   quickPickIsEligible(spatial, thread: thread, threadID: threadID),
                   (try? GuideTargetValidator.requireUnprotected(spatial.observation)) != nil else { return nil }
         } else if !canPrepare { return nil }
+        if let named = spatial?.named, named.goal.utf8.elementsEqual(goal.utf8),
+           named.choice.preparation?.window.hint == target { return named.choice }
         if let command {
             let prepared: VerifiedAXSession.LocalPreparation?
             if let spatial {
@@ -555,8 +557,6 @@ final class AgentCoordinator: ObservableObject {
         }
         guard spatial != nil || thread.turns.isEmpty, let name = QuickPick.literal(goal),
               let app = target.bundleID, !AppTools.isBrowser(app) else { return nil }
-        if let named = spatial?.named, let control = named.target, PreparedText.spokenLabel(control.label) == name,
-           named.preparation?.window.hint == target { return named }
         return try await SharedLook.resolve(name, hint: target, runID: runID)
     }
 
@@ -1132,8 +1132,7 @@ final class AgentCoordinator: ObservableObject {
 
     static func speechPlan(_ spatial: SpatialContext, goal: String) -> VerifiedPlanCompiler.Compiled? {
         guard spatial.allowsSpeechPlan else { return nil }
-        if let prepared = spatial.preparedSpeech, prepared.goal.utf8.elementsEqual(goal.utf8) { return prepared }
-        return VerifiedPlanCompiler.compile(goal)
+        return VerifiedPlanCompiler.compile(goal, reusing: spatial.preparedSpeech)
     }
 
     func prepareSpeechPlan(

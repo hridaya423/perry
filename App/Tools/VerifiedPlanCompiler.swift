@@ -76,6 +76,11 @@ enum VerifiedPlanCompiler {
         return after.expected.dropFirst(before.expected.count).allSatisfy(\.isLetter)
     }
 
+    static func compile(_ goal: String, reusing prepared: Compiled?) -> Compiled? {
+        if let prepared, prepared.goal.utf8.elementsEqual(goal.utf8) { return prepared }
+        return compile(goal)
+    }
+
     static func compile(_ goal: String) -> Compiled? {
         guard let intent = parse(goal), intent.edits.isEmpty || !PreparedText.isSensitive(goal) else { return nil }
         var steps = intent.edits.map { edit -> JSONValue in

@@ -437,6 +437,41 @@ enum QuickPick {
         return PreparedText.spokenLabel(String(match.1))
     }
 
+    /// Keep the control seen during speech. Re-resolving its name at release can hit a replacement.
+    @concurrent static func requested(
+        _ transcript: String, prepared: VerifiedPlanCompiler.Compiled?, hint: ScreenTargetHint,
+        glimpse: Task<VerifiedAXSession.QuickView, Never>, runID: UUID
+    ) async -> Choice? {
+        guard let app = hint.bundleID, !AppTools.isBrowser(app), !Task.isCancelled else { return nil }
+        if let name = literal(transcript) {
+            let view = await glimpse.value
+            return await exact(name, in: view, runID: runID)
+        }
+        if let command = VerifiedPlanCompiler.compile(transcript, reusing: prepared), command.intent.edits.isEmpty,
+           let click = command.intent.click,
+           case .controls(let controls, let session, let window, false) = await glimpse.value,
+           command.intent.isReady(in: controls, spokenLabels: true),
+           let button = controls.first(where: { $0.matches(click.button, spoken: true) }),
+           !PreparedText.isSensitive(button.label), !SpokenSteps.isConsequential(button.label),
+           !Task.isCancelled, !(await session.isPartial), !(await session.isWorking) {
+            return .init(call: command.call, receipt: command.receipt, preparation: .init(
+                window: window, session: session, callID: command.call.id, values: [:], anchor: button
+            ))
+        }
+        let step = spokenGoal(transcript)
+        guard SpokenSteps.movesBetweenScreens(step), languageSupported, eligible(step),
+              !SpokenSteps.takesBack(step), !SpokenSteps(step).pointsAtSomething, !SpokenSteps.isConsequential(step),
+              !opens(step) else { return nil }
+        let view = await glimpse.value
+        guard case .controls(let controls, _, _, false) = view,
+              let index = named(step, in: controls),
+              let choice = await exact(PreparedText.spokenLabel(controls[index].label), in: view, runID: runID),
+              choice.isHarmless(for: step),
+              MenuCommand.meant(step, app: appName(app), in: await MenuCommand.entries(hint.processID)) == nil,
+              !Task.isCancelled else { return nil }
+        return choice
+    }
+
     static func exact(_ name: String, in view: VerifiedAXSession.QuickView, runID: UUID) async -> Choice? {
         guard case .controls(let controls, let session, let window, false) = view,
               let index = controls.firstIndex(where: { PreparedText.spokenLabel($0.label) == name }),

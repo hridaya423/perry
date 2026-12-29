@@ -83,7 +83,8 @@ struct VerifiedPlanTool: ToolExecutor {
             let sent = OSAllocatedUnfairLock(initialState: 0)
             PerfMark.write("plan.begin", runID: runID)
             defer { PerfMark.write("plan.end", runID: runID) }
-            let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, runID: runID, confirmPress: { control in
+            let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, anchored: local?.anchor != nil,
+                                           runID: runID, confirmPress: { control in
                 try await context.checkContinuation()
                 guard await session.confirmsPress(control) else { return false }
                 PerfMark.write("plan.target_proof", runID: runID)

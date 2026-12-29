@@ -434,7 +434,7 @@ final class SFSpeechInput: TalkSpeechInput {
         try Task.checkCancellation()
     }
 
-    var needsLabels: Bool { plan.hasCandidate }
+    var needsLabels: Bool { plan.hasCandidate && plan.clickCandidate == nil }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { plan.usable }
 
     var allowsSpeechPlan: Bool { plan.confirmed }
@@ -468,7 +468,7 @@ final class SFSpeechInput: TalkSpeechInput {
         latestTranscript = text
         plan.partial(text)
         dictation.updateClickPrediction(plan.clickCandidate)
-        if plan.hasCandidate { onPlanCandidate?() }
+        if needsLabels { onPlanCandidate?() }
         onHeard?(text)
         if finalization != nil { scheduleSettlement(afterRelease: false) }
     }

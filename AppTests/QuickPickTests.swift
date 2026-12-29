@@ -69,5 +69,20 @@ final class QuickPickTests: XCTestCase {
             let presses = await screen.presses
             XCTAssertEqual(presses, [])
         }
+
+        let click = try XCTUnwrap(VerifiedPlanCompiler.compile("Click Reply and wait for Draft"))
+        let plan = try VerifiedPlan(wire: click.call.arguments)
+        for lost in [[], [control("Reply", enabled: false)]] {
+            let replacement = Screen([.success(lost), .success([control("Reply")]), .success([control("Draft")])])
+            do {
+                _ = try await plan.run(anchored: true, read: { _ in try await replacement.read() },
+                                       perform: { _, button in await replacement.press(button) })
+                XCTFail("The original button is no longer available")
+            } catch let error as VerifiedPlanError {
+                XCTAssertNotNil(error.blockedReason)
+            }
+            let presses = await replacement.presses
+            XCTAssertEqual(presses, [])
+        }
     }
 }

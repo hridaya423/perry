@@ -315,6 +315,7 @@ struct VerifiedPlan: Sendable {
     /// Returns the number of verified steps, which is every step on success. Both closures must honor cancellation.
     func run(
         spokenLabels: Bool = false,
+        anchored: Bool = false,
         runID: UUID? = nil,
         confirmPress: (@Sendable (VerifiedControl) async throws -> Bool)? = nil,
         read: @Sendable (_ valueLabels: Set<String>) async throws -> [VerifiedControl],
@@ -466,9 +467,15 @@ struct VerifiedPlan: Sendable {
                               alternative.map({ visible($0, in: controls).isEmpty }) ?? true else { throw Abort(.expectationAlreadyPresent) }
                         let matches = visible(label, in: controls)
                         guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
-                        guard let control = matches.first else { return .pending(.labelMissing) }
+                        guard let control = matches.first else {
+                            if anchored { throw Abort(.labelMissing) }
+                            return .pending(.labelMissing)
+                        }
                         guard control.role == "AXButton" else { throw Abort(.wrongRole) }
-                        guard control.enabled else { return .pending(.disabled) }
+                        guard control.enabled else {
+                            if anchored { throw Abort(.disabled) }
+                            return .pending(.disabled)
+                        }
                         return .done(control)
                     }
                     try await act(.click, button)
@@ -529,11 +536,11 @@ struct VerifiedPlan: Sendable {
             return verified
         } catch let abort as Abort {
             var failure = VerifiedPlanError(reason: abort.reason, step: index, verified: verified, possibleSideEffect: acted, detail: nil)
-            if isQuickPress, !failure.needsReconciliation {
+            if isQuickPress || anchored, !failure.needsReconciliation {
                 switch abort.reason {
                 case .labelAmbiguous: failure.blockedReason = QuickPick.Blocked.ambiguous.rawValue
                 case .disabled: failure.blockedReason = QuickPick.Blocked.disabled.rawValue
-                case .labelMissing, .wrongRole, .readFailed, .actionFailed, .planTimedOut:
+                case .labelMissing, .wrongRole, .readFailed, .actionFailed, .planTimedOut, .expectationAlreadyPresent:
                     failure.blockedReason = QuickPick.Blocked.changed.rawValue
                 default: break
                 }

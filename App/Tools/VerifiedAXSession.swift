@@ -170,7 +170,7 @@ actor VerifiedAXSession {
         guard !isPartial else { throw Failure.ambiguousWindow }
         if let anchor {
             // A different button can inherit the same title between hearing the command and dispatch.
-            guard let original, original.control == anchor, held.values.contains(where: {
+            guard !isDialog, !isWorking, let original, original.control == anchor, held.values.contains(where: {
                 $0.control.label == anchor.label && $0.control.role == anchor.role &&
                 Self.near($0.control.frame, anchor.frame) && CFEqual(original.element, $0.element)
             }) else { return [] }

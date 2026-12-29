@@ -637,15 +637,6 @@ final class TalkSession: ObservableObject {
         marks.clearPreview()
     }
 
-    /// A single named control goes through the regular saved turn and its live preflight.
-    /// Keep early lookup for a menu, launch or the remaining steps of a longer command.
-    private func namedTarget(_ transcript: String, hint: ScreenTargetHint, runID: UUID) async -> QuickPick.Choice? {
-        guard !isAlwaysOn, early.done.isEmpty, captureHint == hint, let app = hint.bundleID, !AppTools.isBrowser(app),
-              !services.hasSteerableTasks(), services.circledArea() == nil, let name = QuickPick.literal(transcript),
-              let view = await glimpseTask?.value, !Task.isCancelled else { return nil }
-        return await QuickPick.exact(name, in: view, runID: runID)
-    }
-
     private func actOnTheRest(of transcript: String) async -> Bool {
         let spoken = SpokenSteps(transcript)
         guard !planningInBrowser(transcript), let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
@@ -841,7 +832,11 @@ final class TalkSession: ObservableObject {
             var named: QuickPick.Choice?
             if allowsSpeechPlan, guide == nil {
                 let before = early.done.count
-                named = await namedTarget(transcript, hint: hint, runID: runID)
+                if !isAlwaysOn, early.done.isEmpty, captureHint == hint, let glimpseTask,
+                   !services.hasSteerableTasks(), services.circledArea() == nil {
+                    named = await QuickPick.requested(transcript, prepared: preparedSpeech, hint: hint, glimpse: glimpseTask, runID: runID)
+                    try Task.checkCancellation()
+                }
                 if named == nil { isDone = await actOnTheRest(of: transcript) }
                 try Task.checkCancellation()
                 if !isDone {
@@ -895,9 +890,9 @@ final class TalkSession: ObservableObject {
                 spatial.preparedSpeech = preparedSpeech
                 if hint == pinned {
                     labelProbe?.cancel()
-                    spatial.named = named
+                    spatial.named = named.map { (transcript, $0) }
                     spatial.earlyLabels = scannedLabels
-                    if let prepare = services.preparePlan, VerifiedPlanTool.enabled, spatial.circledArea == nil,
+                    if named == nil, let prepare = services.preparePlan, VerifiedPlanTool.enabled, spatial.circledArea == nil,
                        pinned.processID != nil, pinned.windowID != nil, spatial.target == pinned,
                        let command = AgentCoordinator.speechPlan(spatial, goal: transcript),
                        scannedLabels?.isFresh != true {
