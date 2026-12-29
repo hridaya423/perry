@@ -29,3 +29,9 @@ all = { level = "deny", priority = -1 }
 
 [workspace.metadata.blaze.sandbox]
 unsandboxed-build-scripts = ["ort-sys", "sherpa-onnx-sys"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
