@@ -82,6 +82,7 @@ final class AgentCoordinator: ObservableObject {
         var allowsSpeechPlan = false
         var preparedSpeech: VerifiedPlanCompiler.Compiled? = nil
         var earlyLabels: VerifiedAXSession.LabelScan?
+        var named: QuickPick.Choice?
         var preparedPlan: PreparedPlan?
         /// What Perry did while the user was still talking, in this window or on the way to it.
         var early: [EarlySteps.Done] = []
@@ -479,6 +480,9 @@ final class AgentCoordinator: ObservableObject {
             try await body(thread, turn)
         } catch is CancellationError {
             turn.finish = .interrupted
+        } catch let blocked as QuickPick.Blocked {
+            PerfMark.write("agent.target_blocked", runID: runID)
+            turn.finish = .failed(blocked.rawValue)
         } catch {
             turn.finish = .providerError(error.localizedDescription)
         }
@@ -529,7 +533,7 @@ final class AgentCoordinator: ObservableObject {
     private func localAction(
         _ goal: String, command: VerifiedPlanCompiler.Compiled?, target: ScreenTargetHint,
         spatial: SpatialContext?, canPrepare: Bool, thread: PerryThread, threadID: UUID, runID: UUID
-    ) async -> QuickPick.Choice? {
+    ) async throws -> QuickPick.Choice? {
         guard !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil,
               target.processID != nil, target.windowID != nil else { return nil }
         if let spatial {
@@ -550,7 +554,9 @@ final class AgentCoordinator: ObservableObject {
         }
         guard spatial != nil || thread.turns.isEmpty, let name = QuickPick.literal(goal),
               let app = target.bundleID, !AppTools.isBrowser(app) else { return nil }
-        return await SharedLook.named(name, hint: target, runID: runID)
+        if let named = spatial?.named, let control = named.target, PreparedText.spokenLabel(control.label) == name,
+           named.preparation?.window.hint == target { return named }
+        return try await SharedLook.resolve(name, hint: target, runID: runID)
     }
 
     private func recoverLocalTurn(
@@ -632,7 +638,7 @@ final class AgentCoordinator: ObservableObject {
             && host.spec(named: VerifiedPlanTool.name)?.isOffered(on: .agent) == true
             && host.spec(named: FirstEvidence.toolName)?.isOffered(on: .agent) == true
         let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : spatial.flatMap { Self.speechPlan($0, goal: goal) }
-        if let target, let choice = await localAction(
+        if let target, let choice = try await localAction(
             goal, command: command, target: target, spatial: spatial, canPrepare: canPrepare,
             thread: thread, threadID: threadID, runID: runID
         ), let local = choice.preparation, !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil {

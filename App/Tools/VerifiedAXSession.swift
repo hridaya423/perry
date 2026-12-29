@@ -164,9 +164,17 @@ actor VerifiedAXSession {
         }
     }
 
-    func readForPlan(valueLabels: Set<String>) throws -> [VerifiedControl] {
+    func readForPlan(valueLabels: Set<String>, anchor: VerifiedControl? = nil) throws -> [VerifiedControl] {
+        let original = anchor.flatMap { held[$0.id] }
         let controls = try read(valueLabels: valueLabels, watchForClick: true)
         guard !isPartial else { throw Failure.ambiguousWindow }
+        if let anchor {
+            // A different button can inherit the same title between hearing the command and dispatch.
+            guard let original, original.control == anchor, held.values.contains(where: {
+                $0.control.label == anchor.label && $0.control.role == anchor.role &&
+                Self.near($0.control.frame, anchor.frame) && CFEqual(original.element, $0.element)
+            }) else { return [] }
+        }
         return controls
     }
 
@@ -1231,6 +1239,7 @@ actor VerifiedAXSession {
         let values: [String: String]
         /// Set when the target was found by looking, so the press is checked against pixels instead of a control.
         var seen: WindowEyes.Target?
+        var anchor: VerifiedControl?
     }
 
     struct LabelScan: Sendable {

@@ -13,7 +13,7 @@ enum QuickPick {
         /// A model picked it. A name the user said outright is certain.
         var isPicked = false
         var browserPlan: BrowserPlan?
-        var target: VerifiedControl?
+        var target: VerifiedControl? { preparation?.anchor }
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
@@ -22,6 +22,12 @@ enum QuickPick {
                   case .string(let label) = press[1], case .string(let role) = press[2], !SpokenSteps.isConsequential(label) else { return false }
             return ["AXRadioButton", "AXRow", "AXLink"].contains(role) || (role == "AXButton" && SpokenSteps.movesBetweenScreens(step))
         }
+    }
+
+    enum Blocked: String, Error {
+        case ambiguous = "Several controls have that name. Which one did you mean?"
+        case disabled = "That control is disabled."
+        case changed = "That control changed before I could press it."
     }
 
     enum Answer: Equatable {
@@ -437,7 +443,7 @@ enum QuickPick {
               VerifiedPlan.pressableRoles.contains(controls[index].role),
               !SpokenSteps.isConsequential(controls[index].label),
               !(await session.isPartial), !(await session.isWorking), !Task.isCancelled,
-              let match = choice(index, in: controls, window: window, session: session) else { return nil }
+              let match = choice(index, in: controls, window: window, session: session, anchor: controls[index]) else { return nil }
         PerfMark.write("quick.named", runID: runID)
         return match
     }
@@ -525,9 +531,14 @@ enum QuickPick {
         return choice(index, in: controls, window: window, session: session)
     }
 
-    private static func choice(_ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession) -> Choice? {
+    private static func choice(
+        _ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession,
+        anchor: VerifiedControl? = nil
+    ) -> Choice? {
         guard let (call, receipt) = call(for: index, in: controls) else { return nil }
-        return Choice(call: call, receipt: receipt, preparation: .init(window: window, session: session, callID: call.id, values: [:]), target: controls[index])
+        return Choice(call: call, receipt: receipt, preparation: .init(
+            window: window, session: session, callID: call.id, values: [:], anchor: anchor
+        ))
     }
 
     enum NameSearch {

@@ -13,10 +13,11 @@ enum SharedLook {
     private static let life: Duration = .milliseconds(250)
     private static let candidateLife: Duration = .seconds(3)
 
-    static func take(_ hint: ScreenTargetHint) async {
-        guard !Task.isCancelled else { return }
+    @discardableResult
+    static func take(_ hint: ScreenTargetHint) async -> VerifiedAXSession.QuickView {
+        guard !Task.isCancelled else { return .unavailable }
         let (read, _) = start(hint, runID: UUID())
-        _ = await read.task.value
+        return await read.task.value
     }
 
     private static func start(_ hint: ScreenTargetHint, runID: UUID) -> (Read, shared: Bool) {
@@ -42,26 +43,32 @@ enum SharedLook {
         }
     }
 
-    static func hasCandidate(_ name: String, hint: ScreenTargetHint, runID: UUID) async -> Bool {
-        guard let read = last.withLock({ $0 }), read.hint == hint, read.revision?.isCurrent == true,
-              !Task.isCancelled, !read.task.isCancelled else { return false }
-        let match = await QuickPick.exact(name, in: read.task.value, runID: runID)
-        return match != nil && read.revision?.isCurrent == true && !read.task.isCancelled
-    }
-
     /// Only a hint for a literal request. The worker always reads every live match again before dispatch.
     @concurrent static func named(_ name: String, hint: ScreenTargetHint, runID: UUID) async -> QuickPick.Choice? {
-        guard !Task.isCancelled else { return nil }
+        try? await resolve(name, hint: hint, runID: runID)
+    }
+
+    @concurrent static func resolve(_ name: String, hint: ScreenTargetHint, runID: UUID) async throws -> QuickPick.Choice? {
+        try Task.checkCancellation()
         let (read, shared) = start(hint, runID: runID)
-        let view = await read.task.value
+        var view = await read.task.value
+        try Task.checkCancellation()
         if !read.task.isCancelled, read.revision?.isCurrent != false,
            let match = await QuickPick.exact(name, in: view, runID: runID) {
             if shared { PerfMark.write("quick.candidate", runID: runID) }
             return match
         }
-        guard shared, !Task.isCancelled else { return nil }
-        discard(read)
-        return await QuickPick.exact(name, in: open(hint, runID: runID), runID: runID)
+        if shared || read.revision?.isCurrent == false || read.task.isCancelled {
+            view = await open(hint, runID: runID)
+            if let match = await QuickPick.exact(name, in: view, runID: runID) { return match }
+        }
+        guard case .controls(let controls, let session, _, false) = view,
+              await session.canReuse(hint, within: life), !(await session.isWorking) else { return nil }
+        let matches = controls.filter { $0.isVisible && PreparedText.spokenLabel($0.label) == name }
+        guard let first = matches.first(where: { VerifiedPlan.pressableRoles.contains($0.role) }) else { return nil }
+        guard matches.count == 1 else { throw QuickPick.Blocked.ambiguous }
+        guard first.enabled else { throw QuickPick.Blocked.disabled }
+        return nil
     }
 
     @concurrent static func open(_ hint: ScreenTargetHint, runID: UUID) async -> VerifiedAXSession.QuickView {

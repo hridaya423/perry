@@ -2,16 +2,21 @@ import Foundation
 import OSLog
 import PerryCore
 
-/// A dispatched write must be reconciled against the app before anyone can repeat it.
+/// A known block or a possible effect stops the loop before it can try another way.
 public protocol ToolEffectError: Error {
     var needsReconciliation: Bool { get }
+    var blockedReason: String? { get }
+}
+
+public extension ToolEffectError {
+    var blockedReason: String? { nil }
 }
 
 public struct ToolResult: Sendable, Equatable {
     public var callID: String
     public var content: [ModelContentPart]
     public var isError: Bool
-    public internal(set) var needsReconciliation = false
+    private(set) var stopReason: String?
     /// The model has gone on as before after being told that it gets nowhere, so another one may have to take over.
     public var isStuck = false
     /// Nothing more can come of this, whoever goes on. All that is left is to tell the user how it turned out.
@@ -24,8 +29,12 @@ public struct ToolResult: Sendable, Equatable {
     }
 
     public static func unresolved(_ callID: String, _ message: String) -> ToolResult {
-        var result = text(callID, message, isError: true)
-        result.needsReconciliation = true
+        stopped(callID, message, reason: "I sent the action but couldn’t confirm the result. Check the app before trying again.")
+    }
+
+    fileprivate static func stopped(_ id: String, _ message: String, reason: String) -> ToolResult {
+        var result = text(id, message, isError: true)
+        result.stopReason = reason
         return result
     }
 
@@ -260,9 +269,12 @@ public final class PerryToolHost: Sendable {
             return try await ToolContext.$current.withValue(approved) { try await executor.run(call, context: approved) }
         } catch {
             logger.warning("tool \(call.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            var result = ToolResult.text(call.id, "\(call.name) failed: \(error.localizedDescription)", isError: true)
-            result.needsReconciliation = (error as? any ToolEffectError)?.needsReconciliation == true
-            return result
+            let message = "\(call.name) failed: \(error.localizedDescription)"
+            if let effect = error as? any ToolEffectError {
+                if effect.needsReconciliation { return .unresolved(call.id, message) }
+                if let reason = effect.blockedReason { return .stopped(call.id, message, reason: reason) }
+            }
+            return .text(call.id, message, isError: true)
         }
     }
 

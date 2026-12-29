@@ -1080,11 +1080,11 @@ public actor AgentLoop {
         permit.revoke()
         permits[ObjectIdentifier(permit)] = nil
         dispatching -= 1
-        if result.needsReconciliation {
+        if let reason = result.stopReason {
             sink.yield(.toolCallFinished(result))
             try Task.checkCancellation()
             guard !interrupted else { throw CancellationError() }
-            throw ToolExecutionStopped(reason: .failed("I sent the action but couldn’t confirm the result. Check the app before trying again."))
+            throw ToolExecutionStopped(reason: .failed(reason))
         }
         if result.isError, let help = menu?.help(for: call), let fault = PerryToolHost.validate(call.arguments, against: host.spec(named: call.name)?.inputSchema ?? .null) {
             result = .text(call.id, "\(fault)\n\(help)", isError: true)

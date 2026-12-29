@@ -19,7 +19,7 @@ struct VerifiedControl: Sendable, Equatable {
         role == other.role && label == other.label && value == other.value && enabled == other.enabled && frame == other.frame
     }
 
-    fileprivate var isVisible: Bool {
+    var isVisible: Bool {
         !frame.isNull && !frame.isInfinite
             && frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite && frame.size.height.isFinite
             && frame.size.width > 0 && frame.size.height > 0
@@ -52,6 +52,7 @@ struct VerifiedPlanError: ToolEffectError, Equatable, Sendable, CustomStringConv
     let possibleSideEffect: Bool
     var needsReconciliation: Bool { possibleSideEffect || verified > 0 }
     let detail: String?
+    var blockedReason: String? = nil
 
     var description: String {
         let place = step.map { "Plan step index \($0)" } ?? "Plan"
@@ -527,7 +528,17 @@ struct VerifiedPlan: Sendable {
             }
             return verified
         } catch let abort as Abort {
-            throw VerifiedPlanError(reason: abort.reason, step: index, verified: verified, possibleSideEffect: acted, detail: nil)
+            var failure = VerifiedPlanError(reason: abort.reason, step: index, verified: verified, possibleSideEffect: acted, detail: nil)
+            if isQuickPress, !failure.needsReconciliation {
+                switch abort.reason {
+                case .labelAmbiguous: failure.blockedReason = QuickPick.Blocked.ambiguous.rawValue
+                case .disabled: failure.blockedReason = QuickPick.Blocked.disabled.rawValue
+                case .labelMissing, .wrongRole, .readFailed, .actionFailed, .planTimedOut:
+                    failure.blockedReason = QuickPick.Blocked.changed.rawValue
+                default: break
+                }
+            }
+            throw failure
         }
     }
 }

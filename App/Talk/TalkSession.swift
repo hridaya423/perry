@@ -136,7 +136,7 @@ final class TalkSession: ObservableObject {
     private static let bubbleCapacity = 150
     private var input: (any TalkSpeechInput)?
     private var warmTask: Task<Void, Never>?
-    private var glimpseTask: Task<Void, Never>?
+    private var glimpseTask: Task<VerifiedAXSession.QuickView, Never>?
     private var captureTask: Task<GuideObservation, Error>?
     private var captureRevision: WindowRevision?
     private var labelProbe: Task<Void, Never>?
@@ -285,10 +285,10 @@ final class TalkSession: ObservableObject {
         if !heard.isEmpty { speech.onHeard?(heard) }
     }
 
-    private static func lookAhead(_ hint: ScreenTargetHint?) async {
-        guard let hint else { return }
+    private static func lookAhead(_ hint: ScreenTargetHint?) async -> VerifiedAXSession.QuickView {
+        guard let hint else { return .unavailable }
         MenuCommand.take(hint.processID)
-        await SharedLook.take(hint)
+        return await SharedLook.take(hint)
     }
 
     func keyUp() {
@@ -636,15 +636,19 @@ final class TalkSession: ObservableObject {
 
     /// A single named control goes through the regular saved turn and its live preflight.
     /// Keep early lookup for a menu, launch or the remaining steps of a longer command.
-    private func actOnTheRest(of transcript: String, runID: UUID) async -> Bool {
+    private func namedTarget(_ transcript: String, hint: ScreenTargetHint, runID: UUID) async -> QuickPick.Choice? {
+        guard !isAlwaysOn, early.done.isEmpty, captureHint == hint, let app = hint.bundleID, !AppTools.isBrowser(app),
+              !services.hasSteerableTasks(), services.circledArea() == nil, let name = QuickPick.literal(transcript),
+              let view = await glimpseTask?.value, !Task.isCancelled else { return nil }
+        return await QuickPick.exact(name, in: view, runID: runID)
+    }
+
+    private func actOnTheRest(of transcript: String) async -> Bool {
         let spoken = SpokenSteps(transcript)
         guard !planningInBrowser(transcript), let act = services.actEarly, !early.isClosed, !services.hasSteerableTasks(), services.circledArea() == nil,
               spoken.isLiteral, !spoken.pointsAtSomething, !SpokenSteps.takesBack(transcript), captureHint != nil else { return false }
         let left = spoken.remaining(after: early.done.map(\.step))
         guard !left.isEmpty, left.allSatisfy({ !SpokenSteps.isConsequential($0) }) else { return false }
-        if !isAlwaysOn, early.done.isEmpty, left.count == 1, let hint = captureHint,
-           let bundle = hint.bundleID, !AppTools.isBrowser(bundle), let name = QuickPick.literal(transcript),
-           await SharedLook.hasCandidate(name, hint: hint, runID: runID) { return false }
         for step in left {
             guard !Task.isCancelled, !services.hasSteerableTasks(), services.circledArea() == nil else { return false }
             let outcome = await act(step, !early.done.isEmpty)
@@ -827,9 +831,11 @@ final class TalkSession: ObservableObject {
                 }
             }
             var isDone = false
+            var named: QuickPick.Choice?
             if allowsSpeechPlan, guide == nil {
                 let before = early.done.count
-                isDone = await actOnTheRest(of: transcript, runID: runID)
+                named = await namedTarget(transcript, hint: hint, runID: runID)
+                if named == nil { isDone = await actOnTheRest(of: transcript) }
                 try Task.checkCancellation()
                 if !isDone {
                     if early.done.count > before {
@@ -881,6 +887,7 @@ final class TalkSession: ObservableObject {
                 spatial.preparedSpeech = preparedSpeech
                 if hint == pinned {
                     labelProbe?.cancel()
+                    spatial.named = named
                     spatial.earlyLabels = scannedLabels
                     if let prepare = services.preparePlan, VerifiedPlanTool.enabled, spatial.circledArea == nil,
                        pinned.processID != nil, pinned.windowID != nil, spatial.target == pinned,

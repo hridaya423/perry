@@ -93,7 +93,8 @@ struct VerifiedPlanTool: ToolExecutor {
                 do {
                     PerfMark.write("plan.read", runID: runID)
                     defer { PerfMark.write("plan.readback", runID: runID) }
-                    return try await session.readForPlan(valueLabels: valueLabels)
+                    let anchor = sent.withLock { $0 == 0 } ? local?.anchor : nil
+                    return try await session.readForPlan(valueLabels: valueLabels, anchor: anchor)
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("plan.read_failed.\(failure)", runID: runID)
                     throw failure
