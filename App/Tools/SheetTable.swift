@@ -106,17 +106,14 @@ struct SheetTable: Equatable {
 
     static func takes(_ bundleID: String) -> Bool { ["com.apple.iWork.Numbers", "com.apple.Numbers"].contains(bundleID) }
 
-    /// False when Numbers never took it. `texts` are what the window says besides its cells, which includes all of the cell being worked on.
+    /// False when nothing was sent. `texts` are what the window says besides its cells, which includes all of the cell being worked on.
     @MainActor func paste(into pid: pid_t, texts: () async -> [String]) async throws -> Bool {
         guard try await give(to: pid) else { return false }
         // A second click on a cell puts the cursor in it, and then all of the table goes into that one cell.
         let rows = pasted.split(separator: "\n").prefix(2).map { PreparedText.key(String($0)) }
         if rows.count == 2, await texts().map(PreparedText.key).contains(where: { text in rows.allSatisfy(text.contains) }) {
             PerfMark.mark("do.pasted_in_a_cell")
-            _ = Keys.send(Keys.Press(name: "z", flags: CGEventFlags.maskCommand.rawValue), to: pid)
-            _ = Keys.send(Keys.Press(name: "escape", flags: 0), to: pid)
-            await Keys.awaken(pid, within: .seconds(5))
-            guard try await give(to: pid) else { return false }
+            throw Clipboard.Unconfirmed()
         }
         return true
     }

@@ -100,10 +100,10 @@ struct Chase: Sendable {
         let tookOver = OSAllocatedUnfairLock(initialState: false)
         let session = try await PerryReactionEngine().arm(PerryReactionPlan(
             runID: runID, window: PerryReactionWindow(processID: window.processID, windowID: CGWindowID(truncatingIfNeeded: window.windowID)), match: match(in: window.frame.size),
-            policy: PerryReactionPolicy(maxActions: times, expiresAfter: .seconds(max(60, times)), effectDeadline: .seconds(1), mindsOtherApps: false),
+            policy: .chase(times: times),
             consent: {
                 if VerifiedAXSession.userIsPressing { tookOver.withLock { $0 = true } }
-                return allowed.withLock { $0.duration(to: .now) } < .milliseconds(150) && !tookOver.withLock { $0 }
+                return context.allowsDispatch && allowed.withLock { $0.duration(to: .now) } < .milliseconds(150) && !tookOver.withLock { $0 }
             }
         ), inert: true)
         let hits = OSAllocatedUnfairLock(initialState: (count: 0, last: ContinuousClock.now))

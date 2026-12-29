@@ -143,7 +143,9 @@ struct VerifiedPlan: Sendable {
     private enum Step: Sendable, Equatable {
         /// A nil `expectedValue` writes over whatever the fresh read shows, which must be readable and different.
         case setValue(label: String, value: String, expectedValue: String?)
-        case click(label: String, expectLabel: String)
+        case click(label: String, expectLabel: String, alternative: String? = nil)
+        case otherwise(String)
+        case join(String)
         case wait(label: String)
         /// Only Perry's own quick pick may use this. The proof is any visible change, not a named one.
         case press(label: String, role: String)
@@ -168,12 +170,36 @@ struct VerifiedPlan: Sendable {
 
     private var steps: [Step]
     private let timing: Timing
+    private let jumps: [Int: Int]
+    var branches: Bool { !jumps.isEmpty }
 
     init(wire: JSONValue, timing: Timing = .live) throws {
         guard case .object(let root) = wire, root.count == 1, case .array(let rows)? = root["steps"],
               (1...Self.maxSteps).contains(rows.count) else { throw Self.invalid(nil, "expected 1 to 12 steps") }
         steps = try rows.enumerated().map { try Self.parse($1, index: $0) }
         self.timing = timing
+        // Both routes must be complete and forward-only before the first input.
+        var open: [(start: Int, button: String, second: String, split: Int?)] = []
+        var edges: [Int: Int] = [:]
+        for (i, step) in steps.enumerated() {
+            switch step {
+            case .click(let button, _, let second?):
+                open.append((i, button, second, nil))
+            case .otherwise(let label):
+                guard var branch = open.popLast(), branch.second == label, branch.split == nil,
+                      i > branch.start + 1 else { throw Self.invalid(i, "unmatched else") }
+                branch.split = i
+                edges[branch.start] = i + 1
+                open.append(branch)
+            case .join(let label):
+                guard let branch = open.popLast(), branch.button == label,
+                      let split = branch.split, i > split + 1 else { throw Self.invalid(i, "unmatched end") }
+                edges[split] = i + 1
+            default: break
+            }
+        }
+        guard open.isEmpty else { throw Self.invalid(nil, "incomplete branch") }
+        jumps = edges
     }
 
     var count: Int { steps.count }
@@ -206,7 +232,7 @@ struct VerifiedPlan: Sendable {
                   edit.old == nil || expected == edit.old else { return nil }
         }
         if let click = intent.click {
-            guard case .click(let button, let expectLabel)? = steps.last,
+            guard case .click(let button, let expectLabel, nil)? = steps.last,
                   button == click.button, expectLabel == click.expected else { return nil }
         }
         return intent.receipt
@@ -244,6 +270,12 @@ struct VerifiedPlan: Sendable {
             guard !newValue.isEmpty, newValue.utf16.count <= 2000, newValue.rangeOfCharacter(from: .controlCharacters) == nil
             else { throw invalid(index, "expected a non-empty single-line value") }
             return .setValue(label: label, value: newValue, expectedValue: nil)
+        case ("branch", 4):
+            let first = try text(2, label: true), second = try text(3, label: true)
+            guard Set([label, first, second]).count == 3 else { throw invalid(index, "expected distinct outcomes") }
+            return .click(label: label, expectLabel: first, alternative: second)
+        case ("else", 2): return .otherwise(label)
+        case ("end", 2): return .join(label)
         case ("click", 3):
             let expect = try text(2, label: true)
             guard expect != label else { throw invalid(index, "expected a new label") }
@@ -268,6 +300,7 @@ struct VerifiedPlan: Sendable {
         var verified = 0
         var index = 0
         var acted = false
+        var conditions: [(chosen: String, other: String)] = []
         // A successful readback is the next step's preflight. perform revalidates the live control.
         var evidence: [VerifiedControl]?
 
@@ -282,10 +315,15 @@ struct VerifiedPlan: Sendable {
             if acted, case .setValue(let label, _, _) = steps[index] { valueLabels.insert(label) }
             if case .press(let label, _) = steps[index] { valueLabels.insert(label) }
             let start = acted ? index + 1 : index
-            for step in steps[start...] {
-                if case .wait = step { continue }
-                if case .setValue(let label, _, _) = step { valueLabels.insert(label) }
-                break
+            // Until the outcome is known neither alternative may inspect field values.
+            if acted, case .click(_, _, .some) = steps[index] {
+                valueLabels.removeAll()
+            } else {
+                for step in steps[start...] {
+                    if case .wait = step { continue }
+                    if case .setValue(let label, _, _) = step { valueLabels.insert(label) }
+                    break
+                }
             }
             do { return try await read(valueLabels) } catch let error as CancellationError {
                 throw error
@@ -299,6 +337,13 @@ struct VerifiedPlan: Sendable {
         func act(_ action: VerifiedAction, _ control: VerifiedControl) async throws {
             try Task.checkCancellation()
             guard timing.now() < planDeadline else { throw Abort(.planTimedOut) }
+            if let controls = evidence {
+                for condition in conditions {
+                    guard visible(condition.chosen, in: controls).count == 1,
+                          visible(condition.other, in: controls).isEmpty else { throw Abort(.expectationNotReached) }
+                }
+            }
+            conditions.removeAll()
             evidence = nil
             acted = true
             do { try await perform(action, control) } catch let error as CancellationError {
@@ -341,7 +386,10 @@ struct VerifiedPlan: Sendable {
         }
 
         do {
-            for (position, step) in steps.enumerated() {
+            var next = 0
+            while next < steps.count {
+                let position = next, step = steps[position]
+                next += 1
                 index = position
                 acted = false
                 switch step {
@@ -395,9 +443,15 @@ struct VerifiedPlan: Sendable {
                     } catch let abort as Abort where runs && abort.leftWindow && position == steps.count - 1 {
                         evidence = nil
                     }
-                case .click(let label, let expectLabel):
+                case .otherwise:
+                    guard let join = jumps[position] else { throw Abort(.invalidPlan) }
+                    next = join
+                    continue
+                case .join: continue
+                case .click(let label, let expectLabel, let alternative):
                     let button = try await poll { controls -> Poll<VerifiedControl> in
-                        guard visible(expectLabel, in: controls).isEmpty else { throw Abort(.expectationAlreadyPresent) }
+                        guard visible(expectLabel, in: controls).isEmpty,
+                              alternative.map({ visible($0, in: controls).isEmpty }) ?? true else { throw Abort(.expectationAlreadyPresent) }
                         let matches = visible(label, in: controls)
                         guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
                         guard let control = matches.first else { return .pending(.labelMissing) }
@@ -406,10 +460,17 @@ struct VerifiedPlan: Sendable {
                         return .done(control)
                     }
                     try await act(.click, button)
-                    try await poll(afterPress: true) { controls -> Poll<Void> in
-                        let matches = visible(expectLabel, in: controls)
-                        guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
-                        return matches.isEmpty ? .pending(.expectationNotReached) : .done(())
+                    let first = try await poll(afterPress: true) { controls -> Poll<Bool> in
+                        let a = visible(expectLabel, in: controls).count
+                        let b = alternative.map { visible($0, in: controls).count } ?? 0
+                        guard a + b <= 1 else { throw Abort(.labelAmbiguous) }
+                        return a + b == 0 ? .pending(.expectationNotReached) : .done(a == 1)
+                    }
+                    if let alternative, let second = jumps[position] {
+                        if !first { next = second }
+                        conditions.append(first ? (expectLabel, alternative) : (alternative, expectLabel))
+                        // Fetch values only from the selected branch, never the losing branch.
+                        evidence = nil
                     }
                 case .press(let label, let role):
                     var before: [VerifiedControl] = []

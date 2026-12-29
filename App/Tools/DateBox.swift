@@ -164,7 +164,7 @@ struct DateBox {
     func set(_ words: DateWords) {
         for piece in pieces where piece.shows.date && words.hasDate || piece.shows.time && words.hasTime {
             guard let old = AXQuery.raw(piece.element, kAXValueAttribute) as? Date, let date = words.date(from: old) else { continue }
-            AXUIElementSetAttributeValue(piece.element, kAXValueAttribute as CFString, date as CFDate)
+            InputDispatch.set(piece.element, kAXValueAttribute as CFString, date as CFDate)
         }
     }
 
