@@ -1,4 +1,5 @@
 import AppKit
+import AVFAudio
 import CoreMedia
 import ScreenCaptureKit
 
@@ -11,7 +12,11 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
 
     private struct State {
-        var windowID: Int64, processID: pid_t
+        var target: ScreenWindowTarget
+        var windowID: Int64 { target.windowID }
+        var processID: pid_t { target.processID }
+        var validFrom: UInt64 = 0
+        var delivery: (runID: UUID, sent: UInt64)?
         /// Counts what it was pointed at. Until macOS has followed, frames can still be of the last window.
         var aim = 0, isTurning = false, isBusy = false
         var frame: Frame?
@@ -53,6 +58,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     static let idleLimit: Duration = .seconds(5)
 
     private let lock = NSLock()
+    private let frames = SurfaceChanges()
     private var state: State
     private let listeners = NSHashTable<AXAppChangeMonitor>.weakObjects()
 
@@ -70,17 +76,43 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             defer { if detach { listeners.removeAllObjects() } }
             return listeners.allObjects
         }
+        frames.signal()
+        WindowRevision.changed(pid: lock.withLock { state.processID })
         for listener in waiting { listener.noteSignal() }
     }
 
     private init(_ target: ScreenWindowTarget, _ shape: Shape, _ filter: SCContentFilter) {
-        state = State(windowID: target.windowID, processID: target.processID, shape: shape, filter: filter)
+        state = State(target: target, shape: shape, filter: filter)
     }
 
     /// The feed of this window at its present size, once it has shown something.
     static func live(for target: ScreenWindowTarget) -> WindowFeed? {
         guard let feed = current.withLock({ running }), feed.shows(target), feed.lock.withLock({ !feed.state.isOver && feed.state.frame != nil }) else { return nil }
         return feed
+    }
+
+    /// The first different window frame after dispatch is a latency witness, never a tool receipt.
+    static func watchDelivery(in target: ScreenWindowTarget, runID: UUID) {
+        guard PerfMark.isRecording else { return }
+        guard let feed = current.withLock({ running }), feed.lock.withLock({
+            guard feed.state.target == target, !feed.state.isOver, feed.state.frame != nil else { return false }
+            feed.state.delivery = (runID, mach_absolute_time())
+            return true
+        }) else { PerfMark.write("plan.no_frame_source", runID: runID); return }
+        PerfMark.write("plan.frame_armed", runID: runID)
+    }
+
+    static func waitForFrame(of target: ScreenWindowTarget, within limit: Duration) async {
+        guard let feed = current.withLock({ running }) else { return }
+        let mark = feed.frames.revision
+        guard feed.lock.withLock({ feed.state.target == target && !feed.state.isOver && feed.state.frame == nil }) else { return }
+        await feed.frames.wait(after: mark, within: limit)
+    }
+
+    var frameRevision: Int { frames.revision }
+
+    func waitForDraw(after mark: Int, within limit: Duration) async {
+        await frames.wait(after: mark, within: limit)
     }
 
     var hasPieces: Bool { lock.withLock { state.shape.source != nil } }
@@ -124,9 +156,8 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
 
     private func shows(_ target: ScreenWindowTarget) -> Bool {
-        let (shape, windowID, pid) = lock.withLock { (state.shape, state.windowID, state.processID) }, tolerance = WindowCamera.sizeTolerance
-        return windowID == target.windowID && pid == target.processID && abs(shape.size.width - target.width) <= tolerance && abs(shape.size.height - target.height) <= tolerance
-            && (shape.source == nil || (abs(shape.origin.x - target.x) <= tolerance && abs(shape.origin.y - target.y) <= tolerance && !hasStranger(over: target, besides: shape.others)))
+        let (shape, actual) = lock.withLock { (state.shape, state.target) }
+        return actual == target && (shape.source == nil || !hasStranger(over: target, besides: shape.others))
     }
 
     private func hasStranger(over target: ScreenWindowTarget, besides others: Set<pid_t>) -> Bool {
@@ -141,10 +172,11 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// A window that is opening changes size on the way, and a second capture would take as long to start as the first. False when this one is over.
     private func turn(to target: ScreenWindowTarget, _ shape: Shape, _ filter: SCContentFilter) -> Bool {
         let (isOver, stream) = lock.withLock { () -> (Bool, SCStream?) in
-            guard !state.isOver, state.windowID != target.windowID || state.processID != target.processID || state.shape != shape else { return (state.isOver, nil) }
+            guard !state.isOver, state.target != target || state.shape != shape else { return (state.isOver, nil) }
             PerfMark.mark(state.windowID != target.windowID ? "feed.turned" : shape.source == nil ? "feed.resized" : "feed.pieces")
-            (state.windowID, state.processID, state.shape, state.filter) = (target.windowID, target.processID, shape, filter)
+            (state.target, state.shape, state.filter) = (target, shape, filter)
             (state.frame, state.image, state.small, state.isTurning, state.usedAt) = (nil, nil, nil, true, .now)
+            state.delivery = nil
             state.aim += 1
             return (false, state.isBusy ? nil : state.stream)
         }
@@ -166,6 +198,8 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             } catch { return end() }
             let isDone = lock.withLock {
                 guard state.aim == aim else { return false }
+                // Frames queued before the retarget can be exactly the size of the new window.
+                state.validFrom = mach_absolute_time()
                 (state.isTurning, state.isBusy) = (false, false)
                 return true
             }
@@ -197,7 +231,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     private func end() {
         let stream = lock.withLock { () -> SCStream? in
-            defer { state = State(windowID: state.windowID, processID: state.processID, isOver: true, shape: state.shape, filter: state.filter) }
+            defer { state = State(target: state.target, isOver: true, shape: state.shape, filter: state.filter) }
             return state.stream
         }
         notify(detach: true)
@@ -209,24 +243,33 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     var lastDrawn: ContinuousClock.Instant? { lock.withLock { state.frame?.arrived } }
 
     /// The window as it was last drawn, and when that was.
-    var newest: (image: CGImage, drawn: ContinuousClock.Instant)? {
-        lock.withLock {
-            guard let frame = state.frame else { return nil }
+    func image(for target: ScreenWindowTarget) -> CGImage? {
+        let (frame, image) = lock.withLock {
+            guard state.target == target else { return (nil as Frame?, nil as CGImage?) }
             state.usedAt = .now
-            if state.image == nil { state.image = Self.copy(frame.pixels) }
-            return state.image.map { ($0, frame.arrived) }
+            return (state.frame, state.image)
+        }
+        guard image == nil, let frame, let made = Self.copy(frame.pixels) else { return image }
+        return lock.withLock {
+            guard state.target == target, state.frame?.arrived == frame.arrived else { return nil }
+            state.image = made
+            return made
         }
     }
 
     /// The same, small and grey, for telling whether anything changed.
-    var newestPixels: WindowEyes.Pixels? {
+    func pixels(for target: ScreenWindowTarget) -> WindowEyes.Pixels? {
         let (frame, small) = lock.withLock {
+            guard state.target == target else { return (nil as Frame?, nil as WindowEyes.Pixels?) }
             state.usedAt = .now
             return (state.frame, state.small)
         }
         guard small == nil, let frame, let made = WindowEyes.Pixels(frame.pixels) else { return small }
-        lock.withLock { if state.frame?.arrived == frame.arrived { state.small = made } }
-        return made
+        return lock.withLock {
+            guard state.target == target, state.frame?.arrived == frame.arrived else { return nil }
+            state.small = made
+            return made
+        }
     }
 
     /// The buffer goes back to macOS, which has only a few.
@@ -253,12 +296,25 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
             // Frames cut from a whole display keep coming while anything on it moves, whether or not this window does.
             if let last = lock.withLock({ state.frame?.pixels }), Self.isSame(last, pixels) { return }
+            let displayed = attachments.first?[.displayTime] as? UInt64 ?? 0
+            var witness: UUID?
             let isFirst: Bool? = lock.withLock {
-                guard !state.isOver, !state.isTurning, CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return nil }
+                guard !state.isOver, !state.isTurning,
+                      displayed >= state.validFrom,
+                      CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return nil }
+                if let pending = state.delivery, displayed >= pending.sent {
+                    witness = pending.runID
+                    state.delivery = nil
+                }
                 defer { (state.frame, state.image, state.small) = (Frame(pixels: pixels, arrived: .now), nil, nil) }
                 return state.frame == nil
             }
             guard let isFirst else { return }
+            if let witness {
+                let stamp = UInt64(AVAudioTime.seconds(forHostTime: displayed) * 1e9)
+                PerfMark.display("plan.frame", runID: witness, presentationNS: stamp)
+                PerfMark.write("plan.frame_received", runID: witness)
+            }
             notify()
             if isFirst { PerfMark.mark("feed.live") }
         case .blank, .suspended:

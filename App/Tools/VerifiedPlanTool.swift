@@ -86,7 +86,7 @@ struct VerifiedPlanTool: ToolExecutor {
             let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, read: { valueLabels in
                 try await context.checkContinuation()
                 do {
-                    return try await session.read(valueLabels: valueLabels, watchForClick: true)
+                    return try await session.readForPlan(valueLabels: valueLabels)
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("plan.read_failed.\(failure)", runID: runID)
                     throw failure
@@ -95,7 +95,7 @@ struct VerifiedPlanTool: ToolExecutor {
                 try await context.checkContinuation()
                 PerfMark.write("plan.perform", runID: runID)
                 let undo = AppUndoCapture.planStep(action, control, pid: target.processID)
-                do { try await session.perform(action, control) } catch {
+                do { try await session.perform(action, control, runID: runID) } catch {
                     PerfMark.write("plan.perform_failed.\(error as? VerifiedAXSession.Failure ?? .cancelled)", runID: runID)
                     // The app only turns down what it was sent. Every other failure comes before that.
                     if let failure = error as? VerifiedAXSession.Failure, failure != .rejected { throw NothingSent() }

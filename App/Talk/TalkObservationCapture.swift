@@ -31,11 +31,8 @@ final class TalkObservationCapture {
                         hint: hint,
                         pointerAXPoint: PointerTraceRecorder.mouseLocationInAXSpace(),
                         targetStore: targetStore
-                    ).observe()
+                    ).observeElements()
                     PerfMark.mark("talk.capture_local")
-                    if observation.screenshotData == nil {
-                        PerfMark.mark("talk.capture_no_screenshot")
-                    }
                     PerfMark.mark("capture.done")
                     return observation
                 } catch {

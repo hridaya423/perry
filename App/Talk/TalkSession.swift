@@ -25,8 +25,8 @@ enum TalkCaptureFreshness {
     /// A capture made while the user spoke is reused only if it is of the target still pinned and is recent enough.
     static func isUsable(processID: Int32?, windowID: Int64?, hint: ScreenTargetHint, age: TimeInterval) -> Bool {
         if age > maximumAge { return false }
-        if let expected = hint.processID, let actual = processID, expected != actual { return false }
-        if let expected = hint.windowID, let actual = windowID, expected != actual { return false }
+        if let expected = hint.processID, processID != expected { return false }
+        if let expected = hint.windowID, windowID != expected { return false }
         return true
     }
 }
@@ -55,6 +55,7 @@ final class TalkSession: ObservableObject {
         var makeInput: () -> any TalkSpeechInput
         var output: any TalkSpeechOutput
         var capture: () async throws -> GuideObservation
+        var picture: (@Sendable (GuideObservation) async -> GuideObservation)?
         var acceptInput: (String, UUID?, TalkContextKey?) -> HomeController.AcceptedInput
         var targetHint: () -> ScreenTargetHint = { ScreenTargetHint() }
         var circledArea: () -> CGRect? = { nil }
@@ -134,6 +135,7 @@ final class TalkSession: ObservableObject {
     private var input: (any TalkSpeechInput)?
     private var warmTask: Task<Void, Never>?
     private var captureTask: Task<GuideObservation, Error>?
+    private var captureRevision: WindowRevision?
     private var labelProbe: Task<Void, Never>?
     private var rehearsal: Task<Void, Never>?
     private var rehearsing = ""
@@ -275,6 +277,7 @@ final class TalkSession: ObservableObject {
         }
         captureHint = services.targetHint()
         captureStartedAt = services.now()
+        captureRevision = captureHint?.processID.map { WindowRevision(pid: $0) }
         captureTask = Task { @MainActor in try await services.capture() }
         warmTask = Task { @MainActor [captureHint] in
             async let glimpse: Void = Self.lookAhead(captureHint)
@@ -288,7 +291,7 @@ final class TalkSession: ObservableObject {
     private static func lookAhead(_ hint: ScreenTargetHint?) async {
         guard let hint else { return }
         MenuCommand.take(hint.processID)
-        await WindowEyes.prepare(hint)
+        await SharedLook.take(hint)
     }
 
     func keyUp() {
@@ -345,6 +348,7 @@ final class TalkSession: ObservableObject {
         forgetEarlySteps()
         captureHint = nil
         captureStartedAt = nil
+        captureRevision = nil
         turnTask?.cancel()
         turnTask = nil
         warmTask?.cancel()
@@ -412,6 +416,11 @@ final class TalkSession: ObservableObject {
         let goal = done.isEmpty ? heard : SpokenSteps.joined(SpokenSteps(heard).remaining(after: done))
         let key = SpokenNumbers.rehearsalKey(goal)
         // The slower recognizer repeats words the faster one already sent.
+        if !browser, QuickPick.literal(goal) != nil || VerifiedPlanCompiler.compile(goal) != nil {
+            planTask?.cancel()
+            services.discardAhead?()
+            return
+        }
         let canPlan = browser || OnePlan.eligible(goal)
         let canAsk = !isFinal && services.askAhead != nil && !SpokenSteps.saysNothingYet(goal) && AgentCoordinator.canAskAhead(goal)
         guard key.contains(" "), isFinal || (!planned.hasPrefix(key) && plans < Self.maxPlans), canPlan || canAsk,
@@ -445,7 +454,9 @@ final class TalkSession: ObservableObject {
             if self?.isAlwaysOn == true { try? await Task.sleep(for: Self.thoughtTime, tolerance: .zero) }
             guard canAsk, let self, !Task.isCancelled, input?.isPausing == true, asks < Self.maxAsks else { return }
             asks += 1
-            await services.askAhead?(heard, early.done, observation) { [weak self] in
+            let prepared = await services.picture?(observation) ?? observation
+            guard !Task.isCancelled, services.targetHint() == pinned, input?.isPausing == true else { return }
+            await services.askAhead?(heard, early.done, prepared) { [weak self] in
                 guard let self else { return false }
                 return asks == 1 && !isAlwaysOn && phase == .listening && input?.isPausing == true
                     && services.targetHint() == pinned && services.circledArea() == nil && !services.hasSteerableTasks()
@@ -591,6 +602,7 @@ final class TalkSession: ObservableObject {
         services.repin()
         captureHint = services.targetHint()
         captureStartedAt = services.now()
+        captureRevision = captureHint?.processID.map { WindowRevision(pid: $0) }
         captureTask?.cancel()
         captureTask = Task { @MainActor [services] in try await services.capture() }
         clearLabelProbe()
@@ -629,14 +641,10 @@ final class TalkSession: ObservableObject {
     private func probeLabels() {
         if scannedLabels?.isFresh == false { clearLabelProbe() }
         guard labelProbe == nil, VerifiedPlanTool.enabled, !services.hasSteerableTasks(), services.circledArea() == nil,
-              let captureTask, let pinned = captureHint else { return }
+              let pinned = captureHint, pinned.processID != nil, pinned.windowID != nil else { return }
         labelProbe = Task { @MainActor [weak self] in
             defer { if !Task.isCancelled { self?.labelProbe = nil } }
-            guard let observation = try? await captureTask.value, !Task.isCancelled,
-                  observation.processID == pinned.processID, observation.windowID == pinned.windowID,
-                  (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
-            let hint = ScreenTargetHint(bundleID: pinned.bundleID, processID: pinned.processID,
-                                        windowID: pinned.windowID, windowTitle: pinned.windowTitle ?? observation.snapshot.windowTitle)
+            let hint = pinned
             let deadline = ContinuousClock.now + .seconds(3)
             while !Task.isCancelled, ContinuousClock.now < deadline, self?.captureHint == pinned {
                 guard let scan = await VerifiedAXSession.scanLabels(hint: hint), !Task.isCancelled else { return }
@@ -644,7 +652,7 @@ final class TalkSession: ObservableObject {
                 guard await scan.changed(within: deadline - .now), !Task.isCancelled else { return }
                 self?.scannedLabels = nil
                 // Coalesce a burst from one layout pass without retaining the old labels.
-                try? await Task.sleep(for: .milliseconds(16))
+                try? await Task.sleep(for: .milliseconds(8), tolerance: .zero)
             }
         }
     }
@@ -748,7 +756,9 @@ final class TalkSession: ObservableObject {
             }
             // With everything done, the picture from before the presses is only a record of what the request was about.
             let taken = isDone ? try? await captureTask?.value : nil
-            let observation = if let taken { taken } else { try await observationForTurn(hint: hint) }
+            let captured = if let taken { taken } else { try await observationForTurn(hint: hint) }
+            let needsPicture = guide != nil || services.circledArea() != nil
+            let observation = needsPicture ? await services.picture?(captured) ?? captured : captured
             PerfMark.write("voice.observed", runID: runID)
             try Task.checkCancellation()
             if observation.screenshotData == nil, !Self.screenAccessNoticeShown, !CGPreflightScreenCaptureAccess() {
@@ -776,6 +786,7 @@ final class TalkSession: ObservableObject {
                 observation: observation, bindings: bindings, skill: services.skill(observation),
                 circledArea: services.circledArea()
             )
+            if !isDone, !needsPicture { spatial.picture = services.picture }
             spatial.early = early.done
             spatial.isAlwaysOn = isAlwaysOn
             spatial.reading = reading
@@ -883,7 +894,7 @@ final class TalkSession: ObservableObject {
             let observation = try await captureTask.value
             self.captureTask = nil
             let age = startedAt.map { self.services.now() - $0 } ?? 0
-            guard TalkCaptureFreshness.isUsable(
+            guard self.captureRevision?.isCurrent != false, TalkCaptureFreshness.isUsable(
                 processID: observation.processID, windowID: observation.windowID, hint: hint, age: age
             ) else {
                 PerfMark.mark("talk.capture_stale")

@@ -89,6 +89,7 @@ final class AgentCoordinator: ObservableObject {
         var isAlwaysOn = false
         /// What the window holds, already being read when all that is left is a question about it.
         var reading: Task<WindowLook.View, Never>?
+        var picture: (@Sendable (GuideObservation) async -> GuideObservation)?
 
         var circledAreaInWindow: CGRect? {
             guard let circledArea, let bounds = observation.windowBounds else { return nil }
@@ -545,7 +546,7 @@ final class AgentCoordinator: ObservableObject {
         }
         guard spatial != nil || thread.turns.isEmpty, let name = QuickPick.literal(goal),
               let app = target.bundleID, !AppTools.isBrowser(app) else { return nil }
-        return await QuickPick.exact(name, in: SharedLook.open(target, runID: runID), runID: runID)
+        return await SharedLook.named(name, hint: target, runID: runID)
     }
 
     private func recoverLocalTurn(
@@ -653,7 +654,11 @@ final class AgentCoordinator: ObservableObject {
         var fitting: Task<FittedImage?, Never>?
         defer { fitting?.cancel() }
         if let spatial {
-            fitting = Task { await Self.fitWindow(spatial.observation) }
+            fitting = Task {
+                let current = await spatial.picture?(spatial.observation) ?? spatial.observation
+                guard !Task.isCancelled else { return nil }
+                return await Self.fitWindow(current)
+            }
             let index = ElementIndex(elements: spatial.observation.observedElements, prefix: observations.restartIDs(runID: runID))
             spatialIndex = index
             observations.store(.init(index: index, window: nil), runID: runID)
@@ -790,8 +795,7 @@ final class AgentCoordinator: ObservableObject {
         }
         if let spatial, let spatialIndex, quick == nil {
             if selected.capabilities.contains(.vision) {
-                if let fitting { spatialImage = await fitting.value }
-                else { spatialImage = await Self.fitWindow(spatial.observation) }
+                spatialImage = await fitting?.value
             } else {
                 fitting?.cancel()
             }
@@ -1120,8 +1124,9 @@ final class AgentCoordinator: ObservableObject {
                 ? candidate : nil
         }
         return Task {
-            if let early, let prepared = await early.preparation.value, prepared.window.hint == target,
-               !Task.isCancelled, !early.preparation.isCancelled {
+            if let early {
+                guard let prepared = await early.preparation.value, prepared.window.hint == target,
+                      !Task.isCancelled, !early.preparation.isCancelled else { return nil }
                 PerfMark.write("plan.prepared_reused", runID: runID)
                 return VerifiedAXSession.LocalPreparation(
                     window: prepared.window, session: prepared.session, callID: command.call.id, values: prepared.values

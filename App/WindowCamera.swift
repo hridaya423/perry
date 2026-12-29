@@ -1,4 +1,5 @@
-import CoreGraphics
+import AppKit
+import os
 import PerryCore
 import ScreenCaptureKit
 
@@ -6,6 +7,12 @@ import ScreenCaptureKit
 /// Asks for no permission it does not already hold.
 struct WindowCamera: @unchecked Sendable {
     static let sizeTolerance = 1.5
+
+    private struct Opening: Sendable {
+        let target: ScreenWindowTarget
+        let task: Task<WindowCamera?, Error>
+    }
+    private static let pending = OSAllocatedUnfairLock<[Opening]>(initialState: [])
 
     let target: ScreenWindowTarget
     private let filter: SCContentFilter?
@@ -25,6 +32,20 @@ struct WindowCamera: @unchecked Sendable {
             guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)) else { throw ScreenError.protectedTarget }
             return WindowCamera(target: target, filter: nil, configuration: SCStreamConfiguration(), feed: feed, hasPieces: feed.hasPieces)
         }
+        guard joinsFeed else { return try await start(target, joinsFeed: false) }
+        let task = pending.withLock { openings in
+            if let opening = openings.first(where: { $0.target == target }) { return opening.task }
+            let task = Task { try await start(target, joinsFeed: true) }
+            openings.append(Opening(target: target, task: task))
+            return task
+        }
+        defer { pending.withLock { $0.removeAll { $0.task == task } } }
+        let camera = try await task.value
+        try Task.checkCancellation()
+        return camera
+    }
+
+    private static func start(_ target: ScreenWindowTarget, joinsFeed: Bool) async throws -> WindowCamera? {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               let window = content.windows.first(where: { $0.windowID == CGWindowID(truncatingIfNeeded: target.windowID) }),
               window.isOnScreen,
@@ -41,7 +62,9 @@ struct WindowCamera: @unchecked Sendable {
         try Task.checkCancellation()
         let (filter, shape) = view(of: window, in: content, alone: !joinsFeed)
         guard shape.width > 0, shape.height > 0 else { return nil }
-        if joinsFeed { WindowFeed.begin(target, filter: filter, shape: shape) }
+        if joinsFeed, VerifiedAXSession.isFrontWindow(pid: target.processID, windowID: target.windowID) {
+            WindowFeed.begin(target, filter: filter, shape: shape)
+        }
         return WindowCamera(target: target, filter: filter, configuration: shape.configuration, feed: nil, hasPieces: shape.source != nil)
     }
 
@@ -75,14 +98,15 @@ struct WindowCamera: @unchecked Sendable {
     var isCurrent: Bool { Self.isShareable(target) }
 
     private static func fed(_ target: ScreenWindowTarget) async throws -> WindowCamera? {
-        for _ in 0..<20 where WindowFeed.live(for: target) == nil { try await Task.sleep(for: .milliseconds(8)) }
+        await WindowFeed.waitForFrame(of: target, within: .milliseconds(160))
+        try Task.checkCancellation()
         guard let camera = try await open(target), camera.feed != nil else { return nil }
         return camera
     }
 
     /// Full size unless a smaller width is given, which the window server scales far faster than a copy could be.
     func shot(width: Int? = nil) async -> CGImage? {
-        if let feed { return Self.isShareable(target) ? feed.newest?.image : nil }
+        if let feed { return live(feed) ? feed.image(for: target) : nil }
         guard let filter else { return nil }
         let settings: SCStreamConfiguration
         if let width, width < configuration.width {
@@ -98,8 +122,24 @@ struct WindowCamera: @unchecked Sendable {
         return image
     }
 
+    var frameRevision: Int? { feed?.frameRevision }
+
+    func waitForDraw(after mark: Int?, within limit: Duration) async throws {
+        if let feed, let mark {
+            await feed.waitForDraw(after: mark, within: limit)
+            try Task.checkCancellation()
+        } else {
+            try await Task.sleep(for: min(limit, .milliseconds(8)), tolerance: .zero)
+        }
+    }
+
+    private func live(_ feed: WindowFeed) -> Bool {
+        !Task.isCancelled && Self.isShareable(target) && WindowFeed.live(for: target) === feed
+            && (feed.hasPieces || !FloatingPiece.hangs(over: target))
+    }
+
     func pixels() async -> WindowEyes.Pixels? {
-        if let feed { return Self.isShareable(target) ? feed.newestPixels : nil }
+        if let feed { return live(feed) ? feed.pixels(for: target) : nil }
         return await shot(width: WindowEyes.Pixels.columns).flatMap(WindowEyes.Pixels.init)
     }
 
@@ -122,13 +162,17 @@ struct WindowCamera: @unchecked Sendable {
         // macOS can go on sending frames in which nothing is new.
         var last = await pixels(), since = ContinuousClock.now
         while ContinuousClock.now < deadline, feed.lastDrawn.map({ $0.duration(to: .now) < quiet }) ?? true {
-            guard (try? await Task.sleep(for: .milliseconds(6))) != nil else { break }
+            let mark = feed.frameRevision
+            let elapsed = feed.lastDrawn?.duration(to: .now) ?? .zero
+            await feed.waitForDraw(after: mark, within: min(deadline - .now, quiet - elapsed))
+            guard !Task.isCancelled else { return nil }
             guard since.duration(to: .now) >= .milliseconds(25) else { continue }
             guard let now = await pixels() else { break }
             if isStill(from: last, to: now) { break }
             (last, since) = (now, .now)
         }
-        return (await shot() ?? image, .now)
+        guard let current = await shot() else { return nil }
+        return (current, .now)
     }
 
     /// The cursor in a document fades in and out for as long as it is there.
@@ -138,7 +182,7 @@ struct WindowCamera: @unchecked Sendable {
     }
 
     /// Windows that opt out of sharing are never read natively.
-    private static func isShareable(_ target: ScreenWindowTarget) -> Bool {
+    static func isShareable(_ target: ScreenWindowTarget) -> Bool {
         guard let id = CGWindowID(exactly: target.windowID),
               let rows = WindowList.copy(.optionIncludingWindow, id),
               let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int64 == target.windowID }),
@@ -149,6 +193,10 @@ struct WindowCamera: @unchecked Sendable {
               abs(frame.minX - target.x) <= sizeTolerance, abs(frame.minY - target.y) <= sizeTolerance,
               abs(frame.width - target.width) <= sizeTolerance, abs(frame.height - target.height) <= sizeTolerance,
               let sharing = row[kCGWindowSharingState as String] as? Int else { return false }
-        return sharing != Int(CGWindowSharingType.none.rawValue)
+        let title = row[kCGWindowName as String] as? String ?? ""
+        return sharing != Int(CGWindowSharingType.none.rawValue) && CGPreflightScreenCaptureAccess()
+            && (target.title.isEmpty || title.isEmpty || target.title == title)
+            && NSRunningApplication(processIdentifier: target.processID)?.bundleIdentifier == target.bundleID
+            && !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: title.isEmpty ? target.title : title))
     }
 }

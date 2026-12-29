@@ -8,6 +8,8 @@ enum PerfMark {
         $0.hasPrefix("/") ? PerformanceMarkerJournal(destination: URL(filePath: $0).appendingPathExtension("markers.jsonl")) : nil
     }
 
+    static var isRecording: Bool { journal != nil }
+
     static func flush() { journal?.flush() }
 
     static func mark(_ name: StaticString, runID: UUID? = nil) {
@@ -21,6 +23,14 @@ enum PerfMark {
 
     static func write(_ name: String, runID: UUID? = nil) {
         journal?.record(name: name, runID: runID, capturedAt: Date())
+    }
+
+    /// A compositor frame can be delivered just before its scheduled display time.
+    static func display(_ name: String, runID: UUID, presentationNS: UInt64) {
+        guard let journal else { return }
+        let delta = (Double(presentationNS) - Double(DispatchTime.now().uptimeNanoseconds)) / 1e9
+        guard (-5...0.25).contains(delta) else { return }
+        journal.record(name: name, runID: runID, capturedAt: Date(timeIntervalSinceNow: delta), uptimeNS: presentationNS)
     }
 
     static func write(_ name: String, runID: UUID, atUptimeNS stamp: UInt64) {

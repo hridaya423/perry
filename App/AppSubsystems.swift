@@ -195,6 +195,7 @@ final class AppSubsystems {
                     fallback: self.talkOutput
                 ),
                 capture: { [unowned self] in try await self.talkCapture.capture() },
+                picture: { await LocalTalkObserver.addingPicture(to: $0) },
                 acceptInput: { [unowned self] in self.homeController.acceptInput($0, threadID: $1, contextKey: $2) },
                 targetHint: { [unowned app = app] in app.guideBridge.guideTargetHint() },
                 circledArea: { [unowned self] in self.spatial.selection?.axRect },

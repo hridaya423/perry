@@ -115,6 +115,8 @@ final class ClickEndpointerTests: XCTestCase {
 final class TalkCaptureFreshnessTests: XCTestCase {
     func testAnotherWindowOrProcessIsRejected() {
         let hint = ScreenTargetHint(processID: 10, windowID: 20)
+        XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: nil, windowID: 20, hint: hint, age: 1))
+        XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: 10, windowID: nil, hint: hint, age: 1))
         XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: 11, windowID: 20, hint: hint, age: 1))
         XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: 10, windowID: 21, hint: hint, age: 1))
     }

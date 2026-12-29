@@ -315,6 +315,8 @@ enum QuickPick {
             await SharedLook.take(hint)
             return
         }
+        if eyes != nil { await WindowEyes.prepare(hint) }
+        guard !Task.isCancelled else { return }
         if let (glimpse, _) = await WindowEyes.prepared(for: hint) {
             if let eyes { await WindowEyes.rehearse(heard, in: glimpse, provider: eyes) }
             return
