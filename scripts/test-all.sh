@@ -99,11 +99,6 @@ guide_in_login_session() {
     return $rc
 }
 
-package_tests() {
-    swift build --build-tests --disable-index-store --package-path "Packages/$1" &&
-        swift test --skip-build --disable-index-store --package-path "Packages/$1"
-}
-
 # xcodebuild test-without-building with a result bundle, printing why anything failed: parallel runs only say which.
 xcode_test() {
     local result="build/$1.xcresult" rc=0
@@ -167,7 +162,7 @@ lane_packages() {
         if [ "$package" = PerryGuide ] && [ -z "${CI:-}" ]; then
             run "$package" guide_in_login_session &
         else
-            run "$package" package_tests "$package" &
+            run "$package" swift test --disable-index-store --package-path "Packages/$package" &
         fi
     done
     wait
