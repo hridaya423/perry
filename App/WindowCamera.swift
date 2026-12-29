@@ -65,11 +65,12 @@ struct WindowCamera: @unchecked Sendable {
         guard shape.width > 0, shape.height > 0 else { return nil }
         if joinsFeed, VerifiedAXSession.isFrontWindow(pid: target.processID, windowID: target.windowID) {
             WindowFeed.begin(target, filter: filter, shape: shape)
-            await WindowFeed.waitForFrame(of: target, within: .milliseconds(1200))
+            await WindowFeed.waitForFrame(of: target, within: .milliseconds(160))
             try Task.checkCancellation()
             if let feed = WindowFeed.live(for: target), feed.hasPieces || !FloatingPiece.hangs(over: target) {
                 return WindowCamera(target: target, filter: nil, configuration: shape.configuration, feed: feed, hasPieces: feed.hasPieces)
             }
+            PerfMark.mark("feed.still_fallback")
         }
         return WindowCamera(target: target, filter: filter, configuration: shape.configuration, feed: nil, hasPieces: shape.source != nil)
     }

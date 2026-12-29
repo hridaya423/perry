@@ -16,6 +16,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         var windowID: Int64 { target.windowID }
         var processID: pid_t { target.processID }
         var validFrom: UInt64 = 0
+        var requestedAt = ContinuousClock.now
         var delivery: (runID: UUID, sent: UInt64)?
         /// Counts what it was pointed at. Until macOS has followed, frames can still be of the last window.
         var aim = 0, isTurning = false, isBusy = false
@@ -105,8 +106,11 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     static func waitForFrame(of target: ScreenWindowTarget, within limit: Duration) async {
         guard let feed = current.withLock({ running }) else { return }
         let mark = feed.frames.revision
-        guard feed.lock.withLock({ feed.state.target == target && !feed.state.isOver && feed.state.frame == nil }) else { return }
-        await feed.frames.wait(after: mark, within: limit)
+        let remaining = feed.lock.withLock { () -> Duration in
+            guard feed.state.target == target, !feed.state.isOver, feed.state.frame == nil else { return .zero }
+            return limit - feed.state.requestedAt.duration(to: .now)
+        }
+        if remaining > .zero { await feed.frames.wait(after: mark, within: remaining) }
     }
 
     var frameRevision: Int { frames.revision }
@@ -176,6 +180,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             (state.target, state.shape, state.filter) = (target, shape, filter)
             (state.frame, state.image, state.small, state.isTurning, state.usedAt) = (nil, nil, nil, true, .now)
             state.delivery = nil
+            state.requestedAt = .now
             state.aim += 1
             return (false, state.isBusy ? nil : state.stream)
         }
@@ -213,6 +218,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "perry.window.feed", qos: .userInteractive))
             try await stream.startCapture()
         } catch {
+            PerfMark.mark("feed.start_failed")
             end()
             return
         }
