@@ -2,7 +2,8 @@
 
 `RunControls.tla` models Pause, Resume and Stop in the Rust foreground controller, for both
 paths (`path` is `"agent"` or `"routine"` in `Init`). `check.sh` runs TLC 1.7.4 (jar pinned by
-SHA-256) once per invariant. It needs a JDK; on the Mac mini put `/opt/homebrew/opt/openjdk/bin`
+SHA-256) once for all six invariants. On a failure or known violation, it checks each rule separately.
+It needs a JDK. On the Mac mini put `/opt/homebrew/opt/openjdk/bin`
 on `PATH`. Evidence: `build/evidence/verification/run-controls/` (853 states, `MaxActions = 3`, 2026-11-12); breaks that restore the pre-fix order and recording, each violating `NoPhantomStep`: `build/evidence/verification/run-controls-phantom-breaks/`; one scratch break per invariant,
 each reported as `CHANGED`: `build/evidence/verification/run-controls-breaks/`.
 

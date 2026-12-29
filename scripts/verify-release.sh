@@ -30,6 +30,7 @@ BUILD_SETTINGS="$(xcodebuild \
   -scheme Perry \
   -configuration Release \
   -arch arm64 \
+  -derivedDataPath "${DERIVED_DATA}" \
   -showBuildSettings \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \

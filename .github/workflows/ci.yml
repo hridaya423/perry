@@ -2,30 +2,69 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  verify:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.scope.outputs.mac }}
+      packages: ${{ steps.scope.outputs.packages }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          sparse-checkout: desktop/verification/run-controls
+
+      - name: Select checks for this revision
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+        run: |
+          mac=true packages=true desktop=true
+          files="$RUNNER_TEMP/changes"
+          if [[ -n "$BASE" ]] && git diff --no-renames --name-only -z "$BASE" HEAD > "$files" && [[ -s "$files" ]]; then
+            mac=false packages=false desktop=false
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                desktop/*) desktop=true ;;
+                docs/*|launch/*|website/*|.github/assets/*|README.md|DESIGN.md|PRD.md|AGENTS.md) ;;
+                App/*|AppTests/*|AppUITests/*|Helpers/*) mac=true ;;
+                Packages/*) mac=true packages=true ;;
+                *) mac=true packages=true desktop=true ;;
+              esac
+            done < "$files"
+          fi
+          printf 'mac=%s\npackages=%s\ndesktop=%s\n' "$mac" "$packages" "$desktop" >> "$GITHUB_OUTPUT"
+
+      - name: Check desktop run controls
+        if: steps.scope.outputs.desktop == 'true'
+        run: ./desktop/verification/run-controls/check.sh
+
+  tests:
+    needs: changes
+    if: needs.changes.outputs.mac != 'false'
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Validate release automation
-        run: |
-          set -euo pipefail
-          ./scripts/test-release-automation.sh
+        run: ./scripts/test-release-automation.sh
 
       - name: Check the agent run controls model
         run: ./verification/agent-run-controls/check.sh
-
-      - name: Validate pinned runtime lock
-        run: |
-          ./scripts/fetch-xcodegen.sh --check-lock
-          ./scripts/verify-sparkle-lock.sh
 
       - name: Require Apple Silicon
         run: |
@@ -37,17 +76,12 @@ jobs:
           ./scripts/fetch-xcodegen.sh --fetch
           echo "$PWD/build/tools/xcodegen/bin" >> "$GITHUB_PATH"
 
-      - name: Verify reproducibility inputs
-        run: |
-          set -euo pipefail
-          ./scripts/generate-release-metadata.sh --check
-          ./scripts/verify-artifact-manifest.sh --check
-
       - name: Run package tests
+        if: needs.changes.outputs.packages != 'false'
         run: |
           set -euo pipefail
           for package in PerryCore PerryRuntimes PerryOverlay PerryGuide; do
-            swift test --package-path "Packages/${package}"
+            swift test --disable-index-store --scratch-path "$RUNNER_TEMP/perry-packages" --package-path "Packages/${package}"
           done
 
       - name: Generate Xcode project
@@ -61,10 +95,36 @@ jobs:
             -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath build/debug \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM=
 
-      - name: Verify Release build
+  release:
+    needs: changes
+    if: needs.changes.outputs.mac != 'false'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install pinned XcodeGen
+        run: ./scripts/fetch-xcodegen.sh --fetch
+
+      - name: Verify Release build and reproducibility inputs
         run: ./scripts/verify-release.sh
+
+  verify:
+    needs: [changes, tests, release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected job
+        env:
+          EXPECTED: ${{ needs.changes.outputs.mac == 'false' && 'skipped' || 'success' }}
+        run: |
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.tests.result }}" = "$EXPECTED"
+          test "${{ needs.release.result }}" = "$EXPECTED"

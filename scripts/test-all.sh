@@ -120,7 +120,18 @@ for f in json.load(sys.stdin)["testFailures"]: print("failed:", f["targetName"],
 }
 
 app_tests() {
-    local only=() class
+    local only=() class generator="${PERRY_XCODEGEN_ROOT:-build/tools/xcodegen}/bin/xcodegen"
+    if [ -x "$generator" ]; then
+        scripts/fetch-xcodegen.sh --check || return 1
+    else
+        generator=xcodegen
+        . scripts/xcodegen.lock
+        if [ "$(xcodegen --version)" != "Version: $XCODEGEN_VERSION" ]; then
+            echo "app-tests: install XcodeGen $XCODEGEN_VERSION with scripts/fetch-xcodegen.sh --fetch" >&2
+            return 1
+        fi
+    fi
+    "$generator" generate --spec project.yml || return 1
     for class in $app_classes; do only+=("-only-testing:PerryTests/$class"); done
     [ "${#only[@]}" -gt 0 ] || only=(-only-testing:PerryTests)
     local started=$SECONDS rc=0
@@ -147,10 +158,16 @@ rerun_alone() {
 }
 
 check_budget() {
-    local over="$LOGS/over.txt" suite reruns=()
+    local over="$LOGS/over.txt" suite failed reruns=()
     rm -f "$over"
     python3 scripts/test-budget.py --over "$over" "$@" && return 0
     [ -s "$over" ] || return 1
+    for failed in "$LOGS"/*.failed; do
+        if [ "$failed" != "$LOGS/test-budget.failed" ]; then
+            echo "test-budget: timing unconfirmed because a suite failed. Retry after fixing the failure."
+            return 0
+        fi
+    done
     echo "== running the slow ones again, alone =="
     mkdir -p "$LOGS/rerun"
     for suite in $(cut -d' ' -f1 "$over" | sort -u); do

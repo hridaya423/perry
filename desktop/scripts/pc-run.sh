@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-system=${1:?usage: pc-run.sh windows|linux <dir> <run> [crate]}
-dir=${2:?usage: pc-run.sh windows|linux <dir> <run> [crate]}
-run=${3:?usage: pc-run.sh windows|linux <dir> <run> [crate]}
+system=${1:?usage: pc-run.sh windows|linux <dir> <run> [crate ...]}
+dir=${2:?usage: pc-run.sh windows|linux <dir> <run> [crate ...]}
+run=${3:?usage: pc-run.sh windows|linux <dir> <run> [crate ...]}
 crate=${4:-}
 bundle=$(cd "$(dirname "$0")" && pwd)
 mode=$(cat "$bundle/mode" 2>/dev/null || echo shared)
@@ -282,7 +282,20 @@ fi
 cd "$src" || exit 1
 prune_target
 scope=(--workspace)
-[ -n "$crate" ] && scope=(-p "$crate")
+if [ -n "$crate" ]; then
+    crates=("${@:4}")
+    scope=()
+    for name in "${crates[@]}"; do scope+=(-p "$name"); done
+fi
+
+includes_crate() {
+    local name
+    [ -n "$crate" ] || return 0
+    for name in "${crates[@]}"; do
+        [ "$name" != "$1" ] || return 0
+    done
+    return 1
+}
 
 step() {
     echo "== $system: $*"
@@ -303,14 +316,14 @@ mkdir -p "$PERRY_LIVE_LOG_DIR"
 live() {
     local suite
     for suite in perry-platform perry-guide; do
-        if [ -z "$crate" ] || [ "$crate" = "$suite" ]; then
+        if includes_crate "$suite"; then
             step bash "crates/$suite/live/run.sh" "$system" || return 1
         fi
     done
-    if [ "$system" = linux ] && { [ -z "$crate" ] || [ "$crate" = perry-platform ]; }; then
+    if [ "$system" = linux ] && includes_crate perry-platform; then
         step bash crates/perry-platform/live/desktop-x11.sh || return 1
     fi
-    if [ "$system" = windows ] && [ -e "$bundle/desktop" ] && { [ -z "$crate" ] || [ "$crate" = perry-platform ]; }; then
+    if [ "$system" = windows ] && [ -e "$bundle/desktop" ] && includes_crate perry-platform; then
         step bash crates/perry-platform/live/desktop-windows.sh || return 1
     fi
 }

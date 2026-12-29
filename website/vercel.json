@@ -1,4 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "cleanUrls": true
+  "cleanUrls": true,
+  "git": {
+    "deploymentEnabled": {
+      "ci/**": false,
+      "compute/**": false,
+      "desktop/**": false,
+      "perry/perf-*": false,
+      "perry/10wh-*": false,
+      "t3/10wh-*": false
+    }
+  }
 }

@@ -17,7 +17,7 @@ REMOTE_ENV='PATH=/opt/homebrew/opt/openjdk/bin:/opt/homebrew/bin:$PATH'
 
 host=""
 for candidate in ${PERRY_MINI_HOST:-mac-mini mac-tailscale}; do
-    if ssh -o BatchMode=yes -o ConnectTimeout=5 "$candidate" true 2>/dev/null; then
+    if remote_xcode="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$candidate" 'xcodebuild -version | sed -n 1p' 2>/dev/null)"; then
         host="$candidate"
         break
     fi
@@ -25,7 +25,6 @@ done
 [ -n "$host" ] || { echo "test-on-mini: the Mac mini is unreachable over ssh (tried mac-mini, mac-tailscale)" >&2; exit 2; }
 
 local_xcode="$(xcodebuild -version | sed -n 1p)"
-remote_xcode="$(ssh "$host" 'xcodebuild -version | sed -n 1p')"
 if [ "$local_xcode" != "$remote_xcode" ]; then
     echo "test-on-mini: the mini has $remote_xcode but this Mac builds with $local_xcode; update the mini's Xcode first" >&2
     exit 2
@@ -34,10 +33,14 @@ ssh "$host" "$REMOTE_ENV java -version >/dev/null 2>&1" \
     || { echo "test-on-mini: the mini has no java for the TLA+ check; run: ssh $host /opt/homebrew/bin/brew install openjdk" >&2; exit 2; }
 
 echo "== sync to $host:$REMOTE_DIR =="
+excludes=(--exclude /desktop/target/)
+if [ "$#" -eq 0 ] || [ "$1" = --quick ]; then
+    excludes+=(--exclude=/{desktop,docs,launch,website,vendor,.audit,.devin,.github/assets}/)
+fi
 # Compare content, not dates: another checkout has other dates, and a new date means a rebuild.
 rsync -rlpz --checksum --delete \
     --exclude build/ --exclude .git/ --exclude .build/ --exclude DerivedData/ --exclude .swiftpm/ \
-    --exclude /desktop/target/ --exclude node_modules/ --exclude .DS_Store --exclude 'Config/*.local.xcconfig' \
+    "${excludes[@]}" --exclude node_modules/ --exclude .DS_Store --exclude 'Config/*.local.xcconfig' \
     ./ "$host:$REMOTE_DIR/"
 
 status=0

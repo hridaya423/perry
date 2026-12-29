@@ -45,12 +45,18 @@ command -v swift >/dev/null 2>&1 || die "swift is required"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/perry-release-metadata.XXXXXX")"
 trap 'rm -rf "${TMP}"' EXIT
 
+set --
 for package in PerryCore PerryRuntimes PerryOverlay PerryGuide; do
-  GRAPH_PATH="${TMP}/${package}.json"
   swift package show-dependencies \
     --package-path "${REPO_ROOT}/Packages/${package}" \
-    --format json > "${GRAPH_PATH}"
+    --format json > "${TMP}/${package}.json" &
+  set -- "$@" "$!"
 done
+failed=0
+for pid do
+  wait "${pid}" || failed=1
+done
+[ "${failed}" -eq 0 ] || die "could not read a Swift package graph"
 
 if [ "${MODE}" = "write" ]; then
   mkdir -p "${OUTPUT_DIR}"
