@@ -185,7 +185,7 @@ final class EnvironmentProbe {
         guard let pid = target.processID, let id = target.windowID, let windows = WindowList.copy([.optionOnScreenOnly]) else { return }
         let top = windows.first { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && layers.contains($0[kCGWindowLayer as String] as? Int ?? -1) && !isAdornment($0) }
         guard (top?[kCGWindowNumber as String] as? NSNumber)?.int64Value != id, let window = focusedWindow(pid), AXQuery.windowID(window) == id else { return }
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        InputDispatch.perform(window, kAXRaiseAction as CFString)
     }
 
     private nonisolated static func focusedWindow(_ pid: pid_t) -> AXUIElement? {

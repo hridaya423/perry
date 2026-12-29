@@ -63,7 +63,8 @@ struct NumbersSheet: ToolExecutor {
 
     @concurrent private static func request(_ call: ToolCall, target: ScreenWindowTarget, context: ToolContext,
                                            snapshot: JSONValue = .null, chosen: [Int] = []) async throws -> JSONValue {
-        let args = JSONValue.array([call.arguments, snapshot, .array(chosen.map { .number(Double($0)) })])
+        let args = JSONValue.array([call.arguments, snapshot, .array(chosen.map { .number(Double($0)) }),
+                                    .string("Perry " + UUID().uuidString)])
         let input = try args.data()
         guard input.count <= 256 * 1024 else { throw WorkspaceFileError("The selected table is too large.") }
         let process = Process(), output = Pipe(), stdin = Pipe()
@@ -102,13 +103,15 @@ struct NumbersSheet: ToolExecutor {
     ObjC.import('Foundation')
     function run() {
         const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
-        const [q, previous, chosen] = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)))
+        const [q, previous, chosen, staging] = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)))
         const app = Application('com.apple.iWork.Numbers')
         const stale = JSON.stringify('stale')
         if (!app.running() || !app.frontmost() || !app.documents.length) return stale
-        const book = app.documents[0], source = book.activeSheet()
-        if (book.name() !== q.document || source.name() !== q.source || book.passwordProtected() ||
-            book.sheets.name().some(n => n.toLowerCase() === q.sheet.toLowerCase())) return stale
+        const id = app.documents[0].id()
+        const book = app.documents.byId(id), source = book.sheets.byName(q.source)
+        const conflicts = () => book.sheets.name().some(n => n.toLowerCase() === q.sheet.toLowerCase())
+        if (book.name() !== q.document || book.activeSheet().name() !== q.source || book.passwordProtected() ||
+            conflicts() || book.sheets.name().includes(staging)) return stale
         const tables = source.tables.whose({name:q.table})()
         if (tables.length !== 1) return stale
         const table = tables[0], selection = table.selectionRange()
@@ -127,11 +130,11 @@ struct NumbersSheet: ToolExecutor {
         const snapshot = [book.id(), source.name(), selection.name(), rows]
         if (!previous) return JSON.stringify(snapshot)
         if (JSON.stringify(snapshot) !== JSON.stringify(previous) || !app.frontmost() ||
-            book.activeSheet().name() !== q.source || table.selectionRange().name() !== previous[2]) return stale
+            app.documents[0].id() !== id || book.activeSheet().name() !== q.source || table.selectionRange().name() !== previous[2]) return stale
         const values = chosen.map(i => rows[i])
-        const sheet = app.Sheet({name:q.sheet})
+        const sheet = app.Sheet({name:staging})
         book.sheets.push(sheet)
-        const created = book.sheets.byName(q.sheet)
+        const created = book.sheets.byName(staging)
         if (created.tables.length > 1) throw Error()
         if (!created.tables.length) created.tables.push(app.Table())
         const out = created.tables[0]
@@ -145,7 +148,10 @@ struct NumbersSheet: ToolExecutor {
             for (let c=0; c<values[r].length; c++) out.rows[r].cells[c].value = values[r][c]
         }
         if (JSON.stringify(read(out)) !== JSON.stringify(values) ||
-            JSON.stringify(read(table)) !== JSON.stringify(previous[3])) throw Error()
+            JSON.stringify(read(table)) !== JSON.stringify(previous[3]) || !app.frontmost() ||
+            app.documents[0].id() !== id || conflicts()) throw Error()
+        created.name = q.sheet
+        if (JSON.stringify(read(book.sheets.byName(q.sheet).tables[0])) !== JSON.stringify(values)) throw Error()
         return JSON.stringify('verified')
     }
     """#
