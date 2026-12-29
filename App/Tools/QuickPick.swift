@@ -280,8 +280,9 @@ enum QuickPick {
     /// A look-alike or a risky control always goes through the normal path, whoever chose it.
     static func call(for index: Int, in controls: [VerifiedControl]) -> (call: ToolCall, receipt: String)? {
         let control = controls[index]
-        guard !PreparedText.isSensitive(control.label), !spokenLabel(control.label).hasPrefix("don't"),
-              controls.filter({ PreparedText.key($0.label) == PreparedText.key(control.label) }).count == 1 else { return nil }
+        let key = spokenLabel(control.label)
+        guard control.enabled, !key.isEmpty, !PreparedText.isSensitive(control.label), !key.hasPrefix("don't"),
+              !controls.indices.contains(where: { $0 != index && spokenLabel(controls[$0].label) == key }) else { return nil }
         let steps = JSONValue.array([.array([.string("press"), .string(control.label), .string(control.role)])])
         let arguments = JSONValue.object(["steps": steps])
         guard (try? VerifiedPlan(wire: arguments)) != nil else { return nil }

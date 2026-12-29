@@ -26,6 +26,7 @@ final class QuickPickTests: XCTestCase {
         XCTAssertEqual(QuickPick.call(for: 0, in: controls)?.receipt, "Clicked Reply.")
         XCTAssertNil(QuickPick.call(for: 1, in: controls))
         XCTAssertNil(QuickPick.call(for: 2, in: controls))
+        XCTAssertNil(QuickPick.call(for: 0, in: [control("Reply"), control("Reply…", enabled: false)]))
     }
 
     private actor Screen {

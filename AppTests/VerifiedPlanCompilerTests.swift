@@ -7,6 +7,8 @@ import XCTest
 
 final class VerifiedPlanCompilerTests: XCTestCase {
     private let accepted: [(goal: String, steps: [[String]], receipt: String)] = [
+        ("Change City from Rome to Oslo", [["set", "City", "Rome", "Oslo"]], "Set one field."),
+        ("Set City to Oslo and Region to West", [["fill", "City", "Oslo"], ["fill", "Region", "West"]], "Set 2 fields."),
         ("Set City to Oslo", [["fill", "City", "Oslo"]], "Set one field."),
         ("set the City field to Oslo.", [["fill", "City", "Oslo"]], "Set one field."),
         (#"Set "First name" to "Ada Lovelace""#, [["fill", "First name", "Ada Lovelace"]], "Set one field."),
@@ -45,6 +47,7 @@ final class VerifiedPlanCompilerTests: XCTestCase {
         let refused: [String] = [
             "", "   ", "Set", "Set City", "Set City to", "Set to Oslo", "Set City Oslo",
             "Set City to Oslo and click Overview and wait for Details",
+            "Set City to Oslo and send to Bob", "Change City to Oslo and City to Rome", "Change Password to oslo",
             "Set City to Oslo if the form is empty", "Set City to Oslo unless it is Rome", "Set City to Oslo please",
             "Set City to Oslo Norway", "Set City to Oslo then Region to East", "Please set City to Oslo",
             "Don't set City to Oslo", "Never set City to Oslo", "Set City to Oslo?", "Set City to Oslo!",
