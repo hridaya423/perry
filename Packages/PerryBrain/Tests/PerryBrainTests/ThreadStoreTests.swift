@@ -130,15 +130,32 @@ final class ThreadStoreTests: XCTestCase {
 
     func testPendingTurnSurvivesRestartAndPreventsAnotherRun() async throws {
         let id = UUID()
-        let thread = try await store().beginTurn(to: id, question: "Rename the selected files")
+        let initial = store()
+        let history = (1...200).map { PerryThread.Turn(question: "Task \($0)", answer: "Saved \($0)") }
+        try await initial.upsert(PerryThread(id: id, turns: history))
+        let input = PerryThread.WaitingInput(text: "Rename the selected files")
+        try await initial.stageInput(input, to: id)
+        let restarted = store()
+        let thread = try await restarted.beginTurn(to: id, question: input.text, runID: input.id, waitingInputID: input.id)
         let reloaded = store()
-        let pending = await reloaded.thread(id: id)?.pendingTurn
+        let current = await reloaded.thread(id: id)
+        XCTAssertEqual(current?.turns.map(\.answer), history.map(\.answer))
+        XCTAssertEqual(current?.waitingInputs?.count, 0)
+        let pending = current?.pendingTurn
         XCTAssertEqual(pending?.id, thread.pendingTurn?.id)
         XCTAssertEqual(pending?.question, thread.pendingTurn?.question)
         do {
             _ = try await reloaded.beginTurn(to: id, question: "Do it again")
             XCTFail("An unreconciled task must not run again")
         } catch ThreadStoreError.unfinishedTurn {}
+        do {
+            _ = try await initial.beginTurn(to: id, question: input.text, runID: input.id, waitingInputID: input.id)
+            XCTFail("An older window started the pending task twice")
+        } catch ThreadStoreError.contextChanged {}
+        try await reloaded.finishTurn(to: id, runID: input.id, answer: "Saved", outcome: .completed)
+        let finished = await store().thread(id: id)
+        XCTAssertNil(finished?.pendingTurn)
+        XCTAssertEqual(finished?.turns.count, history.count + 1)
     }
 
     func testFinishingTurnPersistsOutcomeOnceAndPreservesNewDraft() async throws {

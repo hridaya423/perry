@@ -128,6 +128,7 @@ public actor ThreadStore {
 
     private struct Record: Codable {
         let schemaVersion: Int
+        let revision: UUID?
         let conversation: PerryThread
     }
 
@@ -135,6 +136,58 @@ public actor ThreadStore {
         let schemaVersion: Int?
     }
 
+    // Only stageInput and beginTurn may change these fields without rewriting the history.
+    // A new base revision makes its predecessor's intent inert even if cleanup was interrupted.
+    private struct Intent: Codable {
+        let revision: UUID
+        let title: String
+        let updatedAt: Date
+        let perryID: String?
+        let pendingTurn: PerryThread.PendingTurn?
+        let waitingInputs: [PerryThread.WaitingInput]?
+
+        init(_ thread: PerryThread, revision: UUID) {
+            self.revision = revision
+            title = thread.title
+            updatedAt = thread.updatedAt
+            perryID = thread.perryID
+            pendingTurn = thread.pendingTurn
+            waitingInputs = thread.waitingInputs
+        }
+
+        func restore(into thread: inout PerryThread) {
+            thread.title = title
+            thread.updatedAt = updatedAt
+            thread.perryID = perryID
+            thread.pendingTurn = pendingTurn
+            thread.waitingInputs = waitingInputs
+        }
+    }
+
+    private struct Stamp: Equatable {
+        let inode: UInt64
+        let size: UInt64
+        let modified: Date
+
+        static func read(_ file: URL) throws -> Self? {
+            let info: [FileAttributeKey: Any]
+            do { info = try FileManager.default.attributesOfItem(atPath: file.path) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+            guard info[.type] as? FileAttributeType == .typeRegular,
+                  let inode = info[.systemFileNumber] as? NSNumber, let size = info[.size] as? NSNumber,
+                  let modified = info[.modificationDate] as? Date else { throw ThreadStoreError.unreadableRecord(file) }
+            return Stamp(inode: inode.uint64Value, size: size.uint64Value, modified: modified)
+        }
+    }
+
+    private struct Snapshot {
+        let revision: UUID?
+        let base: Stamp
+        var intent: Stamp?
+    }
+
+    private static let writer = NSLock()
+    private var snapshots: [UUID: Snapshot] = [:]
     private let directory: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -144,7 +197,6 @@ public actor ThreadStore {
     }
     private var issues: [ReadIssue] = []
     private var directoryReadFailed = false
-    private var lastWrite: (id: UUID, bytes: Data)?
 
     private var recall: (id: UUID, index: RecallIndex)?
 
@@ -158,7 +210,7 @@ public actor ThreadStore {
     public func reload() -> [PerryThread] {
         recall = nil
         cache = nil
-        lastWrite = nil
+        snapshots = [:]
         issues = []
         directoryReadFailed = false
         return list()
@@ -238,11 +290,10 @@ public actor ThreadStore {
         }
         let file = directory.appendingPathComponent("\(id.uuidString).json")
         do {
-            let current = try decodeRecord(Data(contentsOf: file))
-            guard current.id == id else { throw ThreadStoreError.unreadableRecord(file) }
-            cache?[id] = current
+            cache?[id] = try load(file)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             cache?[id] = nil
+            snapshots[id] = nil
         } catch {
             _ = reload()
         }
@@ -254,13 +305,16 @@ public actor ThreadStore {
         var waiting = thread.waitingInputs ?? []
         if let existing = waiting.first(where: { $0.id == input.id }) {
             guard existing.text == input.text else { throw ThreadStoreError.runMismatch }
+            try Self.writer.withLock {
+                try checkCurrent(directory.appendingPathComponent("\(id.uuidString).json"), id: id)
+            }
             return
         }
         waiting.append(input)
         thread.waitingInputs = waiting
         if thread.title.isEmpty { thread.title = Self.derivedTitle(from: input.text) }
         thread.updatedAt = Date()
-        _ = try upsert(thread)
+        try saveIntent(thread)
     }
 
     public func restoreWaitingInput(_ inputID: UUID, from id: UUID) throws {
@@ -295,7 +349,8 @@ public actor ThreadStore {
         thread.pendingTurn = PerryThread.PendingTurn(id: runID, question: question)
         if thread.title.isEmpty { thread.title = Self.derivedTitle(from: question) }
         thread.updatedAt = Date()
-        return try upsert(thread)
+        try saveIntent(thread)
+        return thread
     }
 
     public func finishTurn(
@@ -376,15 +431,18 @@ public actor ThreadStore {
     public func delete(id: UUID) throws {
         loadAll()
         if recall?.id == id { recall = nil }
-        if lastWrite?.id == id { lastWrite = nil }
+        Self.writer.lock()
+        defer { Self.writer.unlock() }
+        let file = directory.appendingPathComponent("\(id.uuidString).json")
+        try checkCurrent(file, id: id)
         for version in ["legacy", "v1"] {
             let backup = directory.appendingPathComponent("migration-backups/\(id.uuidString)-\(version).json")
             do { try FileManager.default.removeItem(at: backup) }
             catch let error as CocoaError where error.code == .fileNoSuchFile { }
         }
-        try FileManager.default.removeItem(
-            at: directory.appendingPathComponent("\(id.uuidString).json")
-        )
+        try FileManager.default.removeItem(at: file)
+        snapshots[id] = nil
+        try? FileManager.default.removeItem(at: intentURL(file))
         cache?[id] = nil
     }
 
@@ -427,10 +485,7 @@ public actor ThreadStore {
         }
         for file in files {
             do {
-                let thread = try decodeRecord(Data(contentsOf: file))
-                guard file.deletingPathExtension().lastPathComponent == thread.id.uuidString else {
-                    throw ThreadStoreError.unreadableRecord(file)
-                }
+                let thread = try load(file)
                 loaded[thread.id] = thread
             } catch {
                 issues.append(ReadIssue(file: file, message: error.localizedDescription))
@@ -439,20 +494,61 @@ public actor ThreadStore {
         cache = loaded
     }
 
-    private func decodeRecord(_ data: Data) throws -> PerryThread {
-        guard let version = try decoder.decode(RecordVersion.self, from: data).schemaVersion else {
-            return try decoder.decode(PerryThread.self, from: data)
-        }
-        guard version == 1 || version == 2 else { throw ThreadStoreError.unsupportedVersion(version) }
-        return try decoder.decode(Record.self, from: data).conversation
+    private func intentURL(_ file: URL) -> URL {
+        file.deletingPathExtension().appendingPathExtension("intent")
     }
 
-    private func preservePreviousRecord(at file: URL, id: UUID) throws {
+    private func load(_ file: URL) throws -> PerryThread {
+        try Self.writer.withLock {
+            let data = try Data(contentsOf: file)
+            let record: Record
+            if let version = try decoder.decode(RecordVersion.self, from: data).schemaVersion {
+                guard version == 1 || version == 2 else { throw ThreadStoreError.unsupportedVersion(version) }
+                record = try decoder.decode(Record.self, from: data)
+            } else {
+                record = Record(schemaVersion: 0, revision: nil, conversation: try decoder.decode(PerryThread.self, from: data))
+            }
+            var thread = record.conversation
+            guard file.deletingPathExtension().lastPathComponent == thread.id.uuidString,
+                  let base = try Stamp.read(file) else { throw ThreadStoreError.unreadableRecord(file) }
+            let journal = intentURL(file)
+            let intent = try Stamp.read(journal)
+            if intent != nil {
+                let saved = try decoder.decode(Intent.self, from: Data(contentsOf: journal))
+                if saved.revision == record.revision { saved.restore(into: &thread) }
+            }
+            snapshots[thread.id] = Snapshot(revision: record.schemaVersion == 2 ? record.revision : nil, base: base, intent: intent)
+            return thread
+        }
+    }
+
+    private func checkCurrent(_ file: URL, id: UUID) throws {
+        guard try snapshots[id]?.base == Stamp.read(file),
+              try snapshots[id]?.intent == Stamp.read(intentURL(file)) else { throw ThreadStoreError.contextChanged }
+    }
+
+    private func saveIntent(_ thread: PerryThread) throws {
+        guard let snapshot = snapshots[thread.id], let revision = snapshot.revision,
+              snapshot.base.size >= 16_384 else {
+            try upsert(thread)
+            return
+        }
+        let file = directory.appendingPathComponent("\(thread.id.uuidString).json")
+        let journal = intentURL(file)
+        let data = try encoder.encode(Intent(thread, revision: revision))
+        try Self.writer.withLock {
+            try checkCurrent(file, id: thread.id)
+            try data.write(to: journal, options: .atomic)
+            guard let intent = try Stamp.read(journal) else { throw ThreadStoreError.unreadableRecord(journal) }
+            snapshots[thread.id]?.intent = intent
+        }
+        cache?[thread.id] = thread
+    }
+
+    private func preservePreviousRecord(at file: URL) throws {
         let original: Data
         do { original = try Data(contentsOf: file) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return }
-        if let lastWrite, lastWrite.id == id, lastWrite.bytes == original { return }
-        _ = try decodeRecord(original)
         let version = try decoder.decode(RecordVersion.self, from: original).schemaVersion
         guard version != 2 else { return }
         let backups = directory.appendingPathComponent("migration-backups", isDirectory: true)
@@ -471,9 +567,16 @@ public actor ThreadStore {
             at: directory, withIntermediateDirectories: true
         )
         let file = directory.appendingPathComponent("\(thread.id.uuidString).json")
-        try preservePreviousRecord(at: file, id: thread.id)
-        let data = try encoder.encode(Record(schemaVersion: 2, conversation: thread))
+        let revision = UUID()
+        let data = try encoder.encode(Record(schemaVersion: 2, revision: revision, conversation: thread))
+        Self.writer.lock()
+        defer { Self.writer.unlock() }
+        try checkCurrent(file, id: thread.id)
+        if snapshots[thread.id]?.revision == nil { try preservePreviousRecord(at: file) }
         try data.write(to: file, options: .atomic)
-        lastWrite = data.count <= 1_048_576 ? (thread.id, data) : nil
+        let journal = intentURL(file)
+        if snapshots[thread.id]?.intent != nil { try? FileManager.default.removeItem(at: journal) }
+        guard let base = try Stamp.read(file) else { throw ThreadStoreError.unreadableRecord(file) }
+        snapshots[thread.id] = Snapshot(revision: revision, base: base, intent: try Stamp.read(journal))
     }
 }
