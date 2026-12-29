@@ -812,6 +812,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let browser = chosen ?? atHand, let bundleID = Bundle(url: browser)?.bundleIdentifier else { throw Stopped(reason: "there is no browser to open \(address.absoluteString) in.") }
         try await context.checkContinuation()
         let name = QuickPick.appName(bundleID), title = EnvironmentProbe.frontmostTarget().windowTitle
+        try ToolContext.requireDispatch()
         guard let app = try? await NSWorkspace.shared.open([address], withApplicationAt: browser, configuration: .init()) else { throw Stopped(reason: "\(name) didn't open \(address.absoluteString).") }
         worker.observations.acted(runID: runID)
         SharedLook.forget()
@@ -908,6 +909,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard isThere else { throw Stopped(reason: "there is no file or folder at \(file.path). \(await AppTools.likeIt(file))If the user gave that place, tell them it isn't there. Don't search the whole Mac for it.") }
         guard file.pathExtension == "app" || !AppTools.runsWhenOpened(file, in: chosen) else { throw Stopped(reason: "\(file.lastPathComponent) is a program or script, and opening it would run it. Open the folder it is in instead.") }
         try await context.checkContinuation()
+        try ToolContext.requireDispatch()
         let opened = if let chosen { try? await NSWorkspace.shared.open([file], withApplicationAt: chosen, configuration: .init()) } else { try? await NSWorkspace.shared.open(file, configuration: .init()) }
         guard let app = opened else { throw Stopped(reason: "\(chosen?.deletingPathExtension().lastPathComponent ?? "no app on this Mac") \(chosen == nil ? "opens" : "doesn't open") \(file.lastPathComponent).") }
         worker.observations.acted(runID: runID)

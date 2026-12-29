@@ -276,6 +276,7 @@ struct BrowserTools {
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        try ToolContext.requireDispatch()
         _ = try await NSWorkspace.shared.open([inspectURL], withApplicationAt: appURL, configuration: configuration)
         try await worker.withWorker(runID: run, resources: [.application(browser.bundleID.lowercased())]) { handle in
             let hint = ScreenTargetHint(bundleID: browser.bundleID)

@@ -1,4 +1,5 @@
 import AppKit
+import PerryBrain
 
 /// The clipboard for the length of one paste. What the user had copied is back afterwards.
 @MainActor
@@ -16,6 +17,7 @@ enum Clipboard {
             item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
             return item
         }
+        try ToolContext.requireDispatch()
         var own = board.clearContents()
         defer {
             // Something the user copied in the meantime stays.

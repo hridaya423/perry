@@ -349,6 +349,7 @@ struct StepsBehind {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         let running: NSRunningApplication
+        try ToolContext.requireDispatch()
         do { running = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration) } catch { throw Stopped(reason: "\(app) could not be opened. \(error.localizedDescription)") }
         guard let bundleID = running.bundleIdentifier else { throw Stopped(reason: "\(app) could not be opened.") }
         worker.observations.setTarget(ScreenTargetHint(bundleID: bundleID, processID: running.processIdentifier), runID: context.runID)
