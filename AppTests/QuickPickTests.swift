@@ -55,7 +55,9 @@ final class QuickPickTests: XCTestCase {
     }
 
     func testAMissingDisabledOrRepeatedTargetIsNeverPressed() async throws {
-        for controls in [[], [control("Reply", enabled: false)], [control("Reply"), control("Reply")], [control("Reply", role: "AXLink")]] {
+        for controls in [[], [control("Reply", enabled: false)], [control("Reply"), control("Reply")],
+                         [control("Reply"), control("Reply…", role: "AXLink", enabled: false)],
+                         [control("Reply", role: "AXLink")]] {
             let screen = Screen([.success(controls)])
             do { _ = try await run(screen); XCTFail("expected a refusal") } catch let error as VerifiedPlanError {
                 XCTAssertFalse(error.possibleSideEffect)

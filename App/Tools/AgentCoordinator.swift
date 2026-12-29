@@ -521,6 +521,62 @@ final class AgentCoordinator: ObservableObject {
         return SpatialContext(observation: spatial.observation.withheld, bindings: [], skill: spatial.skill)
     }
 
+    private func localAction(
+        _ goal: String, command: VerifiedPlanCompiler.Compiled?, target: ScreenTargetHint,
+        spatial: SpatialContext?, canPrepare: Bool, thread: PerryThread, threadID: UUID, runID: UUID
+    ) async -> QuickPick.Choice? {
+        guard !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil,
+              target.processID != nil, target.windowID != nil else { return nil }
+        if let spatial {
+            guard spatial.early.isEmpty, !spatial.isAlwaysOn,
+                  quickPickIsEligible(spatial, thread: thread, threadID: threadID),
+                  (try? GuideTargetValidator.requireUnprotected(spatial.observation)) != nil else { return nil }
+        } else if !canPrepare { return nil }
+        if let command {
+            let prepared: VerifiedAXSession.LocalPreparation?
+            if let spatial {
+                let read = Self.readOnlyPreparation(spatial, command: command, target: target, runID: runID)
+                prepared = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+            } else {
+                prepared = await VerifiedAXSession.prepare(command, hint: target, runID: runID)
+            }
+            guard let prepared else { return nil }
+            return .init(call: command.call, receipt: command.receipt, preparation: prepared)
+        }
+        guard spatial != nil || thread.turns.isEmpty, let name = QuickPick.literal(goal),
+              let app = target.bundleID, !AppTools.isBrowser(app) else { return nil }
+        return await QuickPick.exact(name, in: SharedLook.open(target, runID: runID), runID: runID)
+    }
+
+    private func recoverLocalTurn(
+        _ turn: Turn, request: TurnRequest, thread: PerryThread, spatial: SpatialContext?, context: ToolContext,
+        tier: ModelTier, mode: PromptMode
+    ) async throws -> (provider: any ModelProvider, system: String, messages: [ModelMessage]) {
+        let goal = request.goal, runID = request.runID
+        PerfMark.write("agent.recover", runID: runID)
+        async let inputs = promptInputs(for: thread)
+        let selected = try await provider(RouteRequirement(capabilities: [.tools, .vision, .streaming], tier: tier))
+        try Task.checkCancellation()
+        observations.handOver(to: selected, runID: runID)
+        let opening = try await opening(
+            goal, thread: thread, inputs: await inputs, selected: selected, mode: mode, target: request.target, spatial: spatial,
+            index: nil, image: nil, view: nil, menus: [], runID: runID
+        )
+        let base = try await AgentLoop.firstRequest(
+            system: opening.system, messages: [.user([.text(goal)])], host: host, surface: context.surface,
+            provider: selected, tier: tier, conversationKey: request.threadID.uuidString
+        )
+        let prepared = try await ConversationContext.prepareDeferringSummary(
+            thread: thread, question: goal, runID: runID, store: threads, provider: selected, baseRequest: base
+        )
+        var messages = prepared.messages
+        turn.maintenance = prepared.maintenance
+        if !opening.context.isEmpty {
+            messages.insert(.context([.text(opening.context.joined(separator: "\n\n"))]), at: messages.count - 1)
+        }
+        return (selected, opening.system, messages)
+    }
+
     private func agentTurn(
         _ turn: Turn, thread: PerryThread, request: TurnRequest, kind: RunKind, sink: @escaping Sink
     ) async throws {
@@ -544,24 +600,61 @@ final class AgentCoordinator: ObservableObject {
             return
         }
         PerfMark.write("agent.prepare", runID: runID)
+        let scope = thread.perryID ?? threadID.uuidString
+        let unattended = kind.unattended
+        let context = ToolContext(
+            surface: kind.surface,
+            runID: runID,
+            threadID: threadID.uuidString,
+            approve: { call, spec in
+                let elementID = call.arguments.objectValue?["elementID"]?.stringValue
+                let frame = elementID.flatMap {
+                    self.observations.resolveElement($0, runID: runID)?.frame
+                }
+                return await ToolApprovalPresenter.present(
+                    call: call, spec: spec, consentScope: scope, consentStore: self.consent,
+                    unattended: unattended, targetFrame: frame
+                )
+            },
+            unattended: unattended
+        )
+        let foregroundDoTask = kind.isDoTask && thread.perryID == nil
+        let canPrepare = foregroundDoTask && VerifiedPlanTool.enabled && target != nil
+            && host.spec(named: VerifiedPlanTool.name)?.tier == .yellow
+            && host.spec(named: VerifiedPlanTool.name)?.isOffered(on: .agent) == true
+            && host.spec(named: FirstEvidence.toolName)?.isOffered(on: .agent) == true
+        let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : spatial.flatMap { Self.speechPlan($0, goal: goal) }
+        if let target, let choice = await localAction(
+            goal, command: command, target: target, spatial: spatial, canPrepare: canPrepare,
+            thread: thread, threadID: threadID, runID: runID
+        ), let local = choice.preparation, !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil {
+            try Task.checkCancellation()
+            if earlyTurns.question?.threadID == threadID { discardAhead() }
+            observations.begin(goal, for: [.tools, .vision], in: target, runID: runID)
+            observations.remember(in: spokenRun.planMemory())
+            observations.prepare(local, runID: runID)
+            let loop = AgentLoop(host: host) { [self] in
+                try await recoverLocalTurn(turn, request: request, thread: thread, spatial: spatial, context: context, tier: routeTier, mode: mode)
+            }
+            loops[threadID] = loop
+            runIDs[threadID] = runID
+            PerfMark.write("agent.local", runID: runID)
+            try await workerLease.withRun(runID, workers: workers) { @MainActor in
+                try Task.checkCancellation()
+                await self.consume(loop, system: "", messages: [], context: context, tier: routeTier,
+                                   receiptGoal: foregroundDoTask ? goal : nil, prepared: (choice.call, choice.receipt), turn: turn, sink: sink)
+            }
+            return
+        }
+        spatial?.preparedPlan?.preparation.cancel()
+        try Task.checkCancellation()
         var spatialImage: FittedImage?
         var spatialIndex: ElementIndex?
         var fitting: Task<FittedImage?, Never>?
         defer { fitting?.cancel() }
-        var speechCommand: VerifiedPlanCompiler.Compiled?
-        var preparingSpeech: Task<VerifiedAXSession.LocalPreparation?, Never>?
-        defer { preparingSpeech?.cancel() }
         if let spatial {
-            let observation = spatial.observation
-            if let target, spatial.allowsSpeechPlan, speechPlanIsEligible(spatial, thread: thread, threadID: threadID),
-               let command = Self.speechPlan(spatial, goal: goal) {
-                speechCommand = command
-                preparingSpeech = Self.readOnlyPreparation(spatial, command: command, target: target, runID: runID)
-            } else {
-                spatial.preparedPlan?.preparation.cancel()
-                fitting = Task { await Self.fitWindow(observation) }
-            }
-            let index = ElementIndex(elements: observation.observedElements, prefix: observations.restartIDs(runID: runID))
+            fitting = Task { await Self.fitWindow(spatial.observation) }
+            let index = ElementIndex(elements: spatial.observation.observedElements, prefix: observations.restartIDs(runID: runID))
             spatialIndex = index
             observations.store(.init(index: index, window: nil), runID: runID)
         }
@@ -577,17 +670,10 @@ final class AgentCoordinator: ObservableObject {
         PerfMark.mark("agent.provided", runID: runID)
         observations.begin(goal, for: selected.capabilities, aim: Aim(selected), in: !kind.unattended && spatial?.early.isEmpty != false ? target : nil, already: spatial?.early.map(\.receipt) ?? [], runID: runID)
         observations.remember(in: spokenRun.planMemory())
-        let foregroundDoTask = kind.isDoTask && thread.perryID == nil
         let tier: ModelTier = foregroundDoTask && selected.id == .codex && FirstEvidence.simpleClick(goal)
             && FirstEvidence.wanted(goal: goal, target: target) ? .fast : routeTier
-        let canPrepare = foregroundDoTask && VerifiedPlanTool.enabled && target != nil
-            && selected.capabilities.isSuperset(of: [.tools, .vision])
-            && host.spec(named: VerifiedPlanTool.name)?.tier == .yellow
-            && host.spec(named: FirstEvidence.toolName)?.isOffered(on: .agent) == true
-        let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : speechCommand
-        let speechPreparation = selected.capabilities.isSuperset(of: [.tools, .vision]) ? await preparingSpeech?.value : nil
         let ahead: EarlyTurn?
-        if command == nil, speechPreparation == nil, !pausedThreads.contains(threadID), !steeredThreads.contains(threadID), pendingSteers[threadID] == nil {
+        if command == nil, !pausedThreads.contains(threadID), !steeredThreads.contains(threadID), pendingSteers[threadID] == nil {
             ahead = await earlyTurn(for: goal, spatial: spatial, threadID: threadID, selected: selected)
         } else {
             if earlyTurns.question?.threadID == threadID { discardAhead() }
@@ -702,7 +788,7 @@ final class AgentCoordinator: ObservableObject {
             turn.finish = .completed
             return
         }
-        if let spatial, let spatialIndex, speechPreparation == nil, quick == nil {
+        if let spatial, let spatialIndex, quick == nil {
             if selected.capabilities.contains(.vision) {
                 if let fitting { spatialImage = await fitting.value }
                 else { spatialImage = await Self.fitWindow(spatial.observation) }
@@ -717,7 +803,7 @@ final class AgentCoordinator: ObservableObject {
             ), runID: runID)
         }
         let asksWhatIsBusy = BusyApps.isAskedAbout(goal)
-        let looking: Task<WindowLook.View, Never>? = spatial == nil || quick != nil || searching != nil || speechPreparation != nil || !selected.capabilities.contains(.tools) ? nil
+        let looking: Task<WindowLook.View, Never>? = spatial == nil || quick != nil || searching != nil || !selected.capabilities.contains(.tools) ? nil
             : (asksWhatIsBusy ? nil : spatial?.reading) ?? Task { [observations] in
                 await WindowLook.look(observations: observations, runID: runID, screenIsChanging: !earlyReceipts.isEmpty, waitsForList: !asksWhatIsBusy)
             }
@@ -727,28 +813,10 @@ final class AgentCoordinator: ObservableObject {
         let menus = looking == nil ? nil : target?.processID.map { pid in Task { await MenuCommand.entries(pid) } }
         let opening = try await opening(
             goal, thread: thread, inputs: await inputs, selected: selected, mode: mode, target: target, spatial: spatial,
-            index: speechPreparation == nil && quick == nil ? spatialIndex : nil, image: spatialImage, view: await within(patience) { await looking?.value }, menus: await within(patience) { await menus?.value } ?? [], runID: runID, asOf: ahead?.opening.now
+            index: quick == nil ? spatialIndex : nil, image: spatialImage, view: await within(patience) { await looking?.value }, menus: await within(patience) { await menus?.value } ?? [], runID: runID, asOf: ahead?.opening.now
         )
         try Task.checkCancellation()
         let markupValidIDs = spatialIndex?.validIDs ?? []
-        let scope = thread.perryID ?? threadID.uuidString
-        let unattended = kind.unattended
-        let context = ToolContext(
-            surface: kind.surface,
-            runID: runID,
-            threadID: threadID.uuidString,
-            approve: { call, spec in
-                let elementID = call.arguments.objectValue?["elementID"]?.stringValue
-                let frame = elementID.flatMap {
-                    self.observations.resolveElement($0, runID: runID)?.frame
-                }
-                return await ToolApprovalPresenter.present(
-                    call: call, spec: spec, consentScope: scope, consentStore: self.consent,
-                    unattended: unattended, targetFrame: frame
-                )
-            },
-            unattended: unattended
-        )
         var initialTools: Set<String>?
         if foregroundDoTask, thread.turns.isEmpty, selected.id == .codex,
            selected.capabilities.isSuperset(of: [.tools, .vision]),
@@ -810,20 +878,12 @@ final class AgentCoordinator: ObservableObject {
                 var grounded: [ModelMessage] = initial
                 var observed = false
                 var preparedCall: AgentLoop.PreparedCall?
-                var local = speechPreparation
-                if foregroundDoTask, let command, let target, !self.steeredThreads.contains(threadID), !self.pausedThreads.contains(threadID) {
-                    local = await VerifiedAXSession.prepare(command, hint: target, runID: runID)
-                }
                 if let quick, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
                     if quick.call.name == BrowserPath.name { self.observations.prepareBrowserPath(quick.call, plan: quick.browserPlan, runID: runID) }
                     if let preparation = quick.preparation {
                         self.observations.prepare(preparation, runID: runID)
                     }
                     if steps == nil { preparedCall = (quick.call, (earlyReceipts + [quick.receipt]).joined(separator: " ")) }
-                    observed = true
-                } else if let command, let local, !Task.isCancelled, !self.pausedThreads.contains(threadID), !self.steeredThreads.contains(threadID) {
-                    self.observations.prepare(local, runID: runID)
-                    preparedCall = (command.call, command.receipt)
                     observed = true
                 } else if foregroundDoTask {
                     if command != nil { Task { await selected.warm() } }

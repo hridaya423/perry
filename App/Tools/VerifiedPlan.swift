@@ -475,9 +475,10 @@ struct VerifiedPlan: Sendable {
                 case .press(let label, let role):
                     var before: [VerifiedControl] = []
                     let control = try await poll { controls -> Poll<VerifiedControl> in
-                        let matches = controls.filter { $0.isVisible && $0.label == label && $0.role == role }
+                        let key = PreparedText.spokenLabel(label)
+                        let matches = controls.filter { $0.isVisible && PreparedText.spokenLabel($0.label) == key }
                         guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
-                        guard let control = matches.first else { throw Abort(.labelMissing) }
+                        guard let control = matches.first, control.role == role, control.label == label else { throw Abort(.labelMissing) }
                         guard control.enabled else { throw Abort(.disabled) }
                         before = controls
                         return .done(control)

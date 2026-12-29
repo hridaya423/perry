@@ -187,6 +187,35 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         if let summary = saved?.contextSummary { XCTAssertLessThanOrEqual(summary.sourceTurnCount, 102) }
     }
 
+    func testOfflineSpokenActionCommitsExactlyOnceAndSavesTheReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let threads = ThreadStore(directory: root)
+        let id = UUID(), counter = CallCounter()
+        let command = try XCTUnwrap(VerifiedPlanCompiler.compile("Click Overview and wait for Details"))
+        let window = ScreenWindowTarget(bundleID: "com.example.Editor", processID: 123, windowID: 12,
+                                        title: "Editor", x: 0, y: 0, width: 400, height: 300)
+        var spatial = AgentCoordinator.SpatialContext(observation: GuideObservation(
+            snapshot: AXSnapshot(appBundleID: window.bundleID, windowTitle: window.title, elements: []),
+            processID: window.processID, windowID: window.windowID
+        ), bindings: [], skill: nil, allowsSpeechPlan: true)
+        spatial.preparedPlan = .init(command: command, preparation: Task {
+            .init(window: window, session: VerifiedAXSession(target: window), callID: command.call.id, values: [:])
+        })
+        let tool = FakeTool(spec: .init(name: VerifiedPlanTool.name, description: "plan",
+            inputSchema: .object(["type": .string("object")]), tier: .yellow, surfaces: [.agent],
+            requiredCapabilities: [.tools, .vision]), counter: counter, result: { .text($0.id, "verified") })
+        let coordinator = AgentCoordinator(
+            provider: { _ in throw URLError(.notConnectedToInternet) }, host: PerryToolHost(executors: [tool]),
+            threads: threads, consent: ToolConsentStore(directory: nil)
+        )
+        let events = await collect(coordinator.run(threadID: id, goal: command.goal, kind: .talk(spatial)))
+        let saved = await threads.thread(id: id)
+        XCTAssertEqual(events.last, .finished(.completed))
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertEqual(saved?.turns.last?.answer, command.receipt)
+    }
+
     func testSpokenPlanNeedsAllowedProvenanceAndExactWording() {
         let goal = "Click Open and wait for Details"
         XCTAssertNil(AgentCoordinator.speechPlan(spoken(false), goal: goal))

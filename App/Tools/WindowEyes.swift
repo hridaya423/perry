@@ -510,6 +510,10 @@ enum WindowEyes {
         return fresh
     }
 
+    static func discard(_ glimpse: Glimpse) {
+        memory.withLockUnchecked { if $0.glimpse?.image === glimpse.image { $0.glimpse = nil } }
+    }
+
     static func forgetGlimpse() { memory.withLockUnchecked { $0.glimpse = nil } }
 
     /// `provider` is nil unless the user allowed pictures and the app describes nothing itself.
