@@ -23,27 +23,40 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
     let label: String?
     private let windowTitle: String?
 
-    private init(_ element: AXUIElement, pid: pid_t) {
+    private init(_ element: AXUIElement, pid: pid_t, role knownRole: String? = nil) {
         AXUIElementSetMessagingTimeout(element, Self.timeout)
         self.element = element
         self.pid = pid
-        role = AXQuery.string(element, kAXRoleAttribute) ?? ""
+        let values = AXQuery.batch(element, [kAXRoleAttribute, kAXWindowAttribute])
+        role = knownRole ?? (values?[0] as? String) ?? (values == nil ? AXQuery.string(element, kAXRoleAttribute) ?? "" : "")
         label = Self.label(element, role: role)
-        windowTitle = Self.windowTitle(element)
+        if let values {
+            windowTitle = AXQuery.element(values[1]).flatMap { AXQuery.string($0, kAXTitleAttribute) }
+        } else {
+            windowTitle = Self.windowTitle(element)
+        }
     }
 
     static func at(_ point: CGPoint, pid: pid_t) -> AXUndoControl? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
         guard let hit = AXQuery.hit(app, at: point) else { return nil }
+        let names = [kAXRoleAttribute, kAXParentAttribute]
+        func roleAndParent(_ element: AXUIElement) -> (role: String, parent: AXUIElement?) {
+            if let values = AXQuery.batch(element, names) {
+                return (values[0] as? String ?? "", AXQuery.element(values[1]))
+            }
+            return (AXQuery.string(element, kAXRoleAttribute) ?? "", AXQuery.element(element, kAXParentAttribute))
+        }
         var element = hit
         for _ in 0..<3 {
-            if knownRoles.contains(AXQuery.string(element, kAXRoleAttribute) ?? "") { break }
-            guard let parent = AXQuery.element(element, kAXParentAttribute) else { break }
+            let (role, parent) = roleAndParent(element)
+            if knownRoles.contains(role) { return AXUndoControl(element, pid: pid, role: role) }
+            guard let parent else { return AXUndoControl(hit, pid: pid) }
             element = parent
         }
-        let known = knownRoles.contains(AXQuery.string(element, kAXRoleAttribute) ?? "")
-        return AXUndoControl(known ? element : hit, pid: pid)
+        let (role, _) = roleAndParent(element)
+        return knownRoles.contains(role) ? AXUndoControl(element, pid: pid, role: role) : AXUndoControl(hit, pid: pid)
     }
 
     static func focused(pid: pid_t) -> AXUndoControl? {
@@ -60,13 +73,31 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
     var isRestorable: Bool {
         guard isField || isToggle else { return false }
         if NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder" { return false }
-        if AXQuery.string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return false }
         if let label, PreparedText.isSensitive(label) { return false }
-        var parent = AXQuery.element(element, kAXParentAttribute)
+        let first = AXQuery.batch(element, [kAXSubroleAttribute, kAXParentAttribute])
+        let subrole: String?
+        var parent: AXUIElement?
+        if let first {
+            subrole = first[0] as? String
+            parent = AXQuery.element(first[1])
+        } else {
+            subrole = AXQuery.string(element, kAXSubroleAttribute)
+            parent = AXQuery.element(element, kAXParentAttribute)
+        }
+        if subrole == kAXSecureTextFieldSubrole { return false }
         for _ in 0..<40 {
             guard let current = parent else { return true }
-            if AXQuery.string(current, kAXRoleAttribute) == "AXWebArea" { return false }
-            parent = AXQuery.element(current, kAXParentAttribute)
+            if let values = AXQuery.batch(current, [kAXRoleAttribute, kAXParentAttribute]) {
+                let role = values[0] as? String
+                if role == "AXWebArea" { return false }
+                if role == "AXWindow" || role == "AXApplication" { return true }
+                parent = AXQuery.element(values[1])
+            } else {
+                let role = AXQuery.string(current, kAXRoleAttribute)
+                if role == "AXWebArea" { return false }
+                if role == "AXWindow" || role == "AXApplication" { return true }
+                parent = AXQuery.element(current, kAXParentAttribute)
+            }
         }
         return false
     }
@@ -102,13 +133,25 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
     }
 
     private static func label(_ element: AXUIElement, role: String) -> String? {
-        for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
-            if let text = AXQuery.string(element, attribute), !text.isEmpty { return text }
+        let names = [kAXTitleAttribute, kAXDescriptionAttribute, kAXTitleUIElementAttribute, kAXPlaceholderValueAttribute]
+        guard let values = AXQuery.batch(element, names) else {
+            for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
+                if let text = AXQuery.string(element, attribute), !text.isEmpty { return text }
+            }
+            if let title = AXQuery.element(element, kAXTitleUIElementAttribute) {
+                return AXQuery.string(title, kAXValueAttribute) ?? AXQuery.string(title, kAXTitleAttribute)
+            }
+            return AXQuery.string(element, kAXPlaceholderValueAttribute)
         }
-        if let title = AXQuery.element(element, kAXTitleUIElementAttribute) {
+        if let text = values[0] as? String, !text.isEmpty { return text }
+        if let text = values[1] as? String, !text.isEmpty { return text }
+        if let title = AXQuery.element(values[2]) {
+            if let titleValues = AXQuery.batch(title, [kAXValueAttribute, kAXTitleAttribute]) {
+                return titleValues[0] as? String ?? titleValues[1] as? String
+            }
             return AXQuery.string(title, kAXValueAttribute) ?? AXQuery.string(title, kAXTitleAttribute)
         }
-        return AXQuery.string(element, kAXPlaceholderValueAttribute)
+        return values[3] as? String
     }
 }
 
