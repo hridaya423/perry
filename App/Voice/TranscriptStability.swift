@@ -44,13 +44,10 @@ struct TranscriptStability: Equatable {
 
     static func hasRiskyEnding(_ text: String) -> Bool {
         let tokens = text.lowercased().split(whereSeparator: \.isWhitespace)
-        guard let last = tokens.last else { return false }
-        let word = last.trimmingCharacters(in: .punctuationCharacters)
-        if word.contains(where: \.isNumber) || Self.numberWords.contains(word) { return true }
-        if Self.negations.contains(word) || tokens.dropLast().suffix(2).contains(where: { Self.negations.contains($0.trimmingCharacters(in: .punctuationCharacters)) }) {
-            return true
+        return tokens.suffix(3).contains { part in
+            let word = part.trimmingCharacters(in: .punctuationCharacters).replacingOccurrences(of: "’", with: "'")
+            return word.contains(where: \.isNumber) || numberWords.contains(word) || negations.contains(word)
         }
-        return false
     }
 
     /// How long the transcript must stay unchanged before it counts as final. `afterRelease` is the wait that
@@ -79,6 +76,6 @@ struct TranscriptStability: Equatable {
         let before = old.split(whereSeparator: \.isWhitespace)
         let after = new.split(whereSeparator: \.isWhitespace)
         guard before.count >= 2, !after.isEmpty else { return false }
-        return zip(before.dropLast(), after).contains { $0 != $1 }
+        return after.count < before.count || zip(before.dropLast(), after).contains { $0 != $1 }
     }
 }

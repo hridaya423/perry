@@ -218,7 +218,7 @@ struct SpeechPlanPreparation {
         case "click", "tap":
             anticipatingClick = true
             candidate = VerifiedPlanCompiler.compile(goal)
-        case "set": candidate = VerifiedPlanCompiler.compile(goal)
+        case "set", "change": candidate = VerifiedPlanCompiler.compile(goal)
         default: break
         }
     }
@@ -263,6 +263,7 @@ final class SFSpeechInput: TalkSpeechInput {
             }
         )
         controller.fastResults = true
+        controller.onDrainingFinal = { [tail] in tail.withLock { _ = $0.updates?.yield() } }
         controller.onStreamed = { [weak self] in self?.receiveStreamed($0) }
         return controller
     }()
@@ -386,12 +387,17 @@ final class SFSpeechInput: TalkSpeechInput {
             let overlapping = dictation.beginRelease()
             let stream = overlapping && latency <= 0.012 && (plan.anticipatingClick || initiallyEmpty)
                 ? dictation.drainingStream : nil
-            guard !risky, stream != nil || !initiallyEmpty else {
+            guard !risky, overlapping || !initiallyEmpty else {
                 try await clock.sleep(until: deadline, tolerance: .zero)
                 return
             }
             let (updates, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             tail.withLock { $0.updates = signal }
+            defer {
+                tail.withLock { $0.updates = nil }
+                signal.finish()
+            }
+            signal.yield()
             var decoded: String?
             let decoder = stream.map { stream in
                 Task { @MainActor in
@@ -400,30 +406,32 @@ final class SFSpeechInput: TalkSpeechInput {
                     signal.yield()
                 }
             }
-            defer {
-                decoder?.cancel()
-                tail.withLock { $0.updates = nil }
-                signal.finish()
-            }
+            defer { decoder?.cancel() }
             let timeout = Task {
                 try await clock.sleep(until: deadline, tolerance: .zero)
                 signal.finish()
             }
             defer { timeout.cancel() }
             for await _ in updates {
-                guard !latestTranscript.isEmpty, overlapping || plan.anticipatingClick else { continue }
+                let final = dictation.drainingTranscript
+                guard final != nil || !latestTranscript.isEmpty, overlapping || plan.anticipatingClick else { continue }
                 let agreed: Bool
                 if let stream, let decoded, let candidate = plan.clickCandidate {
                     agreed = dictation.agreesWithDrainingStream(stream, final: decoded, candidate: candidate)
                 } else {
                     agreed = false
                 }
-                guard !initiallyEmpty || agreed else { continue }
+                guard !initiallyEmpty || agreed || final != nil else { continue }
                 let now = AVAudioTime.seconds(forHostTime: mach_absolute_time())
                 if tail.withLock({ $0.receivedQuiet(after: release, now: now, agreedClick: agreed) }),
                    !stability.endsRisky(now: ProcessInfo.processInfo.systemUptime) {
-                    if agreed { PerfMark.mark("talk.stt.agreed_click") }
-                    checkedPartial = latestTranscript
+                    if let final {
+                        guard !TranscriptStability.hasRiskyEnding(final), !SpokenSteps.takesBack(final) else { continue }
+                        PerfMark.mark("talk.stt.confirmed_quiet")
+                    } else {
+                        if agreed { PerfMark.mark("talk.stt.agreed_click") }
+                        checkedPartial = latestTranscript
+                    }
                     PerfMark.mark("talk.stt.quiet_after_release")
                     try Task.checkCancellation()
                     return

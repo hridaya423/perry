@@ -217,6 +217,16 @@ final class DictationController {
         return started
     }
 
+    var onDrainingFinal: (() -> Void)?
+
+    /// Only finish() may deliver this text, after checking the rest of the microphone buffers.
+    var drainingTranscript: String? {
+        guard recognitionGate.inputOpen, !fallbackAttempted,
+              case .transcript(let text, isFinal: true, _)? = pendingFinal, !text.isEmpty,
+              audioBufferLock.withLock({ releaseIndex != nil && replayIntact }) else { return nil }
+        return text
+    }
+
     var drainingStream: StreamingSpeech? {
         guard #available(macOS 26, *), recognitionGate.inputOpen, !fallbackAttempted,
               audioBufferLock.withLock({ releaseIndex != nil && replayIntact && !prediction.invalidated })
@@ -475,7 +485,10 @@ final class DictationController {
             switch event {
             case .transcript(_, isFinal: false, _), .streamed: break
             case .transcript(_, isFinal: true, _), .failure:
-                if pendingFinal == nil { pendingFinal = event }
+                if pendingFinal == nil {
+                    pendingFinal = event
+                    onDrainingFinal?()
+                }
                 return
             }
         }
