@@ -39,6 +39,18 @@ final class ScreenWorkerServiceTests: XCTestCase {
         XCTAssertTrue(dynamic)
         secondParked.task.cancel()
         assertCancellation(await finish(secondParked.task))
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            try await service.withWorker(scope: .background, resources: resource, wait: true) { _ in
+                let prior = (try? Data(contentsOf: file)) ?? Data()
+                try (prior + Data([1])).write(to: file)
+                if prior.isEmpty { throw ScreenWorkerError.resourceBusy }
+            }
+            XCTFail("A failure after writing must reach the caller")
+        } catch ScreenWorkerError.resourceBusy {}
+        XCTAssertEqual(try Data(contentsOf: file), Data([1]))
     }
 
     func testWorkspaceClaimsBlockAncestorsAndDescendantsButPermitSiblings() async throws {

@@ -4,6 +4,12 @@ import XCTest
 
 @MainActor
 final class OverlayDismissTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        // The standalone SwiftPM runner has no NSApp to post screen notifications from.
+        MainActor.assumeIsolated { _ = NSApplication.shared }
+    }
+
     func testScreenChangeFollowsAShownOverlayAndLeavesADismissedOneHidden() async throws {
         try XCTSkipIf(NSScreen.screens.isEmpty, "needs a display")
         let manager = OverlayWindowManager()

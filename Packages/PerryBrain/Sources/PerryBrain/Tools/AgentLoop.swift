@@ -21,6 +21,12 @@ public actor AgentLoop {
     private static let maxConcurrentReads = 6
 
     private var steerQueue: [String] = []
+    private var permits: [ObjectIdentifier: DispatchPermit] = [:]
+    private func revokeDispatches() {
+        for permit in permits.values { permit.revoke() }
+        permits.removeAll()
+    }
+
     private var steerCount = 0
     private var dispatching = 0
     private var cutModelCall: (@Sendable () -> Void)?
@@ -112,11 +118,13 @@ public actor AgentLoop {
     public func steer(_ text: String) {
         initialToolNames = nil
         steerQueue.append(text)
+        revokeDispatches()
         steerCount += 1
         dropAhead()
         cutSupersededModelCall()
     }
     public func pause() {
+        revokeDispatches()
         pauseRequested = true
         dropAhead()
     }
@@ -126,6 +134,7 @@ public actor AgentLoop {
     }
     /// Terminal: an interrupted loop never runs another tool or model turn, even if the stop arrives before `run` has attached its task.
     public func interrupt() {
+        revokeDispatches()
         interrupted = true
         pauseRequested = false
         steerQueue.removeAll()
@@ -1027,12 +1036,20 @@ public actor AgentLoop {
         toolCallCount += 1
         sink.yield(.toolCallStarted(call))
         var context = context
+        let permit = DispatchPermit()
+        permits[ObjectIdentifier(permit)] = permit
+        context.permit = permit
         context.checkContinuation = { [weak self] in
+            guard permit.active else { throw CancellationError() }
             guard let self else { throw CancellationError() }
             try await self.checkContinuation(epoch: epoch)
         }
         dispatching += 1
-        var result = await host.handle(call, context: context)
+        var result = await withTaskCancellationHandler {
+            await host.handle(call, context: context)
+        } onCancel: { permit.revoke() }
+        permit.revoke()
+        permits[ObjectIdentifier(permit)] = nil
         dispatching -= 1
         if result.isError, let help = menu?.help(for: call), let fault = PerryToolHost.validate(call.arguments, against: host.spec(named: call.name)?.inputSchema ?? .null) {
             result = .text(call.id, "\(fault)\n\(help)", isError: true)

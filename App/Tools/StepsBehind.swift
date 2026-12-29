@@ -154,8 +154,8 @@ struct StepsBehind {
     private func bringForward(_ pid: pid_t, _ hint: ScreenTargetHint) {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
-        if let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: { AXQuery.windowID($0) == hint.windowID }) { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
-        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        if let window = AXQuery.elements(app, kAXWindowsAttribute).first(where: { AXQuery.windowID($0) == hint.windowID }) { InputDispatch.perform(window, kAXRaiseAction as CFString) }
+        InputDispatch.set(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 
     private func perform(
@@ -349,6 +349,7 @@ struct StepsBehind {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         let running: NSRunningApplication
+        try ToolContext.requireDispatch()
         do { running = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration) } catch { throw Stopped(reason: "\(app) could not be opened. \(error.localizedDescription)") }
         guard let bundleID = running.bundleIdentifier else { throw Stopped(reason: "\(app) could not be opened.") }
         worker.observations.setTarget(ScreenTargetHint(bundleID: bundleID, processID: running.processIdentifier), runID: context.runID)

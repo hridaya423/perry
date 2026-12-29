@@ -239,7 +239,7 @@ struct SpotRunner {
         try await context.checkContinuation()
         let watch = await WindowEyes.Watch.begin(window)
         onActuation?(point, nil)
-        for event in VerifiedAXSession.clickEvents(at: point, in: window, window: window.frame, hoverFirst: true, clicks: 0) ?? [] { event.postToPid(window.processID) }
+        for event in VerifiedAXSession.clickEvents(at: point, in: window, window: window.frame, hoverFirst: true, clicks: 0) ?? [] { event.sendInput(to: window.processID) }
         worker.observations.acted(runID: context.runID)
         SharedLook.forget()
         if await watch?.sawChange(within: .milliseconds(400)) == true { return true }
@@ -254,7 +254,7 @@ struct SpotRunner {
             guard VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID),
                   let events = VerifiedAXSession.clickEvents(at: point, in: window, window: window.frame, hoverFirst: done == 0) else { return done }
             await VerifiedAXSession.userLetsGo()
-            for event in events { event.postToPid(window.processID) }
+            for event in events { event.sendInput(to: window.processID) }
             if done % 10 == 0 { onActuation?(point, nil) }
             try? await Task.sleep(for: .milliseconds(12))
         }
@@ -293,7 +293,7 @@ struct SpotRunner {
             try await context.checkContinuation()
             guard let events = VerifiedAXSession.clickEvents(at: point, in: window, window: window.frame, hoverFirst: true, clicks: clicks, held: held, button: button, wheel: wheel) else { throw ScreenError.unsupportedAction }
             onActuation?(point, nil)
-            for event in events { event.postToPid(window.processID) }
+            for event in events { event.sendInput(to: window.processID) }
             worker.observations.acted(runID: runID)
         }
         PerfMark.write("steps.beside", runID: runID)
@@ -651,7 +651,7 @@ struct SpotRunner {
                 try await RealPointer.click(at: place, times: 1)
             } else {
                 // An app that goes on to do the work before it answers looks like one that never heard.
-                let sent = AXUIElementPerformAction(choice.element, kAXPressAction as CFString)
+                let sent = InputDispatch.perform(choice.element, kAXPressAction as CFString)
                 guard sent == .success || sent == .cannotComplete else { throw ScreenError.targetMismatch }
             }
             AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(bundleID ?? ""), summary: "chose “\(choice.title.prefix(60))”", change: .irreversible), run: runID)

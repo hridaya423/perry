@@ -34,7 +34,7 @@ struct BrowserTools {
         let lane = lane
         let worker = worker
         return [
-            BrowserPath(lane: lane, observations: worker.observations),
+            BrowserPath(lane: lane, worker: worker),
             BrowserTool(
                 name: Self.connectName,
                 description: "Only when the user asks to connect their Chrome, Edge, Brave or Arc, so that Perry can work in its pages in the background. ui.do needs none of this. With the user's approval it opens chrome://inspect/#remote-debugging in that browser and ticks “Allow remote debugging for this browser instance”, then waits while the user clicks Allow on the browser's own prompt. name: the browser app's name, e.g. Google Chrome; omit it to use the browser whose window is in front.",
@@ -276,6 +276,7 @@ struct BrowserTools {
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        try ToolContext.requireDispatch()
         _ = try await NSWorkspace.shared.open([inspectURL], withApplicationAt: appURL, configuration: configuration)
         try await worker.withWorker(runID: run, resources: [.application(browser.bundleID.lowercased())]) { handle in
             let hint = ScreenTargetHint(bundleID: browser.bundleID)
@@ -740,7 +741,8 @@ private struct BrowserTool: ToolExecutor {
 struct BrowserPath: ToolExecutor {
     static let name = "browser.follow"
     let lane: BrowserLane
-    let observations: AgentObservationStore
+    let worker: ToolWorkerContext
+    private var observations: AgentObservationStore { worker.observations }
 
     var spec: ToolSpec {
         ToolSpec(name: Self.name, description: "Reserved for a path Perry has already prepared. Use browser.page for other requests.",
@@ -771,15 +773,26 @@ struct BrowserPath: ToolExecutor {
     }
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+        guard let target = observations.target(runID: context.runID), let bundle = target.bundleID, ChromeEndpoint.isBrowser(bundleID: bundle) else {
+            return .text(call.id, "No browser window is selected.", isError: true)
+        }
+        return try await worker.withWorker(runID: context.runID, resources: targetResources(bundle)) { _ in
+            try await context.checkContinuation()
+            return await follow(call, context: context, target: target)
+        }
+    }
+
+    private func follow(_ call: ToolCall, context: ToolContext, target: ScreenTargetHint) async -> ToolResult {
         let id = context.runID, errand = observations.errand(runID: id)
         guard !context.unattended, let prepared = observations.takeBrowserPath(call, runID: id), errand.done.isEmpty,
-              let target = observations.target(runID: id), PerryPreferences.browserIsConnected,
+              target == observations.target(runID: id), PerryPreferences.browserIsConnected,
               let steps = prepared.plan?.steps ?? Self.labels(errand.request)?.map({ BrowserPlan.Step(state: .open, label: $0) }),
               let last = steps.last else {
             return .text(call.id, "There is no explicit path in this browser window.", isError: true)
         }
         var verified = 0
         func stop(_ why: String, canInspect: Bool = false) -> ToolResult {
+            PerfMark.write("browser.unresolved", runID: id)
             var result = ToolResult.text(call.id, "Verified \(verified) of \(steps.count) steps. \(steps.prefix(verified).map(\.receipt).joined(separator: " ")) \(why) Don't repeat a click.", isError: true)
             result.isOver = !canInspect
             return result
@@ -790,8 +803,7 @@ struct BrowserPath: ToolExecutor {
             guard let pid = target.processID, let bundle = target.bundleID,
                   processes["processInfo"]?.arrayValue?.contains(where: { $0["type"]?.stringValue == "browser" && $0["id"]?.doubleValue == Double(pid) }) == true
             else { return stop("This isn't the same browser.") }
-            var gate = try await lane.begin(run: id, pinMetadata: true)
-            var page = try await lane.currentTab(run: id)
+            var (gate, page) = try await lane.beginWithTab(run: id)
             guard gate.metadata != nil, !page.title.isEmpty, let title = target.windowTitle,
                   title == page.title || [" - ", " – ", " — "].contains(where: { title == page.title + $0 + QuickPick.appName(bundle) }),
                   try await lane.tabs().count(where: { $0.title == page.title }) == 1 else { return stop("The browser tab is unclear.") }
@@ -808,14 +820,23 @@ struct BrowserPath: ToolExecutor {
                 return worldID
             }
             var worldID = try await isolatedWorld()
-            for step in steps {
+            var nextReady = false
+            for (index, step) in steps.enumerated() {
+                let next = steps.dropFirst(index + 1).first
                 let deadline = ContinuousClock.now + .seconds(1)
-                var ready = false, pressed = false, destination: String?
+                var ready = nextReady, pressed = false, wait = false, destination: String?
+                nextReady = false
                 while true {
-                    let expression = Self.step(step, page: page, runID: id, press: ready)
-                    let reply = try await command("Runtime.evaluate", ["expression": .string(expression), "contextId": worldID, "returnByValue": .bool(true)])
+                    let expression = Self.step(step, next: next, page: page, runID: id, press: ready, pressed: pressed, wait: wait)
+                    if ready { PerfMark.write("browser.dispatch", runID: id) }
+                    let reply = try await command("Runtime.evaluate", ["expression": .string(expression), "contextId": worldID, "returnByValue": .bool(true), "awaitPromise": .bool(true)])
                     guard let state = reply["result"]?["value"]?.stringValue else { return stop("The page changed.") }
-                    if state == "active" { break }
+                    if state == "active" || state == "prepared" {
+                        nextReady = state == "prepared"
+                        if nextReady { PerfMark.write("browser.next_ready", runID: id) }
+                        break
+                    }
+                    if state == "pending" { pressed = true }
                     guard ContinuousClock.now < deadline else { return stop("The page didn't reach the requested state.", canInspect: !pressed && state == "missing") }
                     if state == "missing", verified == 0, !pressed, !ready {
                         return .text(call.id, "No matching control on the page. Nothing was clicked. Inspect it first.", isError: true)
@@ -828,19 +849,21 @@ struct BrowserPath: ToolExecutor {
                         continue
                     }
                     if state == "navigating", let destination, ready {
+                        let changes = try await lane.devTools.pageChanges(session: gate.session, epoch: gate.epoch)
                         let until = ContinuousClock.now + .seconds(5)
                         while true {
                             try await context.checkContinuation()
+                            let mark = changes.revision
                             guard ContinuousClock.now < until else { return stop("The linked page didn't arrive.") }
-                            let current = try await lane.currentTab(run: id)
+                            let (next, current) = try await lane.beginWithTab(run: id)
+                            guard next.session == gate.session, next.epoch == gate.epoch, next.metadata != nil else {
+                                return stop("The browser session changed.")
+                            }
                             guard current.id == page.id, current.url == page.url || current.url == destination else {
                                 return stop("The link went somewhere unexpected.")
                             }
                             if current.url == destination, !current.title.isEmpty {
-                                let next = try await lane.begin(run: id, pinMetadata: true)
-                                guard next.session == gate.session, next.epoch == gate.epoch, next.metadata != nil else {
-                                    return stop("The browser session changed.")
-                                }
+                                guard changes.revision == mark else { continue }
                                 gate = next
                                 worldID = try await isolatedWorld()
                                 let loaded = """
@@ -851,7 +874,7 @@ struct BrowserPath: ToolExecutor {
                                 let check = try await command("Runtime.evaluate", ["expression": .string(loaded), "contextId": worldID, "returnByValue": .bool(true)])
                                 if check["result"]?["value"]?.boolValue == true { page = current; break }
                             }
-                            try await Task.sleep(for: .milliseconds(25))
+                            await changes.wait(after: mark, within: min(.milliseconds(25), until - .now))
                         }
                         break
                     }
@@ -859,13 +882,15 @@ struct BrowserPath: ToolExecutor {
                         ready = true
                         continue
                     }
-                    if state == "pressed" { pressed = true }
-                    else if ready || !["ready", "waiting", "missing"].contains(state) {
+                    if state != "pending", ready || !["waiting", "missing"].contains(state) {
                         return stop("The control isn't unique, visible and safe to open.")
                     }
                     ready = false
-                    try await Task.sleep(for: .milliseconds(20))
+                    wait = true
                 }
+                try await context.checkContinuation()
+                guard PerryPreferences.browserIsConnected, observations.errand(runID: id).request == errand.request else { throw CancellationError() }
+                PerfMark.write("browser.verified", runID: id)
                 verified += 1
                 observations.did(step.receipt, runID: id)
             }
@@ -888,59 +913,101 @@ struct BrowserPath: ToolExecutor {
         return true
     }
 
-    // Polls are read-only. Recheck Stop before dispatch, then reject presses queued behind a stalled renderer.
-    private static func step(_ step: BrowserPlan.Step, page: BrowserLane.Tab, runID: UUID, press: Bool) -> String {
+    // Only the immediate invocation may click. Observer callbacks can only inspect the outcome.
+    private static func step(_ step: BrowserPlan.Step, next: BrowserPlan.Step?, page: BrowserLane.Tab, runID: UUID, press: Bool, pressed: Bool, wait: Bool) -> String {
         """
         (() => {
-          if (location.href !== \(BrowserTools.literal(page.url)) || document.title !== \(BrowserTools.literal(page.title))) return 'blocked';
-          if (document.visibilityState !== 'visible' || document.querySelector('dialog[open],[aria-modal=true]')) return 'blocked';
-          const name = \(BrowserTools.literal(step.label.lowercased())), wanted = '\(step.state.rawValue)';
-          const controls = [...document.querySelectorAll('button,summary,[role=tab],a[href],[role=button],[role=checkbox],[role=switch]')]
-            .filter(e => e.innerText?.trim().toLowerCase() === name && e.checkVisibility({opacityProperty:true,visibilityProperty:true}));
-          if (!controls.length) return 'missing';
-          if (controls.length !== 1) return 'blocked';
-          const el = controls[0], r = el.getBoundingClientRect();
-          if (!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) ||
-              el.closest('form,[inert],[aria-hidden=true],[aria-disabled=true],:disabled') ||
-              !el.matches('a,button,summary,div,span,li') || el.parentElement?.closest('a') || el.isContentEditable || el.hasAttribute('aria-labelledby') || el.hasAttribute('form') ||
-              el.querySelector('a,button,input,select,textarea,[role=button]') ||
-              el.hasAttribute('aria-label') && el.getAttribute('aria-label').trim().toLowerCase() !== name) return 'blocked';
-          const link = el.matches('a[href]') ? el.href : null;
-          if (link) {
-            if (wanted !== 'open' || el.origin !== location.origin || el.hasAttribute('download') ||
-                el.hasAttribute('ping') || el.hasAttribute('role') || document.querySelector('base[target]') ||
-                (el.target && el.target !== '_self')) return 'blocked';
-          } else if (wanted !== 'open') {
-            if (el.hasAttribute('aria-expanded')) return 'blocked';
-            const checked = el.matches('[role=switch],[role=checkbox]');
-            if (!checked && !el.matches('button[aria-pressed]:not([role])')) return 'blocked';
-            const state = el.getAttribute(checked ? 'aria-checked' : 'aria-pressed');
-            if (!['true','false'].includes(state)) return 'blocked';
-            if ((state === 'true') === (wanted === 'on')) return 'active';
-          } else if (el.matches('details > summary')) {
-            if (el.parentElement.querySelector(':scope > summary') !== el) return 'blocked';
-            if (el.parentElement.open) return 'active';
-          } else {
-            const tab = el.matches('[role=tab]') && el.closest('[role=tablist]');
-            if (!tab && !el.matches('button[aria-expanded]')) return 'blocked';
-            const state = el.getAttribute(tab ? 'aria-selected' : 'aria-expanded');
-            const panel = document.getElementById(el.getAttribute('aria-controls') || '');
-            if (!['true','false'].includes(state) || !panel || panel === el) return 'blocked';
-            if (state === 'true') {
-              return !panel.closest('[aria-hidden=true]') && panel.checkVisibility({opacityProperty:true,visibilityProperty:true})
-                  && panel.getBoundingClientRect().height > 0 ? 'active' : 'waiting';
-            }
-          }
           const run = '\(runID.uuidString)';
-          if (!\(press)) {
-            globalThis.candidate = {run, link, element:new WeakRef(el), time:performance.now()};
-            return link ? 'link:' + link : 'ready';
+          const nextName = \(BrowserTools.literal(next?.label.lowercased() ?? "")), nextState = '\(next?.state.rawValue ?? "")';
+          function inspect(commit, checking, name = \(BrowserTools.literal(step.label.lowercased())), wanted = '\(step.state.rawValue)') {
+            if (location.href !== \(BrowserTools.literal(page.url)) || document.title !== \(BrowserTools.literal(page.title))) return 'blocked';
+            if (document.visibilityState !== 'visible' || document.querySelector('dialog[open],[aria-modal=true]')) return 'blocked';
+            const controls = [...document.querySelectorAll('button,summary,[role=tab],a[href],[role=button],[role=checkbox],[role=switch]')]
+              .filter(e => e.innerText?.trim().toLowerCase() === name && e.checkVisibility({opacityProperty:true,visibilityProperty:true}));
+            if (!controls.length) return 'missing';
+            if (controls.length !== 1) return 'blocked';
+            const el = controls[0], r = el.getBoundingClientRect();
+            if (!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) ||
+                el.closest('form,[inert],[aria-hidden=true],[aria-disabled=true],:disabled') ||
+                !el.matches('a,button,summary,div,span,li') || el.parentElement?.closest('a') || el.isContentEditable || el.hasAttribute('aria-labelledby') || el.hasAttribute('form') ||
+                el.querySelector('a,button,input,select,textarea,[role=button]') ||
+                el.hasAttribute('aria-label') && el.getAttribute('aria-label').trim().toLowerCase() !== name) return 'blocked';
+            const row = el.closest('tr,[role=row],li,[role=listitem]');
+            const key = row && JSON.stringify([row.id,row.dataset.id,row.dataset.key,row.getAttribute('aria-rowindex'),row.innerText]);
+            if (commit || checking) {
+              const found = globalThis.candidate;
+              if (found?.run !== run || found.name !== name || found.wanted !== wanted || found.element.deref() !== el || found.key !== key ||
+                  (row ? found.row?.deref() !== row : found.row !== null)) return 'blocked';
+            }
+            const link = el.matches('a[href]') ? el.href : null;
+            if (link) {
+              if (wanted !== 'open' || el.origin !== location.origin || el.hasAttribute('download') ||
+                  el.hasAttribute('ping') || el.hasAttribute('role') || document.querySelector('base[target]') ||
+                  (el.target && el.target !== '_self')) return 'blocked';
+            } else if (wanted !== 'open') {
+              if (el.hasAttribute('aria-expanded')) return 'blocked';
+              const checked = el.matches('[role=switch],[role=checkbox]');
+              if (!checked && !el.matches('button[aria-pressed]:not([role])')) return 'blocked';
+              const state = el.getAttribute(checked ? 'aria-checked' : 'aria-pressed');
+              if (!['true','false'].includes(state)) return 'blocked';
+              if ((state === 'true') === (wanted === 'on')) return 'active';
+            } else if (el.matches('details > summary')) {
+              if (el.parentElement.querySelector(':scope > summary') !== el) return 'blocked';
+              if (el.parentElement.open) return 'active';
+            } else {
+              const tab = el.matches('[role=tab]') && el.closest('[role=tablist]');
+              if (!tab && !el.matches('button[aria-expanded]')) return 'blocked';
+              const state = el.getAttribute(tab ? 'aria-selected' : 'aria-expanded');
+              const panel = document.getElementById(el.getAttribute('aria-controls') || '');
+              if (!['true','false'].includes(state) || !panel || panel === el) return 'blocked';
+              if (state === 'true') {
+                return !panel.closest('[aria-hidden=true]') && panel.checkVisibility({opacityProperty:true,visibilityProperty:true})
+                    && panel.getBoundingClientRect().height > 0 ? 'active' : 'waiting';
+              }
+            }
+            if (checking) return 'pending';
+            if (!commit) {
+              const candidate = {run, name, wanted, link, element:new WeakRef(el), row:row && new WeakRef(row), key, time:performance.now()};
+              globalThis.candidate = candidate;
+              setTimeout(() => { if (globalThis.candidate === candidate) delete globalThis.candidate; }, 1500);
+              return link ? 'link:' + link : 'ready';
+            }
+            const found = globalThis.candidate;
+            if (found.link !== link || found.sent || performance.now() - found.time > 50) return 'blocked';
+            found.sent = true;
+            el.click();
+            return link ? 'navigating' : 'pending';
           }
-          const found = globalThis.candidate;
-          delete globalThis.candidate;
-          if (found?.run !== run || found.link !== link || found.element.deref() !== el || performance.now() - found.time > 50) return 'blocked';
-          el.click();
-          return link ? 'navigating' : 'pressed';
+          function outcome(value) {
+            if (value !== 'active') return value;
+            delete globalThis.candidate;
+            return nextName && inspect(false, false, nextName, nextState) === 'ready' ? 'prepared' : 'active';
+          }
+          if (!\(press) && !\(wait) && !\(pressed)) return outcome(inspect(false, false));
+          return new Promise((resolve, reject) => {
+            let checking = \(pressed), timer;
+            const observer = new MutationObserver(() => read(false));
+            function finish(value) {
+              observer.disconnect();
+              clearTimeout(timer);
+              resolve(outcome(value));
+            }
+            function read(expired) {
+              try {
+                const value = inspect(false, checking);
+                if (!['waiting','missing','pending'].includes(value)) finish(value);
+                else if (expired) finish(checking ? 'pending' : value);
+              } catch (error) { observer.disconnect(); clearTimeout(timer); reject(error); }
+            }
+            observer.observe(document, {subtree:true, childList:true, attributes:true, characterData:true});
+            timer = setTimeout(() => read(true), 25);
+            if (\(press)) {
+              const result = inspect(true, false);
+              if (result !== 'pending') return finish(result);
+              checking = true;
+            }
+            read(false);
+          });
         })()
         """
     }

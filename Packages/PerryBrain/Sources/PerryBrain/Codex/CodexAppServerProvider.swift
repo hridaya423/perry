@@ -35,6 +35,7 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
         static let maxConcurrentReads = 6
 
         let identity: TurnIdentityBox
+        var pendingConversation: (key: String, value: Conversation)?
         var turnID: String? { identity.turnID }
         let continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation
         private var imageFiles: [URL] = []
@@ -323,6 +324,12 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 }
             }
             continuation.onTermination = { [weak self] termination in
+                // A successful completion can beat the response to turn/start. Cancelling
+                // that request sends a late interrupt against a finished turn.
+                if case .finished(nil) = termination {
+                    self?.finishTurn(box: box)
+                    return
+                }
                 task.cancel()
                 guard let self else { return }
                 if case .cancelled = termination {
@@ -414,7 +421,13 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                 referenceInput = CodexReference.delta(sent: "", now: reference).flatMap { $0.text.isEmpty ? nil : $0.text }
             }
             mark(reuse ? "codex.thread.reused" : "codex.thread.started")
-            lock.withLock { turns[threadID] = context }
+            lock.withLock {
+                context.pendingConversation = key.map { ($0, Conversation(
+                    threadID: threadID, system: stableSystem, tools: request.tools,
+                    consumed: request.messages.count, reference: reference
+                )) }
+                turns[threadID] = context
+            }
             do {
                 try Task.checkCancellation()
                 let turnID = try await startTurn(
@@ -422,20 +435,11 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                     tail: try await tail.value, connection: connection
                 )
                 box.set(threadID, turnID, connection)
-                watch(context, threadID: threadID, box: box)
                 if Task.isCancelled {
                     finishTurn(box: box, cancelled: true)
                     Task { await self.interruptTurn(box) }
-                    return
-                }
-                if let key {
-                    lock.withLock {
-                        guard turns[threadID] === context else { return }
-                        conversations[key] = Conversation(
-                            threadID: threadID, system: stableSystem,
-                            tools: request.tools, consumed: request.messages.count, reference: reference
-                        )
-                    }
+                } else if self.context(for: threadID) === context {
+                    watch(context, threadID: threadID, box: box)
                 }
                 return
             } catch {
@@ -782,6 +786,11 @@ public final class CodexAppServerProvider: ModelProvider, @unchecked Sendable {
                   let context = context(for: threadID) else { return }
             switch turn["status"]?.stringValue {
             case "completed":
+                lock.withLock {
+                    if turns[threadID] === context, let next = context.pendingConversation {
+                        conversations[next.key] = next.value
+                    }
+                }
                 context.continuation.yield(.done(.endTurn))
                 context.continuation.finish()
             case "interrupted":

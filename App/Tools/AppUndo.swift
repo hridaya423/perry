@@ -87,9 +87,9 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
 
     func restore(_ value: String) async {
         if isToggle {
-            AXUIElementPerformAction(element, kAXPressAction as CFString)
+            InputDispatch.perform(element, kAXPressAction as CFString)
         } else {
-            AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString)
+            InputDispatch.set(element, kAXValueAttribute as CFString, value as CFString)
         }
     }
 

@@ -18,7 +18,7 @@ enum Drag {
         guard events.count == path(from: start, to: end).count else { return false }
         for event in events {
             if !held.isEmpty { event.flags = held }
-            event.postToPid(window.processID)
+            event.sendInput(to: window.processID)
             if event.type == .leftMouseDown { didPress() }
             // Never left held down, even if the task is cancelled here.
             try? await Task.sleep(for: step)
@@ -91,7 +91,7 @@ enum RealPointer {
             post(.mouseMoved, point, 0, [])
             try? await Task.sleep(for: .milliseconds(30))
             for _ in 0..<wheel.lines {
-                CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: wheel.step.y, wheel2: wheel.step.x, wheel3: 0)?.post(tap: .cghidEventTap)
+                CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: wheel.step.y, wheel2: wheel.step.x, wheel3: 0)?.sendInput(tap: .cghidEventTap)
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }
@@ -112,7 +112,7 @@ enum RealPointer {
         guard let event = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: kind, mouseCursorPosition: point, mouseButton: [.rightMouseDown, .rightMouseUp].contains(kind) ? .right : .left) else { return }
         event.setIntegerValueField(.mouseEventClickState, value: count)
         event.flags = held
-        event.post(tap: .cghidEventTap)
+        event.sendInput(tap: .cghidEventTap)
     }
 }
 

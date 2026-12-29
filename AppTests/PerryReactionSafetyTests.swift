@@ -108,7 +108,9 @@ private final class ReactionFixture {
         ticker.wantsLayer = true
         catcher.addSubview(ticker)
         if let screen = NSScreen.screens.first {
-            window.setFrameTopLeftPoint(NSPoint(x: screen.frame.minX + 280, y: screen.frame.maxY - 350))
+            let area = screen.visibleFrame
+            window.setFrameOrigin(NSPoint(x: area.minX + ((area.width - window.frame.width) * 0.72).rounded(),
+                                          y: area.midY - (window.frame.height / 2).rounded()))
         }
     }
 
@@ -271,18 +273,19 @@ final class PerryReactionSafetyTests: XCTestCase {
         maxFrameAge: Duration = .milliseconds(40),
         consent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> PerryReactionSession {
+        // A system-wide AX query deliberately refuses Perry's own windows. Exercise the
+        // window-addressed policy Chase uses, with the timing of each scenario.
+        var policy = PerryReactionPolicy.chase(times: maxActions)
+        policy.expiresAfter = .seconds(20)
+        policy.downUpGap = gap
+        policy.rearm = rearm
+        policy.effectDeadline = effectDeadline
+        policy.maxFrameAge = maxFrameAge
         let plan = PerryReactionPlan(
             runID: UUID(),
             window: PerryReactionWindow(processID: ProcessInfo.processInfo.processIdentifier, windowID: fixture.windowID),
             match: PerryPixelPatterns.uniqueBlob(color: fixtureColor, tolerance: 60, minArea: 200, maxArea: 20_000, mask: nil),
-            policy: PerryReactionPolicy(
-                maxActions: maxActions,
-                expiresAfter: .seconds(20),
-                downUpGap: gap,
-                rearm: rearm,
-                effectDeadline: effectDeadline,
-                maxFrameAge: maxFrameAge
-            ),
+            policy: policy,
             consent: consent
         )
         let armed: PerryReactionSession
