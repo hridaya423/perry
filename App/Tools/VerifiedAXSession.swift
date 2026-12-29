@@ -116,7 +116,11 @@ actor VerifiedAXSession {
     private var isUnderSheet = false
     private var smallContainers = Set<AXUIElement>()
     private var directControls = Set<AXUIElement>()
-    private var checkedChildren: [AXUIElement]?
+    private struct Layout {
+        let root: [AXUIElement]
+        var containers: [(element: AXUIElement, children: [AXUIElement])] = []
+    }
+    private var checkedLayout: Layout?
     private var held: [String: Held] = [:]
     private var readWindow: (element: AXUIElement, frame: CGRect)?
     private var page: AXUIElement?
@@ -149,19 +153,19 @@ actor VerifiedAXSession {
         try Task.checkCancellation()
     }
 
-    func read(valueLabels: Set<String>, budget: Duration = .seconds(2), watchForClick: Bool = false) throws -> [VerifiedControl] {
+    func read(valueLabels: Set<String>, budget: Duration = .seconds(2), watchForClick: Bool = false, checkLayout: Bool = false) throws -> [VerifiedControl] {
         if watchForClick, readMark == nil {
             readMark = changes.arm(pid: target.processID)
             WindowFeed.live(for: target)?.observe(changes, for: target)
         }
         let deadline = ContinuousClock.now.advanced(by: budget)
         do {
-            return try scan(valueLabels: valueLabels, deadline: deadline)
+            return try scan(valueLabels: valueLabels, deadline: deadline, checkLayout: checkLayout)
         } catch Failure.staleControl {
             // A control may disappear mid-walk. Restart only the read, with the original deadline.
             PerfMark.mark("plan.scan_restarted")
             try Self.check(deadline)
-            return try scan(valueLabels: valueLabels, deadline: deadline)
+            return try scan(valueLabels: valueLabels, deadline: deadline, checkLayout: checkLayout)
         }
     }
 
@@ -196,11 +200,8 @@ actor VerifiedAXSession {
     }
 
     private func guardedRead(valueLabels: Set<String>, budget: Duration) throws -> [VerifiedControl] {
-        guard let window = AXQuery.frontWindow(app),
-              let children = AXQuery.raw(window, kAXChildrenAttribute) as? [AXUIElement] else { throw Failure.windowChanged }
-        let controls = try read(valueLabels: valueLabels, budget: budget, watchForClick: true)
-        guard !isPartial, let current = readWindow?.element, CFEqual(window, current) else { throw Failure.ambiguousWindow }
-        checkedChildren = children
+        let controls = try read(valueLabels: valueLabels, budget: budget, watchForClick: true, checkLayout: true)
+        guard !isPartial, checkedLayout != nil else { throw Failure.ambiguousWindow }
         return controls
     }
 
@@ -236,6 +237,15 @@ actor VerifiedAXSession {
         contains(anchor, original: original) && revision?.isCurrent == true && readMark == changes.changeCount
     }
 
+    private func descendants(of node: Node) -> [AXUIElement] {
+        var children = quick && Self.virtualizedRoles.contains(node.role) && node.values[9] as? [AXUIElement] == nil
+            ? AXQuery.elements(node.element, kAXVisibleRowsAttribute) : node.children
+        if quick, ["AXTable", "AXOutline"].contains(node.role), let header = AXQuery.element(node.element, kAXHeaderAttribute) {
+            children += AXQuery.elements(header, kAXChildrenAttribute)
+        }
+        return children
+    }
+
     /// AppKit can draw a second button with the same name before its AX notifications arrive.
     private func validateNames(besides target: VerifiedControl, until deadline: ContinuousClock.Instant) throws {
         for other in held.values where other.control.id != target.id && !other.isInPage {
@@ -254,16 +264,20 @@ actor VerifiedAXSession {
     /// The window holds more than was read.
     private(set) var isPartial = false
 
-    private func scan(valueLabels: Set<String>, deadline: ContinuousClock.Instant) throws -> [VerifiedControl] {
+    private func scan(valueLabels: Set<String>, deadline: ContinuousClock.Instant, checkLayout: Bool) throws -> [VerifiedControl] {
         if readMark != nil { readMark = changes.changeCount }
         revision = WindowRevision(pid: target.processID)
         scannedAt = .now
         held.removeAll(keepingCapacity: true)
-        checkedChildren = nil
+        checkedLayout = nil
         (isPartial, isWorking) = (false, false)
         (readWindow, page, paper) = (nil, nil, [])
         generation += 1
         let (window, frame, root) = try focusedRoot()
+        if checkLayout {
+            guard let children = AXQuery.raw(window, kAXChildrenAttribute) as? [AXUIElement] else { throw Failure.windowChanged }
+            checkedLayout = Layout(root: children)
+        }
 
         var found: [Held] = [], unnamed: [(node: Node, clip: CGRect, palette: Palette?, isInPage: Bool)] = [], nameless = unnamed, hinted: [(index: Int, node: Node)] = []
         directControls.removeAll(keepingCapacity: true)
@@ -331,10 +345,9 @@ actor VerifiedAXSession {
                 continue
             }
             if isInPage { continue }
-            var children = quick && Self.virtualizedRoles.contains(role) && node.values[9] as? [AXUIElement] == nil
-                ? AXQuery.elements(element, kAXVisibleRowsAttribute) : node.children
-            if quick, ["AXTable", "AXOutline"].contains(role), let header = AXQuery.element(element, kAXHeaderAttribute) {
-                children += AXQuery.elements(header, kAXChildrenAttribute)
+            let children = descendants(of: node)
+            if depth > 0, !children.isEmpty || !Self.collectedRoles.contains(role) {
+                checkedLayout?.containers.append((element, children))
             }
             if children.count <= 16 && node.needsAllChildren { nextSmall.insert(element) }
             if children.isEmpty { continue }
@@ -1024,8 +1037,15 @@ actor VerifiedAXSession {
         guard let entry = held[control.id], entry.control == control, let (window, _) = readWindow else {
             throw Failure.staleControl
         }
-        if checkedChildren != nil { try validateNames(besides: control, until: deadline) }
-        defer { checkedChildren = nil }
+        defer { checkedLayout = nil }
+        if let checkedLayout {
+            try validateNames(besides: control, until: deadline)
+            for (element, children) in checkedLayout.containers {
+                try Self.check(deadline)
+                let node = try Node(element, extra: .children)
+                guard !node.hidden, descendants(of: node).elementsEqual(children, by: CFEqual) else { throw Failure.controlChanged }
+            }
+        }
         held.removeAll(keepingCapacity: true)
         readWindow = nil
         awaitingClick = false
@@ -1239,7 +1259,7 @@ actor VerifiedAXSession {
         guard let windows = appValues[2] as? [AXUIElement], let children = values[4] as? [AXUIElement] else {
             throw Failure.ambiguousWindow
         }
-        if let checkedChildren, !children.elementsEqual(checkedChildren, by: CFEqual) { throw Failure.controlChanged }
+        if let checkedLayout, !children.elementsEqual(checkedLayout.root, by: CFEqual) { throw Failure.controlChanged }
         guard front.id == target.windowID, Self.near(frame, front.bounds) || (quick && AXQuery.windowID(window) == front.id) else { throw Failure.windowChanged }
         if !quick, let name = front.name, !name.isEmpty, name != target.title { throw Failure.windowChanged }
 
