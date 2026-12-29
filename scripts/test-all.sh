@@ -120,11 +120,18 @@ for f in json.load(sys.stdin)["testFailures"]: print("failed:", f["targetName"],
 }
 
 app_tests() {
-    local only=() class generator=build/tools/xcodegen/bin/xcodegen
-    if [ ! -f Perry.xcodeproj/project.pbxproj ]; then
-        [ -x "$generator" ] || generator=xcodegen
-        "$generator" generate --spec project.yml || return 1
+    local only=() class generator="${PERRY_XCODEGEN_ROOT:-build/tools/xcodegen}/bin/xcodegen"
+    if [ -x "$generator" ]; then
+        scripts/fetch-xcodegen.sh --check || return 1
+    else
+        generator=xcodegen
+        . scripts/xcodegen.lock
+        if [ "$(xcodegen --version)" != "Version: $XCODEGEN_VERSION" ]; then
+            echo "app-tests: install XcodeGen $XCODEGEN_VERSION with scripts/fetch-xcodegen.sh --fetch" >&2
+            return 1
+        fi
     fi
+    "$generator" generate --spec project.yml || return 1
     for class in $app_classes; do only+=("-only-testing:PerryTests/$class"); done
     [ "${#only[@]}" -gt 0 ] || only=(-only-testing:PerryTests)
     local started=$SECONDS rc=0
@@ -157,8 +164,8 @@ check_budget() {
     [ -s "$over" ] || return 1
     for failed in "$LOGS"/*.failed; do
         if [ "$failed" != "$LOGS/test-budget.failed" ]; then
-            echo "test-budget: skipping isolated retries because a suite failed"
-            return 1
+            echo "test-budget: timing unconfirmed because a suite failed. Retry after fixing the failure."
+            return 0
         fi
     done
     echo "== running the slow ones again, alone =="

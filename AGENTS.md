@@ -70,7 +70,7 @@ sentence above, delete it in the same change.
 | Rule | Enforced by |
 |---|---|
 | Tests run on the Mac mini | `.claude/hooks/tests-on-mini.sh` blocks local test commands; `scripts/test-all.sh` refuses to run off the mini |
-| A test takes at most 1.5 s | `scripts/test-budget.py`, run by `scripts/test-all.sh`, fails the run with the test's name and time. A slow one is run again alone first. Exceptions and their reasons: `scripts/test-slow-allowed.txt` |
+| A test takes at most 1.5 s | `scripts/test-all.sh` reruns slow tests alone before `scripts/test-budget.py` fails the budget. If a suite already failed, timings stay unconfirmed until the next passing run. Exceptions and reasons are in `scripts/test-slow-allowed.txt`. |
 | Preferences go through `App/PerryPreferences.swift` | `scripts/ci.sh` preferences guard |
 | Notch and settings views use `PerryTheme` sizes and colors | `scripts/ci.sh` type and palette guard |
 | Pause and Stop reach the agent loop with no lost or late signal, and Stop is never reported as completed | `verification/agent-run-controls/check.sh` in `scripts/ci.sh`; the `verify-agent-run-controls` skill says how to update the model |
