@@ -272,7 +272,11 @@ final class AgentLoopTests: XCTestCase {
 final class AgentLoopSteerTests: XCTestCase {
     private let context = ToolContext(surface: .agent)
 
-    func testSteerDropsQueuedToolCallsButLetsTheDispatchedOneFinish() async {
+    func testSteerDropsQueuedToolCallsButLetsTheDispatchedOneFinish() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = try LocalWorkspaceFiles(root: root)
         let calls = ["a", "b", "c"].map { ToolCall(id: $0, name: "ui.click", arguments: .object([:])) }
         let provider = ScriptedProvider(responses: [
             calls.map { .toolCall($0) } + [.done(.toolUse)],
@@ -282,9 +286,11 @@ final class AgentLoopSteerTests: XCTestCase {
         let gate = AsyncStream<Void>.makeStream()
         let started = AsyncStream<Void>.makeStream()
         executor.body = { call in
+            try await files.write(path: "before", contents: "first")
             started.continuation.yield()
             var iterator = gate.stream.makeAsyncIterator()
             _ = await iterator.next()
+            try? await files.write(path: "after", contents: "stale")
             return .text(call.id, Task.isCancelled ? "cancelled" : "ok")
         }
         let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
@@ -300,6 +306,8 @@ final class AgentLoopSteerTests: XCTestCase {
         gate.continuation.yield()
         let events = await task.value
 
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("before").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("after").path))
         XCTAssertEqual(executor.calls.map(\.id), ["a"])
         XCTAssertEqual(events.last, .finished(.completed))
         let results = provider.requests[1].messages.compactMap { message -> (String, Bool)? in

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import PerryCore
+import PerryBrain
 import os
 
 /// Reads and acts on one window's accessibility tree, and proves on every call that the window is still the
@@ -462,7 +463,7 @@ actor VerifiedAXSession {
         }
         guard !holds(element, hit), !holds(hit, element) else { return nil }
         PerfMark.mark("steps.covered")
-        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+        return InputDispatch.perform(element, kAXPressAction as CFString) == .success
     }
 
     /// Those of them that nothing lies over.
@@ -509,7 +510,7 @@ actor VerifiedAXSession {
         if pieces.isEmpty { pieces = called(name, among: Self.pieces(of: page, ["AXSearchKey": Self.reachable, "AXResultsLimit": Self.maxShown]) ?? []) }
         let addresses = pieces.map { AXQuery.raw($0, kAXURLAttribute) as? URL }
         guard let piece = pieces.first, pieces.count == 1 || addresses.allSatisfy({ $0 != nil && $0 == addresses[0] }) else { return pieces.count }
-        guard AXUIElementPerformAction(piece, "AXScrollToVisible" as CFString) == .success else { return 0 }
+        guard InputDispatch.perform(piece, "AXScrollToVisible" as CFString) == .success else { return 0 }
         // Some pages glide there.
         var last: CGRect?
         for _ in 0..<40 {
@@ -764,7 +765,7 @@ actor VerifiedAXSession {
         var isSettable: DarwinBoolean = false
         if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &isSettable) == .success, isSettable.boolValue {
             didSend()
-            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, NSNumber(value: now.own(wanted)))
+            _ = InputDispatch.set(element, kAXValueAttribute as CFString, NSNumber(value: now.own(wanted)))
             for _ in 0..<12 {
                 guard let read = Range(element) else { break }
                 let hasMoved = read.value != now.value
@@ -778,7 +779,7 @@ actor VerifiedAXSession {
             try Task.checkCancellation()
             let before = now.value
             didSend()
-            guard AXUIElementPerformAction(element, (before < wanted ? kAXIncrementAction : kAXDecrementAction) as CFString) == .success else { break }
+            guard InputDispatch.perform(element, (before < wanted ? kAXIncrementAction : kAXDecrementAction) as CFString) == .success else { break }
             for _ in 0..<12 {
                 if let read = Range(element) { now = read }
                 if now.value != before { break }
@@ -794,7 +795,7 @@ actor VerifiedAXSession {
               let events = Self.clickEvents(at: CGPoint(x: frame.midX, y: frame.midY), in: target, window: target.frame, hoverFirst: true) else { return now }
         didSend()
         await Self.userLetsGo()
-        for event in events { event.postToPid(target.processID) }
+        for event in events { event.sendInput(to: target.processID) }
         try await Task.sleep(for: .milliseconds(40))
         guard try await Keys.type(String(Int(wanted)), to: target.processID, bundleID: target.bundleID, isInField: true) else { return now }
         for _ in 0..<60 {
@@ -819,7 +820,7 @@ actor VerifiedAXSession {
         didSend()
         if box.isWritten {
             for (element, text, number) in box.keys(for: words) {
-                AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 guard try await Keys.type(text, to: target.processID, bundleID: target.bundleID, isInField: true) else { break }
                 // The next part gets the cursor at once, and keys still on their way would follow it there.
                 for _ in 0..<30 where (AXQuery.raw(element, kAXValueAttribute) as? NSNumber)?.intValue != number { try await Task.sleep(for: .milliseconds(5)) }
@@ -918,7 +919,7 @@ actor VerifiedAXSession {
     func placeCursor(in box: VerifiedControl) {
         // The window may have been read again since, and then the same box goes by another number.
         guard let element = (held[box.id] ?? held.values.first { $0.control.role == box.role && $0.control.label == box.label && Self.near($0.control.frame, box.frame) })?.element else { return }
-        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
 
     func perform(_ action: VerifiedAction, _ control: VerifiedControl) throws {
@@ -982,17 +983,17 @@ actor VerifiedAXSession {
             if control.role == "AXRow", PanelItem(element).select() { return }
             guard takesPress else { throw Failure.unsupported }
             result = control.role == "AXRow"
-                ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
-                : AXUIElementPerformAction(element, kAXPressAction as CFString)
+                ? InputDispatch.set(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+                : InputDispatch.perform(element, kAXPressAction as CFString)
         case .setValue(let text):
             // A search box that isn't focused can take the words and never run the search.
             // One holding an amount keeps the old one until the new one is entered. A page takes the words without the cursor
             // and drops them.
             let runs = VerifiedPlan.runsWhenFilled(control) || (!embedded && VerifiedPlan.amount(control.value ?? "") != nil && VerifiedPlan.amount(text) != nil)
-            if runs || entry.isInPage { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
+            if runs || entry.isInPage { InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
             AXUIElementSetMessagingTimeout(element, 1)
-            result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
-            if result == .success, runs { AXUIElementPerformAction(element, kAXConfirmAction as CFString) }
+            result = InputDispatch.set(element, kAXValueAttribute as CFString, text as CFString)
+            if result == .success, runs { InputDispatch.perform(element, kAXConfirmAction as CFString) }
         }
         if result != .success { PerfMark.markDynamic("plan.ax_error.\(result.rawValue)") }
         // An app that replaces the button while handling the press can answer "cannot complete" after doing it.
@@ -1014,7 +1015,7 @@ actor VerifiedAXSession {
         try Self.check(deadline)
         if readMark != nil { readMark = changes.changeCount }
         awaitingClick = true
-        for event in events { event.postToPid(target.processID) }
+        for event in events { event.sendInput(to: target.processID) }
         return true
     }
 
@@ -1144,7 +1145,7 @@ actor VerifiedAXSession {
     private static func sheet(in children: [AXUIElement]) -> AXUIElement? { children.first { AXQuery.string($0, kAXRoleAttribute) == kAXSheetRole } }
 
     private static func check(_ deadline: ContinuousClock.Instant?) throws {
-        if Task.isCancelled { throw Failure.cancelled }
+        if !ToolContext.mayDispatch { throw Failure.cancelled }
         if let deadline, ContinuousClock.now >= deadline { throw Failure.timedOut }
     }
 

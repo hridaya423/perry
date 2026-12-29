@@ -124,6 +124,7 @@ public struct LocalWorkspaceFiles: Sendable {
         }
         let url = try resolve(path, create: true)
         do {
+            try ToolContext.requireDispatch()
             try bytes.write(to: url, options: .withoutOverwriting)
         } catch let error as CocoaError where error.code == .fileWriteFileExists {
             throw WorkspaceFileError("already exists: \(path) — use files.overwrite")
@@ -149,11 +150,15 @@ public struct LocalWorkspaceFiles: Sendable {
         if let existing, existing == bytes {
             return String(data: existing, encoding: .utf8)
         }
-        let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).perry-tmp")
-        try bytes.write(to: tmp, options: .atomic)
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".perry-\(UUID().uuidString)")
+        try ToolContext.requireDispatch()
+        try bytes.write(to: tmp, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: tmp) }
         if exists {
+            try ToolContext.requireDispatch()
             _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
         } else {
+            try ToolContext.requireDispatch()
             try FileManager.default.moveItem(at: tmp, to: url)
         }
         return existing.flatMap { String(data: $0, encoding: .utf8) }
@@ -189,6 +194,7 @@ public struct LocalWorkspaceFiles: Sendable {
             throw WorkspaceFileError("a file is in the way: \(path)")
         }
         for directory in pending.reversed() {
+            try ToolContext.requireDispatch()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         }
     }
@@ -202,6 +208,7 @@ public struct LocalWorkspaceFiles: Sendable {
         guard !FileManager.default.fileExists(atPath: destinationURL.path) else {
             throw WorkspaceFileError("destination exists: \(destination)")
         }
+        try ToolContext.requireDispatch()
         try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
     }
 
@@ -221,6 +228,7 @@ public struct LocalWorkspaceFiles: Sendable {
             throw WorkspaceFileError("already in trash: \(path)")
         }
         let trashDir = rootURL.appendingPathComponent(".trash", isDirectory: true)
+        try ToolContext.requireDispatch()
         try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
         guard try resolve(".trash").path == trashDir.path else {
             throw WorkspaceFileError("The trash directory must be inside the workspace.")
@@ -238,6 +246,7 @@ public struct LocalWorkspaceFiles: Sendable {
             }
         }
         try Task.checkCancellation()
+        try ToolContext.requireDispatch()
         try FileManager.default.moveItem(at: url, to: candidate)
         return relativePath(of: candidate)
     }
@@ -368,6 +377,7 @@ public enum FileToolExecutors {
             let (data, count) = try Self.select(text, separator: kind == "csv" ? "," : "\t", options: call.arguments)
             let staged = output.deletingLastPathComponent().appendingPathComponent(".perry-\(UUID().uuidString)")
             try Task.checkCancellation()
+            try ToolContext.requireDispatch()
             try data.write(to: staged, options: .withoutOverwriting)
             var published = false
             defer { if !published { try? FileManager.default.removeItem(at: staged) } }
@@ -380,6 +390,7 @@ public enum FileToolExecutors {
                 throw WorkspaceFileError("The source or destination changed. Read it again.")
             }
             try Task.checkCancellation()
+            try ToolContext.requireDispatch()
             guard renamex_np(staged.path, output.path, UInt32(RENAME_EXCL)) == 0 else {
                 throw WorkspaceFileError("Could not create a new table at \(path). No file was replaced.")
             }

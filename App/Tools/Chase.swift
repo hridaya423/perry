@@ -103,7 +103,7 @@ struct Chase: Sendable {
             policy: .chase(times: times),
             consent: {
                 if VerifiedAXSession.userIsPressing { tookOver.withLock { $0 = true } }
-                return allowed.withLock { $0.duration(to: .now) } < .milliseconds(150) && !tookOver.withLock { $0 }
+                return context.allowsDispatch && allowed.withLock { $0.duration(to: .now) } < .milliseconds(150) && !tookOver.withLock { $0 }
             }
         ), inert: true)
         let hits = OSAllocatedUnfairLock(initialState: (count: 0, last: ContinuousClock.now))

@@ -1,4 +1,5 @@
 import AppKit
+import PerryBrain
 import Carbon.HIToolbox
 import os
 
@@ -114,8 +115,8 @@ enum Keys {
               let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] { event.flags = CGEventFlags(rawValue: press.flags).union(extra) }
-        guard !Task.isCancelled else { return false }
-        if isAnywhere { for event in [down, up] { event.post(tap: .cgSessionEventTap) } } else { post([down, up], to: pid) }
+        guard ToolContext.mayDispatch else { return false }
+        if isAnywhere { for event in [down, up] { event.sendInput(tap: .cgSessionEventTap) } } else { post([down, up], to: pid) }
         return true
     }
 
@@ -127,11 +128,11 @@ enum Keys {
             event.flags = CGEventFlags(rawValue: press.flags).union(extra)
             if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
             // macOS drops the repeats of a key posted to one app.
-            event.post(tap: .cgSessionEventTap)
+            event.sendInput(tap: .cgSessionEventTap)
         }
         let deadline = ContinuousClock.now + .seconds(min(max(seconds, 0.05), 60))
         try await mayContinue()
-        try Task.checkCancellation()
+        try ToolContext.requireDispatch()
         guard mayType(to: pid, press) else { return false }
         send(isDown: true)
         // Never left held down, even if the task is cancelled here.
@@ -139,7 +140,7 @@ enum Keys {
         try? await Task.sleep(for: .milliseconds(min(250, Int(seconds * 1000))))
         while ContinuousClock.now < deadline, !Task.isCancelled, mayType(to: pid, press) {
             try await mayContinue()
-            try Task.checkCancellation()
+            try ToolContext.requireDispatch()
             guard mayType(to: pid, press) else { break }
             send(isDown: true, isRepeat: true)
             try? await Task.sleep(for: .milliseconds(33))
@@ -150,7 +151,7 @@ enum Keys {
     static func post(_ events: [CGEvent], to pid: pid_t) {
         let isInPanel = isInPanel(pid)
         if isInPanel { PerfMark.mark("keys.panel") }
-        for event in events { if isInPanel { event.post(tap: .cgSessionEventTap) } else { event.postToPid(pid) } }
+        for event in events { if isInPanel { event.sendInput(tap: .cgSessionEventTap) } else { event.sendInput(to: pid) } }
     }
 
     /// A process of macOS runs the Open and Save panels, so keys sent to the app that shows one never reach it. Its cursor is in a window
@@ -190,7 +191,7 @@ enum Keys {
         let isTable = text.contains { "\t\n".contains($0) }
         var isFormula = false, isNewCell = true, across = 0, end: Character?, forgetsColumn = false
         for character in text {
-            try Task.checkCancellation()
+            try ToolContext.requireDispatch()
             guard mayType(to: pid) else { throw ScreenError.targetMismatch }
             // In a spreadsheet these move to the next cell, which only the real keys do.
             if let key = ["\n": "return", "\t": "tab"][character] {
@@ -212,7 +213,7 @@ enum Keys {
                 guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) else { continue }
                 event.flags = []
                 event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                event.postToPid(pid)
+                event.sendInput(to: pid)
             }
             try await Task.sleep(for: .milliseconds(2))
         }

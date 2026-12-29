@@ -380,6 +380,9 @@ actor ChromeDevTools {
         let id = nextID
         message["id"] = .number(Double(id))
         let text = String(decoding: try JSONEncoder().encode(JSONValue.object(message)), as: UTF8.self)
+        let release = method == "Input.dispatchMouseEvent" && params["type"]?.stringValue == "mouseReleased"
+            || method == "Input.dispatchKeyEvent" && params["type"]?.stringValue == "keyUp"
+        if !release { try ToolContext.requireDispatch() }
         let (stream, continuation) = AsyncThrowingStream<JSONValue, Error>.makeStream()
         let timer = Task { [weak self] in
             try await Task.sleep(for: timeout)
