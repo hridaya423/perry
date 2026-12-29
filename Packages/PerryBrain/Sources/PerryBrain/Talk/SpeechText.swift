@@ -1,6 +1,22 @@
 import Foundation
 
 public enum SpeechText {
+    private static let heading = #/^#{1,6}\s+/#
+    private static let listMarker = #/^(?:[-*+•]|\d{1,2}[.)])\s+/#
+    private static let quote = #/^>\s*/#
+    private static let markdownLink = #/!?\[([^\]]+)\]\([^)]*\)/#
+    private static let url = #/https?://(?:www\.)?([^/\s)]+)[^\s)]*/#
+    private static let path = #/(?:~|/Users/[^/\s]+)?(?:/[\w.\- ]+)+/([\w.\-]+\.\w+)/#
+    private static let emphasis = #/(\*\*|__|\*|`)(.+?)\1/#
+    private static let whitespaceRun = #/\s{2,}/#
+    private static let percent = #/(\d)\s?%/#
+    private static let currency = #/\$(\d[\d,]*(?:\.\d+)?)([kKmMbB])?\b/#
+    private static let range = #/(\d)\s?–\s?(\d)/#
+    private static let eg = #/\be\.g\.\s?/#
+    private static let ie = #/\bi\.e\.\s?/#
+    private static let etc = #/\betc\./#
+    private static let number = #/\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b/#
+
     public struct Stream: Sendable {
         private var inFence = false
 
@@ -13,13 +29,13 @@ public enum SpeechText {
                 if line.hasPrefix("```") { inFence.toggle(); continue }
                 if inFence || line.allSatisfy({ "-=*_|: ".contains($0) }) { continue }
                 if line.hasPrefix("#") {
-                    line = line.replacing(#/^#{1,6}\s+/#, with: "")
+                    line = line.replacing(SpeechText.heading, with: "")
                 }
                 if let first = line.first, first.isNumber || "-*+•".contains(first) {
-                    line = line.replacing(#/^(?:[-*+•]|\d{1,2}[.)])\s+/#, with: "")
+                    line = line.replacing(SpeechText.listMarker, with: "")
                 }
                 if line.hasPrefix(">") {
-                    line = line.replacing(#/^>\s*/#, with: "")
+                    line = line.replacing(SpeechText.quote, with: "")
                 }
                 lines.append(line)
             }
@@ -30,16 +46,16 @@ public enum SpeechText {
     private static func speakable(_ lines: [String], spellNumbers: Bool) -> String {
         var spoken = lines.map(endSentence).joined(separator: " ")
         if spoken.contains("[") {
-            spoken = spoken.replacing(#/!?\[([^\]]+)\]\([^)]*\)/#) { String($0.1) }
+            spoken = spoken.replacing(SpeechText.markdownLink) { String($0.1) }
         }
         if spoken.contains("://") {
-            spoken = spoken.replacing(#/https?://(?:www\.)?([^/\s)]+)[^\s)]*/#) { spokenHost(String($0.1)) }
+            spoken = spoken.replacing(SpeechText.url) { spokenHost(String($0.1)) }
         }
         if spoken.contains("/") {
-            spoken = spoken.replacing(#/(?:~|/Users/[^/\s]+)?(?:/[\w.\- ]+)+/([\w.\-]+\.\w+)/#) { String($0.1) }
+            spoken = spoken.replacing(SpeechText.path) { String($0.1) }
         }
         if spoken.contains("*") || spoken.contains("_") || spoken.contains("`") {
-            spoken = spoken.replacing(#/(\*\*|__|\*|`)(.+?)\1/#) { String($0.2) }
+            spoken = spoken.replacing(SpeechText.emphasis) { String($0.2) }
         }
         if spoken.contains("`") {
             spoken = spoken.replacing("`", with: "")
@@ -47,7 +63,7 @@ public enum SpeechText {
         spoken = expandSymbols(spoken)
         if spellNumbers && spoken.contains(where: \.isNumber) { spoken = expandNumbers(spoken) }
         if spoken.contains("  ") || spoken.utf8.contains(where: { $0 < 32 || $0 >= 128 }) {
-            spoken = spoken.replacing(#/\s{2,}/#, with: " ")
+            spoken = spoken.replacing(SpeechText.whitespaceRun, with: " ")
         }
         return spoken.trimmingCharacters(in: .whitespaces)
     }
@@ -71,25 +87,25 @@ public enum SpeechText {
         var text = text
         for (symbol, word) in keys where text.contains(symbol) { text = text.replacing(symbol, with: word) }
         if text.contains("%") {
-            text = text.replacing(#/(\d)\s?%/#) { "\($0.1) percent" }
+            text = text.replacing(SpeechText.percent) { "\($0.1) percent" }
         }
         if text.contains("$") {
-            text = text.replacing(#/\$(\d[\d,]*(?:\.\d+)?)([kKmMbB])?\b/#) { match in
+            text = text.replacing(SpeechText.currency) { match in
                 let scale = match.2.map { ["k": " thousand", "m": " million", "b": " billion"][$0.lowercased()] ?? "" } ?? ""
                 return "\(match.1)\(scale) dollars"
             }
         }
         if text.contains("–") {
-            text = text.replacing(#/(\d)\s?–\s?(\d)/#) { "\($0.1) to \($0.2)" }
+            text = text.replacing(SpeechText.range) { "\($0.1) to \($0.2)" }
         }
         if text.contains("e.g") {
-            text = text.replacing(#/\be\.g\.\s?/#, with: "for example ")
+            text = text.replacing(SpeechText.eg, with: "for example ")
         }
         if text.contains("i.e") {
-            text = text.replacing(#/\bi\.e\.\s?/#, with: "that is ")
+            text = text.replacing(SpeechText.ie, with: "that is ")
         }
         if text.contains("etc") {
-            text = text.replacing(#/\betc\./#, with: "and so on.")
+            text = text.replacing(SpeechText.etc, with: "and so on.")
         }
         return text
     }
@@ -102,7 +118,7 @@ public enum SpeechText {
     }()
 
     private static func expandNumbers(_ text: String) -> String {
-        text.replacing(#/\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b/#) { match in
+        text.replacing(SpeechText.number) { match in
             let digits = String(match.0).replacing(",", with: "")
             if digits.count == 4, !digits.contains("."), let year = Int(digits), (1900...2099).contains(year) {
                 return spokenYear(year)
