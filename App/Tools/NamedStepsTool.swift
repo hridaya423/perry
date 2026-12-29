@@ -245,7 +245,9 @@ struct NamedStepsTool: DraftedToolExecutor {
                         feed.removeFirst()
                     case .open(let app):
                         receipts.append(try await open(app, context: context))
-                        opened = worker.observations.errand(runID: runID).writesIn
+                        let errand = worker.observations.errand(runID: runID)
+                        opened = errand.writesIn
+                        if let opened, errand.seesPictures { WindowFeed.follow(opened) }
                         (isProven, wasOpened, isDrawn) = (true, true, false)
                         feed.removeFirst()
                     case .wait(let seconds, let text):
@@ -1064,8 +1066,8 @@ struct NamedStepsTool: DraftedToolExecutor {
 
     /// Only while a feed runs. Taking pictures one by one would cost more than it saves.
     private static func watch(_ front: ScreenTargetHint) async -> WindowEyes.Watch? {
-        guard let window = VerifiedAXSession.frontTarget(front), WindowFeed.live(for: window) != nil else { return nil }
-        return await WindowEyes.Watch.begin(window)
+        guard let window = VerifiedAXSession.frontTarget(front) else { return nil }
+        return await WindowEyes.Watch.begin(window, ifReady: true)
     }
 
     /// Between plain keys there is nothing to look at, so a run of them goes out at typing speed and only the last is checked.
@@ -1577,7 +1579,7 @@ struct NamedStepsTool: DraftedToolExecutor {
                     let preparation = VerifiedAXSession.LocalPreparation(window: window, session: session, callID: call.id, values: values)
                     SharedLook.forget()
                     worker.observations.prepare(preparation, runID: runID)
-                    let result: ToolResult, before = batch.count < steps.count ? await WindowEyes.Watch.begin(window) : nil
+                    let result: ToolResult, before = batch.count < steps.count ? await WindowEyes.Watch.begin(window, ifReady: true) : nil
                     do { result = try await VerifiedPlanTool(worker: worker, trustsPicture: batch.count == steps.count).run(call, context: context) } catch let error as VerifiedPlanError {
                         // An app that is opening something can miss a question or move a box about, and nothing was sent.
                         if [.actionFailed, .valueMismatch, .readFailed, .labelMissing].contains(error.reason), error.verified == 0, !error.possibleSideEffect, clock.now - started < WindowLook.settleLimit {

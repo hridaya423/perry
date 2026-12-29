@@ -152,7 +152,7 @@ enum WindowLook {
                 PerfMark.write(changed ? "surface.event" : "surface.fallback", runID: runID)
             }
             let isReadable = if case .controls(let controls, _, let window, _) = opened { document != nil || !QuickPick.isBlind(controls, in: window) } else { false }
-            let isStill = if isReadable || opened.isUnavailable { false } else { await still.time(at: front) >= .milliseconds(150) }
+            let isStill = if isLast || isReadable || opened.isUnavailable || WindowEyes.isBlind(front.bundleID) { false } else { await still.time(at: front) >= .milliseconds(150) }
             if case .controls(let controls, let session, let window, _) = opened, isReadable {
                 // Activity Monitor's rows never stop moving, so they don't count as the window changing.
                 let rows = ["\(front.windowID ?? 0) \(window.title)"] + OnePlan.rows(OnePlan.usable(controls).filter { $0.role != "AXRow" })

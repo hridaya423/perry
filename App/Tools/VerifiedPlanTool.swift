@@ -80,7 +80,7 @@ struct VerifiedPlanTool: ToolExecutor {
             let joined = await local?.joinRead()
             let session = joined?.session ?? local?.session ?? VerifiedAXSession(target: target)
             // Colours, a selection or a drawing change without any name changing, and waiting longer for one proves nothing.
-            let settling = trustsPicture && plan.endsWithPlainPress ? await WindowEyes.Watch.begin(target).map(WindowEyes.Watch.Settling.init) : nil
+            let settling = trustsPicture && plan.endsWithPlainPress ? await WindowEyes.Watch.begin(target, ifReady: true).map(WindowEyes.Watch.Settling.init) : nil
             let sent = OSAllocatedUnfairLock(initialState: 0)
             PerfMark.write("plan.begin", runID: runID)
             defer { PerfMark.write("plan.end", runID: runID) }

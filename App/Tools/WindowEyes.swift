@@ -786,8 +786,8 @@ enum WindowEyes {
         let camera: WindowCamera
         let before: Pixels
 
-        @concurrent static func begin(_ window: ScreenWindowTarget) async -> Watch? {
-            guard let camera = try? await WindowCamera.open(window), let before = await camera.pixels() else { return nil }
+        @concurrent static func begin(_ window: ScreenWindowTarget, ifReady: Bool = false) async -> Watch? {
+            guard let camera = try? await WindowCamera.open(window, ifReady: ifReady), let before = await camera.pixels() else { return nil }
             return Watch(camera: camera, before: before)
         }
 

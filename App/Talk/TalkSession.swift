@@ -490,10 +490,10 @@ final class TalkSession: ObservableObject {
             if canPlan, await self?.services.planAhead?(goal, pinned, isFinal, mayHold) == true { return }
             // With a key to let go of, a pause is nearly always the end. Without one, people stop to think.
             if self?.isAlwaysOn == true { try? await Task.sleep(for: Self.thoughtTime, tolerance: .zero) }
-            guard canAsk, let self, !Task.isCancelled, input?.isPausing == true, asks < Self.maxAsks else { return }
+            guard canAsk, let self, !Task.isCancelled, phase == .listening, input?.isPausing == true, asks < Self.maxAsks else { return }
             asks += 1
             let prepared = await services.picture?(observation) ?? observation
-            guard !Task.isCancelled, services.targetHint() == pinned, input?.isPausing == true else { return }
+            guard !Task.isCancelled, phase == .listening, services.targetHint() == pinned, input?.isPausing == true else { return }
             await services.askAhead?(heard, early.done, prepared) { [weak self] in
                 guard let self else { return false }
                 return asks == 1 && !isAlwaysOn && phase == .listening && input?.isPausing == true

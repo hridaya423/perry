@@ -111,7 +111,7 @@ struct LocalTalkObserver: GuideObserving {
             pid: pid,
             windowID: Int64(number),
             title: (info[kCGWindowName as String] as? String) ?? "",
-            bounds: bounds,
+            bounds: WindowFlight.end(of: Int64(number), pid: pid) ?? bounds,
             bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
         )
     }
@@ -199,6 +199,7 @@ struct LocalTalkObserver: GuideObserving {
         )
         PerfMark.mark("talk.picture_begin")
         let data: Data? = await within(pictureLimit) {
+            if !WindowCamera.isShareable(window) { await WindowFlight.landed() }
             guard let camera = try? await WindowCamera.open(window),
                   let image = await camera.shot(width: Int(Double(screenshotMaxPoints) * bounds.width / max(1, bounds.width, bounds.height))),
                   !Task.isCancelled else { return nil }

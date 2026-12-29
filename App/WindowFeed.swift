@@ -134,14 +134,13 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             return true
         }) else { return }
         Task.detached(priority: .userInitiated) {
-            // An app opening a window is busy, and so is macOS, which has to stop for a moment to start a capture.
-            try? await Task.sleep(for: .milliseconds(120))
+            await WindowFlight.landed()
             if let window = VerifiedAXSession.frontTarget(front) { _ = try? await WindowCamera.open(window) }
             current.withLock { if followed == id { followed = nil } }
         }
     }
 
-    /// Returns at once. Nobody has to wait for a feed, because a screenshot does until it runs.
+    /// Start or retarget the one foreground stream without holding the caller.
     static func begin(_ target: ScreenWindowTarget, filter: SCContentFilter, shape: Shape) {
         let feed = WindowFeed(target, shape, filter)
         let isNew = current.withLock {

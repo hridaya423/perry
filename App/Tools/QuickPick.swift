@@ -351,7 +351,7 @@ enum QuickPick {
     /// asked exactly the same thing about exactly the same controls.
     @concurrent static func rehearse(_ heard: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, eyes: (any ModelProvider)?) async {
         guard languageSupported, eligible(heard), let last = spokenGoal(heard).split(separator: " ").last,
-              !leadingWords.contains(String(last)), !opens(heard) else { return }
+              !leadingWords.contains(String(last)), !opens(heard), !(await namesAnotherApp(heard, window: hint)) else { return }
         if literal(heard) != nil {
             await SharedLook.take(hint)
             return
@@ -494,7 +494,8 @@ enum QuickPick {
         _ transcript: String, prepared: VerifiedPlanCompiler.Compiled?, hint: ScreenTargetHint,
         glimpse: Task<VerifiedAXSession.QuickView, Never>, runID: UUID
     ) async -> Choice? {
-        guard let app = hint.bundleID, !AppTools.isBrowser(app), !Task.isCancelled else { return nil }
+        guard let app = hint.bundleID, !AppTools.isBrowser(app), !Task.isCancelled,
+              !(await namesAnotherApp(transcript, window: hint)) else { return nil }
         if let name = literal(transcript) {
             let view = await glimpse.value
             return await exact(name, in: view, runID: runID)
@@ -538,6 +539,7 @@ enum QuickPick {
     static func choose(
         _ goal: String, hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, eyes: (any ModelProvider)? = nil
     ) async -> Choice? {
+        guard !(await namesAnotherApp(goal, window: hint)) else { return nil }
         PerfMark.mark("quick.begin", runID: runID)
         let controls: [VerifiedControl], everything: [VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool
         let asked = ContinuousClock.now

@@ -32,6 +32,10 @@ final class TalkObservationCapture {
                         pointerAXPoint: PointerTraceRecorder.mouseLocationInAXSpace(),
                         targetStore: targetStore
                     ).observeElements()
+                    if observation.processID == hint.processID, observation.windowID == hint.windowID,
+                       (try? GuideTargetValidator.requireUnprotected(observation)) != nil {
+                        WindowFeed.follow(hint)
+                    }
                     PerfMark.mark("talk.capture_local")
                     PerfMark.mark("capture.done")
                     return observation

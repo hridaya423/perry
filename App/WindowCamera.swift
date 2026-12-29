@@ -24,7 +24,7 @@ struct WindowCamera: @unchecked Sendable {
 
     /// The window's metadata is checked again here because the target came from an earlier listing. There is one live feed, for the window
     /// being worked in, so a window behind it is photographed without it.
-    static func open(_ target: ScreenWindowTarget, joinsFeed: Bool = true) async throws -> WindowCamera? {
+    static func open(_ target: ScreenWindowTarget, joinsFeed: Bool = true, ifReady: Bool = false) async throws -> WindowCamera? {
         guard !Task.isCancelled, CGWindowID(exactly: target.windowID) != nil,
               CGPreflightScreenCaptureAccess(), target.isOnScreen,
               isShareable(target) else { return nil }
@@ -32,6 +32,7 @@ struct WindowCamera: @unchecked Sendable {
             guard !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)) else { throw ScreenError.protectedTarget }
             return WindowCamera(target: target, filter: nil, configuration: SCStreamConfiguration(), feed: feed, hasPieces: feed.hasPieces)
         }
+        guard !ifReady else { return nil }
         guard joinsFeed else { return try await start(target, joinsFeed: false) }
         let task = pending.withLock { openings in
             if let opening = openings.first(where: { $0.target == target }) { return opening.task }
@@ -64,6 +65,11 @@ struct WindowCamera: @unchecked Sendable {
         guard shape.width > 0, shape.height > 0 else { return nil }
         if joinsFeed, VerifiedAXSession.isFrontWindow(pid: target.processID, windowID: target.windowID) {
             WindowFeed.begin(target, filter: filter, shape: shape)
+            await WindowFeed.waitForFrame(of: target, within: .milliseconds(1200))
+            try Task.checkCancellation()
+            if let feed = WindowFeed.live(for: target), feed.hasPieces || !FloatingPiece.hangs(over: target) {
+                return WindowCamera(target: target, filter: nil, configuration: shape.configuration, feed: feed, hasPieces: feed.hasPieces)
+            }
         }
         return WindowCamera(target: target, filter: filter, configuration: shape.configuration, feed: nil, hasPieces: shape.source != nil)
     }
@@ -100,8 +106,7 @@ struct WindowCamera: @unchecked Sendable {
     private static func fed(_ target: ScreenWindowTarget) async throws -> WindowCamera? {
         await WindowFeed.waitForFrame(of: target, within: .milliseconds(160))
         try Task.checkCancellation()
-        guard let camera = try await open(target), camera.feed != nil else { return nil }
-        return camera
+        return try await open(target, ifReady: true)
     }
 
     /// Full size unless a smaller width is given, which the window server scales far faster than a copy could be.
