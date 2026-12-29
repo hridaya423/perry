@@ -276,8 +276,8 @@ final class AppSubsystems {
                 },
                 discardAhead: { [unowned self] in self.agentCoordinator.discardAhead() },
                 lookFor: { step, hint in
-                    guard VerifiedPlanTool.enabled else { return }
-                    await QuickPick.lookFor(step, hint: hint)
+                    guard VerifiedPlanTool.enabled else { return nil }
+                    return await QuickPick.lookFor(step, hint: hint)
                 },
                 actEarly: { [unowned self] step, screenIsChanging in
                     guard PerryPreferences.actsWhileTalking else { return .notFound }

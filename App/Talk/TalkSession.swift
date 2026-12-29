@@ -73,7 +73,7 @@ final class TalkSession: ObservableObject {
         /// Asks the main brain for its first move, which waits until the user lets go.
         var askAhead: ((_ heard: String, _ done: [EarlySteps.Done], GuideObservation, _ firstPause: @escaping @MainActor () -> Bool) async -> Void)?
         var discardAhead: (() -> Void)?
-        var lookFor: ((_ step: String, ScreenTargetHint) async -> Void)?
+        var lookFor: ((_ step: String, ScreenTargetHint) async -> VerifiedControl?)?
         var actEarly: ((_ step: String, _ screenIsChanging: Bool) async -> EarlySteps.Outcome)?
         var stopLookingEarly: (() -> Void)?
         /// Reads the window for the model while the request is still being saved.
@@ -145,6 +145,7 @@ final class TalkSession: ObservableObject {
     private var rehearsals = 0
     private var planTask: Task<Void, Never>?, keptPlan: Task<Void, Never>?
     private var lookTask: Task<Void, Never>?
+    private var lookingFor: String?
     private var planned = ""
     private var plans = 0
     private var asks = 0
@@ -294,6 +295,7 @@ final class TalkSession: ObservableObject {
         guard phase == .listening else { return }
         let releasedAt = DispatchTime.now().uptimeNanoseconds
         phase = .thinking
+        clearLook()
         if pendingStep == nil {
             earlyTask?.cancel()
             earlyTask = nil
@@ -400,9 +402,13 @@ final class TalkSession: ObservableObject {
             if VerifiedPlanCompiler.compile(text) != nil { probeLabels() }
             return nil
         }
+        guard let pid = pinned.processID else { return nil }
+        let revision = WindowRevision(pid: pid)
         guard let choice = await SharedLook.named(name, hint: pinned, runID: UUID()), !Task.isCancelled,
-              phase == .listening, early.done.isEmpty, services.targetHint() == pinned else { return nil }
-        return choice.target?.label
+              let control = choice.target, phase == .listening, early.done.isEmpty, pendingStep == nil,
+              services.targetHint() == pinned, revision.isCurrent else { return nil }
+        marks.preview(control.frame, pid: pid, revision: revision)
+        return control.label
     }
 
     func resumedSpeaking() {
@@ -580,6 +586,7 @@ final class TalkSession: ObservableObject {
                     guard !Task.isCancelled else { return .notFound }
                     return await act(step, moving)
                 }
+                clearLook()
                 pendingStep = (step, task)
                 let outcome = await task.value
                 guard !Task.isCancelled else { return }
@@ -602,11 +609,29 @@ final class TalkSession: ObservableObject {
 
     /// Finds the button while its name is still being said. Nothing is pressed here.
     private func lookFor(_ heard: String) {
-        guard let look = services.lookFor, let pinned = captureHint, earlyTask == nil, early.done.isEmpty else { return }
+        guard let look = services.lookFor, phase == .listening, let pinned = captureHint, let pid = pinned.processID,
+              pinned.windowID != nil, pendingStep == nil, early.done.isEmpty, !services.hasSteerableTasks(),
+              services.circledArea() == nil else { clearLook(); return }
         let steps = SpokenSteps(heard).steps
-        guard steps.count == 1, SpokenSteps.isPress(steps[0]), !SpokenSteps.isConsequential(steps[0]) else { return }
+        guard steps.count == 1, SpokenSteps.isPress(steps[0]), !SpokenSteps.isConsequential(steps[0]) else { clearLook(); return }
+        let step = steps[0]
+        guard step != lookingFor else { return }
+        clearLook()
+        lookingFor = step
+        let revision = WindowRevision(pid: pid)
+        lookTask = Task { @MainActor [weak self] in
+            guard let control = await look(step, pinned), !Task.isCancelled, let self, phase == .listening,
+                  self.lookingFor == step, services.targetHint() == pinned, pendingStep == nil,
+                  services.circledArea() == nil, !services.hasSteerableTasks() else { return }
+            marks.preview(control.frame, pid: pid, revision: revision)
+        }
+    }
+
+    private func clearLook() {
         lookTask?.cancel()
-        lookTask = Task { await look(steps[0], pinned) }
+        lookTask = nil
+        lookingFor = nil
+        marks.clearPreview()
     }
 
     /// A single named control goes through the regular saved turn and its live preflight.
@@ -678,8 +703,7 @@ final class TalkSession: ObservableObject {
         rehearsal?.cancel()
         rehearsal = nil
         rehearsing = ""
-        lookTask?.cancel()
-        lookTask = nil
+        clearLook()
         QuickPick.forgetRehearsal()
     }
 

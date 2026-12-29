@@ -546,15 +546,19 @@ enum QuickPick {
     private static let looks = EarlyAnswers<Look, NameSearch>()
 
     /// Finds the control while the user is still saying its name. Pressing it checks that it hasn't changed since.
-    @concurrent static func lookFor(_ step: String, hint: ScreenTargetHint) async {
-        if literal(step) != nil {
-            await SharedLook.take(hint)
-            return
+    @concurrent static func lookFor(_ step: String, hint: ScreenTargetHint) async -> VerifiedControl? {
+        if let name = literal(step) {
+            guard let choice = await SharedLook.named(name, hint: hint, runID: UUID()),
+                  let preparation = choice.preparation, let control = choice.target,
+                  preparation.window.frame.contains(control.frame),
+                  await preparation.session.canReuse(hint, within: .seconds(3)) else { return nil }
+            return control
         }
-        guard languageSupported, bareNames(step).last?.isEmpty == false, launch(step) == nil else { return }
+        guard languageSupported, bareNames(step).last?.isEmpty == false, launch(step) == nil else { return nil }
         await SharedLook.take(hint)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return nil }
         await looks.ask(Look(goal: step, hint: hint)) { await search(step, hint: hint, runID: UUID()) }
+        return nil
     }
 
     /// The control with exactly this name. Never asks a model and never takes a picture.
