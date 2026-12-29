@@ -64,13 +64,24 @@ public struct TrustGuard: Sendable {
 
     public let blockedBundleIDs: Set<String>
     public let sensitiveTitleKeywords: Set<String>
+    private let keywordRegexes: [NSRegularExpression]?
+
+    private static let bankHolidays = #/(?i)\bbank holidays?\b/#
+    private static let defaultKeywordRegexes = defaultSensitiveTitleKeywords.map(keywordRegex)
+
+    private static func keywordRegex(_ keyword: String) -> NSRegularExpression {
+        let pattern = "\\b\(NSRegularExpression.escapedPattern(for: keyword))(?:s|ing)?\\b"
+        return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }
 
     public init(
         blockedBundleIDs: Set<String> = TrustGuard.defaultBlockedBundleIDs,
         sensitiveTitleKeywords: Set<String> = TrustGuard.defaultSensitiveTitleKeywords
     ) {
         self.blockedBundleIDs = Set(blockedBundleIDs.map { $0.lowercased() })
-        self.sensitiveTitleKeywords = Set(sensitiveTitleKeywords.map { $0.lowercased() })
+        let keywords = Set(sensitiveTitleKeywords.map { $0.lowercased() })
+        self.sensitiveTitleKeywords = keywords
+        keywordRegexes = keywords == Self.defaultSensitiveTitleKeywords ? nil : keywords.map(Self.keywordRegex)
     }
 
     /// Never looked at or used, whatever the user says.
@@ -88,9 +99,10 @@ public struct TrustGuard: Sendable {
     }
 
     public func isPrivate(_ title: String) -> Bool {
-        let title = title.replacing(#/(?i)\bbank holidays?\b/#, with: "")
-        return sensitiveTitleKeywords.contains {
-            title.range(of: "\\b\(NSRegularExpression.escapedPattern(for: $0))(?:s|ing)?\\b", options: [.regularExpression, .caseInsensitive]) != nil
+        let title = title.replacing(Self.bankHolidays, with: "")
+        let range = NSRange(title.startIndex..., in: title)
+        return (keywordRegexes ?? Self.defaultKeywordRegexes).contains {
+            $0.firstMatch(in: title, options: [], range: range) != nil
         }
     }
 

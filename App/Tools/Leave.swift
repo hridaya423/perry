@@ -9,18 +9,38 @@ import PerryGuide
 enum Leave {
     enum Matter: String, Sendable { case send, pay, remove, goOut }
 
+    private static let goOutName = #/^(?:sign out|log ?out|log off|shut down|restart(?:…|\.\.\.| now| computer| mac)|deactivate|revoke)\b/#.ignoresCase()
+    private static let sendBackName = #/^send (?:to )?(?:back|backward|behind)/#
+    private static let sendName = #/^(?:send|post|submit|publish|tweet|reply all)\b/#
+    private static let payName = #/^(?:pay|buy|purchase|place (?:your |my )?(?:order|bid)|order now|(?:complete|confirm|submit) (?:your |my )?(?:order|purchase|payment|booking)|subscribe|donate|transfer|withdraw|book now|reserve|rent)\b/#
+    private static let removeName = #/^(?:delete|erase|empty (?:trash|bin)|move .*(?:trash|bin|wastebasket)$|uninstall|wipe|factory reset|reset all|don't save|discard|revert|clear (?:history|all|browsing)|remove)\b/#
+    private static let notSending = #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:send|post|submit|publish|tweet|shar|reply)/#
+    private static let notPaying = #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:pay|buy|purchas|order|book|check ?out|subscri|donat|transfer|plac)/#
+    private static let notRemoving = #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:delet|remov|eras|los|clear|empty|discard)/#
+    private static let notGoingOut = #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:sign|log|shut|restart|quit)/#
+    private static let courtesyPrefix = #/^(?:please|can you|could you|would you|go and|perry|hey perry)\s+/#
+    private static let messageStart = #/^(?:message|text|email|e-mail|mail|dm|ping|invite|rsvp|apply)\b/#
+    private static let sendAsked = #/\b(?:send|reply|respond|forward|post|share|submit|publish|tweet)\b|\btell (?!me\b|us\b)|\blet (?!me\b|us\b)\w+(?: \w+)? know\b/#
+    private static let payAsked = #/\b(?:pay|buy|purchase|book|reserve|rent|subscribe|donate|transfer|withdraw|check ?out|top up|order (?:me|a|an|some|the|my|more|another|it|this|that|\d+|one|two|three)|place (?:an?|the|my) order)\b/#
+    private static let removeAsked = #/\b(?:bin|trash|throw|lose|drop|kill|nuke|axe|toss|strip|prune|keep only|only keep|just keep|don't (?:want|need)|uninstall|tidy|clean|close|quit|discard|reset|unsubscribe|forget|don't save|without saving|ditch|scrap|chuck|kick|cull|get rid|(?:get|take|pull|kick) (?:\S+ ){1,6}(?:out|off))\b/#
+    private static let goOutAsked = #/\b(?:sign|log) ?(?:me |\w+ )?(?:out|off)\b|\b(?:shut|restart|reboot|power|deactivate|revoke|disconnect)\b|\bturn (?:\w+ ){0,3}?off\b|\bswitch (?:account|user)/#
+    private static let undoTitle = #/(?i)remove (?:from ([^:]+): )?(.+)/#
+    private static let undoDone = #/\b(?:save|add|like|pin|star|bookmark)(?: to)? (.+)/#
+    private static let pointsHerePattern = #/(?i)\b(?:this|here|these|page|screen|window|tab|form|check ?out|payments?|billing|bank\w*|(?:sign|log)(?:ing)?(?: me)? in|passwords?|pay|buy|purchase|book|subscribe)\b|^(?:please )?(?:click|press|tap|type|fill|scroll|read|choose|select|what)\b/#
+    fileprivate static let terminalPattern = #/(?i)\b(?:terminal|command|shell|console|scripts?|git|npm|brew|ssh|iterm2?|warp|ghostty|python|run)\b/#
+
     // MARK: What a name does
 
     /// Nil for a name that does none of these, and for one that only opens a dialog, which has a button of its own.
     static func matter(of title: String) -> Matter? {
         let name = PreparedText.key(title.replacing("’", with: "'"))
         guard name.count <= 60 else { return nil }
-        if name.firstMatch(of: #/^(?:sign out|log ?out|log off|shut down|restart(?:…|\.\.\.| now| computer| mac)|deactivate|revoke)\b/#.ignoresCase()) != nil { return .goOut }
+        if name.firstMatch(of: goOutName) != nil { return .goOut }
         guard !name.hasSuffix("…"), !name.hasSuffix("...") else { return nil }
-        if name.firstMatch(of: #/^send (?:to )?(?:back|backward|behind)/#) != nil { return nil }
-        if name.firstMatch(of: #/^(?:send|post|submit|publish|tweet|reply all)\b/#) != nil { return .send }
-        if name.firstMatch(of: #/^(?:pay|buy|purchase|place (?:your |my )?(?:order|bid)|order now|(?:complete|confirm|submit) (?:your |my )?(?:order|purchase|payment|booking)|subscribe|donate|transfer|withdraw|book now|reserve|rent)\b/#) != nil { return .pay }
-        if name.firstMatch(of: #/^(?:delete|erase|empty (?:trash|bin)|move .*(?:trash|bin|wastebasket)$|uninstall|wipe|factory reset|reset all|don't save|discard|revert|clear (?:history|all|browsing)|remove)\b/#) != nil { return .remove }
+        if name.firstMatch(of: sendBackName) != nil { return nil }
+        if name.firstMatch(of: sendName) != nil { return .send }
+        if name.firstMatch(of: payName) != nil { return .pay }
+        if name.firstMatch(of: removeName) != nil { return .remove }
         return nil
     }
 
@@ -32,36 +52,36 @@ enum Leave {
         let request = request.replacing("’", with: "'").lowercased()
         if request.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: goAhead) != nil { return true }
         let isLeft = switch matter {
-        case .send: request.firstMatch(of: #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:send|post|submit|publish|tweet|shar|reply)/#) != nil
-        case .pay: request.firstMatch(of: #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:pay|buy|purchas|order|book|check ?out|subscri|donat|transfer|plac)/#) != nil
-        case .remove: request.firstMatch(of: #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:delet|remov|eras|los|clear|empty|discard)/#) != nil
-        case .goOut: request.firstMatch(of: #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:sign|log|shut|restart|quit)/#) != nil
+        case .send: request.firstMatch(of: notSending) != nil
+        case .pay: request.firstMatch(of: notPaying) != nil
+        case .remove: request.firstMatch(of: notRemoving) != nil
+        case .goOut: request.firstMatch(of: notGoingOut) != nil
         }
         guard !isLeft else { return false }
-        let first = MenuCommand.words(title).first, starts = Errand.parts(of: request).map { $0.replacing(#/^(?:please|can you|could you|would you|go and|perry|hey perry)\s+/#, with: "") }
+        let first = MenuCommand.words(title).first, starts = Errand.parts(of: request).map { $0.replacing(courtesyPrefix, with: "") }
         if let first, starts.contains(where: { MenuCommand.words($0).first == first }) { return true }
         switch matter {
         case .send:
-            if starts.contains(where: { $0.firstMatch(of: #/^(?:message|text|email|e-mail|mail|dm|ping|invite|rsvp|apply)\b/#) != nil }) { return true }
-            return request.firstMatch(of: #/\b(?:send|reply|respond|forward|post|share|submit|publish|tweet)\b|\btell (?!me\b|us\b)|\blet (?!me\b|us\b)\w+(?: \w+)? know\b/#) != nil
+            if starts.contains(where: { $0.firstMatch(of: messageStart) != nil }) { return true }
+            return request.firstMatch(of: sendAsked) != nil
         case .pay:
-            return request.firstMatch(of: #/\b(?:pay|buy|purchase|book|reserve|rent|subscribe|donate|transfer|withdraw|check ?out|top up|order (?:me|a|an|some|the|my|more|another|it|this|that|\d+|one|two|three)|place (?:an?|the|my) order)\b/#) != nil
+            return request.firstMatch(of: payAsked) != nil
         case .remove:
-            return Errand.asksToChangeText(request) || request.firstMatch(of: #/\b(?:bin|trash|throw|lose|drop|kill|nuke|axe|toss|strip|prune|keep only|only keep|just keep|don't (?:want|need)|uninstall|tidy|clean|close|quit|discard|reset|unsubscribe|forget|don't save|without saving|ditch|scrap|chuck|kick|cull|get rid|(?:get|take|pull|kick) (?:\S+ ){1,6}(?:out|off))\b/#) != nil
+            return Errand.asksToChangeText(request) || request.firstMatch(of: removeAsked) != nil
         case .goOut:
-            return request.firstMatch(of: #/\b(?:sign|log) ?(?:me |\w+ )?(?:out|off)\b|\b(?:shut|restart|reboot|power|deactivate|revoke|disconnect)\b|\bturn (?:\w+ ){0,3}?off\b|\bswitch (?:account|user)/#) != nil
+            return request.firstMatch(of: goOutAsked) != nil
         }
     }
 
     /// "Remove from Liked Songs: Harbour" after Perry itself pressed "Save to Liked Songs: Harbour" by mistake.
     static func undoes(_ title: String, done: [String]) -> Bool {
-        guard let thing = title.wholeMatch(of: #/(?i)remove (?:from ([^:]+): )?(.+)/#).map({ PreparedText.key("\($0.1.map { "\($0): " } ?? "")\($0.2)") }) else { return false }
-        return done.contains { $0.hasPrefix("Clicked ") && PreparedText.key($0).firstMatch(of: #/\b(?:save|add|like|pin|star|bookmark)(?: to)? (.+)/#).map { $0.1.hasPrefix(thing) } == true }
+        guard let thing = title.wholeMatch(of: undoTitle).map({ PreparedText.key("\($0.1.map { "\($0): " } ?? "")\($0.2)") }) else { return false }
+        return done.contains { $0.hasPrefix("Clicked ") && PreparedText.key($0).firstMatch(of: undoDone).map { $0.1.hasPrefix(thing) } == true }
     }
 
     /// The user means the window they are in, so there is no need to ask whether Perry may look at it.
     static func pointsHere(_ request: String) -> Bool {
-        request.firstMatch(of: #/(?i)\b(?:this|here|these|page|screen|window|tab|form|check ?out|payments?|billing|bank\w*|(?:sign|log)(?:ing)?(?: me)? in|passwords?|pay|buy|purchase|book|subscribe)\b|^(?:please )?(?:click|press|tap|type|fill|scroll|read|choose|select|what)\b/#) != nil
+        request.firstMatch(of: pointsHerePattern) != nil
     }
 
     // MARK: Asking
@@ -155,7 +175,7 @@ extension ToolWorkerContext {
     func leaveToType(_ text: String, in bundleID: String?, context: ToolContext) async throws {
         guard let bundleID, NativeDocumentInput.terminals.contains(bundleID) else { return }
         let request = observations.errand(runID: context.runID).request
-        guard request.firstMatch(of: #/(?i)\b(?:terminal|command|shell|console|scripts?|git|npm|brew|ssh|iterm2?|warp|ghostty|python|run)\b/#) == nil else { return }
+        guard request.firstMatch(of: Leave.terminalPattern) == nil else { return }
         guard await Leave.ask("terminal.type", QuickPick.appName(bundleID), detail: String(text.prefix(300)), lasts: true, context: context) else {
             throw NamedStepsTool.Stopped(reason: "the user was asked, and didn't agree to Perry typing in \(QuickPick.appName(bundleID)). Do it another way, or tell them what is left.")
         }

@@ -9,10 +9,13 @@ public struct BrainModelDefaults: Sendable, Equatable {
         self.deep = deep
     }
 
-    /// The model families that were trained to.
-    var pointsInThousandths: Bool { [fast, deep].allSatisfy { $0.contains(#/(?i)deepseek|qwen|gemini|hunyuan|\bhy\d/#) } }
+    private static let thousandthsPattern = #/(?i)deepseek|qwen|gemini|hunyuan|\bhy\d/#
+    private static let losesAimPattern = #/(?i)deepseek/#
 
-    var losesAimWithTools: Bool { [fast, deep].contains { $0.contains(#/(?i)deepseek/#) } }
+    /// The model families that were trained to.
+    var pointsInThousandths: Bool { [fast, deep].allSatisfy { $0.contains(Self.thousandthsPattern) } }
+
+    var losesAimWithTools: Bool { [fast, deep].contains { $0.contains(Self.losesAimPattern) } }
 
     public func model(for tier: ModelTier) -> String {
         switch tier {
