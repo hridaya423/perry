@@ -53,6 +53,33 @@ final class ScreenWorkerServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data([1]))
     }
 
+    func testForegroundCanUseAnotherAppWhileBackgroundWorkersAreFull() async throws {
+        let service = ScreenWorkerService()
+        let jobs = (0..<ScreenWorkerScope.background.capacity).map {
+            parkedWorker(service: service, resources: [.application("com.example.Job\($0)")])
+        }
+        defer { for job in jobs { job.task.cancel() } }
+        let started = await XCTWaiter.fulfillment(of: jobs.map(\.started), timeout: 1)
+        XCTAssertEqual(started, .completed)
+        let lease = ForegroundWorkerLease(), id = UUID()
+        do {
+            try await lease.withRun(id, workers: service) {
+                let worker = try XCTUnwrap(lease.worker(for: id))
+                try await worker.claimResources([.application("com.example.Editor")])
+                do {
+                    try await worker.claimResources([.application("com.example.Job0")])
+                    XCTFail("An interactive request cannot take a background job's app")
+                } catch ScreenWorkerError.resourceBusy {}
+            }
+        } catch {
+            XCTFail("A fresh interactive run failed while its target was available: \(error)")
+        }
+        for job in jobs {
+            job.task.cancel()
+            assertCancellation(await finish(job.task))
+        }
+    }
+
     func testWorkspaceClaimsBlockAncestorsAndDescendantsButPermitSiblings() async throws {
         let service = ScreenWorkerService()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("perry-claims-\(UUID())")

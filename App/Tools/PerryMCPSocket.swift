@@ -189,7 +189,7 @@ final class PerryMCPSocket: MCPScopeHost, @unchecked Sendable {
                 })
                 let server = MCPServer(bridge: bridge, version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")
                 do {
-                    try await workerLease.withRun(id, workers: workers) {
+                    try await workerLease.withRun(id, workers: workers, interactive: false) {
                         for await line in incoming.stream {
                             try Task.checkCancellation()
                             if let response = await server.handle(line) {

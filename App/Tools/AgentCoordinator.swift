@@ -882,7 +882,7 @@ final class AgentCoordinator: ObservableObject {
         let receiptGoal: String? = foregroundDoTask ? goal : nil
         if selected.capabilities.contains(.tools) {
             let initial = messages
-            try await workerLease.withRun(runID, workers: workers) { @MainActor in
+            try await workerLease.withRun(runID, workers: workers, interactive: !kind.unattended && thread.perryID == nil) { @MainActor in
                 var grounded: [ModelMessage] = initial
                 var observed = false
                 var preparedCall: AgentLoop.PreparedCall?

@@ -9,10 +9,11 @@ final class ForegroundWorkerLease: @unchecked Sendable {
     func withRun<Value: Sendable>(
         _ runID: UUID,
         workers: ScreenWorkerService,
+        interactive: Bool = true,
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
         if worker(for: runID) != nil { return try await operation() }
-        return try await workers.withWorker(scope: .background, resources: []) { worker in
+        return try await workers.withWorker(scope: interactive ? .interactive : .background, resources: [], wait: interactive, runID: runID) { worker in
             self.set(worker, for: runID)
             defer { self.set(nil, for: runID) }
             return try await operation()
@@ -54,7 +55,7 @@ func withScreenWorker<Value: Sendable>(
         try Task.checkCancellation()
         return try await explained(lent)
     }
-    return try await workers.withWorker(scope: .background, resources: resources, wait: true, operation: explained)
+    return try await workers.withWorker(scope: .background, resources: resources, wait: true, runID: runID, operation: explained)
 }
 
 struct ComputerUseAccessError: LocalizedError {

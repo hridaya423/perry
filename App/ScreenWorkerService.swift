@@ -2,7 +2,7 @@ import Foundation
 import PerryRuntimes
 
 enum ScreenWorkerScope: Hashable, Sendable {
-    case background, foreground, guide, dictation
+    case background, interactive, foreground, guide, dictation
 
     var capacity: Int { self == .background ? 3 : 1 }
 }
@@ -81,6 +81,7 @@ actor ScreenWorkerService {
 
     private struct Worker {
         let scope: ScreenWorkerScope
+        let runID: UUID?
         var resources: Set<BackgroundTaskResource>
         /// The window it read last.
         var hands: WindowHands?
@@ -106,17 +107,21 @@ actor ScreenWorkerService {
         scope: ScreenWorkerScope,
         resources: Set<BackgroundTaskResource>,
         wait: Bool = false,
+        runID: UUID? = nil,
         operation: @escaping @Sendable (ScreenWorkerHandle) async throws -> Value
     ) async throws -> Value {
         let allocation = UUID()
         let resources = Self.normalized(resources)
-        try await acquire(wait: wait) {
+        try await acquire(wait: wait, resources: resources, runID: runID) {
             guard admission == .accepting else { throw ScreenWorkerError.admissionClosed }
-            guard workers.values.count(where: { $0.scope == scope }) < scope.capacity else {
-                throw ScreenWorkerError.capacityReached
-            }
+            let occupied = workers.values.count { $0.scope == scope }
+            if scope == .interactive || scope == .background {
+                let shared = workers.values.count { $0.scope == .interactive || $0.scope == .background }
+                guard shared < ScreenWorkerScope.background.capacity + ScreenWorkerScope.interactive.capacity,
+                      scope == .interactive || occupied < scope.capacity else { throw ScreenWorkerError.capacityReached }
+            } else if occupied >= scope.capacity { throw ScreenWorkerError.capacityReached }
             try requireAvailable(resources, excluding: allocation)
-            workers[allocation] = Worker(scope: scope, resources: resources)
+            workers[allocation] = Worker(scope: scope, runID: runID, resources: resources)
         }
         let handle = ScreenWorkerHandle(service: self, allocation: allocation)
         let serviceID = serviceID
@@ -192,13 +197,29 @@ actor ScreenWorkerService {
     }
 
     // Only admission is retryable. A busy error from an operation may follow a successful write.
-    private func acquire(wait: Bool, _ check: () throws -> Void) async throws {
+    private func acquire(wait: Bool, resources: Set<BackgroundTaskResource>, runID: UUID?, _ check: () throws -> Void) async throws {
         let deadline = ContinuousClock.now + .seconds(90)
+        var waiting = false
+        defer {
+            if waiting { PerfMark.write(Task.isCancelled ? "worker.cancelled" : "worker.wait_end", runID: runID) }
+        }
         while true {
             try Task.checkCancellation()
             do { return try check() }
             catch let error as ScreenWorkerError where wait && (error == .resourceBusy || error == .capacityReached) {
                 guard ContinuousClock.now < deadline else { throw error }
+                if !waiting, PerfMark.isRecording {
+                    waiting = true
+                    let resource = resources.first { requested in
+                        workers.values.contains { worker in worker.resources.contains { Self.conflicts(requested, $0) } }
+                    }
+                    let reason: String
+                    if error == .capacityReached { reason = "capacity" }
+                    else if case .application = resource { reason = "application" }
+                    else { reason = "workspace" }
+                    PerfMark.write("worker.wait", runID: runID)
+                    PerfMark.write("worker.wait.\(reason).active.\(workers.count).queued.\(queued.count)", runID: runID)
+                }
                 let token = UUID()
                 let timeout = Task {
                     try await Task.sleep(until: deadline, clock: .continuous)
@@ -225,13 +246,15 @@ actor ScreenWorkerService {
     }
 
     fileprivate func reserve(_ resources: Set<BackgroundTaskResource>, allocation: UUID, wait: Bool) async throws {
-        try await acquire(wait: wait) { try claim(resources, allocation: allocation) }
+        let normalized = Self.normalized(resources)
+        try await acquire(wait: wait, resources: normalized, runID: workers[allocation]?.runID) {
+            try claim(normalized, allocation: allocation)
+        }
     }
 
     private func claim(_ resources: Set<BackgroundTaskResource>, allocation: UUID) throws {
         try Task.checkCancellation()
         _ = try activeWorker(allocation)
-        let resources = Self.normalized(resources)
         try requireAvailable(resources, excluding: allocation)
         workers[allocation]?.resources.formUnion(resources)
     }
@@ -242,7 +265,7 @@ actor ScreenWorkerService {
         let requested = hint ?? worker.hands?.target.hint
         let target = try await windows.find(requested)
         PerfMark.mark("guide.resolve.end")
-        let resources: Set<BackgroundTaskResource> = [.application(target.bundleID)]
+        let resources: Set<BackgroundTaskResource> = [.application(target.bundleID.lowercased())]
         do { try claim(resources, allocation: allocation) }
         catch ScreenWorkerError.resourceBusy {
             try await reserve(resources, allocation: allocation, wait: true)
@@ -269,14 +292,14 @@ actor ScreenWorkerService {
         guard window.map({ $0.processID == hands.target.processID && Int64($0.windowID) == hands.target.windowID && $0.bundleID.caseInsensitiveCompare(hands.target.bundleID) == .orderedSame }) ?? true else {
             throw ScreenError.targetMismatch
         }
-        try claim([.application(hands.target.bundleID)], allocation: allocation)
+        try claim([.application(hands.target.bundleID.lowercased())], allocation: allocation)
         try await windows.act(action, hands)
     }
 
     fileprivate func insertText(_ text: String, target hint: ScreenTargetHint, allocation: UUID) async throws {
         _ = try activeWorker(allocation)
         let target = try await windows.find(hint)
-        try claim([.application(target.bundleID)], allocation: allocation)
+        try claim([.application(target.bundleID.lowercased())], allocation: allocation)
         try await windows.act(.type(text, into: nil), WindowHands(target: target, controls: [:]))
     }
 
