@@ -165,7 +165,7 @@ public struct LocalWorkspaceFiles: Sendable {
     }
 
     /// One bounded read of the file that is about to be replaced. Returns nil when it is too large, unreadable or changed while being read, so undo is never built from a mixed read.
-    fileprivate static func stableSnapshot(of url: URL) -> Data? {
+    static func stableSnapshot(of url: URL) -> Data? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         func signature() -> (size: off_t, seconds: Int, nanos: Int)? {
@@ -259,6 +259,7 @@ public enum FileToolExecutors {
             WriteTool(backend: backend), OverwriteTool(backend: backend),
             MkdirTool(backend: backend), MoveTool(backend: backend),
             TrashTool(backend: backend), TableTool(backend: backend),
+            SheetTool(backend: backend, restoring: false), SheetTool(backend: backend, restoring: true),
         ]
     }
 
@@ -339,6 +340,103 @@ public enum FileToolExecutors {
         }
     }
 
+    private struct SheetTool: ToolExecutor {
+        let backend: LocalWorkspaceFiles
+        let restoring: Bool
+
+        var spec: ToolSpec {
+            let keys = restoring ? ["path", "backup", "revision", "original"] : ["path", "source", "sheet", "column", "equals", "number", "order"]
+            var fields = Dictionary(uniqueKeysWithValues: keys.map { ($0, JSONValue.object(["type": .string("string")])) })
+            if !restoring {
+                fields["over"] = .object(["type": .string("string")])
+                fields["order"] = .object(["type": .string("string"), "enum": .array([.string("ascending"), .string("descending")])])
+            }
+            return ToolSpec(
+                name: restoring ? "files.undoSheet" : "files.sheet",
+                description: restoring ? "Restore the prior workbook using the exact undo arguments returned by files.sheet." :
+                    "In a saved workspace .xlsx workbook at path, add a new sheet named sheet. Use source for the existing sheet name. Select rows where column equals the given text, optionally strictly over a decimal threshold in number, and sort by that number column. Plain data with headers only. Do not use on open or unsaved documents.",
+                inputSchema: .object(["type": .string("object"), "properties": .object(fields),
+                                      "required": .array(keys.map(JSONValue.string)), "additionalProperties": .bool(false)]),
+                tier: .orange, surfaces: [.agent])
+        }
+
+        func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+            guard !context.unattended else { throw WorkspaceFileError("Workbook edits require your approval.") }
+            let path = try FileToolExecutors.path(call)
+            let url = try backend.resolve(path, create: true)
+            guard url.pathExtension.lowercased() == "xlsx", let before = LocalWorkspaceFiles.revision(of: url),
+                  let bytes = LocalWorkspaceFiles.stableSnapshot(of: url) else { throw WorkbookError.changed }
+            let token = try restoring ? FileToolExecutors.path(call, "backup") : UUID().uuidString
+            guard UUID(uuidString: token)?.uuidString == token else { throw WorkbookError.changed }
+            let folder = url.deletingLastPathComponent()
+            let other = folder.appendingPathComponent(".\(url.lastPathComponent).perry-\(token)")
+            let count: Int, replacement: Data
+            if restoring {
+                guard call.arguments["revision"]?.stringValue == before,
+                      let prior = LocalWorkspaceFiles.revision(of: other), prior == call.arguments["original"]?.stringValue,
+                      let data = LocalWorkspaceFiles.stableSnapshot(of: other) else { throw WorkbookError.changed }
+                replacement = data
+                count = 0
+            } else {
+                let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                defer { try? FileManager.default.removeItem(at: stage) }
+                (replacement, count) = try Workbook(directory: stage, bytes: bytes).adding(
+                    source: FileToolExecutors.path(call, "source"), sheet: FileToolExecutors.path(call, "sheet"), options: call.arguments)
+            }
+            try await context.checkContinuation()
+            guard try backend.resolve(path, create: true) == url else { throw WorkbookError.changed }
+            if !restoring {
+                try ToolContext.requireDispatch()
+                let descriptor = Darwin.open(other.path, O_CREAT | O_WRONLY | O_EXCL | O_NOFOLLOW, 0o600)
+                guard descriptor >= 0 else { throw WorkbookError.changed }
+                do {
+                    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                    defer { try? handle.close() }
+                    try handle.write(contentsOf: replacement)
+                    try handle.synchronize()
+                } catch {
+                    try? FileManager.default.removeItem(at: other)
+                    throw error
+                }
+            }
+            guard let prepared = LocalWorkspaceFiles.revision(of: other) else { throw WorkbookError.changed }
+            var exchanged = false
+            defer { if !restoring && !exchanged && LocalWorkspaceFiles.revision(of: other) == prepared { try? FileManager.default.removeItem(at: other) } }
+            var error: NSError?
+            NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &error) { current in
+                guard current.path == url.path, LocalWorkspaceFiles.revision(of: current) == before,
+                      LocalWorkspaceFiles.stableSnapshot(of: current) == bytes,
+                      LocalWorkspaceFiles.revision(of: other) == prepared, LocalWorkspaceFiles.stableSnapshot(of: other) == replacement,
+                      ToolContext.mayDispatch else { return }
+                exchanged = renamex_np(current.path, other.path, UInt32(RENAME_SWAP)) == 0
+            }
+            if let error, !exchanged { throw error }
+            guard exchanged else { throw WorkbookError.changed }
+            guard let after = LocalWorkspaceFiles.revision(of: url), after == prepared,
+                  LocalWorkspaceFiles.stableSnapshot(of: url) == replacement,
+                  LocalWorkspaceFiles.revision(of: other) == before, LocalWorkspaceFiles.stableSnapshot(of: other) == bytes else {
+                var result = ToolResult.text(call.id, "The workbook changed during publication. Both versions were retained. Inspect it before continuing.", isError: true)
+                result.isOver = true
+                return result
+            }
+            if restoring {
+                if LocalWorkspaceFiles.revision(of: other) == before { try? FileManager.default.removeItem(at: other) }
+                return .text(call.id, "Restored and verified the original workbook.")
+            }
+            return FileToolExecutors.json(call, [
+                "path": .string(path), "rows": .number(Double(count)), "verified": .bool(true),
+                "undo": FileToolExecutors.undo("files.undoSheet", [
+                    "path": .string(path), "backup": .string(token), "revision": .string(after), "original": .string(before)
+                ])
+            ])
+        }
+    }
+
+    private enum WorkbookError {
+        static let changed = WorkspaceFileError("The workbook or backup changed or is unavailable. Read it again before editing.")
+    }
+
     private struct TableTool: ToolExecutor {
         let backend: LocalWorkspaceFiles
         let spec = ToolSpec(
@@ -374,7 +472,11 @@ public enum FileToolExecutors {
                   let text = String(data: snapshot, encoding: .utf8) else {
                 throw WorkspaceFileError("Use matching CSV or TSV paths and a readable UTF-8 source up to 8 MiB.")
             }
-            let (data, count) = try Self.select(text, separator: kind == "csv" ? "," : "\t", options: call.arguments)
+            let chosen = try FileToolExecutors.selectedRows(in: text, separator: kind == "csv" ? "," : "\t", options: call.arguments)
+            let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            var data = Data()
+            for i in chosen { data.append(contentsOf: lines[i].utf8); data.append(10) }
+            let count = chosen.count - 1
             let staged = output.deletingLastPathComponent().appendingPathComponent(".perry-\(UUID().uuidString)")
             try Task.checkCancellation()
             try ToolContext.requireDispatch()
@@ -408,45 +510,43 @@ public enum FileToolExecutors {
             ])
         }
 
-        private static func select(_ text: String, separator: Character, options: JSONValue) throws -> (Data, Int) {
-            func decimal(_ value: String) throws -> Decimal {
-                guard value.utf8.count <= 32, value.wholeMatch(of: #/-?[0-9]+(?:\.[0-9]+)?/#) != nil,
-                      let number = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) else {
-                    throw WorkspaceFileError("Expected a plain decimal value.")
-                }
-                return number
+    }
+
+    public static func selectedRows(in text: String, separator: Character, options: JSONValue) throws -> [Int] {
+        func decimal(_ value: String) throws -> Decimal {
+            guard value.utf8.count <= 32, value.wholeMatch(of: #/-?[0-9]+(?:\.[0-9]+)?/#) != nil,
+                  let number = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) else {
+                throw WorkspaceFileError("Expected a plain decimal value.")
             }
-            let minimum = try options["over"]?.stringValue.map(decimal)
-            let descending = options["order"]?.stringValue == "descending"
-            let lines = text.split(maxSplits: 100_002, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            guard lines.count <= 100_001 || (lines.count == 100_002 && lines.last?.isEmpty == true),
-                  let first = lines.first, !first.isEmpty, !text.contains("\""), !text.contains("\0") else {
-                throw WorkspaceFileError("Use a plain table of up to 100,000 rows without quoted fields.")
-            }
-            let names = first.split(separator: separator, maxSplits: 256, omittingEmptySubsequences: false).map(String.init)
-            guard names.count <= 256, !names.contains(""), Set(names).count == names.count,
-                  let filter = names.firstIndex(where: { $0 == options["column"]?.stringValue }),
-                  let numeric = names.firstIndex(where: { $0 == options["number"]?.stringValue }),
-                  let match = options["equals"]?.stringValue else { throw WorkspaceFileError("Expected unique column names and both requested columns.") }
-            var rows: [(value: Decimal, line: Substring)] = []
-            for (index, line) in lines.enumerated() {
-                if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                if line.isEmpty && index == lines.count - 1 { break }
-                let cells = line.split(separator: separator, maxSplits: names.count, omittingEmptySubsequences: false)
-                guard cells.count == names.count, !cells.contains(where: { $0.drop(while: \.isWhitespace).first == "=" }) else {
-                    throw WorkspaceFileError("Column count changed or a formula was found on line \(index + 1).")
-                }
-                guard index != 0, cells[filter] == match else { continue }
-                let value = try decimal(String(cells[numeric]))
-                if let minimum, value <= minimum { continue }
-                rows.append((value, line))
-            }
-            rows.sort { descending ? $0.value > $1.value : $0.value < $1.value }
-            var output = Data(first.utf8)
-            output.append(10)
-            for row in rows { output.append(contentsOf: row.line.utf8); output.append(10) }
-            return (output, rows.count)
+            return number
         }
+        let minimum = try options["over"]?.stringValue.map(decimal)
+        let descending = options["order"]?.stringValue == "descending"
+        let lines = text.split(maxSplits: 100_002, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.count <= 100_001 || (lines.count == 100_002 && lines.last?.isEmpty == true),
+              let first = lines.first, !first.isEmpty, !text.contains("\""), !text.contains("\0") else {
+            throw WorkspaceFileError("Use a plain table of up to 100,000 rows without quoted fields.")
+        }
+        let names = first.split(separator: separator, maxSplits: 256, omittingEmptySubsequences: false).map(String.init)
+        guard names.count <= 256, !names.contains(""), Set(names).count == names.count,
+              let filter = names.firstIndex(where: { $0 == options["column"]?.stringValue }),
+              let numeric = names.firstIndex(where: { $0 == options["number"]?.stringValue }),
+              let match = options["equals"]?.stringValue else { throw WorkspaceFileError("Expected unique column names and both requested columns.") }
+        var rows: [(value: Decimal, index: Int)] = []
+        for (index, line) in lines.enumerated() {
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
+            if line.isEmpty && index == lines.count - 1 { break }
+            let cells = line.split(separator: separator, maxSplits: names.count, omittingEmptySubsequences: false)
+            guard cells.count == names.count, !cells.contains(where: { $0.drop(while: \.isWhitespace).first == "=" }) else {
+                throw WorkspaceFileError("Column count changed or a formula was found on line \(index + 1).")
+            }
+            guard index != 0, cells[filter] == match else { continue }
+            let value = try decimal(String(cells[numeric]))
+            if let minimum, value <= minimum { continue }
+            rows.append((value, index))
+        }
+        rows.sort { descending ? $0.value > $1.value : $0.value < $1.value }
+        return [0] + rows.map(\.index)
     }
 
     private struct WriteTool: ToolExecutor {
