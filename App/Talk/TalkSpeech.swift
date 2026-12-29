@@ -142,10 +142,10 @@ struct SpeechReleaseTail {
     }
 
     func receivedQuiet(after release: TimeInterval, now: TimeInterval, agreedClick: Bool = false) -> Bool {
-        guard let lastBuffer, let lastVoice, lastVoice <= release, lastBuffer >= release,
+        guard let lastBuffer, let lastVoice, lastVoice <= release, lastBuffer >= release + 0.020,
               (0...0.04).contains(now - lastBuffer) else { return false }
         if agreedClick, let consecutiveQuiet, consecutiveQuiet >= 4, now - lastBuffer <= 0.012,
-           lastBuffer >= release + 0.020, lastBuffer >= lastVoice + 0.024 { return true }
+           lastBuffer >= lastVoice + 0.024 { return true }
         return lastBuffer >= lastVoice + 0.04
     }
 
@@ -345,7 +345,7 @@ final class SFSpeechInput: TalkSpeechInput {
             finish(transcript: nil, confirmed: false)
             return (latestTranscript, latestWords)
         }
-        dictation.finish(checkedPartial: checkedPartial, interruptOnResumption: plan.anticipatingClick) {
+        dictation.finish(checkedPartial: checkedPartial, interruptOnResumption: true) {
             latestTranscript = ""
             latestWords = []
             plan = SpeechPlanPreparation()
@@ -442,7 +442,7 @@ final class SFSpeechInput: TalkSpeechInput {
         try Task.checkCancellation()
     }
 
-    var needsLabels: Bool { plan.anticipatingClick || plan.hasCandidate }
+    var needsLabels: Bool { plan.hasCandidate }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { plan.usable }
 
     var allowsSpeechPlan: Bool { plan.confirmed }

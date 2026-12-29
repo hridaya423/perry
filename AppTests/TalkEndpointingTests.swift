@@ -8,6 +8,8 @@ final class SpeechReleaseTailTests: XCTestCase {
         tail.record(time: 1, rms: 0.03)
         tail.record(time: 1.021, rms: 0)
         XCTAssertFalse(tail.receivedQuiet(after: 1.022, now: 1.03))
+        tail.record(time: 1.041, rms: 0)
+        XCTAssertFalse(tail.receivedQuiet(after: 1.035, now: 1.046))
         tail.record(time: 1.042, rms: 0)
         XCTAssertTrue(tail.receivedQuiet(after: 1.022, now: 1.05))
         XCTAssertFalse(tail.receivedQuiet(after: 1.022, now: 1.15))
