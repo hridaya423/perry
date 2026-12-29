@@ -15,7 +15,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.scope.outputs.mac }}
+      packages: ${{ steps.scope.outputs.packages }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          sparse-checkout: desktop/verification/run-controls
+
+      - name: Select checks for this revision
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+        run: |
+          mac=true packages=true desktop=true
+          files="$RUNNER_TEMP/changes"
+          if [[ -n "$BASE" ]] && git diff --no-renames --name-only -z "$BASE" HEAD > "$files" && [[ -s "$files" ]]; then
+            mac=false packages=false desktop=false
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                desktop/*) desktop=true ;;
+                docs/*|launch/*|website/*|.github/assets/*|README.md|DESIGN.md|PRD.md|AGENTS.md) ;;
+                App/*|AppTests/*|AppUITests/*|Helpers/*) mac=true ;;
+                Packages/*) mac=true packages=true ;;
+                *) mac=true packages=true desktop=true ;;
+              esac
+            done < "$files"
+          fi
+          printf 'mac=%s\npackages=%s\ndesktop=%s\n' "$mac" "$packages" "$desktop" >> "$GITHUB_OUTPUT"
+
+      - name: Check desktop run controls
+        if: steps.scope.outputs.desktop == 'true'
+        run: ./desktop/verification/run-controls/check.sh
+
   tests:
+    needs: changes
+    if: needs.changes.outputs.mac != 'false'
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -38,6 +77,7 @@ jobs:
           echo "$PWD/build/tools/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Run package tests
+        if: needs.changes.outputs.packages != 'false'
         run: |
           set -euo pipefail
           for package in PerryCore PerryRuntimes PerryOverlay PerryGuide; do
@@ -62,6 +102,8 @@ jobs:
             DEVELOPMENT_TEAM=
 
   release:
+    needs: changes
+    if: needs.changes.outputs.mac != 'false'
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -74,12 +116,15 @@ jobs:
         run: ./scripts/verify-release.sh
 
   verify:
-    needs: [tests, release]
+    needs: [changes, tests, release]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require both Mac jobs
+      - name: Require every selected job
+        env:
+          EXPECTED: ${{ needs.changes.outputs.mac == 'false' && 'skipped' || 'success' }}
         run: |
-          test "${{ needs.tests.result }}" = success
-          test "${{ needs.release.result }}" = success
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.tests.result }}" = "$EXPECTED"
+          test "${{ needs.release.result }}" = "$EXPECTED"
