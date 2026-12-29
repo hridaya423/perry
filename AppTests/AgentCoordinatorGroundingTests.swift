@@ -98,7 +98,7 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         let provider = PreparingProvider(capabilities: [.vision, .tools, .streaming, .local])
         for text in [nil, "Likes tea"] {
             await coordinator(provider: provider, tools: [observeTool(CallCounter())], root: root, memory: { _ in (text != nil, text) })
-                .prepareSpokenTask()
+                .prepareSpokenTask(using: provider)
         }
         XCTAssertEqual(provider.prepared.count, 2)
         XCTAssertEqual(provider.prepared.first, provider.prepared.last)

@@ -303,5 +303,16 @@ final class EarlyTalkTests: XCTestCase {
         XCTAssertFalse(asked.isEmpty)
         XCTAssertFalse(dispatched)
         corrected.cancel()
+
+        let planning = self.talk()
+        input.isPausing = true
+        planningTakes = .seconds(2)
+        let request = "Find a quiet cafe near me"
+        input.onHeard?(request)
+        for _ in 0..<30 where !planned.contains(request) { await pause(10) }
+        input.onHeard?("No, wait")
+        for _ in 0..<20 where !cut.contains(request) { await pause(5) }
+        XCTAssertTrue(cut.contains(request), "A retracted request must not continue using the provider")
+        planning.cancel()
     }
 }

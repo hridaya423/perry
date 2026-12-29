@@ -109,6 +109,9 @@ final class ClickEndpointerTests: XCTestCase {
         XCTAssertEqual(feed.decisions, [.pending])
         XCTAssertEqual(feed.endpointer.transcript("Open my notes. And my calendar", at: feed.time, generation: 1), .resumed)
         XCTAssertNil(feed.endpointer.transcript("Open my notes. And my calendar", at: feed.time, generation: 1))
+        feed.frames(0.52, rms: 0.001)
+        feed.frames(0.1, rms: 0.05)
+        XCTAssertFalse(feed.decisions.contains(.commit), "Do not commit before the correction has its own pause")
     }
 }
 

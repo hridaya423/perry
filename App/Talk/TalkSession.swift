@@ -129,11 +129,14 @@ final class TalkSession: ObservableObject {
     private(set) var isEndPending = false
     private var captureHint: ScreenTargetHint?
     private var captureStartedAt: TimeInterval?
+    private var keyDownNS: UInt64?
+    private var holdNS: UInt64?
     private var turnGeneration = 0
     private static var screenAccessNoticeShown = false
     private static let bubbleCapacity = 150
     private var input: (any TalkSpeechInput)?
     private var warmTask: Task<Void, Never>?
+    private var glimpseTask: Task<Void, Never>?
     private var captureTask: Task<GuideObservation, Error>?
     private var captureRevision: WindowRevision?
     private var labelProbe: Task<Void, Never>?
@@ -184,6 +187,7 @@ final class TalkSession: ObservableObject {
     }
 
     func keyDown() {
+        keyDownNS = DispatchTime.now().uptimeNanoseconds
         output?.guideClearFailure()
         if phase != .idle {
             bargeIn()
@@ -227,6 +231,7 @@ final class TalkSession: ObservableObject {
     /// `speech` is already running when the microphone was on before the user began, and `heard` is what it has so far.
     func holdCommitted(with running: (any TalkSpeechInput)? = nil, saying heard: String = "", trim: @escaping (String) -> String = { $0 }) {
         guard phase == .listening, input == nil else { return }
+        holdNS = DispatchTime.now().uptimeNanoseconds
         PerfMark.mark("talk.hold_commit")
         tracer.start()
         let speech = running ?? services.makeInput()
@@ -243,10 +248,7 @@ final class TalkSession: ObservableObject {
             let text = trim(text)
             self.onWords?(text)
             OnePartial.reading {
-                self.rehearse(text)
-                self.lookFor(text)
-                self.actEarly(text, from: .recognizer)
-                self.planAhead(text)
+                self.revise(text, from: .recognizer)
             }
         }
         speech.onStreamed = { [weak self, weak speech] text in
@@ -254,9 +256,7 @@ final class TalkSession: ObservableObject {
             let text = trim(text)
             self.onWords?(text)
             OnePartial.reading {
-                self.lookFor(text)
-                self.actEarly(text, from: .decoder)
-                self.planAhead(text)
+                self.revise(text, from: .decoder)
             }
         }
         let startedSynchronously: Bool
@@ -279,11 +279,7 @@ final class TalkSession: ObservableObject {
         captureStartedAt = services.now()
         captureRevision = captureHint?.processID.map { WindowRevision(pid: $0) }
         captureTask = Task { @MainActor in try await services.capture() }
-        warmTask = Task { @MainActor [captureHint] in
-            async let glimpse: Void = Self.lookAhead(captureHint)
-            await services.warm()
-            await glimpse
-        }
+        glimpseTask = Task { [captureHint] in await Self.lookAhead(captureHint) }
         services.output.prewarm()
         if !heard.isEmpty { speech.onHeard?(heard) }
     }
@@ -351,8 +347,6 @@ final class TalkSession: ObservableObject {
         captureRevision = nil
         turnTask?.cancel()
         turnTask = nil
-        warmTask?.cancel()
-        warmTask = nil
         clearLabelProbe()
         captureTask?.cancel()
         captureTask = nil
@@ -384,6 +378,39 @@ final class TalkSession: ObservableObject {
     /// but hands them over one by one within a few milliseconds.
     private static let maxRehearsals = 6
     private static let burst: Duration = .milliseconds(20)
+
+    private func revise(_ text: String, from source: EarlySteps.Source) {
+        let retracted = SpokenSteps.isTakenBack(text)
+        if retracted {
+            cancelPredictions()
+        } else {
+            if source == .recognizer { rehearse(text) }
+            lookFor(text)
+        }
+        actEarly(text, from: source)
+        if !retracted { planAhead(text) }
+    }
+
+    func pendingTarget(_ text: String) async -> String? {
+        guard isAlwaysOn, phase == .listening, VerifiedPlanTool.enabled, early.done.isEmpty,
+              !services.hasSteerableTasks(), services.circledArea() == nil, !SpokenSteps.isTakenBack(text),
+              let pinned = captureHint, pinned.processID != nil, pinned.windowID != nil,
+              services.targetHint() == pinned else { return nil }
+        guard let name = QuickPick.literal(text) else {
+            if VerifiedPlanCompiler.compile(text) != nil { probeLabels() }
+            return nil
+        }
+        guard let choice = await SharedLook.named(name, hint: pinned, runID: UUID()), !Task.isCancelled,
+              phase == .listening, early.done.isEmpty, services.targetHint() == pinned else { return nil }
+        return choice.target?.label
+    }
+
+    func resumedSpeaking() {
+        guard isAlwaysOn, phase == .listening else { return }
+        cancelPredictions()
+        clearLabelProbe()
+        pendingStep?.task.cancel()
+    }
 
     private func rehearse(_ heard: String) {
         guard let rehearse = services.rehearse, let captureTask, let pinned = captureHint else { return }
@@ -417,8 +444,7 @@ final class TalkSession: ObservableObject {
         let key = SpokenNumbers.rehearsalKey(goal)
         // The slower recognizer repeats words the faster one already sent.
         if !browser, QuickPick.literal(goal) != nil || VerifiedPlanCompiler.compile(goal) != nil {
-            planTask?.cancel()
-            services.discardAhead?()
+            cancelPlan()
             return
         }
         let canPlan = browser || OnePlan.eligible(goal)
@@ -440,6 +466,9 @@ final class TalkSession: ObservableObject {
             guard !Task.isCancelled, let observation = try? await self?.lookOrGoWithout(pinned, { try await captureTask.value }), !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
+            if let self, warmTask == nil {
+                warmTask = Task { @MainActor [services] in await services.warm() }
+            }
             self?.plans += 1
             if browser {
                 guard let self, phase == .listening, input != nil, services.targetHint() == pinned else { return }
@@ -471,6 +500,10 @@ final class TalkSession: ObservableObject {
 
     /// A question about half a sentence is thrown away, and each one costs the user a model call. More words cancel this wait.
     private func waitForPause() async {
+        if let local = input as? SFSpeechInput {
+            await local.waitForPause(within: Self.longestWait)
+            return
+        }
         let deadline = ContinuousClock.now + Self.longestWait
         while !Task.isCancelled, input?.isPausing == false, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10), tolerance: .zero)
@@ -500,7 +533,14 @@ final class TalkSession: ObservableObject {
             let waited = ContinuousClock.now - started
             if waited >= limit || waited >= Self.pausedSteadyTime && input?.isPausing == true { return true }
             let delay = min(limit - waited, max(.milliseconds(20), Self.pausedSteadyTime - waited))
-            let timer = Task { try await Task.sleep(for: delay, tolerance: .zero) }
+            let timer = Task { [input] in
+                if waited >= Self.pausedSteadyTime, let local = input as? SFSpeechInput {
+                    await local.waitForPause(within: limit - waited)
+                    try Task.checkCancellation()
+                } else {
+                    try await Task.sleep(for: delay, tolerance: .zero)
+                }
+            }
             steadyWait = timer
             _ = await withTaskCancellationHandler { try? await timer.value } onCancel: { timer.cancel() }
             if steadyWait == timer { steadyWait = nil }
@@ -621,21 +661,32 @@ final class TalkSession: ObservableObject {
 
     private static var noEarlySteps: EarlySteps { EarlySteps { QuickPick.opens($0) } }
 
-    private func forgetRehearsal() {
+    private func cancelPlan() {
+        planTask?.cancel()
+        keptPlan?.cancel()
+        warmTask?.cancel()
+        (planTask, keptPlan, warmTask) = (nil, nil, nil)
+        planned = ""
+        services.discardAhead?()
+    }
+
+    private func cancelPredictions() {
+        cancelPlan()
         rehearsal?.cancel()
         rehearsal = nil
         rehearsing = ""
-        rehearsals = 0
-        planTask?.cancel()
-        keptPlan?.cancel()
-        (planTask, keptPlan) = (nil, nil)
         lookTask?.cancel()
         lookTask = nil
-        planned = ""
+        QuickPick.forgetRehearsal()
+    }
+
+    private func forgetRehearsal() {
+        cancelPredictions()
+        glimpseTask?.cancel()
+        glimpseTask = nil
+        rehearsals = 0
         plans = 0
         asks = 0
-        services.discardAhead?()
-        QuickPick.forgetRehearsal()
     }
 
     private func probeLabels() {
@@ -727,6 +778,13 @@ final class TalkSession: ObservableObject {
             let accepted = services.acceptInput(transcript, original.threadID, TalkContextKey(hint.processID, hint.windowID))
             let runID = accepted.request.id
             PerfMark.write("voice.accepted", runID: runID)
+            if !isAlwaysOn, let keyDownNS, let holdNS {
+                PerfMark.write("voice.key_down", runID: runID, atUptimeNS: keyDownNS)
+                PerfMark.write("voice.hold", runID: runID, atUptimeNS: holdNS)
+                if let first = (speech as? SFSpeechInput)?.firstBufferNS, first >= holdNS {
+                    PerfMark.write("voice.first_input", runID: runID, atUptimeNS: first)
+                }
+            }
             if let lastVoice, lastVoice > 0, lastVoice <= Double(transcriptReady) / 1e9 {
                 PerfMark.write("voice.last_buffer", runID: runID, atUptimeNS: UInt64(lastVoice * 1e9))
             }

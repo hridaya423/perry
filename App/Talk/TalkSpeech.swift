@@ -453,7 +453,13 @@ final class SFSpeechInput: TalkSpeechInput {
         return tail.withLock { $0.lastVoicedUptime(hostNow: hostNow, uptimeNow: uptimeNow) }
     }
 
+    var firstBufferNS: UInt64? { dictation.firstBufferNS }
     var isPausing: Bool { dictation.isPausing }
+
+    func waitForPause(within limit: Duration) async {
+        let mark = dictation.pauses.revision
+        if !isPausing { await dictation.pauses.wait(after: mark, within: limit) }
+    }
 
     private var settlement: Task<Void, Never>?
     private var stability = TranscriptStability()

@@ -45,7 +45,9 @@ final class DictationController {
     var recognitionGate = DictationRecognitionGate()
     var isRunning: Bool { mic.isRunning }
     var inputLatency: TimeInterval { mic.inputLatency }
+    var firstBufferNS: UInt64? { mic.firstBufferNS }
     var isPausing: Bool { audioBufferLock.withLock { pause.isOn } }
+    let pauses = SurfaceChanges()
 
     init(
         onTranscript: @escaping (String) -> Void,
@@ -399,6 +401,7 @@ final class DictationController {
             level.record(time: time, rms: rms)
             return pause.record(time: time, rms: rms)
         }
+        if paused { pauses.signal() }
         if keepsReplay && buffer.frameLength > 0 {
             audioBufferLock.withLock {
                 let owned = replayIntact ? MicCapture.copy(buffer) : nil

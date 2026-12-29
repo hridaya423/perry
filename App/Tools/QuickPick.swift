@@ -13,6 +13,7 @@ enum QuickPick {
         /// A model picked it. A name the user said outright is certain.
         var isPicked = false
         var browserPlan: BrowserPlan?
+        var target: VerifiedControl?
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
@@ -526,7 +527,7 @@ enum QuickPick {
 
     private static func choice(_ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession) -> Choice? {
         guard let (call, receipt) = call(for: index, in: controls) else { return nil }
-        return Choice(call: call, receipt: receipt, preparation: .init(window: window, session: session, callID: call.id, values: [:]))
+        return Choice(call: call, receipt: receipt, preparation: .init(window: window, session: session, callID: call.id, values: [:]), target: controls[index])
     }
 
     enum NameSearch {
