@@ -18,15 +18,23 @@ enum WindowLook {
         var front = EnvironmentProbe.frontmostTarget()
         // An app that is about to open another window is too busy with it to answer.
         let deadline = ContinuousClock.now + min(limit, noWindowLimit), busyUntil = ContinuousClock.now + max(limit, Keys.patience(front.processID, busyLimit))
+        let arrivals = AXAppChangeMonitor()
+        var watching: pid_t?
         while front.windowID == nil, !Task.isCancelled {
             if ContinuousClock.now >= deadline {
                 guard limit > .zero, let pid = front.processID, !Keys.isAnswering(pid) else { break }
                 guard ContinuousClock.now < busyUntil else { Keys.gaveUp(on: pid); break }
             }
-            try? await Task.sleep(for: .milliseconds(20))
+            if let pid = front.processID, watching != pid {
+                watching = pid
+                _ = arrivals.arm(pid: pid, notifications: AXAppChangeMonitor.windows, timeout: 0.01)
+            } else {
+                _ = await arrivals.wait(after: arrivals.changeCount, within: .milliseconds(20))
+            }
             front = EnvironmentProbe.frontmostTarget()
         }
-        guard front.windowID != nil || (orApp && front.processID != nil), await Leave.mayUse(front.bundleID ?? "", title: front.windowTitle ?? "") else { return nil }
+        guard !Task.isCancelled, front.windowID != nil || (orApp && front.processID != nil),
+              await Leave.mayUse(front.bundleID ?? "", title: front.windowTitle ?? ""), !Task.isCancelled else { return nil }
         observations?.setTarget(front, runID: runID)
         WindowFeed.follow(front)
         return front
@@ -101,12 +109,14 @@ enum WindowLook {
                 tell(await withoutWindow())
             }
             guard let front = await front(observations, runID, within: screenIsChanging ? settleLimit : .zero) else { return await withoutWindow() }
+            let revision = front.processID.map { WindowRevision(pid: $0) }
             if let pid = front.processID, !Keys.isAnswering(pid) {
                 if screenIsChanging, clock.now - began >= silenceLimit, Keys.worksInSilence(pid, since: observations?.errand(runID: runID).actedAt, in: front.bundleID) {
                     PerfMark.mark("do.silent")
                     return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It is still busy, so its names can't be read yet. The picture is how it looks now, and what the last step did may still be on its way. Clicks and keys wait their turn.", isReadable: false, isFrozen: true)
                 }
-                if clock.now < busyUntil, (try? await Task.sleep(for: .milliseconds(40))) != nil {
+                if clock.now < busyUntil, !Task.isCancelled {
+                    await revision?.wait(within: min(.milliseconds(40), busyUntil - .now))
                     if screenIsChanging { deadline = clock.now + .milliseconds(900) }
                     continue
                 }
@@ -123,14 +133,20 @@ enum WindowLook {
             let isLast = clock.now >= deadline || Task.isCancelled
             if isLast { PerfMark.write("do.look.waited_out.\(last == nil ? "unread" : "restless")", runID: runID) }
             let document = CursorText.document(front.processID).map { Self.told($0, isThorough: isThorough) } ?? CursorText.floating(front.processID).map { "The cursor is in a name being edited: “\($0)”. type \"<text>\" replaces it, then key Return keeps it." }
-            let mark = screenIsChanging && !isLast ? front.processID.flatMap { changes.arm(pid: $0) } : nil
+            let mark = screenIsChanging && !isLast ? front.processID.flatMap {
+                changes.arm(pid: $0, notifications: waitsForList ? AXAppChangeMonitor.lists : AXAppChangeMonitor.notifications, timeout: 0.02)
+            } : nil
             let opened = await VerifiedAXSession.open(front, runID: runID, budget: QuickPick.readLimit)
             if let mark, case .controls(_, _, let window, _) = opened {
                 WindowFeed.live(for: window)?.observe(changes, for: window)
                 if changes.changeCount != mark { PerfMark.write("surface.changed_during_scan", runID: runID) }
             }
             func wait(_ limit: Duration) async {
-                guard let mark else { try? await Task.sleep(for: limit); return }
+                guard let mark else {
+                    if let revision { await revision.wait(within: limit) }
+                    else { try? await Task.sleep(for: limit) }
+                    return
+                }
                 PerfMark.write("surface.wait", runID: runID)
                 let changed = await changes.wait(after: mark, within: limit)
                 PerfMark.write(changed ? "surface.event" : "surface.fallback", runID: runID)

@@ -69,6 +69,10 @@ struct WindowRevision: Sendable {
 
     var isCurrent: Bool { changes.revision == mark }
 
+    func wait(within limit: Duration) async {
+        await changes.wait(after: mark, within: limit)
+    }
+
     static func changed(pid: pid_t) {
         sources.withLockUnchecked { $0.object(forKey: NSNumber(value: pid)) }?.signal()
     }

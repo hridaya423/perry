@@ -33,6 +33,9 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         kAXWindowCreatedNotification,
     ]
 
+    static let windows = [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification]
+    static let lists = notifications + [kAXRowCountChangedNotification, kAXSelectedRowsChangedNotification, kAXLayoutChangedNotification]
+
     deinit { tearDownObserver() }
 
     func waitForChange(pid: pid_t, within: Duration) async -> Bool {
@@ -46,8 +49,8 @@ final class AXAppChangeMonitor: @unchecked Sendable {
     var changeCount: Int { changes.revision }
 
     /// Each notification name costs one cross-process call.
-    func arm(pid: pid_t, notifications: [String] = AXAppChangeMonitor.notifications) -> Int? {
-        guard ensureObserver(pid: pid, messagingTimeout: 0.25, names: notifications) else { return nil }
+    func arm(pid: pid_t, notifications: [String] = AXAppChangeMonitor.notifications, timeout: Float = 0.25) -> Int? {
+        guard ensureObserver(pid: pid, messagingTimeout: timeout, names: notifications) else { return nil }
         return changeCount
     }
 

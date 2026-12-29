@@ -40,41 +40,69 @@ struct AppTools {
             guard let resolved else {
                 return .text(call.id, "app.launch: \(AppTools.isUnknown)", isError: true)
             }
-            observations.writes(in: nil, runID: context.runID)
-            do {
-                let app: NSRunningApplication
-                let running = Bundle(url: resolved)?.bundleIdentifier.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
-                // macOS waits for a busy app to answer, long after its window has come to the front.
-                if let running {
-                    let isOpen = OSAllocatedUnfairLock(initialState: false)
-                    try ToolContext.requireDispatch()
-                    NSWorkspace.shared.openApplication(at: resolved, configuration: .init()) { _, _ in isOpen.withLock { $0 = true } }
-                    let limit = ContinuousClock.now + .seconds(6)
-                    while !isOpen.withLock(\.self) {
-                        // One that is stuck never comes, and macOS would wait half a minute to say so.
-                        if ContinuousClock.now >= limit, !Keys.isAnswering(running.processIdentifier) {
-                            Keys.gaveUp(on: running.processIdentifier)
-                            return launched(running, resolved, call, context.runID)
-                        }
-                        if Self.isInFront(running.processIdentifier) { return launched(running, resolved, call, context.runID) }
-                        try await Task.sleep(for: .milliseconds(15))
+            let bundle = Bundle(url: resolved)?.bundleIdentifier
+            func running() -> NSRunningApplication? {
+                bundle.flatMap {
+                    NSRunningApplication.runningApplications(withBundleIdentifier: $0).first {
+                        !$0.isTerminated && $0.bundleURL?.standardizedFileURL == resolved.standardizedFileURL
                     }
                 }
-                try ToolContext.requireDispatch()
-                do { app = try await NSWorkspace.shared.openApplication(at: resolved, configuration: .init()) } catch {
-                    // macOS gives up on an app that is too busy to answer, though it is open.
-                    guard let open = Bundle(url: resolved)?.bundleIdentifier.flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }) else { throw error }
-                    app = open
-                }
-                let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-                while !Self.isInFront(app.processIdentifier), ContinuousClock.now < deadline {
-                    guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }
-                    try await Task.sleep(for: .milliseconds(30))
-                }
-                return launched(app, resolved, call, context.runID)
-            } catch {
-                return .text(call.id, "app.launch failed: \(error.localizedDescription)", isError: true)
             }
+            var app = running()
+            let changes = AXAppChangeMonitor()
+            let center = NSWorkspace.shared.notificationCenter
+            let observers = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification].map {
+                center.addObserver(forName: $0, object: nil, queue: nil) { _ in changes.noteSignal() }
+            }
+            defer { for observer in observers { center.removeObserver(observer) } }
+            let reply = OSAllocatedUnfairLock<(pid: pid_t?, failure: String?)?>(initialState: nil)
+            let deadline = ContinuousClock.now + (app == nil ? .seconds(12) : .seconds(6))
+            try ToolContext.requireDispatch()
+            observations.writes(in: nil, runID: context.runID)
+            PerfMark.write("launch.requested", runID: context.runID)
+            NSWorkspace.shared.openApplication(at: resolved, configuration: .init()) { opened, error in
+                reply.withLock { $0 = (opened?.processIdentifier, error?.localizedDescription) }
+                changes.noteSignal()
+            }
+
+            var armed: pid_t?
+            var acknowledged: ContinuousClock.Instant?
+            while !Task.isCancelled {
+                let mark = changes.changeCount
+                if let result = reply.withLock(\.self) {
+                    if acknowledged == nil {
+                        acknowledged = .now
+                        PerfMark.write("launch.reply", runID: context.runID)
+                        if let pid = result.pid { app = NSRunningApplication(processIdentifier: pid) }
+                    }
+                    if app == nil, let failure = result.failure, running() == nil {
+                        return .text(call.id, "app.launch failed: \(failure)", isError: true)
+                    }
+                }
+                if app == nil { app = running() }
+                if let app {
+                    guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }
+                    let pid = app.processIdentifier
+                    if Self.isInFront(pid) {
+                        PerfMark.write("launch.window", runID: context.runID)
+                        return launched(app, resolved, call, context.runID)
+                    }
+                    if ContinuousClock.now >= deadline || acknowledged.map({ .now - $0 >= .seconds(3) }) == true {
+                        if !Keys.isAnswering(pid) { Keys.gaveUp(on: pid) }
+                        return launched(app, resolved, call, context.runID)
+                    }
+                    if armed != pid {
+                        armed = pid
+                        _ = changes.arm(pid: pid, notifications: AXAppChangeMonitor.windows, timeout: 0.015)
+                        continue
+                    }
+                }
+                guard ContinuousClock.now < deadline else {
+                    return .text(call.id, "The launch request was sent. Check whether the app opened before trying again.", isError: true)
+                }
+                _ = await changes.wait(after: mark, within: min(deadline - .now, .milliseconds(50)))
+            }
+            throw CancellationError()
         }
 
         private func launched(_ app: NSRunningApplication, _ file: URL, _ call: ToolCall, _ runID: UUID) -> ToolResult {

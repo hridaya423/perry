@@ -819,9 +819,12 @@ final class AgentCoordinator: ObservableObject {
         // An app that has just been opened can take ten seconds to describe itself. The first steps are known without that, and wait for it themselves.
         let patience: Duration = earlyReceipts.isEmpty ? .seconds(15) : isBusy ? .milliseconds(300) : .milliseconds(1500)
         let menus = looking == nil ? nil : target?.processID.map { pid in Task { await MenuCommand.entries(pid) } }
+        defer { menus?.cancel() }
+        async let view = within(patience) { await looking?.value }
+        async let entries = within(patience) { await menus?.value }
         let opening = try await opening(
             goal, thread: thread, inputs: await inputs, selected: selected, mode: mode, target: target, spatial: spatial,
-            index: quick == nil ? spatialIndex : nil, image: spatialImage, view: await within(patience) { await looking?.value }, menus: await within(patience) { await menus?.value } ?? [], runID: runID, asOf: ahead?.opening.now
+            index: quick == nil ? spatialIndex : nil, image: spatialImage, view: await view, menus: await entries ?? [], runID: runID, asOf: ahead?.opening.now
         )
         try Task.checkCancellation()
         let markupValidIDs = spatialIndex?.validIDs ?? []

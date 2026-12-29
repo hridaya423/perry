@@ -198,6 +198,7 @@ struct SpokenRun {
         let provider = onlyKnown ? nil : await planner(), memory = planMemory()
         let clock = ContinuousClock(), started = clock.now
         while !Task.isCancelled, let front = await frontWindow(runID: runID) {
+            let revision = front.processID.map { WindowRevision(pid: $0) }
             switch await OnePlan.make(goal, already: already, hint: front, runID: runID, provider: provider, memory: memory) {
             case .made(let plan):
                 let (steps, say) = plan.asSaid(in: observations.errand(runID: runID).request)
@@ -206,7 +207,8 @@ struct SpokenRun {
             case .unreadable: break
             }
             guard screenIsChanging, clock.now - started < Self.settleLimit else { break }
-            try? await Task.sleep(for: .milliseconds(30))
+            if let revision { await revision.wait(within: .milliseconds(30)) }
+            else { try? await Task.sleep(for: .milliseconds(30)) }
         }
         return nil
     }
@@ -438,6 +440,7 @@ struct SpokenRun {
             guard screenIsChanging, clock.now - started < (isLoading ? Self.pageLimit : Self.settleLimit), readableSince.map({ clock.now - $0 < Self.nameLimit }) ?? !WindowEyes.isBlind(front.bundleID) else { break }
             SharedLook.forget()
             if let session { try? await session.waitForUpdate(runID: runID) }
+            else if let pid = front.processID { await WindowRevision(pid: pid).wait(within: .milliseconds(30)) }
             else { try? await Task.sleep(for: .milliseconds(30)) }
         }
         guard !Task.isCancelled else { return nil }

@@ -295,10 +295,12 @@ enum Keys {
     /// Unless it has drawn something since the last step and then come to rest: a sheet can show the result and still be busy for seconds.
     static func awaken(_ pid: pid_t, within limit: Duration = .seconds(8), orDrawnSince acted: ContinuousClock.Instant? = nil) async {
         let deadline = ContinuousClock.now + patience(pid, limit)
-        while !isAnswering(pid) {
+        while !Task.isCancelled {
+            let revision = WindowRevision(pid: pid)
+            if isAnswering(pid) { return }
             guard ContinuousClock.now < deadline else { return gaveUp(on: pid) }
             if let acted, let drawn = WindowFeed.lastDrawn(pid), drawn > acted, drawn.duration(to: .now) > .milliseconds(300) { return }
-            guard (try? await Task.sleep(for: .milliseconds(40))) != nil else { return }
+            await revision.wait(within: min(.milliseconds(40), deadline - .now))
         }
     }
 
