@@ -15,24 +15,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  tests:
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Validate release automation
-        run: |
-          set -euo pipefail
-          ./scripts/test-release-automation.sh
+        run: ./scripts/test-release-automation.sh
 
       - name: Check the agent run controls model
         run: ./verification/agent-run-controls/check.sh
-
-      - name: Validate pinned runtime lock
-        run: |
-          ./scripts/fetch-xcodegen.sh --check-lock
-          ./scripts/verify-sparkle-lock.sh
 
       - name: Require Apple Silicon
         run: |
@@ -44,17 +37,11 @@ jobs:
           ./scripts/fetch-xcodegen.sh --fetch
           echo "$PWD/build/tools/xcodegen/bin" >> "$GITHUB_PATH"
 
-      - name: Verify reproducibility inputs
-        run: |
-          set -euo pipefail
-          ./scripts/generate-release-metadata.sh --check
-          ./scripts/verify-artifact-manifest.sh --check
-
       - name: Run package tests
         run: |
           set -euo pipefail
           for package in PerryCore PerryRuntimes PerryOverlay PerryGuide; do
-            swift test --package-path "Packages/${package}"
+            swift test --disable-index-store --package-path "Packages/${package}"
           done
 
       - name: Generate Xcode project
@@ -68,10 +55,31 @@ jobs:
             -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath build/debug \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM=
 
-      - name: Verify Release build
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install pinned XcodeGen
+        run: ./scripts/fetch-xcodegen.sh --fetch
+
+      - name: Verify Release build and reproducibility inputs
         run: ./scripts/verify-release.sh
+
+  verify:
+    needs: [tests, release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both Mac jobs
+        run: |
+          test "${{ needs.tests.result }}" = success
+          test "${{ needs.release.result }}" = success
