@@ -330,9 +330,7 @@ struct NamedStepsTool: DraftedToolExecutor {
         } catch is Clipboard.Unconfirmed {
             SharedLook.forget()
             receipts.append("Perry sent Paste but could not verify the result. Check the destination before continuing.")
-            var result = ToolResult.text(call.id, receipts.joined(separator: " "), isError: true)
-            result.isOver = true
-            return result
+            return .unresolved(call.id, receipts.joined(separator: " "))
         } catch let stopped as Stopped {
             receipts += stopped.done
             let done = receipts.isEmpty ? (stopped.hasActed ? "" : "Nothing was done.\n") : "Done: \(receipts.joined(separator: " "))\n"

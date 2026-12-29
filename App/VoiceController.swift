@@ -50,6 +50,8 @@ final class VoiceController: NSObject, ObservableObject {
     private var voiceInvocation = VoiceInvocationGate()
     var isTakingDictation: Bool { voiceInvocation.id != nil }
     var dictationTargetApplication: NSRunningApplication?
+    var dictationFocus: Task<CursorText.Focus?, Never>?
+    var dictationClipboardVersion: Int?
     var lastDictationLanguageIdentifier: String?
     var pasteboard = NSPasteboard.general
     var outputRoute: () -> (available: Bool, muted: Bool) = {
@@ -219,6 +221,12 @@ final class VoiceController: NSObject, ObservableObject {
         dictationTargetApplication = frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
             ? nil
             : frontmostApplication
+        dictationClipboardVersion = pasteboard.changeCount
+        dictationFocus?.cancel()
+        dictationFocus = dictationTargetApplication.map { app in
+            let pid = app.processIdentifier
+            return Task.detached(priority: .userInitiated) { CursorText.Focus(pid) }
+        }
         if let realtimeVoiceSession {
             switch realtimeVoiceSession.state {
             case .connecting, .listening, .responding:
@@ -371,6 +379,9 @@ final class VoiceController: NSObject, ObservableObject {
         dictationScopedTaskID = nil
         dictationInsertsWithoutPrefix = false
         dictationTargetApplication = nil
+        dictationFocus?.cancel()
+        dictationFocus = nil
+        dictationClipboardVersion = nil
         dictationInsertionID = nil
         dictationWorkerTask?.cancel()
         dictationLearnCheckTask?.cancel()

@@ -54,8 +54,8 @@ struct ScreenWorkerHandle: Sendable {
         try await service.perform(action, in: window, allocation: allocation)
     }
 
-    func insertText(_ text: String, target: ScreenTargetHint) async throws {
-        try await service.insertText(text, target: target, allocation: allocation)
+    func insertText(_ text: String, target: ScreenTargetHint, focus: CursorText.Focus? = nil) async throws {
+        try await service.insertText(text, target: target, focus: focus, allocation: allocation)
     }
 
     func claimResources(_ resources: Set<BackgroundTaskResource>, wait: Bool = false) async throws {
@@ -296,11 +296,11 @@ actor ScreenWorkerService {
         try await windows.act(action, hands)
     }
 
-    fileprivate func insertText(_ text: String, target hint: ScreenTargetHint, allocation: UUID) async throws {
+    fileprivate func insertText(_ text: String, target hint: ScreenTargetHint, focus: CursorText.Focus?, allocation: UUID) async throws {
         _ = try activeWorker(allocation)
         let target = try await windows.find(hint)
         try claim([.application(target.bundleID.lowercased())], allocation: allocation)
-        try await windows.act(.type(text, into: nil), WindowHands(target: target, controls: [:]))
+        try await windows.act(.type(text, into: nil), WindowHands(target: target, controls: [:], requiredFocus: focus))
     }
 
     private func activeWorker(_ allocation: UUID) throws -> Worker {
