@@ -11,8 +11,9 @@ if [ "$(scutil --get LocalHostName 2>/dev/null)" != "Hridyas-mini" ] && [ -z "${
 fi
 ALL_PACKAGES="PerryCore PerryBrain PerryGuide PerryOverlay PerryRuntimes"
 WORKERS="${PERRY_TEST_WORKERS:-4}"
-XCODE=(-project Perry.xcodeproj -scheme Perry -configuration Debug -derivedDataPath build/debug-p1
-    -destination 'platform=macOS,arch=arm64')
+PROJECT=(-project Perry.xcodeproj -scheme Perry -configuration Debug)
+DERIVED_DATA=build/debug-p1
+XCODE=(-derivedDataPath "$DERIVED_DATA" -destination 'platform=macOS,arch=arm64')
 LANE="${1:-all}"
 [ "$#" -eq 0 ] || shift
 LOGS="build/evidence/tests"
@@ -99,17 +100,16 @@ guide_in_login_session() {
     return $rc
 }
 
-package_tests() {
-    swift build --build-tests --disable-index-store --package-path "Packages/$1" &&
-        swift test --skip-build --disable-index-store --package-path "Packages/$1"
-}
-
 # xcodebuild test-without-building with a result bundle, printing why anything failed: parallel runs only say which.
 xcode_test() {
-    local result="build/$1.xcresult" rc=0
+    local result="build/$1.xcresult" rc=0 source=("${PROJECT[@]}") plan
     shift
+    plan="$DERIVED_DATA/Build/Products/Perry_macosx$(xcrun --sdk macosx --show-sdk-version)-arm64.xctestrun"
+    if [[ -f "$plan" && "$plan" -nt "$LOGS/app-build-start" ]]; then source=(-xctestrun "$plan"); fi
     rm -rf "$result"
-    xcodebuild test-without-building "${XCODE[@]}" -enableCodeCoverage NO -resultBundlePath "$result" \
+    # Xcode's summary can split a buffered test line in half and hide its duration from the budget check.
+    NSUnbufferedIO=YES xcodebuild test-without-building "${source[@]}" "${XCODE[@]}" \
+        -enableCodeCoverage NO -resultBundlePath "$result" \
         -test-timeouts-enabled YES -default-test-execution-time-allowance 60 "$@" || rc=$?
     [ "$rc" = 0 ] || xcrun xcresulttool get test-results summary --path "$result" |
         python3 -c 'import json,sys
@@ -135,7 +135,8 @@ app_tests() {
     for class in $app_classes; do only+=("-only-testing:PerryTests/$class"); done
     [ "${#only[@]}" -gt 0 ] || only=(-only-testing:PerryTests)
     local started=$SECONDS rc=0
-    xcodebuild build-for-testing "${XCODE[@]}" COMPILER_INDEX_STORE_ENABLE=NO || return 1
+    touch "$LOGS/app-build-start" || return 1
+    xcodebuild build-for-testing "${PROJECT[@]}" "${XCODE[@]}" COMPILER_INDEX_STORE_ENABLE=NO || return 1
     echo "app-tests: built in $((SECONDS - started))s"
     started=$SECONDS
     xcode_test PerryTests "${only[@]}" \
@@ -184,7 +185,7 @@ lane_packages() {
         if [ "$package" = PerryGuide ] && [ -z "${CI:-}" ]; then
             run "$package" guide_in_login_session &
         else
-            run "$package" package_tests "$package" &
+            run "$package" swift test --disable-index-store --package-path "Packages/$package" &
         fi
     done
     wait
