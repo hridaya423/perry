@@ -23,6 +23,12 @@ public struct ToolResult: Sendable, Equatable {
         self.isError = isError
     }
 
+    public static func unresolved(_ callID: String, _ message: String) -> ToolResult {
+        var result = text(callID, message, isError: true)
+        result.needsReconciliation = true
+        return result
+    }
+
     public static func text(_ callID: String, _ text: String, isError: Bool = false) -> ToolResult {
         ToolResult(callID: callID, content: [.text(text)], isError: isError)
     }
