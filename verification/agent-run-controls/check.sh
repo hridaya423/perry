@@ -35,11 +35,12 @@ run_model() {
     -metadir "${OUT}/states-$1" -config "$1.cfg" AgentRunControls.tla > "$1.out" 2>&1)
 }
 
+cp "${HERE}/AgentRunControls.cfg" "${OUT}/all.cfg"
+rules="$(awk '$1 == "INVARIANT" { print $2 }' "${OUT}/all.cfg" | paste -sd ' ' -)"
+[ "${rules}" = "${INVARIANTS}" ] || die "invariants in AgentRunControls.cfg and check.sh differ"
+
 unexpected=0
 if [ -z "${KNOWN_VIOLATIONS}" ]; then
-  cp "${HERE}/AgentRunControls.cfg" "${OUT}/all.cfg"
-  rules="$(awk '$1 == "INVARIANT" { print $2 }' "${OUT}/all.cfg" | paste -sd ' ' -)"
-  [ "${rules}" = "${INVARIANTS}" ] || die "invariants in AgentRunControls.cfg and check.sh differ"
   if run_model all && grep -Fq "Model checking completed. No error has been found." "${OUT}/all.out"; then
     states="$(grep -Eo '[0-9,]+ distinct states found' "${OUT}/all.out" | tail -1)"
     for invariant in ${INVARIANTS}; do
@@ -54,7 +55,7 @@ fi
 for invariant in ${INVARIANTS}; do
   config="${OUT}/${invariant}.cfg"
   log="${OUT}/${invariant}.out"
-  sed -e '/^INVARIANT /d' "${HERE}/AgentRunControls.cfg" > "${config}"
+  sed -e '/^INVARIANT /d' "${OUT}/all.cfg" > "${config}"
   echo "INVARIANT ${invariant}" >> "${config}"
   run_model "${invariant}" || true
   if grep -q "Model checking completed. No error has been found." "${log}"; then
