@@ -687,13 +687,12 @@ final class AgentCoordinator: ObservableObject {
         try Task.checkCancellation()
         var spatialImage: FittedImage?
         var spatialIndex: ElementIndex?
-        var fitting: Task<FittedImage?, Never>?
+        var fitting: Task<(observation: GuideObservation, image: FittedImage?), Never>?
         defer { fitting?.cancel() }
         if let spatial {
             fitting = Task {
                 let current = await spatial.picture?(spatial.observation) ?? spatial.observation
-                guard !Task.isCancelled else { return nil }
-                return await Self.fitWindow(current)
+                return (current, await Self.fitWindow(current))
             }
             let index = ElementIndex(elements: spatial.observation.observedElements, prefix: observations.restartIDs(runID: runID))
             spatialIndex = index
@@ -715,7 +714,13 @@ final class AgentCoordinator: ObservableObject {
             && FirstEvidence.wanted(goal: goal, target: target) ? .fast : routeTier
         let ahead: EarlyTurn?
         if command == nil, !pausedThreads.contains(threadID), !steeredThreads.contains(threadID), pendingSteers[threadID] == nil {
-            ahead = await earlyTurn(for: goal, spatial: spatial, threadID: threadID, selected: selected)
+            let question = earlyTurns.question
+            var current = spatial?.observation
+            if let question, question.threadID == threadID, question.goal == goal, question.provider == selected.id,
+               spatial?.picture != nil, let fitting {
+                current = await fitting.value.observation
+            }
+            ahead = await earlyTurn(for: goal, spatial: spatial, observation: current, threadID: threadID, selected: selected)
         } else {
             if earlyTurns.question?.threadID == threadID { discardAhead() }
             ahead = nil
@@ -824,7 +829,7 @@ final class AgentCoordinator: ObservableObject {
         }
         if let spatial, let spatialIndex, quick == nil {
             if selected.capabilities.contains(.vision) {
-                spatialImage = await fitting?.value
+                spatialImage = await fitting?.value.image
             } else {
                 fitting?.cancel()
             }
@@ -1015,14 +1020,14 @@ final class AgentCoordinator: ObservableObject {
 
     func discardAhead() { earlyTurns.forget() }
 
-    private func earlyTurn(for goal: String, spatial: SpatialContext?, threadID: UUID, selected: any ModelProvider) async -> EarlyTurn? {
+    private func earlyTurn(for goal: String, spatial: SpatialContext?, observation: GuideObservation?, threadID: UUID, selected: any ModelProvider) async -> EarlyTurn? {
         guard earlyTurns.question?.threadID == threadID else { return nil }
         defer { earlyTurns.forget() }
-        guard let spatial, spatial.circledArea == nil, spatial.bindings.allSatisfy(\.isWindowLevel) else { return nil }
+        guard let spatial, let observation, spatial.circledArea == nil, spatial.bindings.allSatisfy(\.isWindowLevel) else { return nil }
         if selected is CodexAppServerProvider, !spatial.allowsSpeechPlan || spatial.isAlwaysOn || !Self.earlyChatGPTEnabled || steeredThreads.contains(threadID) || pausedThreads.contains(threadID) {
             return nil
         }
-        let question = EarlyTurn.Question(goal: goal, done: spatial.early, provider: selected.id, threadID: threadID, observation: spatial.observation)
+        let question = EarlyTurn.Question(goal: goal, done: spatial.early, provider: selected.id, threadID: threadID, observation: observation)
         guard let turn = await earlyTurns.answer(to: question, within: Self.earlyTurnLife) ?? nil,
               turn.chatGPT === (selected as? CodexAppServerProvider) else { return nil }
         return turn
