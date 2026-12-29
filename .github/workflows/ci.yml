@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   changes:
@@ -30,7 +30,8 @@ jobs:
       - name: Select checks for this revision
         id: scope
         env:
-          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+          # A superseded push may never finish, so main must check the whole tree.
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           mac=true packages=true desktop=true
           files="$RUNNER_TEMP/changes"
