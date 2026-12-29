@@ -391,10 +391,7 @@ public enum FileToolExecutors {
                 replacement = data
                 count = 0
             } else {
-                let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-                defer { try? FileManager.default.removeItem(at: stage) }
-                (replacement, count) = try Workbook(directory: stage, bytes: bytes).adding(
+                (replacement, count) = try Workbook(bytes: bytes).adding(
                     source: FileToolExecutors.path(call, "source"), sheet: FileToolExecutors.path(call, "sheet"), options: call.arguments)
             }
             try await context.checkContinuation()
@@ -435,9 +432,7 @@ public enum FileToolExecutors {
             guard let after = LocalWorkspaceFiles.revision(of: url), after == prepared,
                   LocalWorkspaceFiles.stableSnapshot(of: url) == replacement,
                   LocalWorkspaceFiles.revision(of: other) == before, LocalWorkspaceFiles.stableSnapshot(of: other) == bytes else {
-                var result = ToolResult.text(call.id, "The workbook changed during publication. Both versions were retained. Inspect it before continuing.", isError: true)
-                result.isOver = true
-                return result
+                return .unresolved(call.id, "The workbook changed during publication. Both versions were retained. Inspect it before continuing.")
             }
             if restoring {
                 if LocalWorkspaceFiles.revision(of: other) == before { try? FileManager.default.removeItem(at: other) }
@@ -519,9 +514,7 @@ public enum FileToolExecutors {
             guard LocalWorkspaceFiles.revision(of: output) == revision,
                   LocalWorkspaceFiles.stableSnapshot(of: output) == data,
                   LocalWorkspaceFiles.revision(of: output) == revision else {
-                var unknown = ToolResult.text(call.id, "Published \(path) but could not verify it. Inspect it before making any more changes.", isError: true)
-                unknown.isOver = true
-                return unknown
+                return .unresolved(call.id, "Published \(path) but could not verify it. Inspect it before making any more changes.")
             }
             return FileToolExecutors.json(call, [
                 "path": .string(path), "rows": .number(Double(count)), "verified": .bool(true),
