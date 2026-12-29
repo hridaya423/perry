@@ -75,6 +75,7 @@ final class LocalEngine {
     private var lastUse = ContinuousClock.now
     private var leases = 0
     private var spare: Task<Void, Never>?
+    private var promptCache: (system: String, tools: [ToolSpec], loaded: Model, lane: Lane, file: LocalPromptFile)?
     private var sent = 0
     private var slotWork: Task<Bool, Never>?
     private(set) var dropped: String?
@@ -277,6 +278,10 @@ final class LocalEngine {
     /// Where the running server's copy of these instructions would be. Anything that changes what llama-server would write changes the name.
     func promptFile(system: String, tools: [ToolSpec]) -> LocalPromptFile? {
         guard let loaded, let lane else { return nil }
+        if let promptCache, promptCache.loaded == loaded, promptCache.lane == lane,
+           promptCache.system == system, promptCache.tools == tools {
+            return promptCache.file
+        }
         let arguments = Self.arguments(lane: lane, model: loaded, port: 0, keyFile: directory, sleepIdleSeconds: nil)
         let files = [binary, loaded.weights, loaded.projector, loaded.draft].compactMap { $0 }.map { file in
             let found = try? FileManager.default.attributesOfItem(atPath: file.path)
@@ -286,7 +291,9 @@ final class LocalEngine {
         for tool in tools {
             parts += [Data(tool.name.utf8), Data(tool.description.utf8), (try? tool.inputSchema.data()) ?? Data()]
         }
-        return LocalPromptFile(directory: promptDirectory, parts: parts)
+        let file = LocalPromptFile(directory: promptDirectory, parts: parts)
+        promptCache = (system, tools, loaded, lane, file)
+        return file
     }
 
     private var promptDirectory: URL { directory.appendingPathComponent("prompts", isDirectory: true) }
@@ -335,6 +342,7 @@ final class LocalEngine {
         idleExit = nil
         deferredEviction?.cancel()
         deferredEviction = nil
+        promptCache = nil
         loaded = nil
         if process?.isRunning == true { process?.terminate() }
         if process == nil { reapStale() }

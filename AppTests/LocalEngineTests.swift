@@ -73,6 +73,10 @@ final class LocalEngineTests: XCTestCase {
         }
         let server = try await engine.start(lane: .interactive, model: model, sleepIdleSeconds: nil, exitAfterIdle: nil)
         let file = try XCTUnwrap(engine.promptFile(system: "instructions", tools: []))
+        XCTAssertEqual(try XCTUnwrap(engine.promptFile(system: "instructions", tools: [])).key, file.key)
+        XCTAssertNotEqual(try XCTUnwrap(engine.promptFile(system: "different", tools: [])).key, file.key)
+        let tool = ToolSpec(name: "click", description: "Clicks", inputSchema: .object(["type": .string("object")]))
+        XCTAssertNotEqual(try XCTUnwrap(engine.promptFile(system: "instructions", tools: [tool])).key, file.key)
         try Data("saved".utf8).write(to: directory.appendingPathComponent("prompts/writing"))
         file.keep()
         _ = try? await provider.stream(ModelRequest(system: "instructions", messages: [.user([.text("hi")])])).reduce(into: (), { _, _ in })
