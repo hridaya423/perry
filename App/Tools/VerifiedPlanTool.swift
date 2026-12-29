@@ -77,7 +77,8 @@ struct VerifiedPlanTool: ToolExecutor {
                 PerfMark.write("plan.verified", runID: runID)
                 return .text(call.id, "Pressed once, and the window changed. Observe again before using element IDs.")
             }
-            let session = local?.session ?? VerifiedAXSession(target: target)
+            let joined = await local?.joinRead()
+            let session = joined?.session ?? local?.session ?? VerifiedAXSession(target: target)
             // Colours, a selection or a drawing change without any name changing, and waiting longer for one proves nothing.
             let settling = trustsPicture && plan.endsWithPlainPress ? await WindowEyes.Watch.begin(target).map(WindowEyes.Watch.Settling.init) : nil
             let sent = OSAllocatedUnfairLock(initialState: 0)
@@ -95,6 +96,10 @@ struct VerifiedPlanTool: ToolExecutor {
                     PerfMark.write("plan.read", runID: runID)
                     defer { PerfMark.write("plan.readback", runID: runID) }
                     let anchor = sent.withLock { $0 == 0 } ? local?.anchor : nil
+                    if let joined, anchor != nil {
+                        PerfMark.write("plan.joined", runID: runID)
+                        return joined.controls
+                    }
                     return try await session.readForPlan(valueLabels: valueLabels, anchor: anchor)
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("plan.read_failed.\(failure)", runID: runID)

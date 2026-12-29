@@ -32,7 +32,7 @@ final class EarlyTalkTests: XCTestCase {
         var final = "", allowsSpeechPlan = true, isPausing = false, isOn = false
         func startIfReady() throws -> Bool { isOn = true; return true }
         func start() async throws {}
-        func drainAfterRelease() async throws {}
+        func drainAfterRelease(whileWaiting: () -> Void) async throws {}
         var duringFinalization: (() -> Void)?
         func finalize() async -> (transcript: String, words: [SpokenWord]) {
             isOn = false

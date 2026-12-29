@@ -10,7 +10,7 @@ enum QuickPick {
         let call: ToolCall
         let receipt: String
         /// Nil for an app launch, which needs no window.
-        let preparation: VerifiedAXSession.LocalPreparation?
+        var preparation: VerifiedAXSession.LocalPreparation?
         /// A model picked it. A name the user said outright is certain.
         var isPicked = false
         var browserPlan: BrowserPlan?

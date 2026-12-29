@@ -11,7 +11,7 @@ protocol TalkSpeechInput: AnyObject {
     func start() async throws
     func finalize() async -> (transcript: String, words: [SpokenWord])
     func cancel()
-    func drainAfterRelease() async throws
+    func drainAfterRelease(whileWaiting: () -> Void) async throws
     func prepare()
     var needsLabels: Bool { get }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { get }
@@ -29,7 +29,7 @@ protocol TalkSpeechInput: AnyObject {
 
 extension TalkSpeechInput {
     func startIfReady() throws -> Bool { false }
-    func drainAfterRelease() async throws { try await Task.sleep(for: .milliseconds(250)) }
+    func drainAfterRelease(whileWaiting: () -> Void) async throws { try await Task.sleep(for: .milliseconds(250)) }
     func prepare() {}
     var needsLabels: Bool { false }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { nil }
@@ -150,6 +150,11 @@ struct SpeechReleaseTail {
     }
 
     var quiet: Double { level.quiet }
+
+    func canPrepare(after release: TimeInterval) -> Bool {
+        guard let lastBuffer, let lastVoice else { return false }
+        return lastVoice <= release && lastBuffer >= release && hasPredictivePause
+    }
 
     var hasPredictivePause: Bool {
         guard let lastBuffer, let lastVoice else { return false }
@@ -360,7 +365,7 @@ final class SFSpeechInput: TalkSpeechInput {
         dictation.prepare()
     }
 
-    func drainAfterRelease() async throws {
+    func drainAfterRelease(whileWaiting: () -> Void) async throws {
         let clock = ContinuousClock()
         let start = clock.now
         let release = AVAudioTime.seconds(forHostTime: mach_absolute_time())
@@ -404,7 +409,12 @@ final class SFSpeechInput: TalkSpeechInput {
                 signal.finish()
             }
             defer { timeout.cancel() }
+            var prepared = false
             for await _ in updates {
+                if !prepared, !Task.isCancelled, tail.withLock({ $0.canPrepare(after: release) }) {
+                    prepared = true
+                    whileWaiting()
+                }
                 let final = dictation.drainingTranscript
                 guard final != nil || !latestTranscript.isEmpty, overlapping || plan.anticipatingClick else { continue }
                 let agreed: Bool

@@ -740,6 +740,16 @@ final class TalkSession: ObservableObject {
         scannedLabels = nil
     }
 
+    private func scanOnRelease() -> Task<VerifiedAXSession.ReleaseRead?, Never>? {
+        guard VerifiedPlanTool.enabled, !isAlwaysOn, early.done.isEmpty, !early.isClosed, pendingStep == nil,
+              !services.hasSteerableTasks(), services.circledArea() == nil,
+              let glimpseTask, captureHint == services.targetHint() else { return nil }
+        let words = QuickPick.spokenGoal(early.latest)
+        guard words.isEmpty || words.hasPrefix("click") || words.hasPrefix("tap") ||
+                QuickPick.namesAControl(words) || SpokenSteps.movesBetweenScreens(words) else { return nil }
+        return Task(priority: .userInitiated) { await VerifiedAXSession.scanOnRelease(glimpseTask) }
+    }
+
     private func run(trace: [TraceSample], releasedAt: UInt64) async {
         let generation = turnGeneration
         do {
@@ -754,7 +764,11 @@ final class TalkSession: ObservableObject {
             }
             var reading = earlyTask == nil ? readAhead(early.latest) : nil
             defer { reading?.cancel() }
-            try await speech.drainAfterRelease()
+            var releaseRead: Task<VerifiedAXSession.ReleaseRead?, Never>?
+            defer { releaseRead?.cancel() }
+            try await speech.drainAfterRelease {
+                if generation == turnGeneration { releaseRead = scanOnRelease() }
+            }
             try Task.checkCancellation()
             let tailDone = DispatchTime.now().uptimeNanoseconds
             PerfMark.mark("talk.stt.tail_done")
@@ -835,6 +849,7 @@ final class TalkSession: ObservableObject {
                 if !isAlwaysOn, early.done.isEmpty, captureHint == hint, let glimpseTask,
                    !services.hasSteerableTasks(), services.circledArea() == nil {
                     named = await QuickPick.requested(transcript, prepared: preparedSpeech, hint: hint, glimpse: glimpseTask, runID: runID)
+                    named?.preparation?.releaseRead = releaseRead
                     try Task.checkCancellation()
                 }
                 if named == nil { isDone = await actOnTheRest(of: transcript) }

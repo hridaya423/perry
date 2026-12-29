@@ -165,23 +165,75 @@ actor VerifiedAXSession {
         }
     }
 
+    /// Only the opaque handle crosses sessions, for CFEqual. Reads and actions stay on the owning actor.
+    private struct Identity: @unchecked Sendable {
+        let element: AXUIElement
+        let window: AXUIElement
+    }
+
+    private func identity(_ anchor: VerifiedControl) -> Identity? {
+        guard let window = readWindow?.element, let original = held[anchor.id], original.control == anchor else { return nil }
+        return Identity(element: original.element, window: window)
+    }
+
+    private func contains(_ anchor: VerifiedControl, original: Identity) -> Bool {
+        guard !isDialog, !isWorking, let window = readWindow?.element, CFEqual(window, original.window) else { return false }
+        return held.values.contains {
+            $0.control.label == anchor.label && $0.control.role == anchor.role &&
+            Self.near($0.control.frame, anchor.frame) && CFEqual(original.element, $0.element)
+        }
+    }
+
     func readForPlan(valueLabels: Set<String>, anchor: VerifiedControl? = nil) throws -> [VerifiedControl] {
-        let original = anchor.flatMap { held[$0.id] }
-        let window = readWindow?.element
-        let children = original.flatMap { _ in window.flatMap { AXQuery.raw($0, kAXChildrenAttribute) as? [AXUIElement] } }
+        if let anchor {
+            guard let original = identity(anchor) else { return [] }
+            let controls = try guardedRead(valueLabels: valueLabels, budget: .seconds(2))
+            return contains(anchor, original: original) ? controls : []
+        }
         let controls = try read(valueLabels: valueLabels, watchForClick: true)
         guard !isPartial else { throw Failure.ambiguousWindow }
-        if let anchor {
-            // A different button can inherit the same title between hearing the command and dispatch.
-            guard !isDialog, !isWorking, let original, original.control == anchor,
-                  let window, let children, let current = readWindow?.element, CFEqual(window, current),
-                  held.values.contains(where: {
-                $0.control.label == anchor.label && $0.control.role == anchor.role &&
-                Self.near($0.control.frame, anchor.frame) && CFEqual(original.element, $0.element)
-            }) else { return [] }
-            checkedChildren = children
-        }
         return controls
+    }
+
+    private func guardedRead(valueLabels: Set<String>, budget: Duration) throws -> [VerifiedControl] {
+        guard let window = AXQuery.frontWindow(app),
+              let children = AXQuery.raw(window, kAXChildrenAttribute) as? [AXUIElement] else { throw Failure.windowChanged }
+        let controls = try read(valueLabels: valueLabels, budget: budget, watchForClick: true)
+        guard !isPartial, let current = readWindow?.element, CFEqual(window, current) else { throw Failure.ambiguousWindow }
+        checkedChildren = children
+        return controls
+    }
+
+    struct ReleaseRead: Sendable {
+        let session: VerifiedAXSession
+        let controls: [VerifiedControl]
+        fileprivate let finished: ContinuousClock.Instant
+    }
+
+    private var isButtonList: Bool {
+        !isPartial && !isWorking && !isDialog && page == nil && readMark != nil && held.values.allSatisfy {
+            $0.palette == nil && directControls.contains($0.element)
+                && ($0.control.role == kAXButtonRole || $0.control.role == kAXStaticTextRole)
+        }
+    }
+
+    private func scanOnRelease() -> ReleaseRead? {
+        guard !Task.isCancelled,
+              let controls = try? guardedRead(valueLabels: [], budget: QuickPick.readLimit),
+              isButtonList else { return nil }
+        return ReleaseRead(session: self, controls: controls, finished: .now)
+    }
+
+    @concurrent static func scanOnRelease(_ glimpse: Task<QuickView, Never>) async -> ReleaseRead? {
+        guard case .controls(let controls, let session, let window, false) = await glimpse.value,
+              controls.count >= 48, await session.isButtonList, !Task.isCancelled,
+              !AppTools.isBrowser(window.bundleID), frontTarget(window.hint) == window else { return nil }
+        PerfMark.mark("plan.release_scan")
+        return await VerifiedAXSession(target: window, quick: true).scanOnRelease()
+    }
+
+    private func unchanged(_ anchor: VerifiedControl, original: Identity) -> Bool {
+        contains(anchor, original: original) && revision?.isCurrent == true && readMark == changes.changeCount
     }
 
     /// AppKit can draw a second button with the same name before its AX notifications arrive.
@@ -1265,6 +1317,18 @@ actor VerifiedAXSession {
         /// Set when the target was found by looking, so the press is checked against pixels instead of a control.
         var seen: WindowEyes.Target?
         var anchor: VerifiedControl?
+        var releaseRead: Task<ReleaseRead?, Never>?
+
+        /// A completed speculative read is never a dispatch permit. Only join an active scan while
+        /// holding the worker, then check the original element, events and live window again.
+        func joinRead() async -> ReleaseRead? {
+            let requested = ContinuousClock.now
+            guard let anchor, let releaseRead, !releaseRead.isCancelled, let fresh = await releaseRead.value,
+                  fresh.finished >= requested, !Task.isCancelled, fresh.session.target == window,
+                  let original = await session.identity(anchor),
+                  await fresh.session.unchanged(anchor, original: original) else { return nil }
+            return fresh
+        }
     }
 
     struct LabelScan: Sendable {
