@@ -54,6 +54,12 @@ quick)
     ;;
 esac
 
+# Each SwiftPM build would otherwise use all ten cores while up to four others and Xcode run.
+package_flags=(--disable-index-store)
+if [ "$app" = 1 ] || [ "$(wc -w <<< "$packages")" -gt 1 ]; then
+    package_flags+=(--jobs 2)
+fi
+
 case "$LANE" in all | quick) rm -rf "$LOGS" ;; esac
 mkdir -p "$LOGS"
 rm -f "$LOGS"/*.failed "$LOGS"/*.summary
@@ -79,7 +85,7 @@ guide_in_login_session() {
     local pkg="$REPO_ROOT/Packages/PerryGuide" out="$REPO_ROOT/$LOGS/PerryGuide.xctest.log"
     local code="$REPO_ROOT/$LOGS/PerryGuide.exit" label="dev.perry.test.guide.$$.$(date +%s)"
     local rc=1 deadline=$((SECONDS + 900))
-    swift build --build-tests --disable-index-store --package-path "$pkg" || return 1
+    swift build --build-tests "${package_flags[@]}" --package-path "$pkg" || return 1
     rm -f "$code" "$out"
     launchctl submit -l "$label" -o "$out" -e "$out" -- /bin/sh -c \
         'cd "$1" && /usr/bin/xcrun xctest "$1/.build/debug/PerryGuideTests.xctest"; echo $? > "$2"' \
@@ -162,7 +168,7 @@ lane_packages() {
         if [ "$package" = PerryGuide ] && [ -z "${CI:-}" ]; then
             run "$package" guide_in_login_session &
         else
-            run "$package" swift test --disable-index-store --package-path "Packages/$package" &
+            run "$package" swift test "${package_flags[@]}" --package-path "Packages/$package" &
         fi
     done
     wait
