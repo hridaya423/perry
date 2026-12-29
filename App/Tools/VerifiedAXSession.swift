@@ -116,6 +116,7 @@ actor VerifiedAXSession {
     private var isUnderSheet = false
     private var smallContainers = Set<AXUIElement>()
     private var directControls = Set<AXUIElement>()
+    private var checkedChildren: [AXUIElement]?
     private var held: [String: Held] = [:]
     private var readWindow: (element: AXUIElement, frame: CGRect)?
     private var page: AXUIElement?
@@ -166,16 +167,36 @@ actor VerifiedAXSession {
 
     func readForPlan(valueLabels: Set<String>, anchor: VerifiedControl? = nil) throws -> [VerifiedControl] {
         let original = anchor.flatMap { held[$0.id] }
+        let window = readWindow?.element
+        let children = original.flatMap { _ in window.flatMap { AXQuery.raw($0, kAXChildrenAttribute) as? [AXUIElement] } }
         let controls = try read(valueLabels: valueLabels, watchForClick: true)
         guard !isPartial else { throw Failure.ambiguousWindow }
         if let anchor {
             // A different button can inherit the same title between hearing the command and dispatch.
-            guard !isDialog, !isWorking, let original, original.control == anchor, held.values.contains(where: {
+            guard !isDialog, !isWorking, let original, original.control == anchor,
+                  let window, let children, let current = readWindow?.element, CFEqual(window, current),
+                  held.values.contains(where: {
                 $0.control.label == anchor.label && $0.control.role == anchor.role &&
                 Self.near($0.control.frame, anchor.frame) && CFEqual(original.element, $0.element)
             }) else { return [] }
+            checkedChildren = children
         }
         return controls
+    }
+
+    /// AppKit can draw a second button with the same name before its AX notifications arrive.
+    private func validateNames(besides target: VerifiedControl, until deadline: ContinuousClock.Instant) throws {
+        for other in held.values where other.control.id != target.id && !other.isInPage {
+            try Self.check(deadline)
+            if let title = AXQuery.string(other.element, kAXTitleAttribute), !title.isEmpty {
+                guard ColourName.spoken(title) == other.control.label else { throw Failure.controlChanged }
+            } else {
+                let node = try Node(other.element, extra: .none)
+                guard node.reading(id: other.control.id, clip: other.clip, valueLabels: [], rows: quick,
+                                   beside: other.beside, isItem: other.control.role == kAXImageRole)?.label == other.control.label
+                else { throw Failure.controlChanged }
+            }
+        }
     }
 
     /// The window holds more than was read.
@@ -186,6 +207,7 @@ actor VerifiedAXSession {
         revision = WindowRevision(pid: target.processID)
         scannedAt = .now
         held.removeAll(keepingCapacity: true)
+        checkedChildren = nil
         (isPartial, isWorking) = (false, false)
         (readWindow, page, paper) = (nil, nil, [])
         generation += 1
@@ -950,6 +972,8 @@ actor VerifiedAXSession {
         guard let entry = held[control.id], entry.control == control, let (window, _) = readWindow else {
             throw Failure.staleControl
         }
+        if checkedChildren != nil { try validateNames(besides: control, until: deadline) }
+        defer { checkedChildren = nil }
         held.removeAll(keepingCapacity: true)
         readWindow = nil
         awaitingClick = false
@@ -1163,6 +1187,7 @@ actor VerifiedAXSession {
         guard let windows = appValues[2] as? [AXUIElement], let children = values[4] as? [AXUIElement] else {
             throw Failure.ambiguousWindow
         }
+        if let checkedChildren, !children.elementsEqual(checkedChildren, by: CFEqual) { throw Failure.controlChanged }
         guard front.id == target.windowID, Self.near(frame, front.bounds) || (quick && AXQuery.windowID(window) == front.id) else { throw Failure.windowChanged }
         if !quick, let name = front.name, !name.isEmpty, name != target.title { throw Failure.windowChanged }
 
