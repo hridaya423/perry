@@ -18,6 +18,7 @@ enum ToolWords {
         case "files.list": return "Looking through your files"
         case "files.read": return "Reading \(file ?? "a file")"
         case "files.table": return "Preparing \(file ?? "a table")"
+        case "numbers.sheet": return "Adding a sheet in Numbers"
         case "files.sheet": return "Adding a worksheet"
         case "files.undoSheet": return "Restoring the workbook"
         case "files.write": return "Creating \(file ?? "a file")"
