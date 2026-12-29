@@ -265,13 +265,16 @@ final class TalkSession: ObservableObject {
             startedSynchronously = try running != nil || speech.startIfReady()
         } catch {
             inputFailed(error)
-            startedSynchronously = true
+            return
         }
         if !startedSynchronously {
+            let generation = turnGeneration
             Task { @MainActor [weak self, weak speech] in
+                guard let speech, self?.turnGeneration == generation, self?.input === speech else { return }
                 do {
-                    try await speech?.start()
+                    try await speech.start()
                 } catch {
+                    guard self?.turnGeneration == generation, self?.input === speech else { return }
                     self?.inputFailed(error)
                 }
             }
@@ -760,9 +763,12 @@ final class TalkSession: ObservableObject {
             var reading = earlyTask == nil ? readAhead(early.latest) : nil
             defer { reading?.cancel() }
             try await speech.drainAfterRelease()
+            try Task.checkCancellation()
             let tailDone = DispatchTime.now().uptimeNanoseconds
             PerfMark.mark("talk.stt.tail_done")
             let (heard, words) = await speech.finalize()
+            try Task.checkCancellation()
+            guard turnGeneration == generation, input === speech else { throw CancellationError() }
             let transcript = trim(heard)
             let transcriptReady = DispatchTime.now().uptimeNanoseconds
             let lastVoice = speech.lastVoicedUptime
@@ -986,6 +992,7 @@ final class TalkSession: ObservableObject {
             guard let captureTask = self.captureTask else { return try await self.services.capture() }
             let startedAt = self.captureStartedAt
             let observation = try await captureTask.value
+            try Task.checkCancellation()
             self.captureTask = nil
             let age = startedAt.map { self.services.now() - $0 } ?? 0
             guard self.captureRevision?.isCurrent != false, TalkCaptureFreshness.isUsable(

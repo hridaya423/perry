@@ -114,7 +114,8 @@ final class SystemRecognitionSession: RecognitionSession {
         self.request = request
         task = recognizer?.recognitionTask(with: request) { result, error in
             guard let event = DictationRecognitionEvent(result: result, error: error) else { return }
-            onEvent(event)
+            // Serialize with cancellation and the generation check, as SpeechAnalyzer does.
+            DispatchQueue.main.async { onEvent(event) }
         }
     }
 

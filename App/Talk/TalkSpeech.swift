@@ -242,25 +242,15 @@ final class SFSpeechInput: TalkSpeechInput {
     }
     private lazy var dictation: DictationController = {
         let controller = DictationController(
-            onTranscript: { [weak self] transcript in
-                Task { @MainActor in self?.finish(transcript: transcript, confirmed: true) }
-            },
-            onUnconfirmed: { [weak self] transcript in
-                Task { @MainActor in self?.finish(transcript: transcript) }
-            },
-            onPartial: { [weak self] transcript in
-                Task { @MainActor in self?.receivePartial(transcript) }
-            },
+            onTranscript: { [weak self] in self?.finish(transcript: $0, confirmed: true) },
+            onUnconfirmed: { [weak self] in self?.finish(transcript: $0) },
+            onPartial: { [weak self] in self?.receivePartial($0) },
             onLevel: { [tail, levels] time, rms in
                 tail.withLock { $0.record(time: time, rms: rms) }
                 levels.withLock { $0 }?(time, rms)
             },
-            onFailure: { [weak self] _ in
-                Task { @MainActor in self?.finish(transcript: nil) }
-            },
-            onWords: { [weak self] words in
-                Task { @MainActor [weak self] in self?.latestWords = words }
-            }
+            onFailure: { [weak self] _ in self?.finish(transcript: nil) },
+            onWords: { [weak self] in self?.latestWords = $0 }
         )
         controller.fastResults = true
         controller.onDrainingFinal = { [tail] in tail.withLock { _ = $0.updates?.yield() } }
@@ -277,7 +267,7 @@ final class SFSpeechInput: TalkSpeechInput {
     private var latestTranscript = ""
     private var settled = false
     private var recording = false
-    private var abandoned = false
+    private var permissionRequest: UUID?
     private var finalization: CheckedContinuation<Void, Never>?
 
     func warmUp() {
@@ -313,15 +303,17 @@ final class SFSpeechInput: TalkSpeechInput {
         latestWords = []
         latestTranscript = ""
         settled = false
-        abandoned = false
-        guard await DictationController.ensurePermission() else {
-            throw DictationController.DictationError.permissionDenied
-        }
-        guard !abandoned else { return }
+        let request = UUID()
+        permissionRequest = request
+        let granted = await DictationController.ensurePermission()
+        guard permissionRequest == request else { return }
+        permissionRequest = nil
+        guard granted else { throw DictationController.DictationError.permissionDenied }
         try begin()
     }
 
     private func resetTurn() {
+        permissionRequest = nil
         checkedPartial = nil
         latestWords = []
         latestTranscript = ""
@@ -341,7 +333,7 @@ final class SFSpeechInput: TalkSpeechInput {
     func finalize() async -> (transcript: String, words: [SpokenWord]) {
         guard !settled else { return (latestTranscript, latestWords) }
         guard recording else {
-            abandoned = true
+            permissionRequest = nil
             finish(transcript: nil, confirmed: false)
             return (latestTranscript, latestWords)
         }
@@ -497,7 +489,7 @@ final class SFSpeechInput: TalkSpeechInput {
     }
 
     func cancel() {
-        abandoned = true
+        permissionRequest = nil
         plan = SpeechPlanPreparation()
         dictation.cancel()
         finish(transcript: nil, confirmed: false)

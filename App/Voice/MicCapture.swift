@@ -83,14 +83,14 @@ final class MicCapture: @unchecked Sendable {
         return 192
     }()
 
-    final class CallbackStats: @unchecked Sendable {
+    private struct CallbackStats {
         private(set) var count = 0
         private(set) var minimumFrames = Int.max
         private(set) var maximumFrames = 0
         private(set) var totalFrames = 0
         private(set) var firstBufferNS: UInt64?
 
-        func note(_ frames: Int) {
+        mutating func note(_ frames: Int) {
             if frames > 0, firstBufferNS == nil { firstBufferNS = DispatchTime.now().uptimeNanoseconds }
             count += 1
             totalFrames += frames
@@ -106,7 +106,7 @@ final class MicCapture: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var route: PreparedRoute?
     private var tapInstalled = false
-    private var stats = CallbackStats()
+    private var stats = OSAllocatedUnfairLock(initialState: CallbackStats())
     private let running = OSAllocatedUnfairLock(initialState: false)
 
     var isRunning: Bool { running.withLock { $0 } }
@@ -147,11 +147,11 @@ final class MicCapture: @unchecked Sendable {
         stopLocked()
         let prepared = try prepareLocked(deviceID: deviceID)
         firstBufferNS = nil
-        stats = CallbackStats()
+        stats = OSAllocatedUnfairLock(initialState: CallbackStats())
         let stats = stats
         let input = prepared.engine.inputNode
         let capture: AVAudioNodeTapBlock = { buffer, time in
-            stats.note(Int(buffer.frameLength))
+            stats.withLock { $0.note(Int(buffer.frameLength)) }
             onBuffer(buffer, time)
         }
         guard Self.installTap(on: input, format: prepared.policy.format, frames: frames, block: capture) ||
@@ -221,6 +221,7 @@ final class MicCapture: @unchecked Sendable {
             tapInstalled = false
         }
         running.withLock { $0 = false }
+        let stats = self.stats.withLock { $0 }
         firstBufferNS = stats.firstBufferNS
         lastCallbackSummary = stats.summary
         if stats.count > 0 { PerfMark.markDynamic("mic.callbacks.\(lastCallbackSummary)") }
