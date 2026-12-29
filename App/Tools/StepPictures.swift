@@ -118,7 +118,30 @@ extension NamedStepsTool {
     /// Row by row, without what the window's names say already.
     static func written(_ words: [WindowEyes.SeenText], besides known: [String], typed: [String] = [], maxBytes: Int = 3000) -> String {
         let typed = Set(typed.flatMap { $0.split(whereSeparator: \.isWhitespace) }.map(String.init).filter { $0.count > 3 })
-        let words = typed.isEmpty ? words : words.map { .init(text: $0.text.split(separator: " ").map { meant(String($0), typed) }.joined(separator: " "), box: $0.box) }
+        var candidates: [Int: [(word: String, letters: [Character])]] = [:]
+        for word in typed {
+            let letters = Array(word.lowercased())
+            candidates[letters.count, default: []].append((word, letters))
+        }
+
+        /// Small print loses a letter or two in reading ("Chalrs"), and a word told wrong is typed all over again. One that is nearly
+        /// what Perry typed is that word. Letters that are missing, and other numbers, are told as they are.
+        func meant(_ seen: String) -> String {
+            guard !typed.contains(seen) else { return seen }
+            let letters = Array(seen.lowercased())
+            guard let matches = candidates[letters.count] else { return seen }
+            let limit = max(1, letters.count / 3)
+            return matches.first { candidate in
+                var wrong = 0
+                for i in letters.indices where letters[i] != candidate.letters[i] {
+                    wrong += 1
+                    if wrong > limit || candidate.letters[i].isNumber { return false }
+                }
+                return wrong > 0
+            }?.word ?? seen
+        }
+
+        let words = typed.isEmpty ? words : words.map { .init(text: $0.text.split(separator: " ").map { meant(String($0)) }.joined(separator: " "), box: $0.box) }
         let known = Set(known.map(PreparedText.key))
         var rows: [[WindowEyes.SeenText]] = []
         for word in words.filter({ !known.contains(PreparedText.key($0.text)) }).sorted(by: { $0.box.midY < $1.box.midY }) {
@@ -128,19 +151,6 @@ extension NamedStepsTool {
         var bytes = 0
         let told = lines.prefix { bytes += $0.utf8.count + 1; return bytes <= maxBytes }
         return told.joined(separator: "\n") + (told.count < lines.count ? "\n(and more)" : "")
-    }
-
-    /// Small print loses a letter or two in reading ("Chalrs"), and a word told wrong is typed all over again. One that is nearly
-    /// what Perry typed is that word. Letters that are missing, and other numbers, are told as they are.
-    private static func meant(_ seen: String, _ typed: Set<String>) -> String {
-        guard !typed.contains(seen) else { return seen }
-        let letters = Array(seen.lowercased())
-        return typed.first { word in
-            let wanted = Array(word.lowercased())
-            guard wanted.count == letters.count else { return false }
-            let wrong = zip(letters, wanted).filter { $0 != $1 }
-            return !wrong.isEmpty && wrong.count <= max(1, wanted.count / 3) && !wrong.contains { $0.1.isNumber }
-        } ?? seen
     }
 
     func show(_ shot: Shot, besides known: [String], runID: UUID) async -> [ModelContentPart] {
