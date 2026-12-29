@@ -803,8 +803,7 @@ struct BrowserPath: ToolExecutor {
             guard let pid = target.processID, let bundle = target.bundleID,
                   processes["processInfo"]?.arrayValue?.contains(where: { $0["type"]?.stringValue == "browser" && $0["id"]?.doubleValue == Double(pid) }) == true
             else { return stop("This isn't the same browser.") }
-            var gate = try await lane.begin(run: id, pinMetadata: true)
-            var page = try await lane.currentTab(run: id)
+            var (gate, page) = try await lane.beginWithTab(run: id)
             guard gate.metadata != nil, !page.title.isEmpty, let title = target.windowTitle,
                   title == page.title || [" - ", " – ", " — "].contains(where: { title == page.title + $0 + QuickPick.appName(bundle) }),
                   try await lane.tabs().count(where: { $0.title == page.title }) == 1 else { return stop("The browser tab is unclear.") }
@@ -850,19 +849,21 @@ struct BrowserPath: ToolExecutor {
                         continue
                     }
                     if state == "navigating", let destination, ready {
+                        let changes = try await lane.devTools.pageChanges(session: gate.session, epoch: gate.epoch)
                         let until = ContinuousClock.now + .seconds(5)
                         while true {
                             try await context.checkContinuation()
+                            let mark = changes.revision
                             guard ContinuousClock.now < until else { return stop("The linked page didn't arrive.") }
-                            let current = try await lane.currentTab(run: id)
+                            let (next, current) = try await lane.beginWithTab(run: id)
+                            guard next.session == gate.session, next.epoch == gate.epoch, next.metadata != nil else {
+                                return stop("The browser session changed.")
+                            }
                             guard current.id == page.id, current.url == page.url || current.url == destination else {
                                 return stop("The link went somewhere unexpected.")
                             }
                             if current.url == destination, !current.title.isEmpty {
-                                let next = try await lane.begin(run: id, pinMetadata: true)
-                                guard next.session == gate.session, next.epoch == gate.epoch, next.metadata != nil else {
-                                    return stop("The browser session changed.")
-                                }
+                                guard changes.revision == mark else { continue }
                                 gate = next
                                 worldID = try await isolatedWorld()
                                 let loaded = """
@@ -873,7 +874,7 @@ struct BrowserPath: ToolExecutor {
                                 let check = try await command("Runtime.evaluate", ["expression": .string(loaded), "contextId": worldID, "returnByValue": .bool(true)])
                                 if check["result"]?["value"]?.boolValue == true { page = current; break }
                             }
-                            try await Task.sleep(for: .milliseconds(25))
+                            await changes.wait(after: mark, within: min(.milliseconds(25), until - .now))
                         }
                         break
                     }
