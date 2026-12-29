@@ -144,30 +144,18 @@ final class AgentLoopTests: XCTestCase {
             [.textDelta("Done"), .done(.endTurn)]
         ])
         let executor = RecordingExecutor(spec: ToolSpec(name: "ui.click", description: "c", inputSchema: toolSchema([:])))
-        let firstCallMayFinish = AsyncStream<Void>.makeStream()
-        executor.body = { call in
-            if call.id == "t1" {
-                var gate = firstCallMayFinish.stream.makeAsyncIterator()
-                _ = await gate.next()
-            }
+        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
+        executor.body = { [weak loop] call in
+            if call.id == "t1" { await loop?.pause() }
             return .text(call.id, "ok")
         }
-        let loop = AgentLoop(provider: provider, host: PerryToolHost(executors: [executor]))
         var events: [AgentLoopEvent] = []
         var pausedCallCount: Int?
-        var requestedPause = false
         for await event in loop.run(system: "s", messages: [], context: context) {
             events.append(event)
-            switch event {
-            case .toolCallStarted where !requestedPause:
-                requestedPause = true
-                await loop.pause()
-                firstCallMayFinish.continuation.finish()
-            case .note(let note) where note.hasPrefix("paused after") && pausedCallCount == nil:
+            if case .note(let note) = event, note.hasPrefix("paused after"), pausedCallCount == nil {
                 pausedCallCount = executor.callCount
                 await loop.resume()
-            default:
-                break
             }
         }
         XCTAssertEqual(finishReason(events), .completed)
