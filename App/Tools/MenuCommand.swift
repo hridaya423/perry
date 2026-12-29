@@ -315,7 +315,7 @@ enum MenuCommand {
     // MARK: Choosing
 
     /// An app opening a document answers nothing for a while, and turns its commands on only once it is open.
-    @concurrent static func choose(_ path: String, pid: pid_t, within limit: Duration = .milliseconds(1500)) async -> Outcome {
+    @concurrent static func choose(_ path: String, pid: pid_t, within limit: Duration = .milliseconds(1500), pasteVersion: Int? = nil) async -> Outcome {
         let clock = ContinuousClock()
         var started = clock.now
         while true {
@@ -329,7 +329,7 @@ enum MenuCommand {
                 guard clock.now - started < limit, await pause(40) else { return .refused }
                 continue
             }
-            let outcome = choose(path, in: bar, pid: pid)
+            let outcome = choose(path, in: bar, pid: pid, pasteVersion: pasteVersion)
             guard case .dimmed = outcome, clock.now - started < min(limit, .milliseconds(500)), await pause(40) else { return outcome }
         }
     }
@@ -338,13 +338,13 @@ enum MenuCommand {
 
     private static func pause(_ milliseconds: Int) async -> Bool { (try? await Task.sleep(for: .milliseconds(milliseconds))) != nil }
 
-    private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t) -> Outcome {
-        func press(_ item: Item) -> Outcome { MenuCommand.press(item, pid: pid) }
+    private static func choose(_ path: String, in bar: AXUIElement, pid: pid_t, pasteVersion: Int?) -> Outcome {
+        func press(_ item: Item) -> Outcome { MenuCommand.press(item, pid: pid, pasteVersion: pasteVersion) }
         // The list read while the user was talking already holds it. Its name is checked again in case the menu has changed.
         if let known = last.withLock({ $0 }), known.matches(pid),
            let menus = known.ready.withLock({ $0 }), !menus.duplicates.contains(path),
            let element = menus.elements[path], let item = item(element),
-           path.hasSuffix(separator + item.title), item.isEnabled { return MenuCommand.press(item, pid: pid, snapshot: known) }
+           path.hasSuffix(separator + item.title), item.isEnabled { return MenuCommand.press(item, pid: pid, snapshot: known, pasteVersion: pasteVersion) }
         let path = parts(path)
         let menus = items(of: bar)
         guard let first = path.first else { return .missing(menus.map(\.title)) }
@@ -374,7 +374,7 @@ enum MenuCommand {
         return AXQuery.bool(app, kAXFrontmostAttribute) ? AXQuery.element(app, kAXMenuBarAttribute) : nil
     }
 
-    private static func press(_ item: Item, pid: pid_t, snapshot: Taken? = nil) -> Outcome {
+    private static func press(_ item: Item, pid: pid_t, snapshot: Taken? = nil, pasteVersion: Int? = nil) -> Outcome {
         guard item.isEnabled else { return .dimmed(item.title) }
         guard !Task.isCancelled else { return .refused }
         let app = AXUIElementCreateApplication(pid)
@@ -383,7 +383,7 @@ enum MenuCommand {
         if let snapshot {
             guard last.withLock({ $0?.entries == snapshot.entries && snapshot.matches(pid) }) else { return .refused }
         }
-        guard !Task.isCancelled else { return .refused }
+        guard !Task.isCancelled, pasteVersion.map({ $0 == Copied.count }) != false else { return .refused }
         // A command that opens a dialog can answer only after the dialog closes.
         let result = InputDispatch.perform(item.element, kAXPressAction as CFString)
         return result == .success || result == .cannotComplete ? .chosen(item.title) : .refused

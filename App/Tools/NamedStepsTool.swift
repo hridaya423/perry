@@ -994,6 +994,15 @@ struct NamedStepsTool: DraftedToolExecutor {
     /// A menu that is a button in the window, and not in the menu bar.
     private struct InWindow: Error { let names: [String] }
 
+    private func confirmCopy(since before: Int, runID: UUID) async throws -> String {
+        guard let change = await Copied.change(since: before, within: .milliseconds(500)) else {
+            try Task.checkCancellation()
+            throw Copied.Lost.missing
+        }
+        worker.observations.copied(change.version, runID: runID)
+        return change.note
+    }
+
     func choose(_ path: String, mayReplace: Bool = false, typesLater: Bool = false, context: ToolContext) async throws -> (receipt: String, changed: Bool) {
         let runID = context.runID, title = path.components(separatedBy: MenuCommand.separator).last ?? path
         guard let front = await front(runID, orApp: true), let pid = front.processID else { throw Stopped(reason: Self.noWindow) }
@@ -1008,8 +1017,18 @@ struct NamedStepsTool: DraftedToolExecutor {
         let controls = if case .controls(let controls, _, _, _) = await SharedLook.open(front, runID: runID) { controls } else { [VerifiedControl]() }
         let before = WindowLook.names(controls), names = MenuCommand.parts(path)
         let watch = await Self.watch(front)
-        let outcome = await MenuCommand.choose(path, pid: pid)
+        let action = names.last.map(PreparedText.key)
+        let copies = action == "copy" || action == "cut" ? Copied.count : nil
+        let paste = action.map({ $0 == "paste" || $0.hasPrefix("paste ") }) == true ? worker.observations.errand(runID: runID) : nil
+        try paste?.checkPaste(Copied.count)
+        let outcome = await MenuCommand.choose(path, pid: pid, pasteVersion: paste?.copyVersion)
         SharedLook.forget()
+        if case .chosen = outcome {
+            if let copies { _ = try await confirmCopy(since: copies, runID: runID) }
+            if let expected = paste?.copyVersion, expected != Copied.count { throw Clipboard.Unconfirmed() }
+        } else {
+            try paste?.checkPaste(Copied.count)
+        }
         switch outcome {
         case .chosen(let title):
             PerfMark.write("do.menu", runID: runID)
@@ -1102,7 +1121,12 @@ struct NamedStepsTool: DraftedToolExecutor {
         }
         let isEntering = parsed.map { ["return", "enter", "tab"].contains($0.name) } == true && worker.observations.errand(runID: runID).typed.last?.hasPrefix("=") == true && Keys.isInFormula(pid)
         let copies = Copied.count
-        guard let parsed, Keys.send(parsed, to: pid, isAnywhere: screen != nil || Keys.isForSystem(parsed)) else { throw Stopped(reason: Self.unpressable(keys, pid)) }
+        let paste = parsed?.pastes == true ? worker.observations.errand(runID: runID) : nil
+        try paste?.checkPaste(copies)
+        guard let parsed, Keys.send(parsed, to: pid, isAnywhere: screen != nil || Keys.isForSystem(parsed), pasteVersion: paste?.copyVersion) else {
+            try paste?.checkPaste(Copied.count)
+            throw Stopped(reason: Self.unpressable(keys, pid))
+        }
         if isEntering { _ = try await Keys.enter(parsed, in: pid) }
         screen?.isUsed = true
         if let screen { worker.observations.saw(screen, runID: runID) }
@@ -1110,22 +1134,28 @@ struct NamedStepsTool: DraftedToolExecutor {
         PerfMark.write("do.key", runID: runID)
         worker.observations.acted(runID: runID)
         AppActionJournal.shared.record(AppActionEntry(appName: QuickPick.appName(front.bundleID ?? ""), summary: "pressed \(keys)", change: .irreversible), run: runID)
+        if parsed.copies { return ("Pressed \(keys).\(try await confirmCopy(since: copies, runID: runID))", true) }
+        func confirmedPaste() throws {
+            if let expected = paste?.copyVersion, expected != Copied.count { throw Clipboard.Unconfirmed() }
+        }
         guard !isMidRun else {
             try await Task.sleep(for: .milliseconds(30))
+            try confirmedPaste()
             return ("Pressed \(keys).", true)
         }
         if Keys.isForSystem(parsed) {
             let copied = await Copied.note(since: copies, within: .milliseconds(500))
             return ("Pressed \(keys).\(copied.isEmpty ? " macOS itself answers that one, so what came of it isn't in this app." : copied)", false)
         }
-        if parsed.copies, case let copied = await Copied.note(since: copies, within: .milliseconds(200)), !copied.isEmpty { return ("Pressed \(keys).\(copied)", true) }
         guard !isCanvas else {
             // A canvas shows what a key did as soon as it is done.
             var isSeen = false
             if let watch { isSeen = await watch.sawChange(within: .milliseconds(60)) } else { try await Task.sleep(for: .milliseconds(60)) }
+            try confirmedPaste()
             return ("Pressed \(keys).\(isSeen ? "" : " \(Self.unseen)")", false)
         }
         let change = await changes(front, from: before, watch: watch, within: .milliseconds(250), runID: runID)
+        try confirmedPaste()
         return ("Pressed \(keys).\(change == .none ? " \(Self.unseen)" : "")", change == .named)
     }
 

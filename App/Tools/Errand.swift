@@ -10,6 +10,12 @@ struct Errand: Sendable {
     var done: [String] = []
     var documentWrite: (call: ToolCall, text: String)?
     var typed: [String] = []
+    var copyVersion: Int?
+
+    func checkPaste(_ current: Int) throws {
+        if let copyVersion, copyVersion != current { throw Copied.Lost.replaced }
+    }
+
     /// What was asked about already. Only the model can tell a reworded part from a missed one, so each is asked about once.
     var asked: Set<String> = []
     var answersHeld = 0

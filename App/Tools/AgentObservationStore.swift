@@ -147,6 +147,8 @@ final class AgentObservationStore: @unchecked Sendable {
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
 
+    func copied(_ version: Int, runID: UUID) { lock.withLock { errands[runID]?.copyVersion = version } }
+
     func prepareBrowserPath(_ call: ToolCall, plan: BrowserPlan? = nil, runID: UUID) {
         lock.withLock { contexts[runID]?.browserPath = (call, plan) }
     }

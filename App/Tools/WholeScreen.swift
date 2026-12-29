@@ -140,13 +140,30 @@ struct WholeScreen: Sendable {
 enum Copied {
     static var count: Int { NSPasteboard.general.changeCount }
 
+    struct Lost: ToolEffectError, LocalizedError {
+        let needsReconciliation = false
+        let blockedReason: String?
+        var errorDescription: String? { blockedReason }
+
+        static let missing = Lost(blockedReason: "Copy didn’t put anything new on the clipboard. I stopped before pasting.")
+        static let replaced = Lost(blockedReason: "The clipboard changed after Copy. I stopped before pasting.")
+    }
+
     static func note(since before: Int, within limit: Duration) async -> String {
+        await change(since: before, within: limit)?.note ?? ""
+    }
+
+    static func change(since before: Int, within limit: Duration) async -> (version: Int, note: String)? {
         let deadline = ContinuousClock.now + limit
-        while count == before {
-            guard ContinuousClock.now < deadline, !Task.isCancelled else { return "" }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        let isPicture = NSPasteboard.general.types?.contains(where: { [.png, .tiff].contains($0) }) == true && NSPasteboard.general.types?.contains(.string) != true
-        return " \(isPicture ? "A picture" : "Something new") is on the clipboard now."
+        repeat {
+            let version = count
+            if version != before, let types = NSPasteboard.general.types, !types.isEmpty, count == version {
+                let isPicture = types.contains(where: { [.png, .tiff].contains($0) }) && !types.contains(.string)
+                return (version, " \(isPicture ? "A picture" : "Something new") is on the clipboard now.")
+            }
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return nil }
+            try? await Task.sleep(for: .milliseconds(8))
+        } while !Task.isCancelled
+        return nil
     }
 }
