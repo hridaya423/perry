@@ -46,6 +46,7 @@ enum WindowLook {
         /// A web page is told line by line as it is laid out.
         var isPage = false
         var window: ScreenWindowTarget?
+        var unreadableWindow: ScreenTargetHint?
         /// When what the window says last changed.
         var steadySince = ContinuousClock.now - .seconds(3600)
 
@@ -200,7 +201,7 @@ enum WindowLook {
                 WindowEyes.remember(window.bundleID, isBlind: false)
             } else if isLast || WindowEyes.isBlind(front.bundleID) || isStill {
                 if isLast, !opened.isUnavailable, screenIsChanging, let bundleID = front.bundleID { WindowEyes.remember(bundleID, isBlind: true) }
-                return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then click takes places from its picture.", isReadable: false)
+                return View(text: "In front: \(QuickPick.appName(front.bundleID ?? "")). It can't be read by name. Use screen.observe, then click takes places from its picture.", isReadable: false, unreadableWindow: front)
             }
             try? await Task.sleep(for: .milliseconds(30))
         }

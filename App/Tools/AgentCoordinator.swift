@@ -962,7 +962,9 @@ final class AgentCoordinator: ObservableObject {
             contextParts.append(block)
         }
         var view = view
-        let hasNoNames = WindowEyes.isBlind(target?.bundleID) || view?.isReadable == false && view?.isFrozen == false
+        let unreadable = view?.unreadableWindow
+        let hasNoNames = WindowEyes.isBlind(target?.bundleID) || (unreadable?.windowID != nil
+            && unreadable?.windowID == target?.windowID && unreadable?.processID == target?.processID)
         if view?.isReadable != true || view?.window?.processID != spatial?.observation.processID || view?.window?.windowID != spatial?.observation.windowID { view = nil }
         if let spatial, let index {
             // The names in the view are enough to act on. Ids are only for pointing.

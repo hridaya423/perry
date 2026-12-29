@@ -33,9 +33,15 @@ final class EarlyTurnTests: XCTestCase {
         )
     }
 
-    private func run(_ coordinator: AgentCoordinator, _ goal: String, in thread: UUID) async -> String {
+    private func run(_ coordinator: AgentCoordinator, _ goal: String, in thread: UUID, unreadableWindow: Int64? = nil) async -> String {
+        var spatial = AgentCoordinator.SpatialContext(observation: observation, bindings: [], skill: nil)
+        if let unreadableWindow {
+            var front = spatial.target
+            front.windowID = unreadableWindow
+            spatial.reading = Task { WindowLook.View(text: "", isReadable: false, unreadableWindow: front) }
+        }
         var text = ""
-        for await event in coordinator.run(threadID: thread, goal: goal, kind: .talk(.init(observation: observation, bindings: [], skill: nil))) {
+        for await event in coordinator.run(threadID: thread, goal: goal, kind: .talk(spatial)) {
             if case .textDelta(let delta) = event { text += delta }
         }
         return text
@@ -83,14 +89,17 @@ final class EarlyTurnTests: XCTestCase {
         let goal = "would the layout look tidier"
         let refreshed = GuideObservation(snapshot: observation.snapshot, processID: 42, windowID: 7, screenshotData: observation.screenshotData)
         let changed = GuideObservation(snapshot: observation.snapshot, processID: 42, windowID: 7, screenshotData: Data([1, 2, 4]), observationID: observation.observationID)
-        for (said, capture, asks) in [(goal, observation, 1), (goal, refreshed, 1), (goal, changed, 2), (goal + " in blue", observation, 2)] {
+        for (said, capture, front, asks) in [
+            (goal, observation, 8, 1), (goal, refreshed, 8, 1), (goal, observation, 7, 2),
+            (goal, changed, 8, 2), (goal + " in blue", observation, 8, 2),
+        ] {
             let brain = Agent(), presses = Presses(), thread = UUID(), coordinator = try coordinator(brain, presses)
             await coordinator.askAhead(goal, observation: capture, skill: nil, threadID: thread)
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual([brain.asked.count, presses.count], [1, 0])
-            let answer = await run(coordinator, said, in: thread)
+            let answer = await run(coordinator, said, in: thread, unreadableWindow: Int64(front))
             XCTAssertEqual(answer, "Pressed it.")
-            XCTAssertEqual([brain.asked.count, presses.count], [asks, 1], said)
+            XCTAssertEqual([brain.asked.count, presses.count], [asks, 1], "\(said), unreadable window \(front)")
         }
     }
 
