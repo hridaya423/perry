@@ -41,7 +41,8 @@ jobs:
                 desktop/*) desktop=true ;;
                 docs/*|launch/*|website/*|.github/assets/*|README.md|DESIGN.md|PRD.md|AGENTS.md) ;;
                 App/*|AppTests/*|AppUITests/*|Helpers/*) mac=true ;;
-                *) mac=true packages=true ;;
+                Packages/*) mac=true packages=true ;;
+                *) mac=true packages=true desktop=true ;;
               esac
             done < "$files"
           fi
