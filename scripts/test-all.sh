@@ -120,7 +120,11 @@ for f in json.load(sys.stdin)["testFailures"]: print("failed:", f["targetName"],
 }
 
 app_tests() {
-    local only=() class
+    local only=() class generator=build/tools/xcodegen/bin/xcodegen
+    if [ ! -f Perry.xcodeproj/project.pbxproj ]; then
+        [ -x "$generator" ] || generator=xcodegen
+        "$generator" generate --spec project.yml || return 1
+    fi
     for class in $app_classes; do only+=("-only-testing:PerryTests/$class"); done
     [ "${#only[@]}" -gt 0 ] || only=(-only-testing:PerryTests)
     local started=$SECONDS rc=0
@@ -147,10 +151,16 @@ rerun_alone() {
 }
 
 check_budget() {
-    local over="$LOGS/over.txt" suite reruns=()
+    local over="$LOGS/over.txt" suite failed reruns=()
     rm -f "$over"
     python3 scripts/test-budget.py --over "$over" "$@" && return 0
     [ -s "$over" ] || return 1
+    for failed in "$LOGS"/*.failed; do
+        if [ "$failed" != "$LOGS/test-budget.failed" ]; then
+            echo "test-budget: skipping isolated retries because a suite failed"
+            return 1
+        fi
+    done
     echo "== running the slow ones again, alone =="
     mkdir -p "$LOGS/rerun"
     for suite in $(cut -d' ' -f1 "$over" | sort -u); do
