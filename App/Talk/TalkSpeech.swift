@@ -13,7 +13,7 @@ protocol TalkSpeechInput: AnyObject {
     func cancel()
     func drainAfterRelease() async throws
     func prepare()
-    var anticipatingClick: Bool { get }
+    var needsLabels: Bool { get }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { get }
     var allowsSpeechPlan: Bool { get }
     var onHeard: ((String) -> Void)? { get set }
@@ -31,7 +31,7 @@ extension TalkSpeechInput {
     func startIfReady() throws -> Bool { false }
     func drainAfterRelease() async throws { try await Task.sleep(for: .milliseconds(250)) }
     func prepare() {}
-    var anticipatingClick: Bool { false }
+    var needsLabels: Bool { false }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { nil }
     var allowsSpeechPlan: Bool { false }
     var onHeard: ((String) -> Void)? { get { nil } set {} }
@@ -434,7 +434,7 @@ final class SFSpeechInput: TalkSpeechInput {
         try Task.checkCancellation()
     }
 
-    var anticipatingClick: Bool { plan.anticipatingClick }
+    var needsLabels: Bool { plan.anticipatingClick || plan.hasCandidate }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { plan.usable }
 
     var allowsSpeechPlan: Bool { plan.confirmed }

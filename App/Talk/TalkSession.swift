@@ -626,11 +626,12 @@ final class TalkSession: ObservableObject {
         QuickPick.forgetRehearsal()
     }
 
-    // A partial can trigger one label-only read. The turn never waits for it.
     private func probeLabels() {
+        if scannedLabels?.isFresh == false { clearLabelProbe() }
         guard labelProbe == nil, VerifiedPlanTool.enabled, !services.hasSteerableTasks(), services.circledArea() == nil,
               let captureTask, let pinned = captureHint else { return }
         labelProbe = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.labelProbe = nil } }
             guard let observation = try? await captureTask.value, !Task.isCancelled,
                   observation.processID == pinned.processID, observation.windowID == pinned.windowID,
                   (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return }
@@ -659,8 +660,7 @@ final class TalkSession: ObservableObject {
         do {
             try Task.checkCancellation()
             guard let speech = input else { throw CancellationError() }
-            if scannedLabels?.isFresh == false { clearLabelProbe() }
-            if speech.anticipatingClick { probeLabels() }
+            if speech.needsLabels { probeLabels() }
             defer {
                 if generation == turnGeneration {
                     clearLabelProbe()
