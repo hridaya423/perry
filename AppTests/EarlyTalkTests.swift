@@ -288,5 +288,20 @@ final class EarlyTalkTests: XCTestCase {
         await pause()
         XCTAssertEqual(asked, [])
         talk.cancel()
+
+        steerable = false
+        let corrected = self.talk()
+        var dispatched = false
+        gate = {
+            self.input.onHeard?("Open Clock, no wait, open Calendar")
+            await Task.yield()
+            if !Task.isCancelled { dispatched = true }
+        }
+        input.onHeard?("Open Clock, go to the stopwatch")
+        for _ in 0..<60 where asked.isEmpty { await pause(10) }
+        await pause(15)
+        XCTAssertFalse(asked.isEmpty)
+        XCTAssertFalse(dispatched)
+        corrected.cancel()
     }
 }

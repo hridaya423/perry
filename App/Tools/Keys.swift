@@ -114,6 +114,7 @@ enum Keys {
               let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] { event.flags = CGEventFlags(rawValue: press.flags).union(extra) }
+        guard !Task.isCancelled else { return false }
         if isAnywhere { for event in [down, up] { event.post(tap: .cgSessionEventTap) } } else { post([down, up], to: pid) }
         return true
     }
@@ -129,12 +130,17 @@ enum Keys {
             event.post(tap: .cgSessionEventTap)
         }
         let deadline = ContinuousClock.now + .seconds(min(max(seconds, 0.05), 60))
+        try await mayContinue()
+        try Task.checkCancellation()
+        guard mayType(to: pid, press) else { return false }
         send(isDown: true)
         // Never left held down, even if the task is cancelled here.
         defer { send(isDown: false) }
         try? await Task.sleep(for: .milliseconds(min(250, Int(seconds * 1000))))
         while ContinuousClock.now < deadline, !Task.isCancelled, mayType(to: pid, press) {
             try await mayContinue()
+            try Task.checkCancellation()
+            guard mayType(to: pid, press) else { break }
             send(isDown: true, isRepeat: true)
             try? await Task.sleep(for: .milliseconds(33))
         }

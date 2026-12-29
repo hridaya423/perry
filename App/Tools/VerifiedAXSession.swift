@@ -84,6 +84,24 @@ actor VerifiedAXSession {
     private static let useWindowEvents = ProcessInfo.processInfo.environment["PERRY_PLAN_AX_PRESS_ONLY"] != "1"
     private let changes = AXAppChangeMonitor()
     private var readMark: Int?
+    private var scannedAt = ContinuousClock.now
+    private var lastWake = 0
+
+    func canReuse(_ hint: ScreenTargetHint, within lifetime: Duration) -> Bool {
+        guard generation == 1, readWindow != nil, let readMark, scannedAt.duration(to: .now) < lifetime,
+              AXIsProcessTrusted(), Self.frontTarget(hint) == target else { return false }
+        return changes.changeCount == readMark && scannedAt.duration(to: .now) < lifetime
+    }
+
+    func waitForUpdate(runID: UUID, within limit: Duration = .milliseconds(30)) async throws {
+        guard let readMark else { return try await Task.sleep(for: limit) }
+        PerfMark.write("surface.wait", runID: runID)
+        let changed = await changes.wait(after: max(readMark, lastWake), within: limit)
+        lastWake = changes.changeCount
+        try Task.checkCancellation()
+        PerfMark.write(changed ? "surface.event" : "surface.fallback", runID: runID)
+    }
+
     private var awaitingClick = false
     private var generation = 0
     /// True when the last read was of a dialog or sheet, which only quick picks may read.
@@ -124,7 +142,10 @@ actor VerifiedAXSession {
     }
 
     func read(valueLabels: Set<String>, budget: Duration = .seconds(2), watchForClick: Bool = false) throws -> [VerifiedControl] {
-        if watchForClick, readMark == nil { readMark = changes.arm(pid: target.processID) }
+        if watchForClick, readMark == nil {
+            readMark = changes.arm(pid: target.processID)
+            WindowFeed.live(for: target)?.observe(changes, for: target)
+        }
         let deadline = ContinuousClock.now.advanced(by: budget)
         do {
             return try scan(valueLabels: valueLabels, deadline: deadline)
@@ -141,6 +162,7 @@ actor VerifiedAXSession {
 
     private func scan(valueLabels: Set<String>, deadline: ContinuousClock.Instant) throws -> [VerifiedControl] {
         if readMark != nil { readMark = changes.changeCount }
+        scannedAt = .now
         held = [:]
         (isPartial, isWorking) = (false, false)
         (readWindow, page, paper) = (nil, nil, [])
@@ -1140,25 +1162,40 @@ actor VerifiedAXSession {
         var seen: WindowEyes.Target?
     }
 
-    struct ClickScan: Sendable {
+    struct LabelScan: Sendable {
         fileprivate let session: VerifiedAXSession
         fileprivate let controls: [VerifiedControl]
         fileprivate let captured: ContinuousClock.Instant
 
         var isFresh: Bool { captured.duration(to: .now) < .milliseconds(200) }
 
-        func match(_ command: VerifiedPlanCompiler.Compiled, target: ScreenTargetHint) -> LocalPreparation? {
-            guard isFresh, session.target.hint == target,
-                  command.intent.edits.isEmpty, command.intent.click != nil,
-                  command.intent.isReady(in: controls, spokenLabels: true) else { return nil }
-            return LocalPreparation(window: session.target, session: session, callID: command.call.id, values: [:])
+        func match(_ command: VerifiedPlanCompiler.Compiled, target: ScreenTargetHint) async -> LocalPreparation? {
+            guard isFresh, session.target.hint == target, !Task.isCancelled else { return nil }
+            return await session.bind(command, to: controls)
         }
     }
 
-    @concurrent static func scanClick(hint: ScreenTargetHint) async -> ClickScan? {
+    /// Partials read labels only. Only the confirmed request can select which values to read.
+    private func bind(_ command: VerifiedPlanCompiler.Compiled, to labels: [VerifiedControl]) -> LocalPreparation? {
+        guard generation == 1, let readMark, changes.changeCount == readMark, !isPartial,
+              !Task.isCancelled, AXIsProcessTrusted() else { return nil }
+        let edits = command.intent.edits
+        if !edits.isEmpty {
+            guard let original = readWindow?.element, let live = try? verifiedWindow().window, CFEqual(original, live) else { return nil }
+        }
+        let controls = edits.isEmpty ? labels : withValues(labels) { field in
+            field.role == "AXTextField" && edits.contains { field.matches($0.label, spoken: true) }
+        }
+        guard changes.changeCount == readMark, command.intent.isReady(in: controls, spokenLabels: true) else { return nil }
+        var values: [String: String] = [:]
+        for edit in edits { values[edit.label] = controls.first { $0.matches(edit.label, spoken: true) }?.value }
+        return LocalPreparation(window: target, session: self, callID: command.call.id, values: values)
+    }
+
+    @concurrent static func scanLabels(hint: ScreenTargetHint) async -> LabelScan? {
         guard let session = foregroundSession(hint, id: UUID(), spokenLabels: true),
               let controls = try? await session.read(valueLabels: [], budget: .milliseconds(20), watchForClick: true) else { return nil }
-        return ClickScan(session: session, controls: controls, captured: .now)
+        return LabelScan(session: session, controls: controls, captured: .now)
     }
 
     private static func foregroundSession(_ hint: ScreenTargetHint, id sessionID: UUID, spokenLabels: Bool, quick: Bool = false) -> VerifiedAXSession? {
@@ -1223,6 +1260,16 @@ actor VerifiedAXSession {
         foregroundSession(hint, id: UUID(), spokenLabels: false, quick: true)?.target
     }
 
+    /// Retry a pending lookup without rebuilding the observer or losing the container index.
+    /// A fresh scan still verifies the focused window and all controls.
+    func refresh(_ hint: ScreenTargetHint, budget: Duration) -> QuickView? {
+        guard quick, hint == target.hint, !Task.isCancelled, !isDialog,
+              !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)),
+              Self.isFrontWindow(pid: target.processID, windowID: target.windowID),
+              let controls = try? read(valueLabels: [], budget: budget) else { return nil }
+        return .controls(controls, session: self, window: target, isDialog: isDialog)
+    }
+
     /// Watching for what a click changes takes the app a dozen answers, so only a session that may click asks for it.
     @concurrent static func open(
         _ hint: ScreenTargetHint, runID: UUID, budget: Duration, mayClick: Bool = false
@@ -1250,6 +1297,14 @@ actor VerifiedAXSession {
     }
 
     enum QuickView: Sendable {
+        func waitForUpdate(runID: UUID, within limit: Duration = .milliseconds(30)) async throws {
+            switch self {
+            case .controls(_, let session, _, _), .unreadable(let session, _, _):
+                try await session.waitForUpdate(runID: runID, within: limit)
+            case .unavailable: try await Task.sleep(for: limit)
+            }
+        }
+
         var isUnavailable: Bool { if case .unavailable = self { true } else { false } }
 
         case controls([VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool)

@@ -199,6 +199,7 @@ struct ClickPrediction {
 
 struct SpeechPlanPreparation {
     private var candidate: VerifiedPlanCompiler.Compiled?
+    var hasCandidate: Bool { candidate != nil }
     var clickCandidate: String? {
         guard let candidate, candidate.intent.edits.isEmpty, candidate.intent.click != nil else { return nil }
         return candidate.goal
@@ -266,7 +267,7 @@ final class SFSpeechInput: TalkSpeechInput {
         return controller
     }()
     var preferences: () -> DictationPreferences = { .default }
-    var onClickCandidate: (() -> Void)?
+    var onPlanCandidate: (() -> Void)?
     var onHeard: ((String) -> Void)?
     var onStreamed: ((String) -> Void)?
     private var plan = SpeechPlanPreparation()
@@ -461,7 +462,7 @@ final class SFSpeechInput: TalkSpeechInput {
         latestTranscript = text
         plan.partial(text)
         dictation.updateClickPrediction(plan.clickCandidate)
-        if plan.clickCandidate != nil { onClickCandidate?() }
+        if plan.hasCandidate { onPlanCandidate?() }
         onHeard?(text)
         if finalization != nil { scheduleSettlement(afterRelease: false) }
     }
