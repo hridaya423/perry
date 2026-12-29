@@ -20,7 +20,7 @@ Perry promises that during a task you can pause or stop at any time, and that th
 scripts/test-on-mini.sh verification/agent-run-controls/check.sh
 ```
 
-Tests run on the Mac mini; `scripts/test-all.sh` there runs this check with every other suite. It needs `java` (11 or newer) on the mini and, on first run, network access. It downloads TLA+ tools 1.7.4 into `build/tools/tla/` and checks the SHA-256. It runs one TLC pass per rule (about 3 seconds in all) and writes each log to `build/evidence/verification/agent-run-controls/<Rule>.out` on the mini, under `~/Honey/perry-test`.
+Tests run on the Mac mini; `scripts/test-all.sh` there runs this check with every other suite. It needs `java` (11 or newer) on the mini and, on first run, network access. It downloads TLA+ tools 1.7.4 into `build/tools/tla/` and checks the SHA-256. TLC checks all four rules together. Read `~/Honey/perry-test/build/evidence/verification/agent-run-controls/all.out` on the mini. If that pass fails or a rule has a known violation, the script checks each rule separately and writes `<Rule>.out` in the same directory.
 
 Each line says `ok` when the rule's result matches what is expected, or `CHANGED` when it does not. Exit 0 means every rule matched. `KNOWN_VIOLATIONS` in `check.sh` lists the rules that the current code breaks (see Findings). Deadlock checking is on, so `deadlock` means some run can get stuck before a report.
 
