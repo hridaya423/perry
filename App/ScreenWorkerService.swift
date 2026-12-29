@@ -38,7 +38,7 @@ struct ScreenWorkerHandle: Sendable {
 
     /// Without a target, the window it read last, or else the one in front.
     func capture(target: ScreenTargetHint? = nil, _ part: WindowReader.Part = .both) async throws -> ScreenCapturedWindow {
-        do { return try await waitingForOthers { try await service.capture(target: target, part, allocation: allocation) } } catch ScreenError.protectedTarget {
+        do { return try await service.capture(target: target, part, allocation: allocation) } catch ScreenError.protectedTarget {
             guard let bundleID = target?.bundleID ?? EnvironmentProbe.frontmostTarget().bundleID, await Leave.letIn(bundleID) else { throw ScreenError.protectedTarget }
             return try await service.capture(target: target, part, allocation: allocation)
         }
@@ -58,8 +58,8 @@ struct ScreenWorkerHandle: Sendable {
         try await service.insertText(text, target: target, allocation: allocation)
     }
 
-    func claimResources(_ resources: Set<BackgroundTaskResource>) async throws {
-        try await service.claim(resources, allocation: allocation)
+    func claimResources(_ resources: Set<BackgroundTaskResource>, wait: Bool = false) async throws {
+        try await service.reserve(resources, allocation: allocation, wait: wait)
     }
 }
 
@@ -97,6 +97,7 @@ actor ScreenWorkerService {
     private let windows: WindowAccess
     private var admission = Admission.accepting
     private var workers: [UUID: Worker] = [:]
+    private var queued: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var maintenanceCompletion: Task<Void, Never>?
 
     init(windows: WindowAccess = .live) { self.windows = windows }
@@ -104,17 +105,19 @@ actor ScreenWorkerService {
     func withWorker<Value: Sendable>(
         scope: ScreenWorkerScope,
         resources: Set<BackgroundTaskResource>,
+        wait: Bool = false,
         operation: @escaping @Sendable (ScreenWorkerHandle) async throws -> Value
     ) async throws -> Value {
-        try Task.checkCancellation()
-        guard admission == .accepting else { throw ScreenWorkerError.admissionClosed }
-        guard workers.values.filter({ $0.scope == scope }).count < scope.capacity else {
-            throw ScreenWorkerError.capacityReached
-        }
         let allocation = UUID()
         let resources = Self.normalized(resources)
-        try requireAvailable(resources, excluding: allocation)
-        workers[allocation] = Worker(scope: scope, resources: resources)
+        try await acquire(wait: wait) {
+            guard admission == .accepting else { throw ScreenWorkerError.admissionClosed }
+            guard workers.values.count(where: { $0.scope == scope }) < scope.capacity else {
+                throw ScreenWorkerError.capacityReached
+            }
+            try requireAvailable(resources, excluding: allocation)
+            workers[allocation] = Worker(scope: scope, resources: resources)
+        }
         let handle = ScreenWorkerHandle(service: self, allocation: allocation)
         let serviceID = serviceID
         let task = Task {
@@ -150,6 +153,7 @@ actor ScreenWorkerService {
         try Task.checkCancellation()
         guard admission == .accepting || admission == .blocked else { throw ScreenWorkerError.admissionClosed }
         admission = .maintenance
+        wakeQueued()
         do {
             try await stopWorkers()
         } catch {
@@ -182,11 +186,49 @@ actor ScreenWorkerService {
     func shutdown() async throws {
         try requireOutsideWorker()
         admission = .closed
+        wakeQueued()
         try await stopWorkers()
         await maintenanceCompletion?.value
     }
 
-    fileprivate func claim(_ resources: Set<BackgroundTaskResource>, allocation: UUID) throws {
+    // Only admission is retryable. A busy error from an operation may follow a successful write.
+    private func acquire(wait: Bool, _ check: () throws -> Void) async throws {
+        let deadline = ContinuousClock.now + .seconds(90)
+        while true {
+            try Task.checkCancellation()
+            do { return try check() }
+            catch let error as ScreenWorkerError where wait && (error == .resourceBusy || error == .capacityReached) {
+                guard ContinuousClock.now < deadline else { throw error }
+                let token = UUID()
+                let timeout = Task {
+                    try await Task.sleep(until: deadline, clock: .continuous)
+                    self.resume(token)
+                }
+                defer { timeout.cancel() }
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { queued[token] = $0 }
+                } onCancel: {
+                    Task { await self.resume(token) }
+                }
+                try Task.checkCancellation()
+                guard ContinuousClock.now < deadline else { throw error }
+            }
+        }
+    }
+
+    private func resume(_ token: UUID) { queued.removeValue(forKey: token)?.resume() }
+
+    private func wakeQueued() {
+        let waiting = queued.values
+        queued.removeAll()
+        for waiter in waiting { waiter.resume() }
+    }
+
+    fileprivate func reserve(_ resources: Set<BackgroundTaskResource>, allocation: UUID, wait: Bool) async throws {
+        try await acquire(wait: wait) { try claim(resources, allocation: allocation) }
+    }
+
+    private func claim(_ resources: Set<BackgroundTaskResource>, allocation: UUID) throws {
         try Task.checkCancellation()
         _ = try activeWorker(allocation)
         let resources = Self.normalized(resources)
@@ -197,9 +239,17 @@ actor ScreenWorkerService {
     fileprivate func capture(target hint: ScreenTargetHint?, _ part: WindowReader.Part, allocation: UUID) async throws -> ScreenCapturedWindow {
         let worker = try activeWorker(allocation)
         PerfMark.mark("guide.resolve.begin")
-        let target = try await windows.find(hint ?? worker.hands?.target.hint)
+        let requested = hint ?? worker.hands?.target.hint
+        let target = try await windows.find(requested)
         PerfMark.mark("guide.resolve.end")
-        try claim([.application(target.bundleID)], allocation: allocation)
+        let resources: Set<BackgroundTaskResource> = [.application(target.bundleID)]
+        do { try claim(resources, allocation: allocation) }
+        catch ScreenWorkerError.resourceBusy {
+            try await reserve(resources, allocation: allocation, wait: true)
+            guard try await windows.find(requested) == target else { throw ScreenError.targetMismatch }
+            _ = try activeWorker(allocation)
+        }
+        try Task.checkCancellation()
         PerfMark.mark("guide.state.begin")
         defer { PerfMark.mark("guide.state.end") }
         let reading = try await windows.read(target, part)
@@ -295,7 +345,10 @@ actor ScreenWorkerService {
         }
         beginRetirement(allocation)
         let completion = Task {
-            defer { self.workers[allocation] = nil }
+            defer {
+                self.workers[allocation] = nil
+                self.wakeQueued()
+            }
             try await self.waitForStoppedOperation(allocation)
         }
         workers[allocation]?.completion = completion
