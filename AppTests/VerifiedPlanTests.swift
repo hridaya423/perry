@@ -66,6 +66,28 @@ final class VerifiedPlanTests: XCTestCase {
         XCTAssertEqual(clock.sleeps, [], "evidence was already there, so nothing waited")
     }
 
+    func testOnlyTheProvenBranchMayEditTheWindow() async throws {
+        let graph = try plan("""
+        {"steps":[["branch","Details","Domestic","Abroad"],
+            ["set","City","","London"],["else","Abroad"],
+            ["set","City","","Paris"],["end","Details"],["wait","City"]]}
+        """)
+        for outcome in [["Domestic"], ["Abroad"], ["Domestic", "Abroad"]] {
+            let app = FakeApp([ctl("Details")]) { action, _, screen in
+                let city = if case .setValue(let value) = action { value } else { "" }
+                screen = outcome.map { self.ctl($0, role: "AXStaticText") } + [self.field("City", value: city)]
+            }
+            if outcome.count == 2 {
+                await expectFailure(.labelAmbiguous, step: 0, sideEffect: true, graph, app)
+                XCTAssertEqual(app.performed.map(\.action), [.click])
+            } else {
+                let count = try await run(graph, app)
+                XCTAssertEqual(count, 3)
+                XCTAssertEqual(app.performed.map(\.action), [.click, .setValue(outcome == ["Domestic"] ? "London" : "Paris")])
+            }
+        }
+    }
+
     func testSensitiveTargetsAreRefusedAtValidation() {
         let clicks = ["Delete", "Send", "Pay now", "Password", "Sign Out", "Empty Trash", "Confirm purchase"].map { #"["click","\#($0)","Done"]"# }
         let fields = ["Password", "New passcode", "Passphrase"].map { #"["set","\#($0)","","x"]"# }
