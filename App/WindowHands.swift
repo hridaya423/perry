@@ -88,10 +88,10 @@ struct WindowHands: Sendable {
               let events = VerifiedAXSession.clickEvents(at: point, in: target, window: target.frame, hoverFirst: true, clicks: clicks, button: button, wheel: wheel) else {
             throw ScreenError.unsupportedAction
         }
-        for event in events {
+        for (index, event) in events.enumerated() {
             event.postToPid(target.processID)
             // Never left held down, even if the task is cancelled here.
-            try? await Task.sleep(for: .milliseconds(8))
+            if index < events.count - 1 { try? await Task.sleep(for: .milliseconds(2)) }
         }
     }
 
