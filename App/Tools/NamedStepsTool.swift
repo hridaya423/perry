@@ -941,7 +941,6 @@ struct NamedStepsTool: DraftedToolExecutor {
         SharedLook.forget()
         if result.isError, Self.text(result).contains(AppTools.isUnknown), let receipt = try await open(siteCalled: app, context: context) { return receipt }
         guard !result.isError else { throw Stopped(reason: Self.text(result).contains(AppTools.quit) ? "\(app) \(AppTools.quit). Opening it again won't help. Tell the user." : Self.text(result).contains(AppTools.isUnknown) ? "no app called \"\(app)\" was found." : "\(app) didn't open. \(Self.text(result))") }
-        guard !Self.text(result).contains(AppTools.isLate) else { throw Stopped(reason: "\(app) \(AppTools.isLate).", hasActed: true) }
         return launch?.receipt ?? "Opened \(app)."
     }
 

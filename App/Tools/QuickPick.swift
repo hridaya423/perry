@@ -1,6 +1,7 @@
 import AppKit
 import os
 import PerryBrain
+import PerryCore
 
 /// Chooses the one on-screen control that does a short request, without the full agent.
 /// Any doubt returns nil and the request takes the normal path.
@@ -417,6 +418,20 @@ enum QuickPick {
 
     static func opens(_ goal: String) -> Bool { OnePartial.answer(.opens(goal)) { launch(goal) != nil } }
 
+    @concurrent static func explicitLaunch(_ goal: String) async -> Choice? {
+        guard let match = goal.lowercased().wholeMatch(of: #/(?:open|launch|switch to) ([\p{L}\p{N} _-]+)\.?/#),
+              languageSupported, eligible(goal), !SpokenSteps.takesBack(goal), !PreparedText.isSecret(goal) else { return nil }
+        let name = String(match.1)
+        let matches = installedApps().filter {
+            $0.deletingPathExtension().lastPathComponent.lowercased() == name || shownName($0).lowercased() == name
+        }
+        guard matches.count == 1, let app = matches.first, let id = Bundle(url: app)?.bundleIdentifier,
+              !TrustGuard().isAppBlocked(id),
+              NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath(),
+              !Task.isCancelled else { return nil }
+        return launch(app, bundleID: id)
+    }
+
     static func launch(_ goal: String, bySound: Bool = false) -> Choice? {
         if let address = address(in: goal) {
             return NamedStepsTool.one(.open(address.absoluteString), told: "Opened \(address.host() ?? address.absoluteString).")
@@ -424,7 +439,11 @@ enum QuickPick {
         guard let app = bySound ? appThatSoundsLike(goal, installed: installedApps()) : appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier else {
             return bySound ? nil : site(in: goal).map { NamedStepsTool.one(.open($0.address), told: "Opened \($0.name).") }
         }
-        return Choice(
+        return launch(app, bundleID: bundleID)
+    }
+
+    private static func launch(_ app: URL, bundleID: String) -> Choice {
+        Choice(
             call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["name": .string(bundleID)])),
             receipt: "Opened \(shownName(app)).", preparation: nil
         )

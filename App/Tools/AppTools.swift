@@ -7,9 +7,13 @@ struct AppTools {
     static let launchName = "app.launch"
     static let quit = "quit by itself as soon as it was opened"
     static let isUnknown = "no app matches"
-    static let isLate = "has no window in front yet"
     let observations: AgentObservationStore
     var executors: [any ToolExecutor] { [LaunchTool(observations: observations)] }
+
+    private struct UnconfirmedLaunch: ToolEffectError, LocalizedError {
+        let needsReconciliation = true
+        var errorDescription: String? { "The launch request was sent, but no window came to the front." }
+    }
 
     private struct LaunchTool: ToolExecutor {
         let observations: AgentObservationStore
@@ -44,7 +48,7 @@ struct AppTools {
             func running() -> NSRunningApplication? {
                 bundle.flatMap {
                     NSRunningApplication.runningApplications(withBundleIdentifier: $0).first {
-                        !$0.isTerminated && $0.bundleURL?.standardizedFileURL == resolved.standardizedFileURL
+                        !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath() == resolved.resolvingSymlinksInPath()
                     }
                 }
             }
@@ -83,13 +87,15 @@ struct AppTools {
                 if let app {
                     guard !app.isTerminated else { return .text(call.id, "app.launch: \(resolved.deletingPathExtension().lastPathComponent) \(AppTools.quit)", isError: true) }
                     let pid = app.processIdentifier
-                    if Self.isInFront(pid) {
+                    let front = EnvironmentProbe.frontmostTarget()
+                    if front.processID == pid, front.windowID != nil {
                         PerfMark.write("launch.window", runID: context.runID)
-                        return launched(app, resolved, call, context.runID)
+                        observations.writes(in: front, runID: context.runID)
+                        return .text(call.id, #"{"launched":"\#(resolved.deletingPathExtension().lastPathComponent)","bundleID":"\#(app.bundleIdentifier ?? "")"}"#)
                     }
                     if ContinuousClock.now >= deadline || acknowledged.map({ .now - $0 >= .seconds(3) }) == true {
                         if !Keys.isAnswering(pid) { Keys.gaveUp(on: pid) }
-                        return launched(app, resolved, call, context.runID)
+                        throw UnconfirmedLaunch()
                     }
                     if armed != pid {
                         armed = pid
@@ -98,24 +104,11 @@ struct AppTools {
                     }
                 }
                 guard ContinuousClock.now < deadline else {
-                    return .text(call.id, "The launch request was sent. Check whether the app opened before trying again.", isError: true)
+                    throw UnconfirmedLaunch()
                 }
                 _ = await changes.wait(after: mark, within: min(deadline - .now, .milliseconds(50)))
             }
             throw CancellationError()
-        }
-
-        private func launched(_ app: NSRunningApplication, _ file: URL, _ call: ToolCall, _ runID: UUID) -> ToolResult {
-            let front = EnvironmentProbe.frontmostTarget()
-            let arrived = front.processID == app.processIdentifier && front.windowID != nil
-            if arrived { observations.writes(in: front, runID: runID) }
-            return .text(call.id, #"{"launched":"\#(file.deletingPathExtension().lastPathComponent)","bundleID":"\#(app.bundleIdentifier ?? "")"}"#
-                + (arrived ? "" : " It \(AppTools.isLate)."))
-        }
-
-        private static func isInFront(_ pid: pid_t) -> Bool {
-            let front = EnvironmentProbe.frontmostTarget()
-            return front.processID == pid && front.windowID != nil
         }
     }
 

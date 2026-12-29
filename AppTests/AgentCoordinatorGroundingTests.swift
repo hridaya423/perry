@@ -205,8 +205,10 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         let tool = FakeTool(spec: .init(name: VerifiedPlanTool.name, description: "plan",
             inputSchema: .object(["type": .string("object")]), tier: .yellow, surfaces: [.agent],
             requiredCapabilities: [.tools, .vision]), counter: counter, result: { .text($0.id, "verified") })
+        let launch = FakeTool(spec: AppTools(observations: AgentObservationStore()).executors[0].spec,
+                              counter: counter, result: { .text($0.id, "launched") })
         let coordinator = AgentCoordinator(
-            provider: { _ in throw URLError(.notConnectedToInternet) }, host: PerryToolHost(executors: [tool]),
+            provider: { _ in throw URLError(.notConnectedToInternet) }, host: PerryToolHost(executors: [tool, launch]),
             threads: threads, consent: ToolConsentStore(directory: nil)
         )
         let events = await collect(coordinator.run(threadID: id, goal: command.goal, kind: .talk(spatial)))
@@ -223,7 +225,17 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         XCTAssertEqual(reopened?.turns.last?.answer, spatial.early[0].receipt)
         let extra = await collect(coordinator.run(threadID: id, goal: "Open Calendar and explain the next event", kind: .talk(spatial)))
         XCTAssertNotEqual(extra.last, .finished(.completed))
+        for words in ["Open Clock unless it’s late", "Open Clock, no, Calendar", "Open Clock and start a timer"] {
+            _ = await collect(coordinator.run(threadID: UUID(), goal: words, kind: .doTask))
+        }
+        _ = await collect(coordinator.run(threadID: UUID(), goal: "Open Clock", kind: .chat))
         XCTAssertEqual(counter.value, 1)
+        let launchID = UUID()
+        let launched = await collect(coordinator.run(threadID: launchID, goal: "Open Clock", kind: .doTask))
+        let stored = await threads.thread(id: launchID)
+        XCTAssertEqual(launched.last, .finished(.completed))
+        XCTAssertEqual(counter.value, 2)
+        XCTAssertEqual(stored?.turns.last?.answer, "Opened Clock.")
     }
 
     func testSpokenPlanNeedsAllowedProvenanceAndExactWording() {

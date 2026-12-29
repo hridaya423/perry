@@ -532,11 +532,14 @@ final class AgentCoordinator: ObservableObject {
     }
 
     private func localAction(
-        _ goal: String, command: VerifiedPlanCompiler.Compiled?, target: ScreenTargetHint,
-        spatial: SpatialContext?, canPrepare: Bool, thread: PerryThread, threadID: UUID, runID: UUID
+        _ goal: String, command: VerifiedPlanCompiler.Compiled?, target: ScreenTargetHint?,
+        spatial: SpatialContext?, canPrepare: Bool, foregroundDoTask: Bool, thread: PerryThread, threadID: UUID, runID: UUID
     ) async throws -> QuickPick.Choice? {
-        guard !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil,
-              target.processID != nil, target.windowID != nil else { return nil }
+        guard !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil else { return nil }
+        if foregroundDoTask, command == nil, thread.turns.isEmpty,
+           let spec = host.spec(named: AppTools.launchName), spec.tier == .yellow, spec.isOffered(on: .agent),
+           let launch = await QuickPick.explicitLaunch(goal) { return launch }
+        guard let target, target.processID != nil, target.windowID != nil else { return nil }
         if let spatial {
             guard spatial.early.isEmpty, !spatial.isAlwaysOn,
                   quickPickIsEligible(spatial, thread: thread, threadID: threadID),
@@ -658,15 +661,15 @@ final class AgentCoordinator: ObservableObject {
             && host.spec(named: VerifiedPlanTool.name)?.isOffered(on: .agent) == true
             && host.spec(named: FirstEvidence.toolName)?.isOffered(on: .agent) == true
         let command = canPrepare ? VerifiedPlanCompiler.compile(goal) : spatial.flatMap { Self.speechPlan($0, goal: goal) }
-        if let target, let choice = try await localAction(
+        if let choice = try await localAction(
             goal, command: command, target: target, spatial: spatial, canPrepare: canPrepare,
-            thread: thread, threadID: threadID, runID: runID
-        ), let local = choice.preparation, !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil {
+            foregroundDoTask: foregroundDoTask, thread: thread, threadID: threadID, runID: runID
+        ), !isSteered(threadID), !pausedThreads.contains(threadID), pendingSteers[threadID] == nil {
             try Task.checkCancellation()
             if earlyTurns.question?.threadID == threadID { discardAhead() }
             observations.begin(goal, for: [.tools, .vision], in: target, runID: runID)
             observations.remember(in: spokenRun.planMemory())
-            observations.prepare(local, runID: runID)
+            if let local = choice.preparation { observations.prepare(local, runID: runID) }
             let loop = AgentLoop(host: host) { [self] in
                 try await recoverLocalTurn(turn, request: request, thread: thread, spatial: spatial, context: context, tier: routeTier, mode: mode)
             }
