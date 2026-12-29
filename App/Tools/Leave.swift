@@ -26,13 +26,19 @@ enum Leave {
 
     // MARK: What the user asked for
 
-    private static let goAhead = #/^(?:yes|yeah|yep|ok|okay|sure|do it|go ahead|go for it|please do|confirm|approved?)\b.{0,40}$/#.ignoresCase()
+    private static let goAhead = #/(?:yes|yeah|yep|ok|okay|sure|do it|go ahead|go for it|please do|confirm|approved?)(?:[,\s]+(?:please|go ahead|do it))?[.! ]*/#
+
+    static func withholdsSend(_ request: String) -> Bool {
+        let words = request.replacing("’", with: "'").lowercased()
+        return words.firstMatch(of: #/\b(?:don't|dont|do not|without|never|not|before|stop|cancel|hold off)\s+(?:\w+\s+){0,3}?(?:send|post|submit|publish|tweet|shar|reply|e-?mail|mail|messag|text|dm|forward)/#) != nil
+            || words.firstMatch(of: #/\b(?:(?:keep|leave|save)(?: \w+){0,3} as (?:a )?draft|(?:only|just) (?:a )?draft|draft only|(?:cancel|scratch|forget) (?:it|that)|never mind|nevermind)\b/#) != nil
+    }
 
     static func wasAsked(_ matter: Matter, title: String, request: String) -> Bool {
         let request = request.replacing("’", with: "'").lowercased()
         if request.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: goAhead) != nil { return true }
         let isLeft = switch matter {
-        case .send: request.firstMatch(of: #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:send|post|submit|publish|tweet|shar|reply)/#) != nil
+        case .send: withholdsSend(request)
         case .pay: request.firstMatch(of: #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:pay|buy|purchas|order|book|check ?out|subscri|donat|transfer|plac)/#) != nil
         case .remove: request.firstMatch(of: #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:delet|remov|eras|los|clear|empty|discard)/#) != nil
         case .goOut: request.firstMatch(of: #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:sign|log|shut|restart|quit)/#) != nil
@@ -138,6 +144,9 @@ extension ToolWorkerContext {
     func leave(toPress title: String, in bundleID: String?, context: ToolContext) async throws {
         guard bundleID != "com.apple.calculator", let matter = Leave.matter(of: title) else { return }
         let errand = observations.errand(runID: context.runID), request = errand.request
+        if matter == .send, Leave.withholdsSend(request) {
+            throw NamedStepsTool.Stopped(reason: "The user asked to hold off. Leave the draft unsent.")
+        }
         guard !Leave.wasAsked(matter, title: title, request: request), !(matter == .remove && Leave.undoes(title, done: errand.done)) else { return }
         if matter == .remove, !request.isEmpty, Leave.objects("press \(PreparedText.key(title))", runID: context.runID) {
             PerfMark.write("leave.objected", runID: context.runID)

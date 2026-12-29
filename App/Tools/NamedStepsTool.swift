@@ -1074,6 +1074,11 @@ struct NamedStepsTool: DraftedToolExecutor {
         guard let front = await front(runID, orApp: true), let pid = front.processID else { throw Stopped(reason: Self.noWindow) }
         try await worker.leaveToType(keys, in: front.bundleID, context: context)
         let parsed = Keys.parse(keys)
+        if let parsed, ["return", "enter"].contains(parsed.name),
+           !CGEventFlags(rawValue: parsed.flags).isDisjoint(with: [.maskCommand, .maskControl]),
+           Leave.withholdsSend(worker.observations.errand(runID: runID).request) {
+            throw Stopped(reason: "The user asked to hold off. Leave the draft unsent.")
+        }
         let selected = CursorText.selection(pid)
         if parsed?.erases == true { try mayLose(selected, mayReplace: mayReplace, runID: runID) }
         if parsed?.removes == true, selected == nil, !mayReplace, !typesLater, !isOwnDocument(runID), let objection = worker.observations.errand(runID: runID).objection(toRemovingIn: Keys.cursorRole(pid)), Leave.objects(objection, runID: runID) {

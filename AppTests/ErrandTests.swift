@@ -207,6 +207,12 @@ final class ErrandTests: XCTestCase {
     }
 
     func testWhatToLeaveAloneIsNotAJob() {
+        for request in ["Paste it and email it to a@example.org, actually don’t email it",
+                        "OK, don't send it", "Send it, wait, cancel that", "Okay, write a draft",
+                        "Please text Pat, but leave it as a draft"] {
+            XCTAssertFalse(Leave.wasAsked(.send, title: "Send", request: request), request)
+        }
+        XCTAssertTrue(Leave.wasAsked(.send, title: "Send", request: "Paste it and email it to a@example.org"))
         XCTAssertNil(Errand.missing(from: "Type hello in a new script, but don't run it", done: ["Typed hello"], say: "Hello is in a new script."))
         XCTAssertEqual(Errand.missing(from: "Type hello, and don't forget the comma", done: ["Typed hello"], say: nil), "don't forget the comma")
     }
