@@ -7,6 +7,7 @@ A Rust port of the Swift packages in `../Packages`, for the Windows and Linux ap
 ```sh
 scripts/test-on-pc.sh               # build, clippy -D warnings, test: Windows and WSL2 Linux, in parallel
 scripts/test-on-pc.sh perry-core    # one crate
+scripts/test-on-pc.sh perry-core perry-runtimes   # one sync and Cargo invocation per step for both crates
 scripts/test-on-pc.sh --private perry-engine home_support 'home_*_tests.rs'   # one crate, only these entries of its tests/
 scripts/test-on-pc.sh --mutate perry-core m1.patch m2.patch -- task_id_tests swift_golden   # break-a-check run, one patch at a time
 PERRY_PC_SYSTEMS=windows scripts/test-on-pc.sh perry-core   # one system only (windows or linux)
