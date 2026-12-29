@@ -11,6 +11,10 @@ struct SheetTable: Equatable {
 
     private struct Reference { let range: Range<String.Index>, column: Int, row: Int }
 
+    private static let word = #/[$A-Za-z0-9_.]+/#
+    private static let cell = #/\$?([A-Za-z]{1,2})\$?([1-9][0-9]{0,4})/#
+    private static let exponent = #/[0-9.]+[eE][0-9]+/#
+
     /// Nil unless every formula is about cells of the table itself. Only then does it not matter which cell the table starts in.
     init?(_ text: String) {
         var rows = text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
@@ -80,11 +84,11 @@ struct SheetTable: Equatable {
         while index < formula.endIndex {
             if formula[index] == "\"" {
                 index = formula[formula.index(after: index)...].firstIndex(of: "\"").map(formula.index(after:)) ?? formula.endIndex
-            } else if let word = formula[index...].prefixMatch(of: #/[$A-Za-z0-9_.]+/#) {
+            } else if let word = formula[index...].prefixMatch(of: Self.word) {
                 let after = formula[word.range.upperBound...].first { $0 != " " }
-                if let cell = word.0.wholeMatch(of: #/\$?([A-Za-z]{1,2})\$?([1-9][0-9]{0,4})/#), after != "(", let row = Int(cell.2) {
+                if let cell = word.0.wholeMatch(of: Self.cell), after != "(", let row = Int(cell.2) {
                     found.append(Reference(range: word.range, column: cell.1.uppercased().utf8.reduce(0) { $0 * 26 + Int($1) - 64 }, row: row))
-                } else if after != "(", word.0.contains(where: \.isLetter), !["TRUE", "FALSE"].contains(word.0.uppercased()), word.0.wholeMatch(of: #/[0-9.]+[eE][0-9]+/#) == nil {
+                } else if after != "(", word.0.contains(where: \.isLetter), !["TRUE", "FALSE"].contains(word.0.uppercased()), word.0.wholeMatch(of: Self.exponent) == nil {
                     return nil
                 }
                 index = word.range.upperBound

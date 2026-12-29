@@ -3,6 +3,12 @@ import PerryBrain
 
 /// A requested state, never an unconditional click. The browser resolves each name at the time it is needed.
 struct BrowserPlan: Sendable, Equatable {
+    private static let blocker = #/(?i)\b(?:except|unless|without|if|all|every|each|instead|neither|nor|not|never|before|after|until|skip|avoid)\b/#
+    private static let connector = #/(?i)\b(?:and|then|also|next)\b|,/#
+    private static let actionVerb = #/(?i)\b(?:open|show|switch|view|expand|select|choose|filter|check|uncheck|enable|disable|go to|take me|turn on)\b/#
+    private static let labelPattern = #/[\p{L}\p{N}][\p{L}\p{N} '&’_-]*/#
+    private static let trailingPeriod = #/\.$/#
+
     enum State: String, Sendable { case open, on, off }
     struct Step: Sendable, Equatable {
         let state: State
@@ -23,9 +29,9 @@ struct BrowserPlan: Sendable, Equatable {
               goal.utf8.count <= OnePlan.maxGoalBytes, !goal.contains(where: \.isNewline),
               OnePlan.firstApp(goal) == nil, !SpokenSteps.takesBack(goal), !SpokenSteps(goal).endsInAQuestion, !SpokenSteps(goal).pointsAtSomething,
               !PreparedText.isSensitive(goal), !PreparedText.isSecret(goal),
-              goal.firstMatch(of: #/(?i)\b(?:except|unless|without|if|all|every|each|instead|neither|nor|not|never|before|after|until|skip|avoid)\b/#) == nil,
-              goal.firstMatch(of: #/(?i)\b(?:and|then|also|next)\b|,/#) != nil else { return false }
-        return goal.firstMatch(of: #/(?i)\b(?:open|show|switch|view|expand|select|choose|filter|check|uncheck|enable|disable|go to|take me|turn on)\b/#) != nil
+              goal.firstMatch(of: blocker) == nil,
+              goal.firstMatch(of: connector) != nil else { return false }
+        return goal.firstMatch(of: actionVerb) != nil
     }
 
     init?(_ reply: String, goal: String) {
@@ -41,7 +47,7 @@ struct BrowserPlan: Sendable, Equatable {
             let pair = line.split(separator: " ", maxSplits: 1)
             guard pair.count == 2, let state = State(rawValue: pair[0].lowercased()) else { return nil }
             let label = String(pair[1])
-            guard label.utf8.count <= 80, label.wholeMatch(of: #/[\p{L}\p{N}][\p{L}\p{N} '&’_-]*/#) != nil,
+            guard label.utf8.count <= 80, label.wholeMatch(of: Self.labelPattern) != nil,
                   !SpokenSteps.isConsequential(label), !PreparedText.isSecret(label),
                   words.contains(" " + Self.words(label) + " "),
                   !steps.contains(where: { Self.words($0.label) == Self.words(label) }) else { return nil }
@@ -83,7 +89,7 @@ struct BrowserPlan: Sendable, Equatable {
 
     static func resolve(_ goal: String, target: ScreenTargetHint, provider: any ModelProvider, rehearsing: Bool) async -> BrowserPlan? {
         guard !Task.isCancelled else { return nil }
-        let words = goal.trimmingCharacters(in: .whitespaces).replacing(#/\.$/#, with: "")
+        let words = goal.trimmingCharacters(in: .whitespaces).replacing(trailingPeriod, with: "")
         let question = Question(goal: words, target: target, provider: provider.id,
                                 model: provider.id == .codex ? PerryPreferences.chatGPTModel : nil)
         if !rehearsing, OnePlan.plansAheadOnly(provider) {

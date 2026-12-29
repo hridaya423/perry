@@ -3,8 +3,11 @@ import Foundation
 /// What is using the processor and memory, so "what's slowing my Mac down" needs no trip to Activity Monitor, whose list
 /// stays empty for seconds after it opens.
 enum BusyApps {
+    private static let askedAbout = #/(?i)\b(?:cpu|processor|ram|hogging|sluggish|lagg(?:y|ing)|(?:using|taking|eating|most|much|free)(?: \w+){0,3} memory|(?:mac|computer|laptop|machine)(?:'s|’s)?(?: \w+){0,3} (?:slow|slower|slowly|hot|loud)|slow(?:s|ing)?(?: down)?(?: \w+){0,2} (?:mac|computer|laptop|machine))\b/#
+    private static let helperSuffix = #/ (?:Helper|Web Content|Networking|Graphics and Media)\b.*/#
+
     static func isAskedAbout(_ goal: String) -> Bool {
-        goal.firstMatch(of: #/(?i)\b(?:cpu|processor|ram|hogging|sluggish|lagg(?:y|ing)|(?:using|taking|eating|most|much|free)(?: \w+){0,3} memory|(?:mac|computer|laptop|machine)(?:'s|’s)?(?: \w+){0,3} (?:slow|slower|slowly|hot|loud)|slow(?:s|ing)?(?: down)?(?: \w+){0,2} (?:mac|computer|laptop|machine))\b/#) != nil
+        goal.firstMatch(of: askedAbout) != nil
     }
 
     /// Takes about 30 ms.
@@ -26,7 +29,7 @@ enum BusyApps {
             let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
             guard parts.count == 3, let percent = Double(parts[0]), let kilobytes = Double(parts[1]) else { continue }
             // An app's helpers count as the app.
-            let name = String(parts[2].prefix { $0 != "\t" }).replacing(#/ (?:Helper|Web Content|Networking|Graphics and Media)\b.*/#, with: "").trimmingCharacters(in: .whitespaces)
+            let name = String(parts[2].prefix { $0 != "\t" }).replacing(helperSuffix, with: "").trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty, name != "ps" else { continue }
             processor[name, default: 0] += percent
             memory[name, default: 0] += kilobytes * 1024

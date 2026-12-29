@@ -10,6 +10,9 @@ struct FileFinder {
     private let words: [String], kind: Kind?, folder: URL?, wants: String
     private static let most = 10, patience: Duration = .milliseconds(1500), slowIndex: Duration = .seconds(4)
     private static let filler: Set<String> = ["the", "a", "an", "my", "that", "file", "files", "document", "called", "named", "with", "name", "about", "newest", "latest", "recent", "last", "most", "of", "all", "any", "for", "and"]
+    private static let folderHint = #/(?i)(.*?)\s*\b(?:in|inside|under|from|on)\s+(?:the\s+|my\s+)?(\S.*?)(?:\s+folder)?/#
+    private static let clutter = #/\/(?:\.[^\/]+|node_modules|DerivedData|target|__pycache__|[^\/]+\.(?:app|framework|xcassets|photoslibrary))\/|\/\.[^\/]+$/#
+    private static let privatePrefix = #/^\/private(?=\/(?:tmp|var|etc)\b)/#
 
     private enum Kind {
         case type(UTType), folder
@@ -48,7 +51,7 @@ struct FileFinder {
 
     init(_ text: String) {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines), folder: URL?
-        if let match = text.wholeMatch(of: #/(?i)(.*?)\s*\b(?:in|inside|under|from|on)\s+(?:the\s+|my\s+)?(\S.*?)(?:\s+folder)?/#), let place = Self.place(String(match.2)) { (text, folder) = (String(match.1), place) }
+        if let match = text.wholeMatch(of: Self.folderHint), let place = Self.place(String(match.2)) { (text, folder) = (String(match.1), place) }
         self.folder = folder
         wants = text
         let all = PreparedText.key(text).split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !Self.filler.contains($0) }
@@ -173,7 +176,7 @@ struct FileFinder {
 
     /// Nothing a person would call a file of theirs.
     private static func isClutter(_ path: String) -> Bool {
-        path.firstMatch(of: #/\/(?:\.[^\/]+|node_modules|DerivedData|target|__pycache__|[^\/]+\.(?:app|framework|xcassets|photoslibrary))\/|\/\.[^\/]+$/#) != nil || path.contains("/Library/") && !path.contains("/Mobile Documents/")
+        path.firstMatch(of: Self.clutter) != nil || path.contains("/Library/") && !path.contains("/Mobile Documents/")
     }
 
     private static func read(_ url: URL) -> Found? {
@@ -230,7 +233,7 @@ struct FileFinder {
         }
     }
 
-    static func short(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath.replacing(#/^\/private(?=\/(?:tmp|var|etc)\b)/#, with: "") }
+    static func short(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath.replacing(Self.privatePrefix, with: "") }
 
     private static func list(_ found: [Found]) -> String {
         found.map { file in

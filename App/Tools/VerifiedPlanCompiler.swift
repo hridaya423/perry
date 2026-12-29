@@ -152,6 +152,8 @@ enum VerifiedPlanCompiler {
 
     private struct Reader {
         enum Kind { case label, value }
+        private static let token = #/[\p{L}\p{N}_-]+/#
+        private static let label = #/[\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*/#
         var rest: Substring
 
         mutating func take(_ literal: String) -> Bool {
@@ -169,7 +171,7 @@ enum VerifiedPlanCompiler {
                 rest = body[body.index(after: end)...]
                 return text
             }
-            guard let match = rest.prefixMatch(of: #/[\p{L}\p{N}_-]+/#) else { return nil }
+            guard let match = rest.prefixMatch(of: Self.token) else { return nil }
             rest = rest[match.range.upperBound...]
             return String(match.output)
         }
@@ -178,7 +180,7 @@ enum VerifiedPlanCompiler {
             guard !text.isEmpty, text == text.trimmingCharacters(in: .whitespaces) else { return false }
             switch kind {
             case .label:
-                return text.wholeMatch(of: #/[\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*/#) != nil
+                return text.wholeMatch(of: Self.label) != nil
             case .value:
                 return text.count <= VerifiedPlanCompiler.maxQuotedValueCharacters && text.unicodeScalars.allSatisfy { scalar in
                     guard scalar != "\\", scalar != "\"" else { return false }
