@@ -40,7 +40,7 @@ public struct LocalWorkspaceFiles: Sendable {
         self.rootPath = resolved.path.hasSuffix("/") ? resolved.path : resolved.path + "/"
     }
 
-    private func resolve(_ relative: String, create: Bool = false) throws -> URL {
+    fileprivate func resolve(_ relative: String, create: Bool = false) throws -> URL {
         let trimmed = relative.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, trimmed != "/" else { return rootURL }
         guard !trimmed.hasPrefix("/"), !trimmed.contains("\0") else {
@@ -160,7 +160,7 @@ public struct LocalWorkspaceFiles: Sendable {
     }
 
     /// One bounded read of the file that is about to be replaced. Returns nil when it is too large, unreadable or changed while being read, so undo is never built from a mixed read.
-    private static func stableSnapshot(of url: URL) -> Data? {
+    fileprivate static func stableSnapshot(of url: URL) -> Data? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         func signature() -> (size: off_t, seconds: Int, nanos: Int)? {
@@ -205,7 +205,13 @@ public struct LocalWorkspaceFiles: Sendable {
         try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
     }
 
-    public func trash(path: String) async throws -> String {
+    fileprivate static func revision(of url: URL) -> String? {
+        var info = Darwin.stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return "\(info.st_dev)-\(info.st_ino)-\(info.st_size)-\(info.st_mtimespec.tv_sec)-\(info.st_mtimespec.tv_nsec)"
+    }
+
+    public func trash(path: String, revision: String? = nil) async throws -> String {
         let url = try resolve(path)
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw WorkspaceFileError("no such file: \(path)")
@@ -216,6 +222,9 @@ public struct LocalWorkspaceFiles: Sendable {
         }
         let trashDir = rootURL.appendingPathComponent(".trash", isDirectory: true)
         try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
+        guard try resolve(".trash").path == trashDir.path else {
+            throw WorkspaceFileError("The trash directory must be inside the workspace.")
+        }
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
         var candidate = trashDir.appendingPathComponent("\(stamp)-\(url.lastPathComponent)")
         var counter = 1
@@ -223,6 +232,12 @@ public struct LocalWorkspaceFiles: Sendable {
             counter += 1
             candidate = trashDir.appendingPathComponent("\(stamp)-\(counter)-\(url.lastPathComponent)")
         }
+        if let revision {
+            guard try resolve(path, create: true) == url, Self.revision(of: url) == revision else {
+                throw WorkspaceFileError("The exported table has changed. Kept the current file.")
+            }
+        }
+        try Task.checkCancellation()
         try FileManager.default.moveItem(at: url, to: candidate)
         return relativePath(of: candidate)
     }
@@ -234,7 +249,7 @@ public enum FileToolExecutors {
             ListTool(backend: backend), ReadTool(backend: backend),
             WriteTool(backend: backend), OverwriteTool(backend: backend),
             MkdirTool(backend: backend), MoveTool(backend: backend),
-            TrashTool(backend: backend),
+            TrashTool(backend: backend), TableTool(backend: backend),
         ]
     }
 
@@ -312,6 +327,114 @@ public enum FileToolExecutors {
                 "byteCount": .number(Double(result.byteCount)),
                 "truncated": .bool(result.truncated),
             ])
+        }
+    }
+
+    private struct TableTool: ToolExecutor {
+        let backend: LocalWorkspaceFiles
+        let spec = ToolSpec(
+            name: "files.table",
+            description: """
+            Create a new workspace CSV or TSV from another with the same extension, in one operation. Use for plain UTF-8 tables with a header and no quoted cells or formulas.
+            Keep rows where column exactly equals the given text. Sort by the named number column, optionally keeping only values strictly over a decimal threshold. Use exact header names and plain decimals.
+            """,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "source": .object(["type": .string("string")]),
+                    "path": .object(["type": .string("string")]),
+                    "column": .object(["type": .string("string")]),
+                    "equals": .object(["type": .string("string")]),
+                    "number": .object(["type": .string("string")]),
+                    "over": .object(["type": .string("string")]),
+                    "order": .object(["type": .string("string"), "enum": .array([.string("ascending"), .string("descending")])]),
+                ]),
+                "required": .array(["source", "path", "column", "equals", "number", "order"].map(JSONValue.string)),
+                "additionalProperties": .bool(false),
+            ]),
+            tier: .yellow, surfaces: [.agent]
+        )
+
+        func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
+            let source = try FileToolExecutors.path(call, "source"), path = try FileToolExecutors.path(call)
+            let input = try backend.resolve(source), output = try backend.resolve(path, create: true)
+            let kind = input.pathExtension.lowercased()
+            guard ["csv", "tsv"].contains(kind), output.pathExtension.lowercased() == kind,
+                  let sourceRevision = LocalWorkspaceFiles.revision(of: input),
+                  let snapshot = LocalWorkspaceFiles.stableSnapshot(of: input),
+                  let text = String(data: snapshot, encoding: .utf8) else {
+                throw WorkspaceFileError("Use matching CSV or TSV paths and a readable UTF-8 source up to 8 MiB.")
+            }
+            let (data, count) = try Self.select(text, separator: kind == "csv" ? "," : "\t", options: call.arguments)
+            let staged = output.deletingLastPathComponent().appendingPathComponent(".perry-\(UUID().uuidString)")
+            try Task.checkCancellation()
+            try data.write(to: staged, options: .withoutOverwriting)
+            var published = false
+            defer { if !published { try? FileManager.default.removeItem(at: staged) } }
+            try await context.checkContinuation()
+            guard try backend.resolve(source) == input, try backend.resolve(path, create: true) == output,
+                  let revision = LocalWorkspaceFiles.revision(of: staged),
+                  LocalWorkspaceFiles.revision(of: input) == sourceRevision,
+                  LocalWorkspaceFiles.stableSnapshot(of: input) == snapshot,
+                  LocalWorkspaceFiles.revision(of: input) == sourceRevision else {
+                throw WorkspaceFileError("The source or destination changed. Read it again.")
+            }
+            try Task.checkCancellation()
+            guard renamex_np(staged.path, output.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw WorkspaceFileError("Could not create a new table at \(path). No file was replaced.")
+            }
+            published = true
+            guard LocalWorkspaceFiles.revision(of: output) == revision,
+                  LocalWorkspaceFiles.stableSnapshot(of: output) == data,
+                  LocalWorkspaceFiles.revision(of: output) == revision else {
+                var unknown = ToolResult.text(call.id, "Published \(path) but could not verify it. Inspect it before making any more changes.", isError: true)
+                unknown.isOver = true
+                return unknown
+            }
+            return FileToolExecutors.json(call, [
+                "path": .string(path), "rows": .number(Double(count)), "verified": .bool(true),
+                "undo": FileToolExecutors.undo("files.trash", ["path": .string(path), "revision": .string(revision)]),
+            ])
+        }
+
+        private static func select(_ text: String, separator: Character, options: JSONValue) throws -> (Data, Int) {
+            func decimal(_ value: String) throws -> Decimal {
+                guard value.utf8.count <= 32, value.wholeMatch(of: #/-?[0-9]+(?:\.[0-9]+)?/#) != nil,
+                      let number = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) else {
+                    throw WorkspaceFileError("Expected a plain decimal value.")
+                }
+                return number
+            }
+            let minimum = try options["over"]?.stringValue.map(decimal)
+            let descending = options["order"]?.stringValue == "descending"
+            let lines = text.split(maxSplits: 100_002, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            guard lines.count <= 100_001 || (lines.count == 100_002 && lines.last?.isEmpty == true),
+                  let first = lines.first, !first.isEmpty, !text.contains("\""), !text.contains("\0") else {
+                throw WorkspaceFileError("Use a plain table of up to 100,000 rows without quoted fields.")
+            }
+            let names = first.split(separator: separator, maxSplits: 256, omittingEmptySubsequences: false).map(String.init)
+            guard names.count <= 256, !names.contains(""), Set(names).count == names.count,
+                  let filter = names.firstIndex(where: { $0 == options["column"]?.stringValue }),
+                  let numeric = names.firstIndex(where: { $0 == options["number"]?.stringValue }),
+                  let match = options["equals"]?.stringValue else { throw WorkspaceFileError("Expected unique column names and both requested columns.") }
+            var rows: [(value: Decimal, line: Substring)] = []
+            for (index, line) in lines.enumerated() {
+                if index.isMultiple(of: 256) { try Task.checkCancellation() }
+                if line.isEmpty && index == lines.count - 1 { break }
+                let cells = line.split(separator: separator, maxSplits: names.count, omittingEmptySubsequences: false)
+                guard cells.count == names.count, !cells.contains(where: { $0.drop(while: \.isWhitespace).first == "=" }) else {
+                    throw WorkspaceFileError("Column count changed or a formula was found on line \(index + 1).")
+                }
+                guard index != 0, cells[filter] == match else { continue }
+                let value = try decimal(String(cells[numeric]))
+                if let minimum, value <= minimum { continue }
+                rows.append((value, line))
+            }
+            rows.sort { descending ? $0.value > $1.value : $0.value < $1.value }
+            var output = Data(first.utf8)
+            output.append(10)
+            for row in rows { output.append(contentsOf: row.line.utf8); output.append(10) }
+            return (output, rows.count)
         }
     }
 
@@ -434,14 +557,15 @@ public enum FileToolExecutors {
             description: "Move a workspace file or folder to the workspace .trash (restorable via files.move).",
             inputSchema: .object([
                 "type": .string("object"),
-                "properties": .object(["path": .object(["type": .string("string")])]),
+                "properties": .object(["path": .object(["type": .string("string")]), "revision": .object(["type": .string("string")])]),
                 "required": .array([.string("path")]),
             ]),
             tier: .yellow, surfaces: [.agent]
         )
         func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
             let path = try FileToolExecutors.path(call)
-            let trashedTo = try await backend.trash(path: path)
+            try await context.checkContinuation()
+            let trashedTo = try await backend.trash(path: path, revision: call.arguments["revision"]?.stringValue)
             return FileToolExecutors.json(call, [
                 "path": .string(path), "trashedTo": .string(trashedTo),
                 "undo": FileToolExecutors.undo("files.move", [

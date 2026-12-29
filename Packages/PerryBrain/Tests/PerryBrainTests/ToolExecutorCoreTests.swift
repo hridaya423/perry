@@ -74,6 +74,38 @@ final class ToolExecutorCoreTests: XCTestCase {
         XCTAssertEqual(try parse(result)["undo"]?["tool"]?.stringValue, "files.move")
     }
 
+    func testTableExportKeepsTheSourceAndRefusesUndoAfterAnEdit() async throws {
+        let original = "ID,Status,Amount\n731,Overdue,625\n713,Paid,1200\n551,Overdue,500\n843,Overdue,1075.50\n"
+        try await backend.write(path: "invoices.csv", contents: original)
+        let host = fileHost(), context = ToolContext(surface: .agent)
+        let export = call("files.table", [
+            "source": .string("invoices.csv"), "path": .string("due.csv"),
+            "column": .string("Status"), "equals": .string("Overdue"),
+            "number": .string("Amount"), "over": .string("500"), "order": .string("descending"),
+        ])
+        let result = await host.handle(export, context: context)
+        XCTAssertFalse(result.isError)
+        let source = try await backend.read(path: "invoices.csv", maxBytes: 1024)
+        let table = try await backend.read(path: "due.csv", maxBytes: 1024)
+        XCTAssertEqual(source.text, original)
+        XCTAssertEqual(table.text, "ID,Status,Amount\n843,Overdue,1075.50\n731,Overdue,625\n")
+        func undo(_ result: ToolResult) throws -> ToolCall {
+            let action = try XCTUnwrap(try parse(result)["undo"])
+            return ToolCall(id: "undo", name: try XCTUnwrap(action["tool"]?.stringValue), arguments: try XCTUnwrap(action["arguments"]))
+        }
+        let undone = await host.handle(try undo(result), context: context)
+        XCTAssertFalse(undone.isError)
+        let restored = await host.handle(export, context: context)
+        let remove = try undo(restored)
+        _ = try await backend.overwrite(path: "due.csv", contents: "my own changes")
+        for action in [remove, export] {
+            let denied = await host.handle(action, context: context)
+            XCTAssertTrue(denied.isError)
+            let kept = try await backend.read(path: "due.csv", maxBytes: 1024)
+            XCTAssertEqual(kept.text, "my own changes")
+        }
+    }
+
     func testFilesOverwriteRunsWithoutAskingAndKeepsTheOldContentsForUndo() async throws {
         try await backend.write(path: "a.txt", contents: "old")
         let result = await fileHost().handle(
