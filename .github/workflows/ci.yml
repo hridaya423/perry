@@ -59,6 +59,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: &mac-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/desktop/
+            !/docs/
+            !/launch/
+            !/website/
+            !/.github/assets/
 
       - name: Validate release automation
         run: ./scripts/test-release-automation.sh
@@ -110,6 +119,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: *mac-checkout
 
       - name: Install pinned XcodeGen
         run: ./scripts/fetch-xcodegen.sh --fetch
