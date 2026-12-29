@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import PerryCore
+import PerryBrain
 import os
 
 /// Reads and acts on one window's accessibility tree, and proves on every call that the window is still the
@@ -84,6 +85,29 @@ actor VerifiedAXSession {
     private static let useWindowEvents = ProcessInfo.processInfo.environment["PERRY_PLAN_AX_PRESS_ONLY"] != "1"
     private let changes = AXAppChangeMonitor()
     private var readMark: Int?
+    private var scannedAt = ContinuousClock.now
+    private var lastWake = 0
+
+    func canReuse(_ hint: ScreenTargetHint, within lifetime: Duration) -> Bool {
+        guard generation == 1, readWindow != nil, let readMark, scannedAt.duration(to: .now) < lifetime,
+              AXIsProcessTrusted(), Self.frontTarget(hint) == target else { return false }
+        return changes.changeCount == readMark && scannedAt.duration(to: .now) < lifetime
+    }
+
+    private func changedSinceRead(within limit: Duration) async -> Bool {
+        guard let readMark, limit > .zero else { return false }
+        return await changes.wait(after: readMark, within: limit)
+    }
+
+    func waitForUpdate(runID: UUID, within limit: Duration = .milliseconds(30)) async throws {
+        guard let readMark else { return try await Task.sleep(for: limit) }
+        PerfMark.write("surface.wait", runID: runID)
+        let changed = await changes.wait(after: max(readMark, lastWake), within: limit)
+        lastWake = changes.changeCount
+        try Task.checkCancellation()
+        PerfMark.write(changed ? "surface.event" : "surface.fallback", runID: runID)
+    }
+
     private var awaitingClick = false
     private var generation = 0
     /// True when the last read was of a dialog or sheet, which only quick picks may read.
@@ -124,7 +148,10 @@ actor VerifiedAXSession {
     }
 
     func read(valueLabels: Set<String>, budget: Duration = .seconds(2), watchForClick: Bool = false) throws -> [VerifiedControl] {
-        if watchForClick, readMark == nil { readMark = changes.arm(pid: target.processID) }
+        if watchForClick, readMark == nil {
+            readMark = changes.arm(pid: target.processID)
+            WindowFeed.live(for: target)?.observe(changes, for: target)
+        }
         let deadline = ContinuousClock.now.advanced(by: budget)
         do {
             return try scan(valueLabels: valueLabels, deadline: deadline)
@@ -141,6 +168,7 @@ actor VerifiedAXSession {
 
     private func scan(valueLabels: Set<String>, deadline: ContinuousClock.Instant) throws -> [VerifiedControl] {
         if readMark != nil { readMark = changes.changeCount }
+        scannedAt = .now
         held = [:]
         (isPartial, isWorking) = (false, false)
         (readWindow, page, paper) = (nil, nil, [])
@@ -440,7 +468,7 @@ actor VerifiedAXSession {
         }
         guard !holds(element, hit), !holds(hit, element) else { return nil }
         PerfMark.mark("steps.covered")
-        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+        return InputDispatch.perform(element, kAXPressAction as CFString) == .success
     }
 
     /// Those of them that nothing lies over.
@@ -487,7 +515,7 @@ actor VerifiedAXSession {
         if pieces.isEmpty { pieces = called(name, among: Self.pieces(of: page, ["AXSearchKey": Self.reachable, "AXResultsLimit": Self.maxShown]) ?? []) }
         let addresses = pieces.map { AXQuery.raw($0, kAXURLAttribute) as? URL }
         guard let piece = pieces.first, pieces.count == 1 || addresses.allSatisfy({ $0 != nil && $0 == addresses[0] }) else { return pieces.count }
-        guard AXUIElementPerformAction(piece, "AXScrollToVisible" as CFString) == .success else { return 0 }
+        guard InputDispatch.perform(piece, "AXScrollToVisible" as CFString) == .success else { return 0 }
         // Some pages glide there.
         var last: CGRect?
         for _ in 0..<40 {
@@ -742,7 +770,7 @@ actor VerifiedAXSession {
         var isSettable: DarwinBoolean = false
         if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &isSettable) == .success, isSettable.boolValue {
             didSend()
-            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, NSNumber(value: now.own(wanted)))
+            _ = InputDispatch.set(element, kAXValueAttribute as CFString, NSNumber(value: now.own(wanted)))
             for _ in 0..<12 {
                 guard let read = Range(element) else { break }
                 let hasMoved = read.value != now.value
@@ -756,7 +784,7 @@ actor VerifiedAXSession {
             try Task.checkCancellation()
             let before = now.value
             didSend()
-            guard AXUIElementPerformAction(element, (before < wanted ? kAXIncrementAction : kAXDecrementAction) as CFString) == .success else { break }
+            guard InputDispatch.perform(element, (before < wanted ? kAXIncrementAction : kAXDecrementAction) as CFString) == .success else { break }
             for _ in 0..<12 {
                 if let read = Range(element) { now = read }
                 if now.value != before { break }
@@ -772,7 +800,7 @@ actor VerifiedAXSession {
               let events = Self.clickEvents(at: CGPoint(x: frame.midX, y: frame.midY), in: target, window: target.frame, hoverFirst: true) else { return now }
         didSend()
         await Self.userLetsGo()
-        for event in events { event.postToPid(target.processID) }
+        for event in events { event.sendInput(to: target.processID) }
         try await Task.sleep(for: .milliseconds(40))
         guard try await Keys.type(String(Int(wanted)), to: target.processID, bundleID: target.bundleID, isInField: true) else { return now }
         for _ in 0..<60 {
@@ -797,7 +825,7 @@ actor VerifiedAXSession {
         didSend()
         if box.isWritten {
             for (element, text, number) in box.keys(for: words) {
-                AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 guard try await Keys.type(text, to: target.processID, bundleID: target.bundleID, isInField: true) else { break }
                 // The next part gets the cursor at once, and keys still on their way would follow it there.
                 for _ in 0..<30 where (AXQuery.raw(element, kAXValueAttribute) as? NSNumber)?.intValue != number { try await Task.sleep(for: .milliseconds(5)) }
@@ -896,7 +924,7 @@ actor VerifiedAXSession {
     func placeCursor(in box: VerifiedControl) {
         // The window may have been read again since, and then the same box goes by another number.
         guard let element = (held[box.id] ?? held.values.first { $0.control.role == box.role && $0.control.label == box.label && Self.near($0.control.frame, box.frame) })?.element else { return }
-        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
 
     func perform(_ action: VerifiedAction, _ control: VerifiedControl) throws {
@@ -960,17 +988,17 @@ actor VerifiedAXSession {
             if control.role == "AXRow", PanelItem(element).select() { return }
             guard takesPress else { throw Failure.unsupported }
             result = control.role == "AXRow"
-                ? AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
-                : AXUIElementPerformAction(element, kAXPressAction as CFString)
+                ? InputDispatch.set(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+                : InputDispatch.perform(element, kAXPressAction as CFString)
         case .setValue(let text):
             // A search box that isn't focused can take the words and never run the search.
             // One holding an amount keeps the old one until the new one is entered. A page takes the words without the cursor
             // and drops them.
             let runs = VerifiedPlan.runsWhenFilled(control) || (!embedded && VerifiedPlan.amount(control.value ?? "") != nil && VerifiedPlan.amount(text) != nil)
-            if runs || entry.isInPage { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
+            if runs || entry.isInPage { InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
             AXUIElementSetMessagingTimeout(element, 1)
-            result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
-            if result == .success, runs { AXUIElementPerformAction(element, kAXConfirmAction as CFString) }
+            result = InputDispatch.set(element, kAXValueAttribute as CFString, text as CFString)
+            if result == .success, runs { InputDispatch.perform(element, kAXConfirmAction as CFString) }
         }
         if result != .success { PerfMark.markDynamic("plan.ax_error.\(result.rawValue)") }
         // An app that replaces the button while handling the press can answer "cannot complete" after doing it.
@@ -992,7 +1020,7 @@ actor VerifiedAXSession {
         try Self.check(deadline)
         if readMark != nil { readMark = changes.changeCount }
         awaitingClick = true
-        for event in events { event.postToPid(target.processID) }
+        for event in events { event.sendInput(to: target.processID) }
         return true
     }
 
@@ -1122,7 +1150,7 @@ actor VerifiedAXSession {
     private static func sheet(in children: [AXUIElement]) -> AXUIElement? { children.first { AXQuery.string($0, kAXRoleAttribute) == kAXSheetRole } }
 
     private static func check(_ deadline: ContinuousClock.Instant?) throws {
-        if Task.isCancelled { throw Failure.cancelled }
+        if !ToolContext.mayDispatch { throw Failure.cancelled }
         if let deadline, ContinuousClock.now >= deadline { throw Failure.timedOut }
     }
 
@@ -1140,25 +1168,44 @@ actor VerifiedAXSession {
         var seen: WindowEyes.Target?
     }
 
-    struct ClickScan: Sendable {
+    struct LabelScan: Sendable {
         fileprivate let session: VerifiedAXSession
         fileprivate let controls: [VerifiedControl]
         fileprivate let captured: ContinuousClock.Instant
 
         var isFresh: Bool { captured.duration(to: .now) < .milliseconds(200) }
 
-        func match(_ command: VerifiedPlanCompiler.Compiled, target: ScreenTargetHint) -> LocalPreparation? {
-            guard isFresh, session.target.hint == target,
-                  command.intent.edits.isEmpty, command.intent.click != nil,
-                  command.intent.isReady(in: controls, spokenLabels: true) else { return nil }
-            return LocalPreparation(window: session.target, session: session, callID: command.call.id, values: [:])
+        func changed(within limit: Duration) async -> Bool {
+            await session.changedSinceRead(within: limit)
+        }
+
+        func match(_ command: VerifiedPlanCompiler.Compiled, target: ScreenTargetHint) async -> LocalPreparation? {
+            guard isFresh, session.target.hint == target, !Task.isCancelled else { return nil }
+            return await session.bind(command, to: controls)
         }
     }
 
-    @concurrent static func scanClick(hint: ScreenTargetHint) async -> ClickScan? {
+    /// Partials read labels only. Only the confirmed request can select which values to read.
+    private func bind(_ command: VerifiedPlanCompiler.Compiled, to labels: [VerifiedControl]) -> LocalPreparation? {
+        guard generation == 1, let readMark, changes.changeCount == readMark, !isPartial,
+              !Task.isCancelled, AXIsProcessTrusted() else { return nil }
+        let edits = command.intent.edits
+        if !edits.isEmpty {
+            guard let original = readWindow?.element, let live = try? verifiedWindow().window, CFEqual(original, live) else { return nil }
+        }
+        let controls = edits.isEmpty ? labels : withValues(labels) { field in
+            field.role == "AXTextField" && edits.contains { field.matches($0.label, spoken: true) }
+        }
+        guard changes.changeCount == readMark, command.intent.isReady(in: controls, spokenLabels: true) else { return nil }
+        var values: [String: String] = [:]
+        for edit in edits { values[edit.label] = controls.first { $0.matches(edit.label, spoken: true) }?.value }
+        return LocalPreparation(window: target, session: self, callID: command.call.id, values: values)
+    }
+
+    @concurrent static func scanLabels(hint: ScreenTargetHint) async -> LabelScan? {
         guard let session = foregroundSession(hint, id: UUID(), spokenLabels: true),
               let controls = try? await session.read(valueLabels: [], budget: .milliseconds(20), watchForClick: true) else { return nil }
-        return ClickScan(session: session, controls: controls, captured: .now)
+        return LabelScan(session: session, controls: controls, captured: .now)
     }
 
     private static func foregroundSession(_ hint: ScreenTargetHint, id sessionID: UUID, spokenLabels: Bool, quick: Bool = false) -> VerifiedAXSession? {
@@ -1223,6 +1270,16 @@ actor VerifiedAXSession {
         foregroundSession(hint, id: UUID(), spokenLabels: false, quick: true)?.target
     }
 
+    /// Retry a pending lookup without rebuilding the observer or losing the container index.
+    /// A fresh scan still verifies the focused window and all controls.
+    func refresh(_ hint: ScreenTargetHint, budget: Duration) -> QuickView? {
+        guard quick, hint == target.hint, !Task.isCancelled, !isDialog,
+              !TrustGuard().isWindowBlocked(WindowContext(appBundleID: target.bundleID, title: target.title)),
+              Self.isFrontWindow(pid: target.processID, windowID: target.windowID),
+              let controls = try? read(valueLabels: [], budget: budget) else { return nil }
+        return .controls(controls, session: self, window: target, isDialog: isDialog)
+    }
+
     /// Watching for what a click changes takes the app a dozen answers, so only a session that may click asks for it.
     @concurrent static func open(
         _ hint: ScreenTargetHint, runID: UUID, budget: Duration, mayClick: Bool = false
@@ -1250,6 +1307,14 @@ actor VerifiedAXSession {
     }
 
     enum QuickView: Sendable {
+        func waitForUpdate(runID: UUID, within limit: Duration = .milliseconds(30)) async throws {
+            switch self {
+            case .controls(_, let session, _, _), .unreadable(let session, _, _):
+                try await session.waitForUpdate(runID: runID, within: limit)
+            case .unavailable: try await Task.sleep(for: limit)
+            }
+        }
+
         var isUnavailable: Bool { if case .unavailable = self { true } else { false } }
 
         case controls([VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool)

@@ -321,8 +321,9 @@ enum QuickPick {
             if let eyes { await WindowEyes.rehearse(heard, in: glimpse, provider: eyes) }
             return
         }
-        guard let provider, !WindowEyes.isBlind(hint.bundleID),
-              case .controls(let everything, _, let window, false) = await VerifiedAXSession.open(hint, runID: UUID(), budget: readLimit),
+        guard let provider, !WindowEyes.isBlind(hint.bundleID) else { return }
+        await SharedLook.take(hint)
+        guard case .controls(let everything, _, let window, false) = await SharedLook.open(hint, runID: UUID()),
               !Task.isCancelled, !isBlind(everything, in: window) else { return }
         let controls = pressable(everything)
         guard !controls.isEmpty, controls.count <= maxControls, named(heard, in: controls) == nil else { return }
@@ -515,7 +516,7 @@ enum QuickPick {
     enum NameSearch {
         case found(Choice)
         /// The window can be read, and nothing in it has exactly that name.
-        case missing(isLoading: Bool)
+        case missing(isLoading: Bool, session: VerifiedAXSession)
         /// The window is still opening, moving or drawing itself.
         case unreadable
     }
@@ -530,27 +531,37 @@ enum QuickPick {
     /// Finds the control while the user is still saying its name. Pressing it checks that it hasn't changed since.
     @concurrent static func lookFor(_ step: String, hint: ScreenTargetHint) async {
         guard languageSupported, bareNames(step).last?.isEmpty == false, launch(step) == nil else { return }
+        await SharedLook.take(hint)
+        guard !Task.isCancelled else { return }
         await looks.ask(Look(goal: step, hint: hint)) { await search(step, hint: hint, runID: UUID()) }
     }
 
     /// The control with exactly this name. Never asks a model and never takes a picture.
-    @concurrent static func find(_ goal: String, hint: ScreenTargetHint, runID: UUID) async -> NameSearch {
-        if case .found(let choice)? = await looks.answer(to: Look(goal: goal, hint: hint)) {
+    @concurrent static func find(_ goal: String, hint: ScreenTargetHint, runID: UUID, continuing previous: VerifiedAXSession? = nil) async -> NameSearch {
+        if case .found(let choice)? = await looks.answer(to: Look(goal: goal, hint: hint)),
+           let session = choice.preparation?.session, await session.canReuse(hint, within: readLimit) {
             // Used once: after a press the page is a different one.
             looks.forget()
             PerfMark.write("quick.found_early", runID: runID)
             return .found(choice)
         }
-        return await search(goal, hint: hint, runID: runID)
+        return await search(goal, hint: hint, runID: runID, continuing: previous)
     }
 
-    private static func search(_ goal: String, hint: ScreenTargetHint, runID: UUID) async -> NameSearch {
-        guard case .controls(let everything, let session, let window, let isDialog) = await VerifiedAXSession.open(hint, runID: runID, budget: readLimit, mayClick: true) else {
+    private static func search(_ goal: String, hint: ScreenTargetHint, runID: UUID, continuing previous: VerifiedAXSession? = nil) async -> NameSearch {
+        let view: VerifiedAXSession.QuickView
+        if let fresh = await previous?.refresh(hint, budget: readLimit) {
+            PerfMark.write("quick.refreshed", runID: runID)
+            view = fresh
+        } else {
+            view = await SharedLook.open(hint, runID: runID)
+        }
+        guard case .controls(let everything, let session, let window, let isDialog) = view else {
             return .unreadable
         }
         let controls = pressable(everything)
         guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }),
-              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing(isLoading: await session.isLoadingPage()) }
+              let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing(isLoading: await session.isLoadingPage(), session: session) }
         PerfMark.write("quick.named", runID: runID)
         return .found(choice)
     }

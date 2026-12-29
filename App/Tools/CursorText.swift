@@ -185,7 +185,7 @@ enum CursorText {
                 isHeld = 0
                 PerfMark.mark("cursor.selected_again")
                 var all = CFRange(location: 0, length: count)
-                guard let value = AXValueCreate(.cfRange, &all), AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success else { return }
+                guard let value = AXValueCreate(.cfRange, &all), InputDispatch.set(field, kAXSelectedTextRangeAttribute as CFString, value) == .success else { return }
             }
             try await Task.sleep(for: .milliseconds(8))
         }
@@ -266,7 +266,7 @@ enum CursorText {
                 guard abs(start - place.withLock { $0 }) <= Self.slack, await isFocused() else { throw ScreenError.targetMismatch }
                 func send() throws {
                     guard let events = NativeDocumentInput.events(keys, pressingReturn: pressesReturn) else { throw ScreenError.targetMismatch }
-                    for event in events { event.postToPid(pid) }
+                    for event in events { event.sendInput(to: pid) }
                 }
                 let length = self.length, sent = ContinuousClock.now, deadline = sent + Self.patience
                 try send()
@@ -338,7 +338,7 @@ enum CursorText {
     private static func select(_ range: CFRange, in field: AXUIElement) -> Bool {
         var range = range
         guard let value = AXValueCreate(.cfRange, &range) else { return false }
-        return AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success
+        return InputDispatch.set(field, kAXSelectedTextRangeAttribute as CFString, value) == .success
     }
 
     private static func range(_ value: Any) -> CFRange? {

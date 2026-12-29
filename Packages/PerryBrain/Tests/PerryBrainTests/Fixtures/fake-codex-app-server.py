@@ -158,7 +158,9 @@ def handle_request(message):
         if SCENARIO == "stale-turn" and tid == "thr_1" and state["threadTurns"][tid] > 1:
             respond_error(request_id, "unknown thread %s" % tid)
             return
-        respond(request_id, {"turn": {"id": "turn_1", "status": "inProgress", "items": []}})
+        reply = {"turn": {"id": "turn_1", "status": "inProgress", "items": []}}
+        if SCENARIO != "stale-turn":
+            respond(request_id, reply)
         scenario = effective_scenario()
         if scenario in ("missing-status", "unknown-status"):
             turn = {"id": "turn_1", "items": []}
@@ -183,6 +185,10 @@ def handle_request(message):
                 "threadId": tid,
                 "turn": {"id": "turn_1", "status": "completed", "items": []},
             })
+            if scenario == "stale-turn":
+                # Completion can reach the provider before the turn/start reply resumes its caller.
+                time.sleep(0.025)
+                respond(request_id, reply)
         elif scenario == "twice":
             for item in ["it_1", "it_2"]:
                 for delta in ["press Grid", "\nsay Done."]:

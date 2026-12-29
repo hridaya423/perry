@@ -385,7 +385,7 @@ enum MenuCommand {
         }
         guard !Task.isCancelled else { return .refused }
         // A command that opens a dialog can answer only after the dialog closes.
-        let result = AXUIElementPerformAction(item.element, kAXPressAction as CFString)
+        let result = InputDispatch.perform(item.element, kAXPressAction as CFString)
         return result == .success || result == .cannotComplete ? .chosen(item.title) : .refused
     }
 

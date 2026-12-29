@@ -54,6 +54,24 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     private let lock = NSLock()
     private var state: State
+    private let listeners = NSHashTable<AXAppChangeMonitor>.weakObjects()
+
+    /// Subscribe only to a stream already showing this exact window. A frame is a reason to reread, never proof.
+    func observe(_ changes: AXAppChangeMonitor, for target: ScreenWindowTarget) {
+        lock.withLock {
+            guard !state.isOver, state.windowID == target.windowID, state.processID == target.processID else { return }
+            state.usedAt = .now
+            listeners.add(changes)
+        }
+    }
+
+    private func notify(detach: Bool = false) {
+        let waiting = lock.withLock {
+            defer { if detach { listeners.removeAllObjects() } }
+            return listeners.allObjects
+        }
+        for listener in waiting { listener.noteSignal() }
+    }
 
     private init(_ target: ScreenWindowTarget, _ shape: Shape, _ filter: SCContentFilter) {
         state = State(windowID: target.windowID, processID: target.processID, shape: shape, filter: filter)
@@ -106,8 +124,8 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     }
 
     private func shows(_ target: ScreenWindowTarget) -> Bool {
-        let (shape, windowID) = lock.withLock { (state.shape, state.windowID) }, tolerance = WindowCamera.sizeTolerance
-        return windowID == target.windowID && abs(shape.size.width - target.width) <= tolerance && abs(shape.size.height - target.height) <= tolerance
+        let (shape, windowID, pid) = lock.withLock { (state.shape, state.windowID, state.processID) }, tolerance = WindowCamera.sizeTolerance
+        return windowID == target.windowID && pid == target.processID && abs(shape.size.width - target.width) <= tolerance && abs(shape.size.height - target.height) <= tolerance
             && (shape.source == nil || (abs(shape.origin.x - target.x) <= tolerance && abs(shape.origin.y - target.y) <= tolerance && !hasStranger(over: target, besides: shape.others)))
     }
 
@@ -123,13 +141,14 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     /// A window that is opening changes size on the way, and a second capture would take as long to start as the first. False when this one is over.
     private func turn(to target: ScreenWindowTarget, _ shape: Shape, _ filter: SCContentFilter) -> Bool {
         let (isOver, stream) = lock.withLock { () -> (Bool, SCStream?) in
-            guard !state.isOver, state.windowID != target.windowID || state.shape != shape else { return (state.isOver, nil) }
+            guard !state.isOver, state.windowID != target.windowID || state.processID != target.processID || state.shape != shape else { return (state.isOver, nil) }
             PerfMark.mark(state.windowID != target.windowID ? "feed.turned" : shape.source == nil ? "feed.resized" : "feed.pieces")
             (state.windowID, state.processID, state.shape, state.filter) = (target.windowID, target.processID, shape, filter)
             (state.frame, state.image, state.small, state.isTurning, state.usedAt) = (nil, nil, nil, true, .now)
             state.aim += 1
             return (false, state.isBusy ? nil : state.stream)
         }
+        if lock.withLock({ state.isTurning }) { notify(detach: true) }
         if let stream { Task.detached(priority: .userInitiated) { await self.catchUp(stream) } }
         return !isOver
     }
@@ -169,7 +188,10 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             return (state.isOver, state.aim != aim)
         }
         if isOver { try? await stream.stopCapture() } else if hasMoved { await catchUp(stream) }
-        while lock.withLock({ !state.isOver && state.usedAt.duration(to: .now) < Self.idleLimit }) { try? await Task.sleep(for: .seconds(1)) }
+        while let active = lock.withLock({ !state.isOver && state.usedAt.duration(to: .now) < Self.idleLimit ? (state.processID, state.windowID) : nil }) {
+            guard CGPreflightScreenCaptureAccess(), VerifiedAXSession.isFrontWindow(pid: active.0, windowID: active.1) else { break }
+            try? await Task.sleep(for: .seconds(1))
+        }
         end()
     }
 
@@ -178,6 +200,7 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             defer { state = State(windowID: state.windowID, processID: state.processID, isOver: true, shape: state.shape, filter: state.filter) }
             return state.stream
         }
+        notify(detach: true)
         Self.current.withLock { if Self.running === self { Self.running = nil } }
         guard let stream else { return }
         Task.detached { try? await stream.stopCapture() }
@@ -230,13 +253,17 @@ final class WindowFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
             // Frames cut from a whole display keep coming while anything on it moves, whether or not this window does.
             if let last = lock.withLock({ state.frame?.pixels }), Self.isSame(last, pixels) { return }
-            let isFirst = lock.withLock {
-                guard !state.isOver, !state.isTurning, CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return false }
+            let isFirst: Bool? = lock.withLock {
+                guard !state.isOver, !state.isTurning, CVPixelBufferGetWidth(pixels) == state.shape.width, CVPixelBufferGetHeight(pixels) == state.shape.height else { return nil }
                 defer { (state.frame, state.image, state.small) = (Frame(pixels: pixels, arrived: .now), nil, nil) }
                 return state.frame == nil
             }
+            guard let isFirst else { return }
+            notify()
             if isFirst { PerfMark.mark("feed.live") }
-        case .blank, .suspended: lock.withLock { (state.frame, state.image, state.small) = (nil, nil, nil) }
+        case .blank, .suspended:
+            lock.withLock { (state.frame, state.image, state.small) = (nil, nil, nil) }
+            notify()
         case .stopped: end()
         default: break
         }

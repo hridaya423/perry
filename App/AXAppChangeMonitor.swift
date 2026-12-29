@@ -13,12 +13,10 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         var address: Address?
         var observedPID: pid_t?
         var notificationNames: [String] = []
-        var pending = 0
         var delivered = 0
-        var waiter: CheckedContinuation<Bool, Never>?
-        var timeout: Task<Void, Never>?
     }
 
+    private let changes = SurfaceChanges()
     private let lock = NSLock()
     private var state = State()
 
@@ -35,102 +33,29 @@ final class AXAppChangeMonitor: @unchecked Sendable {
 
     func waitForChange(pid: pid_t, within: Duration) async -> Bool {
         guard within > .zero, ensureObserver(pid: pid) else { return false }
-        return await park(within: within) { state in
-            guard state.pending > state.delivered else { return false }
-            state.delivered = state.pending
-            return true
-        }
+        let mark = lock.withLock { state.delivered }
+        guard await changes.wait(after: mark, within: within) else { return false }
+        lock.withLock { state.delivered = changes.revision }
+        return true
     }
 
-    var changeCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return state.pending
-    }
+    var changeCount: Int { changes.revision }
 
-    /// Starts watching `pid` and returns the change count to wait past, or nil when the app can't be observed.
-    /// Give each caller its own monitor and `release()` it when done: a monitor has one waiter and one watched app,
-    /// so sharing one between runs would let one run's wait end another's.
-    /// `notifications` narrows what is subscribed, which is one cross-process call per name.
+    /// Each notification name costs one cross-process call.
     func arm(pid: pid_t, notifications: [String] = AXAppChangeMonitor.notifications) -> Int? {
         guard ensureObserver(pid: pid, messagingTimeout: 0.25, names: notifications) else { return nil }
         return changeCount
     }
 
-    /// Returns true as soon as the count is past `mark`, including a change that landed before this call.
-    /// False means the time ran out or the wait was cancelled.
     func wait(after mark: Int, within: Duration) async -> Bool {
-        await park(within: within) { $0.pending > mark }
+        await changes.wait(after: mark, within: within)
     }
 
     func release() {
         tearDownObserver()
     }
 
-    private func park(within: Duration, ready: @escaping (inout State) -> Bool) async -> Bool {
-        guard within > .zero else { return false }
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-                lock.lock()
-                if Task.isCancelled {
-                    lock.unlock()
-                    cont.resume(returning: false)
-                    return
-                }
-                if ready(&state) {
-                    lock.unlock()
-                    cont.resume(returning: true)
-                    return
-                }
-                state.waiter?.resume(returning: false)
-                state.timeout?.cancel()
-                state.waiter = cont
-                lock.unlock()
-                let timeout = Task { [weak self] in
-                    try? await Task.sleep(for: within)
-                    guard !Task.isCancelled else { return }
-                    self?.resumeWaiter(signaled: false)
-                }
-                lock.lock()
-                if state.waiter == nil {
-                    lock.unlock()
-                    timeout.cancel()
-                } else {
-                    state.timeout = timeout
-                    lock.unlock()
-                }
-            }
-        } onCancel: { [weak self] in
-            self?.resumeWaiter(signaled: false)
-        }
-    }
-
-    func noteSignal() {
-        lock.lock()
-        state.pending += 1
-        let waiter = state.waiter
-        if waiter != nil {
-            state.waiter = nil
-            state.delivered = state.pending
-            state.timeout?.cancel()
-            state.timeout = nil
-        }
-        lock.unlock()
-        waiter?.resume(returning: true)
-    }
-
-    private func resumeWaiter(signaled: Bool) {
-        lock.lock()
-        let waiter = state.waiter
-        state.waiter = nil
-        state.timeout?.cancel()
-        state.timeout = nil
-        if waiter != nil, signaled {
-            state.delivered = state.pending
-        }
-        lock.unlock()
-        waiter?.resume(returning: signaled)
-    }
+    func noteSignal() { changes.signal() }
 
     private func ensureObserver(
         pid: pid_t, messagingTimeout: Float = 0, names: [String] = AXAppChangeMonitor.notifications
@@ -160,8 +85,7 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         state.address = address
         state.observedPID = pid
         state.notificationNames = names
-        state.pending = 0
-        state.delivered = 0
+        state.delivered = changes.revision
         return true
     }
 

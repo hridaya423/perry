@@ -156,7 +156,8 @@ final class CodexAppServerProviderTests: XCTestCase {
         let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
         XCTAssertEqual(lines.filter { $0.contains(#""thread/start""#) }.count, 2)
         let turns = lines.filter { $0.contains(#""turn/start""#) }
-        XCTAssertEqual(turns.count, 3)
+        XCTAssertFalse(lines.contains { $0.contains(#""turn/interrupt""#) })
+        guard turns.count == 3 else { return XCTFail("Expected a first turn, stale reuse and fresh retry, got \(turns.count) starts") }
         let retry = try JSONValue(parsing: Data(turns[2].utf8))
         XCTAssertEqual(retry["params"]?["threadId"]?.stringValue, "thr_2")
         let input = try XCTUnwrap(retry["params"]?["input"]?.arrayValue)

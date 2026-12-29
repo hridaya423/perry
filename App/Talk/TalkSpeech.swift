@@ -13,7 +13,7 @@ protocol TalkSpeechInput: AnyObject {
     func cancel()
     func drainAfterRelease() async throws
     func prepare()
-    var anticipatingClick: Bool { get }
+    var needsLabels: Bool { get }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { get }
     var allowsSpeechPlan: Bool { get }
     var onHeard: ((String) -> Void)? { get set }
@@ -31,7 +31,7 @@ extension TalkSpeechInput {
     func startIfReady() throws -> Bool { false }
     func drainAfterRelease() async throws { try await Task.sleep(for: .milliseconds(250)) }
     func prepare() {}
-    var anticipatingClick: Bool { false }
+    var needsLabels: Bool { false }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { nil }
     var allowsSpeechPlan: Bool { false }
     var onHeard: ((String) -> Void)? { get { nil } set {} }
@@ -199,6 +199,7 @@ struct ClickPrediction {
 
 struct SpeechPlanPreparation {
     private var candidate: VerifiedPlanCompiler.Compiled?
+    var hasCandidate: Bool { candidate != nil }
     var clickCandidate: String? {
         guard let candidate, candidate.intent.edits.isEmpty, candidate.intent.click != nil else { return nil }
         return candidate.goal
@@ -266,7 +267,7 @@ final class SFSpeechInput: TalkSpeechInput {
         return controller
     }()
     var preferences: () -> DictationPreferences = { .default }
-    var onClickCandidate: (() -> Void)?
+    var onPlanCandidate: (() -> Void)?
     var onHeard: ((String) -> Void)?
     var onStreamed: ((String) -> Void)?
     private var plan = SpeechPlanPreparation()
@@ -433,7 +434,7 @@ final class SFSpeechInput: TalkSpeechInput {
         try Task.checkCancellation()
     }
 
-    var anticipatingClick: Bool { plan.anticipatingClick }
+    var needsLabels: Bool { plan.anticipatingClick || plan.hasCandidate }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { plan.usable }
 
     var allowsSpeechPlan: Bool { plan.confirmed }
@@ -461,14 +462,16 @@ final class SFSpeechInput: TalkSpeechInput {
         latestTranscript = text
         plan.partial(text)
         dictation.updateClickPrediction(plan.clickCandidate)
-        if plan.clickCandidate != nil { onClickCandidate?() }
+        if plan.hasCandidate { onPlanCandidate?() }
         onHeard?(text)
         if finalization != nil { scheduleSettlement(afterRelease: false) }
     }
 
     private func scheduleSettlement(afterRelease: Bool) {
         settlement?.cancel()
-        guard !settled, !latestTranscript.isEmpty else { return }
+        // The recognizer's own timeout bounds this wait. A partial may answer a question,
+        // but cancelling recognition here forfeits confirmation for a prepared action.
+        guard !settled, !latestTranscript.isEmpty, !plan.hasCandidate else { return }
         let delay = Duration.seconds(stability.settleDelay(afterRelease: afterRelease, now: ProcessInfo.processInfo.systemUptime))
         settlement = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }

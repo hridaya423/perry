@@ -627,7 +627,7 @@ enum WindowEyes {
                 throw VerifiedAXSession.Failure.unsupported
             }
             PerfMark.mark("eyes.press.hover")
-            events[0].postToPid(window.processID)
+            events[0].sendInput(to: window.processID)
             try await Task.sleep(for: .milliseconds(8))
             guard let before = await camera.pixels() else { throw VerifiedAXSession.Failure.windowChanged }
             guard await uncovered else {
@@ -646,7 +646,7 @@ enum WindowEyes {
             if isPressed { PerfMark.mark("eyes.press.panel") }
             for (index, event) in (isPressed ? [] : events.dropFirst()).enumerated() {
                 if index > 0, wheel == nil { try? await Task.sleep(for: .milliseconds(8)) }
-                event.postToPid(window.processID)
+                event.sendInput(to: window.processID)
             }
             didPress()
             let start = ContinuousClock.now, deadline = start.advanced(by: limit)

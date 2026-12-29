@@ -89,14 +89,14 @@ struct WindowHands: Sendable {
             throw ScreenError.unsupportedAction
         }
         for event in events {
-            event.postToPid(target.processID)
+            event.sendInput(to: target.processID)
             // Never left held down, even if the task is cancelled here.
             try? await Task.sleep(for: .milliseconds(8))
         }
     }
 
     private func setsFocus(_ element: AXUIElement) -> Bool {
-        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+        InputDispatch.set(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
     }
 
     private func focus(_ place: Place) throws {
@@ -111,7 +111,7 @@ struct WindowHands: Sendable {
         guard let field = place?.element ?? AXQuery.element(app, kAXFocusedUIElementAttribute), AXQuery.windowID(field) == target.windowID else { throw ScreenError.targetNotFound }
         try allowsWriting(in: field)
         let before = AXQuery.string(field, kAXValueAttribute) ?? ""
-        if isSettable(field, kAXSelectedTextAttribute), AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
+        if isSettable(field, kAXSelectedTextAttribute), InputDispatch.set(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
            await holds(field, { $0 != before && $0.contains(text) }) { return }
         guard AXQuery.string(field, kAXValueAttribute) ?? "" == before else { throw ScreenError.toolRejected("The words may not all have gone in. Look before trying again.") }
         if isInFront {
@@ -130,7 +130,7 @@ struct WindowHands: Sendable {
         case kAXPopUpButtonRole:
             try await choose(value, from: element)
         case kAXSliderRole, kAXIncrementorRole:
-            guard let number = Double(value), AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, number as CFNumber) == .success else { throw ScreenError.unsupportedAction }
+            guard let number = Double(value), InputDispatch.set(element, kAXValueAttribute as CFString, number as CFNumber) == .success else { throw ScreenError.unsupportedAction }
         default:
             try allowsWriting(in: element)
             try await write(value, in: element)
@@ -146,24 +146,24 @@ struct WindowHands: Sendable {
     private func write(_ text: String, in field: AXUIElement) async throws {
         // A field on a web page takes words only once it has the focus, and otherwise says that it did.
         _ = setsFocus(field)
-        guard isSettable(field, kAXValueAttribute), AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success else {
+        guard isSettable(field, kAXValueAttribute), InputDispatch.set(field, kAXValueAttribute as CFString, text as CFString) == .success else {
             throw isInFront ? ScreenError.unsupportedAction : .windowNotInFront
         }
         guard await holds(field, { $0 == text }) else { throw ScreenError.toolRejected("The text was sent, and the app shows something else. Look before trying again.") }
     }
 
     private func choose(_ title: String, from button: AXUIElement) async throws {
-        AXUIElementPerformAction(button, kAXPressAction as CFString)
+        InputDispatch.perform(button, kAXPressAction as CFString)
         let deadline = ContinuousClock.now + Self.landing
         repeat {
             for menu in AXQuery.elements(button, kAXChildrenAttribute) where AXQuery.string(menu, kAXRoleAttribute) == kAXMenuRole {
                 let items = AXQuery.elements(menu, kAXChildrenAttribute)
                 guard !items.isEmpty else { continue }
                 guard let item = items.first(where: { AXQuery.string($0, kAXTitleAttribute)?.caseInsensitiveCompare(title) == .orderedSame }) else {
-                    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+                    InputDispatch.perform(menu, kAXCancelAction as CFString)
                     throw ScreenError.targetNotFound
                 }
-                AXUIElementPerformAction(item, kAXPressAction as CFString)
+                InputDispatch.perform(item, kAXPressAction as CFString)
                 return
             }
             try? await Task.sleep(for: .milliseconds(15))
