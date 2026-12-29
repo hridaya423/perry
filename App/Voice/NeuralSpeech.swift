@@ -121,7 +121,9 @@ final class SpeechPlayout {
         else { return finished() }
         let id = UUID()
         last = id
-        player.scheduleBuffer(end, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        // Offline rendering has no output device to acknowledge playback.
+        let completion: AVAudioPlayerNodeCompletionCallbackType = player.engine?.isInManualRenderingMode == true ? .dataRendered : .dataPlayedBack
+        player.scheduleBuffer(end, completionCallbackType: completion) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, last == id else { return }
                 last = nil

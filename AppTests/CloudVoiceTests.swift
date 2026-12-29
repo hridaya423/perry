@@ -1,4 +1,5 @@
 @testable import Perry
+import AVFoundation
 import PerryBrain
 import XCTest
 
@@ -212,12 +213,12 @@ private struct HangingVoice: NeuralVoice {
 }
 
 private struct ToneVoice: NeuralVoice {
-    let seconds: Double
     var spellsNumbers: Bool { false }
     func audio(for text: String, previous: String?) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream {
-            $0.yield(Data(count: Int(seconds * 24_000) * 2))
-            $0.finish()
+        AsyncThrowingStream { stream in
+            let samples = [Int16](repeating: 4096, count: 4800) + [Int16](repeating: 8192, count: 2400)
+            stream.yield(samples.withUnsafeBytes { Data($0) })
+            stream.finish()
         }
     }
 }
@@ -243,15 +244,30 @@ final class NeuralSpeechPlayerTests: XCTestCase {
     /// A headset that changes mode, or sound that moves to another device, stops the engine in the middle of a sentence.
     func testSpeechCarriesOnAfterTheSoundMovesToAnotherDevice() async throws {
         let player = NeuralSpeechPlayer()
+        let engine = player.engine, format = NeuralSpeechPlayer.format
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1200)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1200))
+        let scheduled = expectation(description: "speech queued")
         let finished = expectation(description: "said to the end")
+        player.onScheduled = { scheduled.fulfill() }
         player.onIdle = { finished.fulfill() }
-        let started = ContinuousClock.now
-        player.enqueue("One.", voice: ToneVoice(seconds: 0.6))
-        try await Task.sleep(for: .milliseconds(200))
-        player.engine.stop()
-        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: player.engine)
-        await fulfillment(of: [finished], timeout: 5)
-        XCTAssertGreaterThan(ContinuousClock.now - started, .milliseconds(550), "the rest of the sentence was dropped")
+        player.enqueue("One.", voice: ToneVoice())
+        await fulfillment(of: [scheduled], timeout: 1)
+        XCTAssertEqual(try engine.renderOffline(1200, to: buffer), .success)
+        XCTAssertEqual(buffer.floatChannelData?[0][100], 0.125)
+        engine.stop()
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        var tail = 0
+        let deadline = ContinuousClock.now + .milliseconds(800)
+        while player.isSpeaking, ContinuousClock.now < deadline {
+            if engine.isRunning, try engine.renderOffline(1200, to: buffer) == .success,
+               let samples = buffer.floatChannelData?[0] {
+                tail += UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)).count { $0 == 0.25 }
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertEqual(tail, 2400, "the end of the sentence was dropped or repeated")
+        await fulfillment(of: [finished], timeout: 0.2)
         XCTAssertFalse(player.isSpeaking)
     }
 
