@@ -47,15 +47,15 @@ struct BrowserTools {
                 description: "For web pages in Chrome, Edge, Brave or Arc, use the browser.* tools instead of screen.observe and ui.*: they read the page itself and act in the background. browser.page returns the attached tab's URL, title, viewport size, scroll position and page size, or the open JavaScript dialog if one blocks the page. The first browser call attaches to the tab in front.",
                 properties: [:], readOnly: true
             ) { _, run in
-                if let dialog = try await lane.dialog(run: run) {
+                let state = try await lane.pageState(run: run)
+                if let dialog = state.dialog {
                     return [.text("dialog open: \(Self.json(dialog)). Answer it with browser.dialog.")]
                 }
-                let tab = try await lane.currentTab(run: run)
                 let info = try await Self.evaluate(
                     "JSON.stringify({url:location.href,title:document.title,width:innerWidth,height:innerHeight,scrollX:scrollX,scrollY:scrollY,pageWidth:document.documentElement.scrollWidth,pageHeight:document.documentElement.scrollHeight})",
                     lane: lane, run: run, verification: .stamped
                 )
-                return [.text("tab \(tab.id): \(info.stringValue ?? Self.json(info))")]
+                return [.text("tab \(state.target): \(info.stringValue ?? Self.json(info))")]
             },
             BrowserTool(
                 name: "browser.screenshot",
@@ -95,7 +95,12 @@ struct BrowserTools {
                 description: "List the browser's open tabs with their ids, titles and URLs, and which one Perry is attached to.",
                 properties: [:], readOnly: true
             ) { _, run in
-                let current = try? await lane.currentTab(run: run).id
+                let current: String?
+                if let attached = await lane.attachedTarget(run: run) {
+                    current = attached
+                } else {
+                    current = try? await lane.currentTab(run: run).id
+                }
                 let lines = try await lane.tabs().filter { !BrowserLane.isInternal($0.url) || $0.id == current }.map {
                     BrowserLane.isProtected($0) ? "  \($0.id)  (protected page)" : "\($0.id == current ? "* " : "  ")\($0.id)  \($0.title)  \($0.url)"
                 }
@@ -109,7 +114,7 @@ struct BrowserTools {
                 let url = arguments["url"]?.stringValue ?? "about:blank"
                 let created = try await lane.devTools.send("Target.createTarget", ["url": .string("about:blank"), "background": .bool(true)])
                 guard let target = created["targetId"]?.stringValue else { throw BrowserError.chrome("Chrome didn’t open a tab.") }
-                try await lane.attach(run: run, to: target)
+                try await lane.attach(run: run, to: BrowserLane.Tab(id: target, title: "", url: "about:blank"))
                 return [.text(try await Self.navigate(url, lane: lane, run: run))]
             },
             BrowserTool(
@@ -119,7 +124,7 @@ struct BrowserTools {
                 required: ["tab"], tier: .yellow
             ) { arguments, run in
                 let tab = try await lane.resolve(arguments["tab"]?.stringValue ?? "")
-                try await lane.attach(run: run, to: tab.id)
+                try await lane.attach(run: run, to: tab, checking: false)
                 if arguments["show"]?.boolValue == true {
                     _ = try await lane.devTools.send("Target.activateTarget", ["targetId": .string(tab.id)])
                 }
@@ -131,7 +136,7 @@ struct BrowserTools {
                 properties: ["tab": Self.string("Tab id, URL fragment or title")], required: ["tab"], tier: .yellow
             ) { arguments, run in
                 let tab = try await lane.resolve(arguments["tab"]?.stringValue ?? "")
-                if (try? await lane.currentTab(run: run).id) == tab.id { await lane.release(run: run) }
+                if let attached = await lane.attachedTarget(run: run), attached == tab.id { await lane.release(run: run) }
                 _ = try await lane.devTools.send("Target.closeTarget", ["targetId": .string(tab.id)])
                 return [.text("closed \(tab.title)")]
             },
@@ -318,11 +323,11 @@ struct BrowserTools {
     }
 
     fileprivate static func literal(_ text: String) -> String {
-        String(decoding: (try? JSONEncoder().encode(text)) ?? Data("\"\"".utf8), as: UTF8.self)
+        BrowserJSON.literal(text)
     }
 
     private static func json(_ value: JSONValue) -> String {
-        String(decoding: (try? JSONEncoder().encode(value)) ?? Data(), as: UTF8.self)
+        BrowserJSON.string(value)
     }
 
     private static func anyText(_ arguments: JSONValue) throws -> [String]? {
@@ -381,7 +386,7 @@ struct BrowserTools {
             } catch BrowserError.chrome(let message) where isLostContext(message) {
                 if remaining <= 0 { return .bool(false) }
                 mode = .fresh
-                try await Task.sleep(for: .milliseconds(20))
+                try await Task.sleep(for: .milliseconds(8))
             }
         }
     }
@@ -851,7 +856,7 @@ struct BrowserPath: ToolExecutor {
                                 let check = try await command("Runtime.evaluate", ["expression": .string(loaded), "contextId": worldID, "returnByValue": .bool(true)])
                                 if check["result"]?["value"]?.boolValue == true { page = current; break }
                             }
-                            try await Task.sleep(for: .milliseconds(25))
+                            try await Task.sleep(for: .milliseconds(10))
                         }
                         break
                     }
@@ -864,7 +869,7 @@ struct BrowserPath: ToolExecutor {
                         return stop("The control isn't unique, visible and safe to open.")
                     }
                     ready = false
-                    try await Task.sleep(for: .milliseconds(20))
+                    try await Task.sleep(for: .milliseconds(8))
                 }
                 verified += 1
                 observations.did(step.receipt, runID: id)

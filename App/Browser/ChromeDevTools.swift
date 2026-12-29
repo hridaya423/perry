@@ -2,6 +2,107 @@ import AppKit
 import Foundation
 import PerryBrain
 
+enum BrowserJSON {
+    static func string(_ value: JSONValue) -> String {
+        var bytes: [UInt8] = []
+        write(value, to: &bytes)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    static func literal(_ text: String) -> String {
+        var bytes: [UInt8] = [0x22]
+        writeString(text, to: &bytes)
+        bytes.append(0x22)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func write(_ value: JSONValue, to bytes: inout [UInt8]) {
+        switch value {
+        case .null:
+            bytes.append(contentsOf: "null".utf8)
+        case .bool(let flag):
+            bytes.append(contentsOf: (flag ? "true" : "false").utf8)
+        case .number(let number):
+            if number.isFinite {
+                if number == number.rounded(), abs(number) < 1e15 {
+                    bytes.append(contentsOf: String(Int64(number)).utf8)
+                } else {
+                    bytes.append(contentsOf: String(number).utf8)
+                }
+            } else {
+                bytes.append(contentsOf: "null".utf8)
+            }
+        case .string(let text):
+            bytes.append(0x22)
+            writeString(text, to: &bytes)
+            bytes.append(0x22)
+        case .array(let values):
+            bytes.append(0x5B)
+            for (index, item) in values.enumerated() {
+                if index > 0 { bytes.append(0x2C) }
+                write(item, to: &bytes)
+            }
+            bytes.append(0x5D)
+        case .object(let object):
+            bytes.append(0x7B)
+            var first = true
+            for (key, item) in object {
+                if !first { bytes.append(0x2C) }
+                first = false
+                bytes.append(0x22)
+                writeString(key, to: &bytes)
+                bytes.append(0x22)
+                bytes.append(0x3A)
+                write(item, to: &bytes)
+            }
+            bytes.append(0x7D)
+        }
+    }
+
+    private static func writeString(_ text: String, to bytes: inout [UInt8]) {
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x22:
+                bytes.append(0x5C)
+                bytes.append(0x22)
+            case 0x5C:
+                bytes.append(0x5C)
+                bytes.append(0x5C)
+            case 0x08:
+                bytes.append(0x5C)
+                bytes.append(0x62)
+            case 0x0C:
+                bytes.append(0x5C)
+                bytes.append(0x66)
+            case 0x0A:
+                bytes.append(0x5C)
+                bytes.append(0x6E)
+            case 0x0D:
+                bytes.append(0x5C)
+                bytes.append(0x72)
+            case 0x09:
+                bytes.append(0x5C)
+                bytes.append(0x74)
+            case 0..<0x20:
+                let hex = String(scalar.value, radix: 16)
+                bytes.append(contentsOf: "\\u".utf8)
+                bytes.append(contentsOf: [UInt8](repeating: 0x30, count: 4 - hex.utf8.count))
+                bytes.append(contentsOf: hex.utf8)
+            case 0x2028:
+                bytes.append(contentsOf: "\\u2028".utf8)
+            case 0x2029:
+                bytes.append(contentsOf: "\\u2029".utf8)
+            default:
+                if scalar.value < 0x80 {
+                    bytes.append(UInt8(scalar.value))
+                } else {
+                    bytes.append(contentsOf: String(scalar).utf8)
+                }
+            }
+        }
+    }
+}
+
 enum BrowserError: Error, Equatable, LocalizedError {
     case remoteDebuggingOff
     case notRunning
@@ -209,17 +310,66 @@ actor ChromeDevTools {
     static let shared = ChromeDevTools()
 
     struct Reply: Sendable {
-        fileprivate let stream: AsyncThrowingStream<JSONValue, Error>
+        private let state: State
+
+        fileprivate init() { state = State() }
 
         func value() async throws -> JSONValue {
-            for try await value in stream { return value }
-            throw BrowserError.connectionLost
+            try await withCheckedThrowingContinuation { continuation in
+                state.attach(continuation)
+            }
+        }
+
+        fileprivate func complete(_ result: Result<JSONValue, BrowserError>) {
+            state.complete(result)
+        }
+
+        private final class State: @unchecked Sendable {
+            private let lock = NSLock()
+            private var result: Result<JSONValue, BrowserError>?
+            private var continuation: CheckedContinuation<JSONValue, Error>?
+
+            func attach(_ continuation: CheckedContinuation<JSONValue, Error>) {
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    resume(continuation, with: result)
+                    return
+                }
+                guard self.continuation == nil else {
+                    lock.unlock()
+                    continuation.resume(throwing: BrowserError.connectionLost)
+                    return
+                }
+                self.continuation = continuation
+                lock.unlock()
+            }
+
+            func complete(_ result: Result<JSONValue, BrowserError>) {
+                lock.lock()
+                if let continuation {
+                    self.continuation = nil
+                    lock.unlock()
+                    resume(continuation, with: result)
+                } else {
+                    self.result = result
+                    lock.unlock()
+                }
+            }
+
+            private func resume(_ continuation: CheckedContinuation<JSONValue, Error>, with result: Result<JSONValue, BrowserError>) {
+                switch result {
+                case .success(let value): continuation.resume(returning: value)
+                case .failure(let error): continuation.resume(throwing: error)
+                }
+            }
         }
     }
 
     private struct Pending {
         let method: String
-        let complete: @Sendable (Result<JSONValue, Error>) -> Void
+        let reply: Reply
+        var timer: Task<Void, Never>?
     }
 
     private struct PageState {
@@ -354,13 +504,13 @@ actor ChromeDevTools {
         task.resume()
         receive(on: task)
         do {
-            _ = try await send("Browser.getVersion", timeout: .seconds(120))
+            let version = try submit("Browser.getVersion", [:], session: nil, timeout: .seconds(120), expecting: nil, on: task)
+            let discovery = try submit("Target.setDiscoverTargets", ["discover": .bool(true)], session: nil, timeout: .seconds(5), expecting: nil, on: task)
+            _ = try await version.value()
+            if (try? await discovery.value()) != nil, socket === task { discovering = true }
         } catch {
             if socket === task { disconnect() }
             throw error
-        }
-        if socket === task, (try? await send("Target.setDiscoverTargets", ["discover": .bool(true)], timeout: .seconds(5))) != nil, socket === task {
-            discovering = true
         }
         return task
     }
@@ -374,32 +524,27 @@ actor ChromeDevTools {
         on socket: URLSessionWebSocketTask
     ) throws -> Reply {
         if let expecting { try verify(expecting) }
-        var message: [String: JSONValue] = ["method": .string(method), "params": .object(params)]
-        if let session { message["sessionId"] = .string(session) }
         nextID += 1
         let id = nextID
-        message["id"] = .number(Double(id))
-        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(message)), as: UTF8.self)
-        let (stream, continuation) = AsyncThrowingStream<JSONValue, Error>.makeStream()
+        var text = "{\"method\":" + BrowserJSON.literal(method) + ",\"params\":" + BrowserJSON.string(.object(params))
+        if let session { text += ",\"sessionId\":" + BrowserJSON.literal(session) }
+        text += ",\"id\":\(id)}"
+        let reply = Reply()
+        pending[id] = Pending(method: method, reply: reply, timer: nil)
         let timer = Task { [weak self] in
-            try await Task.sleep(for: timeout)
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
+            }
             await self?.fail(id, with: BrowserError.timedOut(method))
         }
-        pending[id] = Pending(method: method) { result in
-            timer.cancel()
-            switch result {
-            case .success(let value):
-                continuation.yield(value)
-                continuation.finish()
-            case .failure(let error):
-                continuation.finish(throwing: error)
-            }
-        }
+        pending[id]?.timer = timer
         socket.send(.string(text)) { error in
             guard error != nil else { return }
             Task { await self.fail(id, with: BrowserError.connectionLost) }
         }
-        return Reply(stream: stream)
+        return reply
     }
 
     private func verify(_ expectation: PageExpectation) throws {
@@ -409,21 +554,23 @@ actor ChromeDevTools {
     }
 
     private func receive(on task: URLSessionWebSocketTask) {
-        task.receive { [weak self] result in
-            guard let self else { return }
-            Task {
-                switch result {
-                case .success(let message):
-                    await self.handle(message)
-                    await self.receive(on: task)
-                case .failure:
-                    await self.closed(task)
+        Task { [weak self] in
+            while true {
+                let message: URLSessionWebSocketTask.Message
+                do {
+                    message = try await task.receive()
+                } catch {
+                    await self?.closed(task)
+                    return
                 }
+                guard let self else { return }
+                await self.handle(message, from: task)
             }
         }
     }
 
-    private func handle(_ message: URLSessionWebSocketTask.Message) {
+    private func handle(_ message: URLSessionWebSocketTask.Message, from task: URLSessionWebSocketTask) {
+        guard task === socket else { return }
         let data: Data
         switch message {
         case .string(let text): data = Data(text.utf8)
@@ -432,10 +579,11 @@ actor ChromeDevTools {
         }
         guard let value = try? JSONValue(parsing: data) else { return }
         if let id = value["id"]?.doubleValue.map({ Int($0) }), let waiting = pending.removeValue(forKey: id) {
+            waiting.timer?.cancel()
             if let error = value["error"] {
-                waiting.complete(.failure(BrowserError.chrome(error["message"]?.stringValue ?? "Chrome refused the request.")))
+                waiting.reply.complete(.failure(BrowserError.chrome(error["message"]?.stringValue ?? "Chrome refused the request.")))
             } else {
-                waiting.complete(.success(value["result"] ?? .object([:])))
+                waiting.reply.complete(.success(value["result"] ?? .object([:])))
             }
             return
         }
@@ -487,8 +635,10 @@ actor ChromeDevTools {
         for (session, page) in pages where page.target == target { pages[session]?.metadata += 1 }
     }
 
-    private func fail(_ id: Int, with error: Error) {
-        pending.removeValue(forKey: id)?.complete(.failure(error))
+    private func fail(_ id: Int, with error: BrowserError) {
+        guard let waiting = pending.removeValue(forKey: id) else { return }
+        waiting.timer?.cancel()
+        waiting.reply.complete(.failure(error))
     }
 
     private func closed(_ task: URLSessionWebSocketTask) {
@@ -505,6 +655,9 @@ actor ChromeDevTools {
         knownInfo.removeAll()
         let waiting = pending
         pending.removeAll()
-        for entry in waiting.values { entry.complete(.failure(BrowserError.deliveryUnknown(entry.method))) }
+        for entry in waiting.values {
+            entry.timer?.cancel()
+            entry.reply.complete(.failure(BrowserError.deliveryUnknown(entry.method)))
+        }
     }
 }

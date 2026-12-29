@@ -157,6 +157,16 @@ actor BrowserLane {
         await devTools.dialog(session: try await verified(run: run, .stamped).0.session)
     }
 
+    func pageState(run: UUID) async throws -> (target: String, dialog: JSONValue?) {
+        let attachment = try await verified(run: run, .fresh).0
+        return (attachment.target, await devTools.dialog(session: attachment.session))
+    }
+
+    func attachedTarget(run: UUID) async -> String? {
+        guard let existing = attachments[run], await devTools.isLive(session: existing.session, epoch: existing.epoch) else { return nil }
+        return existing.target
+    }
+
     /// Resets state Perry itself changed, such as drag interception. It reads and acts on no page content, so it
     /// is allowed even if the page has since become protected.
     func cleanup(_ method: String, _ params: [String: JSONValue], run: UUID) async {
@@ -166,16 +176,20 @@ actor BrowserLane {
 
     @discardableResult
     func attach(run: UUID, to target: String) async throws -> Tab {
-        let tab = try await tabs().first { $0.id == target } ?? Tab(id: target, title: "", url: "")
-        try await Self.ensureAllowed(tab)
-        let session = try await devTools.send("Target.attachToTarget", ["targetId": .string(target), "flatten": .bool(true)])["sessionId"]?.stringValue
+        try await attach(run: run, to: info(of: target))
+    }
+
+    @discardableResult
+    func attach(run: UUID, to tab: Tab, checking: Bool = true) async throws -> Tab {
+        if checking { try await Self.ensureAllowed(tab) }
+        let session = try await devTools.send("Target.attachToTarget", ["targetId": .string(tab.id), "flatten": .bool(true)])["sessionId"]?.stringValue
         guard let session else { throw BrowserError.chrome("Chrome didn’t attach to that tab.") }
-        let epoch = await devTools.track(session: session, target: target)
+        let epoch = await devTools.track(session: session, target: tab.id)
         _ = try await devTools.send("Page.enable", session: session)
         if let previous = attachments[run], previous.session != session {
             _ = try? await devTools.send("Target.detachFromTarget", ["sessionId": .string(previous.session)])
         }
-        attachments[run] = Attachment(target: target, session: session, epoch: epoch, verified: nil)
+        attachments[run] = Attachment(target: tab.id, session: session, epoch: epoch, verified: nil)
         return tab
     }
 
@@ -238,7 +252,7 @@ actor BrowserLane {
             if await devTools.isLive(session: existing.session, epoch: existing.epoch) { return existing }
             let tab = try await info(of: existing.target)
             try await Self.ensureAllowed(tab)
-            try await attach(run: run, to: existing.target)
+            try await attach(run: run, to: tab, checking: false)
             guard let reattached = attachments[run] else { throw BrowserError.tabClosed }
             return reattached
         }
@@ -247,7 +261,7 @@ actor BrowserLane {
         let front = await MainActor.run { ChromeEndpoint.onScreenWindows().first { ChromeEndpoint.isBrowser(bundleID: $0.bundleID) }?.title }
         let chosen = front.flatMap { title in pages.first { !$0.title.isEmpty && title.hasPrefix($0.title) } } ?? pages.first
         guard let chosen else { throw BrowserError.noTab }
-        try await attach(run: run, to: chosen.id)
+        try await attach(run: run, to: chosen)
         guard let attached = attachments[run] else { throw BrowserError.noTab }
         return attached
     }

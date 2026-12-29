@@ -30,6 +30,9 @@ final class BrowserLaneTests: XCTestCase {
         XCTAssertEqual(tab.title, "Mail")
         let second = try await BrowserTools.evaluate("1+1", lane: lane, run: run)
         XCTAssertEqual(second.stringValue, "evaluated 1+1 in S-T2")
+        let tricky = "quote \" slash \\ newline \n tab \t unicode é 😀 separator \u{2028}"
+        let third = try await BrowserTools.evaluate("'\(tricky)'", lane: lane, run: run)
+        XCTAssertEqual(third.stringValue, "evaluated '\(tricky)' in S-T2")
         XCTAssertTrue(chrome.methods.contains("Target.detachFromTarget"), "the previous tab is released")
     }
 
