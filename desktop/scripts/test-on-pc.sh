@@ -134,7 +134,7 @@ case $crate in "" | perry-app) [ "$mode" = regen ] || build_ui ;; esac
 
 echo "== bundle $desktop${filters:+ (private: $crate tests ${filters[*]})}"
 (cd "$desktop" &&
-    find . \( -path ./target -o -path ./tools/swift-golden/.build \) -prune -o -type f ! -name .DS_Store -print |
+    find . \( -path ./target -o -path ./tools/swift-golden/.build -o -path ./ui/node_modules \) -prune -o -type f ! -name .DS_Store -print |
     LC_ALL=C sort > "$stage/files")
 if grep -q '[[:space:]\\]' "$stage/files"; then
     echo "file names with spaces or backslashes cannot be synced:" >&2
@@ -174,7 +174,7 @@ fi
     awk '{ print $1 "  " substr($0, 67) }' | LC_ALL=C sort -k2,2 > "$stage/manifest"
 COPYFILE_DISABLE=1 tar -C "$desktop" --no-xattrs --no-mac-metadata -cf "$stage/tree.tar" -T "$stage/files"
 (cd "$repo" && {
-    find App AppTests Packages -name '*.swift' -type f
+    find App AppTests Packages -type d -name .build -prune -o -name '*.swift' -type f -print
     ls App/Info.plist README.md
 } | LC_ALL=C sort > "$stage/swift-files")
 COPYFILE_DISABLE=1 tar -C "$repo" --no-xattrs --no-mac-metadata -cf "$stage/swift.tar" -T "$stage/swift-files"
