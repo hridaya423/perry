@@ -98,7 +98,7 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         let provider = PreparingProvider(capabilities: [.vision, .tools, .streaming, .local])
         for text in [nil, "Likes tea"] {
             await coordinator(provider: provider, tools: [observeTool(CallCounter())], root: root, memory: { _ in (text != nil, text) })
-                .prepareSpokenTask()
+                .prepareSpokenTask(using: provider)
         }
         XCTAssertEqual(provider.prepared.count, 2)
         XCTAssertEqual(provider.prepared.first, provider.prepared.last)
@@ -185,6 +185,57 @@ final class AgentCoordinatorGroundingTests: XCTestCase {
         XCTAssertEqual(saved?.turns.suffix(2).map(\.question), ["First follow-up", "Second follow-up"])
         XCTAssertNil(saved?.pendingTurn)
         if let summary = saved?.contextSummary { XCTAssertLessThanOrEqual(summary.sourceTurnCount, 102) }
+    }
+
+    func testOfflineSpokenActionCommitsExactlyOnceAndSavesTheReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let threads = ThreadStore(directory: root)
+        let id = UUID(), counter = CallCounter()
+        let command = try XCTUnwrap(VerifiedPlanCompiler.compile("Click Overview and wait for Details"))
+        let window = ScreenWindowTarget(bundleID: "com.example.Editor", processID: 123, windowID: 12,
+                                        title: "Editor", x: 0, y: 0, width: 400, height: 300)
+        var spatial = AgentCoordinator.SpatialContext(observation: GuideObservation(
+            snapshot: AXSnapshot(appBundleID: window.bundleID, windowTitle: window.title, elements: []),
+            processID: window.processID, windowID: window.windowID
+        ), bindings: [], skill: nil, allowsSpeechPlan: true)
+        spatial.preparedPlan = .init(command: command, preparation: Task {
+            .init(window: window, session: VerifiedAXSession(target: window), callID: command.call.id, values: [:])
+        })
+        let tool = FakeTool(spec: .init(name: VerifiedPlanTool.name, description: "plan",
+            inputSchema: .object(["type": .string("object")]), tier: .yellow, surfaces: [.agent],
+            requiredCapabilities: [.tools, .vision]), counter: counter, result: { .text($0.id, "verified") })
+        let launch = FakeTool(spec: AppTools(observations: AgentObservationStore()).executors[0].spec,
+                              counter: counter, result: { .text($0.id, "launched") })
+        let coordinator = AgentCoordinator(
+            provider: { _ in throw URLError(.notConnectedToInternet) }, host: PerryToolHost(executors: [tool, launch]),
+            threads: threads, consent: ToolConsentStore(directory: nil)
+        )
+        let events = await collect(coordinator.run(threadID: id, goal: command.goal, kind: .talk(spatial)))
+        let saved = await threads.thread(id: id)
+        XCTAssertEqual(events.last, .finished(.completed))
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertEqual(saved?.turns.last?.answer, command.receipt)
+
+        spatial.preparedPlan = nil
+        spatial.early = [.init(step: "open calendar", receipt: "Opened Calendar.")]
+        let done = await collect(coordinator.run(threadID: id, goal: "Open Calendar", kind: .talk(spatial)))
+        XCTAssertEqual(done.last, .finished(.completed))
+        let reopened = await ThreadStore(directory: root).thread(id: id)
+        XCTAssertEqual(reopened?.turns.last?.answer, spatial.early[0].receipt)
+        let extra = await collect(coordinator.run(threadID: id, goal: "Open Calendar and explain the next event", kind: .talk(spatial)))
+        XCTAssertNotEqual(extra.last, .finished(.completed))
+        for words in ["Open Clock unless it’s late", "Open Clock, no, Calendar", "Open Clock and start a timer"] {
+            _ = await collect(coordinator.run(threadID: UUID(), goal: words, kind: .doTask))
+        }
+        _ = await collect(coordinator.run(threadID: UUID(), goal: "Open Clock", kind: .chat))
+        XCTAssertEqual(counter.value, 1)
+        let launchID = UUID()
+        let launched = await collect(coordinator.run(threadID: launchID, goal: "Open Clock", kind: .doTask))
+        let stored = await threads.thread(id: launchID)
+        XCTAssertEqual(launched.last, .finished(.completed))
+        XCTAssertEqual(counter.value, 2)
+        XCTAssertEqual(stored?.turns.last?.answer, "Opened Clock.")
     }
 
     func testSpokenPlanNeedsAllowedProvenanceAndExactWording() {

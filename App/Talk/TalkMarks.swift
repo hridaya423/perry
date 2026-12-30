@@ -10,6 +10,7 @@ final class TalkMarks {
     private var overlayIDs: Set<UUID> = []
     private var firstInkMarked = false
     private var reanchorTimer: Timer?
+    private var previewExpiry: Task<Void, Never>?
     private var windowID: CGWindowID?
     private var windowBL = CGRect.zero
 
@@ -23,7 +24,37 @@ final class TalkMarks {
         firstInkMarked = false
     }
 
+    func preview(_ frame: CGRect, pid: pid_t, revision: WindowRevision) {
+        guard revision.isCurrent, overlayState.voiceState == .listening, overlayState.activeControlGlowRect == nil,
+              !frame.isEmpty, !frame.isInfinite, frame.minX.isFinite, frame.minY.isFinite else { return }
+        let rect = AXCoordinateConverter.appKitRect(axX: frame.minX, axY: frame.minY, width: frame.width,
+                                                   height: frame.height, primaryScreenMaxY: primaryMaxY)
+        guard rect != overlayState.tentativeControlRect, NSScreen.screens.contains(where: { $0.frame.intersects(rect) }) else { return }
+        previewExpiry?.cancel()
+        overlayState.tentativeControlRect = rect
+        PerfMark.mark("talk.target.preview")
+        previewExpiry = Task { @MainActor [weak self] in
+            let center = NSWorkspace.shared.notificationCenter
+            let token = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { _ in
+                WindowRevision.changed(pid: pid)
+            }
+            defer { center.removeObserver(token) }
+            await revision.wait(within: .milliseconds(950))
+            if !Task.isCancelled { self?.clearPreview() }
+        }
+    }
+
+    func clearPreview() {
+        previewExpiry?.cancel()
+        previewExpiry = nil
+        if overlayState.tentativeControlRect != nil {
+            overlayState.tentativeControlRect = nil
+            PerfMark.mark("talk.target.cleared")
+        }
+    }
+
     func clear() {
+        clearPreview()
         overlayState.visualGuidanceOverlays = []
         overlayIDs = []
         stopReanchor()

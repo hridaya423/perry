@@ -45,7 +45,9 @@ final class DictationController {
     var recognitionGate = DictationRecognitionGate()
     var isRunning: Bool { mic.isRunning }
     var inputLatency: TimeInterval { mic.inputLatency }
+    var firstBufferNS: UInt64? { mic.firstBufferNS }
     var isPausing: Bool { audioBufferLock.withLock { pause.isOn } }
+    let pauses = SurfaceChanges()
 
     init(
         onTranscript: @escaping (String) -> Void,
@@ -217,6 +219,16 @@ final class DictationController {
         return started
     }
 
+    var onDrainingFinal: (() -> Void)?
+
+    /// Only finish() may deliver this text, after checking the rest of the microphone buffers.
+    var drainingTranscript: String? {
+        guard recognitionGate.inputOpen, !fallbackAttempted,
+              case .transcript(let text, isFinal: true, _)? = pendingFinal, !text.isEmpty,
+              audioBufferLock.withLock({ releaseIndex != nil && replayIntact }) else { return nil }
+        return text
+    }
+
     var drainingStream: StreamingSpeech? {
         guard #available(macOS 26, *), recognitionGate.inputOpen, !fallbackAttempted,
               audioBufferLock.withLock({ releaseIndex != nil && replayIntact && !prediction.invalidated })
@@ -251,9 +263,8 @@ final class DictationController {
                 $0.format != replay[0].format || !(MicCapture.rms($0) <= quiet)
             }
             if interruptOnResumption, let resumed,
-               Double(replay[index..<resumed].reduce(0) { $0 + Int($1.frameLength) }) >= replay[0].format.sampleRate * 0.012 {
-                // Replaying just the onset of a correction can return the original command as a final.
-                PerfMark.mark("talk.stt.interrupted_click")
+               Self.interrupted(replay[index...], at: resumed, quiet: quiet) {
+                PerfMark.mark("talk.stt.interrupted")
                 abortRecognition()
                 onFailure(DictationError.unavailable)
             } else if index >= replay.count || resumed != nil {
@@ -277,6 +288,21 @@ final class DictationController {
            let stream = (session as? AnalyzerRecognitionSession)?.streaming {
             acceptStreamWhenReady(stream, checkedPartial: checkedPartial, generation: recognitionGate.generation)
         }
+    }
+
+    /// A correction can start on the very first tap after release. Replaying a clipped word
+    /// can make the recognizer confirm the original command as if the user never took it back.
+    private static func interrupted(_ tail: ArraySlice<AVAudioPCMBuffer>, at onset: Int, quiet: Double) -> Bool {
+        let format = tail[onset].format
+        let minimum = Int((format.sampleRate * 0.012).rounded(.up))
+        if tail[..<onset].reduce(0, { $0 + Int($1.frameLength) }) >= minimum { return true }
+        var trailing = 0
+        for buffer in tail[onset...].reversed() {
+            guard buffer.format == format, MicCapture.rms(buffer) <= quiet else { return true }
+            trailing += Int(buffer.frameLength)
+            if trailing >= minimum { return false }
+        }
+        return true
     }
 
     @available(macOS 26, *)
@@ -389,6 +415,7 @@ final class DictationController {
             level.record(time: time, rms: rms)
             return pause.record(time: time, rms: rms)
         }
+        if paused { pauses.signal() }
         if keepsReplay && buffer.frameLength > 0 {
             audioBufferLock.withLock {
                 let owned = replayIntact ? MicCapture.copy(buffer) : nil
@@ -475,7 +502,10 @@ final class DictationController {
             switch event {
             case .transcript(_, isFinal: false, _), .streamed: break
             case .transcript(_, isFinal: true, _), .failure:
-                if pendingFinal == nil { pendingFinal = event }
+                if pendingFinal == nil {
+                    pendingFinal = event
+                    onDrainingFinal?()
+                }
                 return
             }
         }

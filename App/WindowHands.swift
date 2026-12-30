@@ -1,4 +1,5 @@
 import AppKit
+import PerryBrain
 import PerryCore
 
 /// Uses one window without bringing it forward, so the user can go on working in front of it. Everything is aimed at a control of the
@@ -6,6 +7,7 @@ import PerryCore
 struct WindowHands: Sendable {
     let target: ScreenWindowTarget
     let controls: [String: WindowReader.Control]
+    var requiredFocus: CursorText.Focus?
 
     private static let landing: Duration = .milliseconds(400)
     private static let editable: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
@@ -106,19 +108,43 @@ struct WindowHands: Sendable {
     private func type(_ text: String, into place: Place?) async throws {
         guard !text.isEmpty else { throw ScreenError.unsupportedAction }
         if let place { try focus(place) }
-        if isInFront, try await NativeDocumentInput.insert(text, into: target) { return }
+        if let requiredFocus {
+            guard target.windowID == requiredFocus.windowID, target.processID == requiredFocus.pid,
+                  isInFront, requiredFocus.stillMatches() else { throw ScreenError.targetMismatch }
+        }
+        if isInFront, try await NativeDocumentInput.insert(text, into: target, focus: requiredFocus) { return }
         let app = AXUIElementCreateApplication(target.processID)
         guard let field = place?.element ?? AXQuery.element(app, kAXFocusedUIElementAttribute), AXQuery.windowID(field) == target.windowID else { throw ScreenError.targetNotFound }
         try allowsWriting(in: field)
-        let before = AXQuery.string(field, kAXValueAttribute) ?? ""
-        if isSettable(field, kAXSelectedTextAttribute), InputDispatch.set(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
-           await holds(field, { $0 != before && $0.contains(text) }) { return }
-        guard AXQuery.string(field, kAXValueAttribute) ?? "" == before else { throw ScreenError.toolRejected("The words may not all have gone in. Look before trying again.") }
-        if isInFront {
-            guard try await Keys.type(text, to: target.processID, bundleID: target.bundleID, isAimed: true, isInField: true) else { throw ScreenError.unsupportedAction }
+        guard let before = AXQuery.words(field),
+              let selection = AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range),
+              let range = Range(selection, in: before), NSRange(range, in: before) == selection else { throw ScreenError.unsupportedAction }
+        let expected = before.replacingCharacters(in: range, with: text)
+        let usesRange = isSettable(field, kAXSelectedTextAttribute)
+        try await ToolContext.current?.checkContinuation()
+        guard requiredFocus?.stillMatches() != false, AXQuery.windowID(field) == target.windowID,
+              AXQuery.words(field)?.utf8.elementsEqual(before.utf8) == true,
+              AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection else {
+            throw ScreenError.targetMismatch
+        }
+        guard !before.utf8.elementsEqual(expected.utf8) else { return }
+        try ToolContext.requireDispatch()
+        if usesRange {
+            let result = InputDispatch.set(field, kAXSelectedTextAttribute as CFString, text as CFString)
+            guard result == .success || result == .cannotComplete else { throw NativeDocumentInput.Unconfirmed() }
+        } else if isInFront {
+            guard let focused = AXQuery.element(app, kAXFocusedUIElementAttribute), CFEqual(focused, field),
+                  try await Keys.type(text, to: target.processID, bundleID: target.bundleID, isAimed: true, isInField: true) else {
+                throw ScreenError.unsupportedAction
+            }
+        } else {
+            guard requiredFocus == nil else { throw ScreenError.targetMismatch }
+            try await write(expected, in: field)
             return
         }
-        try await write(before + text, in: field)
+        guard await holds(field, { NativeInputPlan.matches($0, expected) }), AXQuery.windowID(field) == target.windowID else {
+            throw NativeDocumentInput.Unconfirmed()
+        }
     }
 
     private func set(_ value: String, in place: Place) async throws {
@@ -149,7 +175,7 @@ struct WindowHands: Sendable {
         guard isSettable(field, kAXValueAttribute), InputDispatch.set(field, kAXValueAttribute as CFString, text as CFString) == .success else {
             throw isInFront ? ScreenError.unsupportedAction : .windowNotInFront
         }
-        guard await holds(field, { $0 == text }) else { throw ScreenError.toolRejected("The text was sent, and the app shows something else. Look before trying again.") }
+        guard await holds(field, { $0 == text }) else { throw NativeDocumentInput.Unconfirmed() }
     }
 
     private func choose(_ title: String, from button: AXUIElement) async throws {

@@ -19,6 +19,8 @@ extension NamedStepsTool {
 
     static func parse(_ text: String) -> [OnePlan.Step]? {
         let text = Sum.filled(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased() == "keep selected text" { return [.keepText] }
+        if text.lowercased() == "paste kept text" { return [.pasteText] }
         if let match = text.wholeMatch(of: #/(?i)(?:work out|calculate|compute)\s+(.{1,300})/#) { return [.sum(plain(String(match.1)))] }
         if text.utf8.count <= 2000, let step = FileStep(text) { return [.file(step)] }
         if let match = text.wholeMatch(of: #/(?i)(?:find|look for|locate|search for)\s+(.{0,200}?\b(?:files?|documents?|folders?|pdfs?|photos?|pictures?|screenshots?|videos?|spreadsheets?|presentations?)\b.{0,200})/#) { return [.find(plain(String(match.1)))] }
@@ -125,6 +127,7 @@ extension NamedStepsTool {
             case .sum(let text): "work out \(text)"
             case .find(let text): "find file \(text)"
             case .file(let step): step.told
+            case .keepText, .pasteText: step.name
             case .hold(let keys, let seconds): "hold \(keys) \(seconds.formatted(.number.locale(Locale(identifier: "en_US_POSIX")))) seconds"
             }
         }.joined(separator: ", ")
@@ -136,6 +139,7 @@ extension NamedStepsTool {
         case .type: "the cursor isn't in anything that says it takes words. Press a field or document first, or name the field. If it does take them, send the same step again and Perry types anyway."
         case .open(let name), .menu(let name), .key(let name), .hold(let name, _), .sum(let name), .find(let name): "\"\(name)\" was not found."
         case .spot(let spot): "\(spot.told) can't be done here."
+        case .keepText, .pasteText: "The selected text could not be transferred."
         case .file(let step): "\(step.told) can't be done here."
         case .wait(_, let text): "“\(text ?? "")” hasn't come up."
         }

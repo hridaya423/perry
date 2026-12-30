@@ -77,16 +77,30 @@ struct VerifiedPlanTool: ToolExecutor {
                 PerfMark.write("plan.verified", runID: runID)
                 return .text(call.id, "Pressed once, and the window changed. Observe again before using element IDs.")
             }
-            let session = local?.session ?? VerifiedAXSession(target: target)
+            let joined = await local?.joinRead()
+            let session = joined?.session ?? local?.session ?? VerifiedAXSession(target: target)
             // Colours, a selection or a drawing change without any name changing, and waiting longer for one proves nothing.
-            let settling = trustsPicture && plan.endsWithPlainPress ? await WindowEyes.Watch.begin(target).map(WindowEyes.Watch.Settling.init) : nil
+            let settling = trustsPicture && plan.endsWithPlainPress ? await WindowEyes.Watch.begin(target, ifReady: true).map(WindowEyes.Watch.Settling.init) : nil
             let sent = OSAllocatedUnfairLock(initialState: 0)
             PerfMark.write("plan.begin", runID: runID)
             defer { PerfMark.write("plan.end", runID: runID) }
-            let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, read: { valueLabels in
+            let count = try await plan.run(spokenLabels: local != nil && context.surface == .talk, anchored: local?.anchor != nil,
+                                           runID: runID, confirmPress: { control in
+                try await context.checkContinuation()
+                guard await session.confirmsPress(control) else { return false }
+                PerfMark.write("plan.target_proof", runID: runID)
+                return true
+            }, read: { valueLabels in
                 try await context.checkContinuation()
                 do {
-                    return try await session.read(valueLabels: valueLabels, watchForClick: true)
+                    PerfMark.write("plan.read", runID: runID)
+                    defer { PerfMark.write("plan.readback", runID: runID) }
+                    let anchor = sent.withLock { $0 == 0 } ? local?.anchor : nil
+                    if let joined, anchor != nil {
+                        PerfMark.write("plan.joined", runID: runID)
+                        return joined.controls
+                    }
+                    return try await session.readForPlan(valueLabels: valueLabels, anchor: anchor)
                 } catch let failure as VerifiedAXSession.Failure {
                     PerfMark.write("plan.read_failed.\(failure)", runID: runID)
                     throw failure
@@ -95,7 +109,7 @@ struct VerifiedPlanTool: ToolExecutor {
                 try await context.checkContinuation()
                 PerfMark.write("plan.perform", runID: runID)
                 let undo = AppUndoCapture.planStep(action, control, pid: target.processID)
-                do { try await session.perform(action, control) } catch {
+                do { try await session.perform(action, control, runID: runID) } catch {
                     PerfMark.write("plan.perform_failed.\(error as? VerifiedAXSession.Failure ?? .cancelled)", runID: runID)
                     // The app only turns down what it was sent. Every other failure comes before that.
                     if let failure = error as? VerifiedAXSession.Failure, failure != .rejected { throw NothingSent() }

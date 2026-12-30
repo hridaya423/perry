@@ -69,6 +69,16 @@ final class VoiceRoughEdgeTests: XCTestCase {
             directory: support.appendingPathComponent(DictationBackupStore.directoryName, isDirectory: true)
         )
         XCTAssertEqual(backup.entries().map(\.text), ["buy oat milk"])
+
+        controller.requestDictationPermission = { false }
+        controller.startDictationCapture = {}
+        controller.beginDictation(insertsWithoutPrefix: true)
+        controller.dictationTargetApplication = nil
+        seedClipboard()
+        controller.handleTranscript("bring a bag")
+        controller.cancelInput()
+        XCTAssertEqual(pasteboard.string(forType: .string), "keep me")
+        XCTAssertEqual(Set(backup.entries().map(\.text)), ["buy oat milk", "bring a bag"])
     }
 
     func testUnconfirmedInsertionDoesNotClaimTheTextWasNotTyped() {

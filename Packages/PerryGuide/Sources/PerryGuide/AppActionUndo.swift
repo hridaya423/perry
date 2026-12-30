@@ -4,7 +4,8 @@ import Foundation
 public protocol AppUndoTarget: Sendable {
     /// Nil when the control is gone or is no longer the one Perry changed.
     func currentValue() async -> String?
-    func restore(_ value: String) async
+    /// Compare again at the write, after any suspension. False means no input was sent.
+    func restore(_ value: String, ifCurrent expected: String) async -> Bool
     func isSameControl(as other: any AppUndoTarget) -> Bool
 }
 
@@ -88,6 +89,12 @@ public final class AppActionJournal: @unchecked Sendable {
         }
     }
 
+    public func matches(_ selected: AppActionRun) -> Bool {
+        lock.withLock {
+            runs.first { $0.id == selected.id }?.entries.map(\.id) == selected.entries.map(\.id)
+        }
+    }
+
     public func remove(_ ids: Set<UUID>, run id: UUID) {
         lock.withLock {
             guard let index = runs.firstIndex(where: { $0.id == id }) else { return }
@@ -142,6 +149,7 @@ public struct AppUndoRequest: Equatable, Sendable {
 public struct AppUndoReport: Equatable, Sendable {
     public var restored: [String] = []
     public var leftAlone: [String] = []
+    public var unconfirmed: [String] = []
     public var notUndoable: [String] = []
     public var stopped = false
     public var settled: Set<UUID> = []
@@ -157,10 +165,11 @@ public struct AppUndoReport: Equatable, Sendable {
         let lines = [
             list("Put back", restored),
             list("Left alone", leftAlone),
+            list("Check these changes", unconfirmed),
             list("Can’t undo", notUndoable),
             stopped ? "I stopped before the rest." : nil,
         ].compactMap { $0 }
-        return (restored.isEmpty ? ["I didn’t put anything back."] + lines : lines).joined(separator: "\n")
+        return (restored.isEmpty && unconfirmed.isEmpty ? ["I didn’t put anything back."] + lines : lines).joined(separator: "\n")
     }
 }
 
@@ -193,8 +202,8 @@ public enum AppUndoEngine {
                 leave("it isn’t there any more")
                 continue
             }
-            guard current == after else {
-                if current == before {
+            guard current.utf8.elementsEqual(after.utf8) else {
+                if current.utf8.elementsEqual(before.utf8) {
                     report.settled.insert(entry.id)
                     leave("already as it was")
                 } else {
@@ -208,17 +217,28 @@ public enum AppUndoEngine {
                 report.stopped = true
                 continue
             }
-            await target.restore(before)
+            guard await target.restore(before, ifCurrent: after) else {
+                leave("changed before I could put it back")
+                continue
+            }
             var readBack = await target.currentValue()
-            for _ in 0..<10 where readBack != before {
-                try? await Task.sleep(for: readBackDelay)
+            for _ in 0..<10 {
+                guard readBack?.utf8.elementsEqual(after.utf8) == true else { break }
+                do {
+                    try await checkContinuation()
+                    try await Task.sleep(for: readBackDelay)
+                } catch {
+                    report.stopped = true
+                    break
+                }
                 readBack = await target.currentValue()
             }
-            if readBack == before {
+            if readBack?.utf8.elementsEqual(before.utf8) == true {
                 report.restored.append(entry.name)
                 report.settled.insert(entry.id)
             } else {
-                leave("I couldn’t confirm it went back")
+                report.unconfirmed.append(entry.name)
+                blocked.append(target)
             }
         }
         return report

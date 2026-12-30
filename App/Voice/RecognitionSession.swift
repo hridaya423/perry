@@ -114,7 +114,8 @@ final class SystemRecognitionSession: RecognitionSession {
         self.request = request
         task = recognizer?.recognitionTask(with: request) { result, error in
             guard let event = DictationRecognitionEvent(result: result, error: error) else { return }
-            onEvent(event)
+            // Serialize with cancellation and the generation check, as SpeechAnalyzer does.
+            DispatchQueue.main.async { onEvent(event) }
         }
     }
 
@@ -188,26 +189,26 @@ final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable 
         streaming = fastResults && words.isEmpty && target.locale.language.languageCode?.identifier == "en"
             ? StreamingSpeech { text in Task { await deliver(.streamed(text)) } } : nil
         results = Task(priority: .userInitiated) {
-            var settled = AttributedString()
+            var settled = ""
             var settledWords: [SpokenWord] = []
             do {
                 for try await result in transcriber.results {
-                    let heard: AttributedString
+                    let heard: String
                     let words: [SpokenWord]
                     if result.isFinal {
                         PerfMark.mark("talk.stt.segment")
-                        settled += result.text
+                        settled += String(result.text.characters)
                         settledWords += Self.words(in: result.text)
                         heard = settled
                         words = settledWords
                     } else {
-                        heard = settled + result.text
+                        heard = settled + String(result.text.characters)
                         words = settledWords + Self.words(in: result.text)
                     }
-                    await deliver(.transcript(Self.plain(heard), isFinal: false, words: words))
+                    await deliver(.transcript(heard.trimmingCharacters(in: .whitespacesAndNewlines), isFinal: false, words: words))
                 }
                 PerfMark.mark("talk.stt.analyzer_done")
-                await deliver(.transcript(Self.plain(settled), isFinal: true, words: settledWords))
+                await deliver(.transcript(settled.trimmingCharacters(in: .whitespacesAndNewlines), isFinal: true, words: settledWords))
             } catch {
                 await deliver(.failure(error))
             }
@@ -245,10 +246,6 @@ final class AnalyzerRecognitionSession: RecognitionSession, @unchecked Sendable 
         let analyzer = SpeechAnalyzer(modules: modules, options: .init(priority: .userInitiated, modelRetention: .lingering))
         try? await analyzer.prepareToAnalyze(in: format)
         return AnalyzerTarget(locale: supported, format: format)
-    }
-
-    static func plain(_ text: AttributedString) -> String {
-        String(text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func words(in text: AttributedString) -> [SpokenWord] {

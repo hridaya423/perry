@@ -39,17 +39,55 @@ enum WindowEyes {
         reading(image, size: size, isQuick: isQuick).text
     }
 
-    static func reading(_ image: CGImage, size: CGSize, isQuick: Bool = false) -> (text: [SeenText], complete: Bool) {
+    /// Only the last two overlapping regions of one authorized window are retained. A
+    /// downscaled difference or a missing dirty-rect notification cannot prove equality.
+    final class Bands: Sendable {
+        fileprivate struct Snapshot: Sendable {
+            let image: CGImage
+            let size: CGSize
+            let careful: Bool
+            let text: [[SeenText]?]
+
+            func unchanged(in next: CGImage, size: CGSize, careful: Bool) -> [[SeenText]?] {
+                let none: [[SeenText]?] = [nil, nil]
+                guard self.size == size, self.careful == careful, image.width == next.width, image.height == next.height,
+                      image.bitmapInfo == next.bitmapInfo, image.bytesPerRow == next.bytesPerRow,
+                      isBlueFirst(image) != nil, isBlueFirst(next) != nil,
+                      image.decode == nil, next.decode == nil, let a = image.colorSpace, let b = next.colorSpace, CFEqual(a, b),
+                      let left = image.dataProvider?.data, let right = next.dataProvider?.data,
+                      let old = CFDataGetBytePtr(left), let new = CFDataGetBytePtr(right) else { return none }
+                let row = image.bytesPerRow, count = row * image.height
+                guard CFDataGetLength(left) == count, CFDataGetLength(right) == count else { return none }
+                // Keep the seam and the image resampler's neighbouring rows in both comparisons.
+                let span = min(image.height, Int(ceil(0.56 * Double(image.height))) + 8) * row
+                return [memcmp(old, new, span) == 0 ? text[0] : nil,
+                        memcmp(old + (count - span), new + (count - span), span) == 0 ? text[1] : nil]
+            }
+        }
+
+        fileprivate let last = OSAllocatedUnfairLock<Snapshot?>(initialState: nil)
+    }
+
+    static func reading(_ image: CGImage, size: CGSize, isQuick: Bool = false, reusing cache: Bands? = nil) -> (text: [SeenText], complete: Bool) {
         guard image.width > lookEdge, !isQuick else {
             let text = readBand(image, 0...1, size: size, isQuick: isQuick)
             return (text ?? [], text != nil)
         }
         let bands = [0.44...1.0, 0.0...0.56]
-        nonisolated(unsafe) var read = [[SeenText]?](repeating: nil, count: 2)
+        let careful = isCareful
+        let previous = cache?.last.withLock { $0 }
+        let reused = previous?.unchanged(in: image, size: size, careful: careful) ?? [nil, nil]
+        nonisolated(unsafe) var read = reused
         let lock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: 2) { index in
+        let missing = bands.indices.filter { reused[$0] == nil }
+        DispatchQueue.concurrentPerform(iterations: missing.count) { offset in
+            let index = missing[offset]
             let text = readBand(image, bands[index], size: size, isQuick: false)
             lock.withLock { read[index] = text }
+        }
+        if careful == isCareful, !Task.isCancelled {
+            let next = Bands.Snapshot(image: image, size: size, careful: careful, text: read)
+            cache?.last.withLock { $0 = next }
         }
         let text = joined(read[0] ?? [], endingAt: size.height * (1 - bands[0].lowerBound), read[1] ?? [], startingAt: size.height * (1 - bands[1].upperBound))
         return (text, read[0] != nil && read[1] != nil)
@@ -424,6 +462,7 @@ enum WindowEyes {
     /// One look at a window: the picture, a small copy to spot later changes with, and the text, which arrives a moment later.
     struct Glimpse: @unchecked Sendable {
         let camera: WindowCamera
+        let revision: WindowRevision
         let image: CGImage
         let small: Pixels
         let text: Task<[SeenText], Never>
@@ -431,13 +470,15 @@ enum WindowEyes {
         var nothingToRead: VerifiedAXSession?
 
         var isUnchanged: Bool {
-            get async { await camera.pixels().map { $0.countOfChanges(from: small) == 0 } == true }
+            get async {
+                guard camera.frameRevision != nil, revision.isCurrent, let now = await camera.pixels() else { return false }
+                return now.countOfChanges(from: small) == 0 && revision.isCurrent
+            }
         }
 
         func shows(_ window: ScreenWindowTarget) -> Bool {
             let seen = camera.target
-            return seen.windowID == window.windowID && seen.processID == window.processID
-                && seen.x == window.x && seen.y == window.y && seen.width == window.width && seen.height == window.height
+            return seen == window
         }
     }
 
@@ -447,6 +488,7 @@ enum WindowEyes {
         /// Apps that did.
         var sighted = Set<String>()
         var glimpse: Glimpse?
+        var reading: (id: UUID, window: ScreenWindowTarget, pieces: Bool, bands: Bands)?
     }
 
     private static let memory = OSAllocatedUnfairLock(uncheckedState: Memory())
@@ -462,18 +504,13 @@ enum WindowEyes {
     /// Looks ahead while the user is still talking. Nothing leaves this Mac.
     @concurrent static func prepare(_ hint: ScreenTargetHint) async {
         guard let bundleID = hint.bundleID else { return }
-        if !isBlind(bundleID) {
-            // The first request in an app is the one that would otherwise pay for finding out.
-            guard !memory.withLockUnchecked({ $0.sighted.contains(bundleID) }),
-                  case .controls(let controls, _, let window, false) = await VerifiedAXSession.open(hint, runID: UUID(), budget: QuickPick.readLimit) else { return }
-            remember(bundleID, isBlind: QuickPick.isBlind(controls, in: window))
-            guard isBlind(bundleID) else { return }
-        }
-        async let opened = VerifiedAXSession.open(hint, runID: UUID(), budget: QuickPick.readLimit)
-        guard let window = VerifiedAXSession.frontTarget(hint), let seen = await glimpse(window) else { return }
-        guard case .controls(let controls, let session, let asked, let isDialog) = await opened, !isDialog,
-              QuickPick.describesNothing(controls, in: asked), seen.shows(asked) else { return }
-        memory.withLockUnchecked { if $0.glimpse?.small == seen.small { $0.glimpse?.nothingToRead = session } }
+        guard !memory.withLockUnchecked({ $0.sighted.contains(bundleID) }),
+              case .controls(let controls, let session, let window, false) = await SharedLook.open(hint, runID: UUID()),
+              !Task.isCancelled, !(await session.isPartial), !(await session.isWorking) else { return }
+        let blind = QuickPick.isBlind(controls, in: window)
+        remember(bundleID, isBlind: blind)
+        guard blind, let seen = await glimpse(window), !Task.isCancelled, seen.shows(window) else { return }
+        memory.withLockUnchecked { if $0.glimpse?.image === seen.image { $0.glimpse?.nothingToRead = session } }
     }
 
     @concurrent static func frontGlimpse(_ hint: ScreenTargetHint) async -> Glimpse? {
@@ -484,7 +521,7 @@ enum WindowEyes {
     /// What was prepared while the user talked, if the window is still in front and looks exactly the same.
     @concurrent static func prepared(for hint: ScreenTargetHint) async -> (glimpse: Glimpse, session: VerifiedAXSession)? {
         guard let last = memory.withLockUnchecked({ $0.glimpse }), let session = last.nothingToRead,
-              last.camera.target.windowID == hint.windowID, last.camera.target.processID == hint.processID,
+              last.camera.target.hint == hint,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == hint.processID,
               VerifiedAXSession.isFrontWindow(pid: last.camera.target.processID, windowID: last.camera.target.windowID),
               await last.isUnchanged else { return nil }
@@ -496,18 +533,38 @@ enum WindowEyes {
         let last = memory.withLockUnchecked { $0.glimpse }
         if let last, last.shows(window), await last.isUnchanged { return last }
         guard let camera = try? await WindowCamera.open(window) else { return nil }
-        async let copy = camera.pixels()
-        guard let image = await camera.shot(), let small = await copy else { return nil }
-        let size = CGSize(width: window.width, height: window.height)
-        let fresh = Glimpse(camera: camera, image: image, small: small, text: Task.detached(priority: .userInitiated) {
-            readText(resized(image, longEdge: readEdge), size: size)
-        })
-        memory.withLockUnchecked { $0.glimpse = fresh }
+        // The press must compare against the very frame that provided the text.
+        var revision = WindowRevision(pid: window.processID)
+        var shot = await camera.shot()
+        if !revision.isCurrent, !Task.isCancelled {
+            revision = WindowRevision(pid: window.processID)
+            shot = await camera.shot()
+        }
+        guard let image = shot, let small = Pixels(image), revision.isCurrent, !Task.isCancelled else { return nil }
+        let size = CGSize(width: window.width, height: window.height), id = UUID()
+        let fresh = memory.withLockUnchecked { state in
+            let bands = state.reading.flatMap { $0.window == window && $0.pieces == camera.hasPieces ? $0.bands : nil } ?? Bands()
+            let task = Task.detached(priority: .userInitiated) {
+                reading(resized(image, longEdge: readEdge), size: size, reusing: bands).text
+            }
+            let view = Glimpse(camera: camera, revision: revision, image: image, small: small, text: task)
+            state.reading = (id, window, camera.hasPieces, bands)
+            state.glimpse = view
+            return view
+        }
         Task.detached {
             try? await Task.sleep(for: glimpseLife)
-            memory.withLockUnchecked { if $0.glimpse?.image === image { $0.glimpse = nil } }
+            memory.withLockUnchecked { state in
+                if state.reading?.id == id { state.glimpse = nil; state.reading = nil }
+            }
         }
         return fresh
+    }
+
+    static func discard(_ glimpse: Glimpse) {
+        memory.withLockUnchecked { state in
+            if state.glimpse?.image === glimpse.image { state.glimpse = nil; state.reading = nil }
+        }
     }
 
     static func forgetGlimpse() { memory.withLockUnchecked { $0.glimpse = nil } }
@@ -516,8 +573,8 @@ enum WindowEyes {
     @concurrent static func target(_ goal: String, in glimpse: Glimpse, checked: ContinuousClock.Instant, runID: UUID, provider: (any ModelProvider)?) async -> Target? {
         let window = glimpse.camera.target
         PerfMark.mark("eyes.shot", runID: runID)
-        guard let found = await search(goal, in: glimpse.image, text: glimpse.text, size: CGSize(width: window.width, height: window.height), provider: provider),
-              !Task.isCancelled else {
+        guard glimpse.revision.isCurrent, let found = await search(goal, in: glimpse.image, text: glimpse.text, size: CGSize(width: window.width, height: window.height), provider: provider),
+              !Task.isCancelled, glimpse.revision.isCurrent else {
             PerfMark.mark("eyes.not_found", runID: runID)
             return nil
         }
@@ -612,7 +669,7 @@ enum WindowEyes {
             let window = camera.target
             async let uncovered = Self.isUncovered(screenPoint, in: window)
             var moving = Set<Int>()
-            if checked.duration(to: .now) > .milliseconds(120) {
+            if camera.frameRevision != nil || checked.duration(to: .now) > .milliseconds(120) {
                 guard let now = await camera.pixels() else { throw VerifiedAXSession.Failure.windowChanged }
                 moving = small.changes(from: now)
                 guard isLastTry || !moving.contains(where: { now.isNear($0, point, in: window, within: 16) }) else {
@@ -627,9 +684,11 @@ enum WindowEyes {
                 throw VerifiedAXSession.Failure.unsupported
             }
             PerfMark.mark("eyes.press.hover")
+            let hover = camera.frameRevision
             events[0].sendInput(to: window.processID)
-            try await Task.sleep(for: .milliseconds(8))
+            try await camera.waitForDraw(after: hover, within: .milliseconds(18))
             guard let before = await camera.pixels() else { throw VerifiedAXSession.Failure.windowChanged }
+            moving.formUnion(small.changes(from: before))
             guard await uncovered else {
                 PerfMark.mark("eyes.press.covered")
                 throw VerifiedAXSession.Failure.controlChanged
@@ -638,7 +697,11 @@ enum WindowEyes {
             try await mayContinue()
             await VerifiedAXSession.userLetsGo()
             guard !VerifiedAXSession.userIsPressing else { throw VerifiedAXSession.Failure.controlChanged }
-            guard !Self.isInBackground(window.processID) else { throw VerifiedAXSession.Failure.notFrontmost }
+            guard !Self.isInBackground(window.processID),
+                  VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID),
+                  WindowCamera.isShareable(window) else { throw VerifiedAXSession.Failure.notFrontmost }
+            try await mayContinue()
+            try ToolContext.requireDispatch()
             WindowEyes.forgetGlimpse()
             PerfMark.mark("eyes.press.down")
             // Never left held down, even if the task is cancelled here.
@@ -656,10 +719,16 @@ enum WindowEyes {
                     isUnsure = true
                     if !camera.hasPieces, FloatingPiece.hangs(over: window) { return }
                 }
+                let mark = camera.frameRevision
                 guard let after = await camera.pixels() else {
                     try Task.checkCancellation()
                     // A press that closes or swaps the window is a visible change too.
-                    if !VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID) { return }
+                    if !VerifiedAXSession.isFrontWindow(pid: window.processID, windowID: window.windowID) {
+                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.processID,
+                              !Self.isInBackground(window.processID) else { break }
+                        return
+                    }
+                    try await camera.waitForDraw(after: mark, within: min(deadline - .now, .milliseconds(25)))
                     continue
                 }
                 let changed = moving.isEmpty ? after.countOfChanges(from: before) : after.changes(from: before).subtracting(moving).count
@@ -667,10 +736,11 @@ enum WindowEyes {
                 let area = Double(changed) / Double(after.bytes.count) * window.width * window.height
                 if changed >= 4, start.duration(to: .now) < .milliseconds(400) || area >= 20_000 {
                     // A window also changes when another app takes over, and then the press may have gone astray.
-                    guard !Self.isInBackground(window.processID) else { break }
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.processID,
+                          !Self.isInBackground(window.processID) else { break }
                     return
                 }
-                try await Task.sleep(for: .milliseconds(8))
+                try await camera.waitForDraw(after: mark, within: min(deadline - .now, .milliseconds(25)))
             }
             throw VerifiedPlanError(reason: .nothingChanged, step: 0, verified: 0, possibleSideEffect: true, detail: nil)
         }
@@ -716,8 +786,8 @@ enum WindowEyes {
         let camera: WindowCamera
         let before: Pixels
 
-        @concurrent static func begin(_ window: ScreenWindowTarget) async -> Watch? {
-            guard let camera = try? await WindowCamera.open(window), let before = await camera.pixels() else { return nil }
+        @concurrent static func begin(_ window: ScreenWindowTarget, ifReady: Bool = false) async -> Watch? {
+            guard let camera = try? await WindowCamera.open(window, ifReady: ifReady), let before = await camera.pixels() else { return nil }
             return Watch(camera: camera, before: before)
         }
 

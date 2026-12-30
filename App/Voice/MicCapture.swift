@@ -83,13 +83,15 @@ final class MicCapture: @unchecked Sendable {
         return 192
     }()
 
-    final class CallbackStats: @unchecked Sendable {
+    private struct CallbackStats {
         private(set) var count = 0
         private(set) var minimumFrames = Int.max
         private(set) var maximumFrames = 0
         private(set) var totalFrames = 0
+        private(set) var firstBufferNS: UInt64?
 
-        func note(_ frames: Int) {
+        mutating func note(_ frames: Int) {
+            if frames > 0, firstBufferNS == nil { firstBufferNS = DispatchTime.now().uptimeNanoseconds }
             count += 1
             totalFrames += frames
             minimumFrames = min(minimumFrames, frames)
@@ -104,11 +106,12 @@ final class MicCapture: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var route: PreparedRoute?
     private var tapInstalled = false
-    private var stats = CallbackStats()
+    private var stats = OSAllocatedUnfairLock(initialState: CallbackStats())
     private let running = OSAllocatedUnfairLock(initialState: false)
 
     var isRunning: Bool { running.withLock { $0 } }
     private(set) var lastCallbackSummary = "none"
+    private(set) var firstBufferNS: UInt64?
 
     var inputLatency: TimeInterval {
         guard isRunning else { return 0 }
@@ -130,12 +133,11 @@ final class MicCapture: @unchecked Sendable {
     /// Moves route preparation off the caller. A Bluetooth route is left alone because opening it can switch the headset profile.
     func prepareInBackground(deviceID: AudioDeviceID?) {
         guard !isRunning, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
-        let deviceID = deviceID ?? MicrophoneDeviceSelector.insteadOfHeadset()
-        if let route = deviceID ?? MicrophoneDeviceSelector.defaultInputDeviceID(), MicrophoneDeviceSelector.isBluetooth(route) {
-            return
-        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            _ = try? self?.prepare(deviceID: deviceID)
+            guard let self, !self.isRunning else { return }
+            let chosen = deviceID ?? MicrophoneDeviceSelector.insteadOfHeadset()
+            if let route = chosen ?? MicrophoneDeviceSelector.defaultInputDeviceID(), MicrophoneDeviceSelector.isBluetooth(route) { return }
+            if (try? self.prepare(deviceID: chosen)) != nil { PerfMark.mark("mic.route_ready") }
         }
     }
 
@@ -144,11 +146,12 @@ final class MicCapture: @unchecked Sendable {
         defer { lock.unlock() }
         stopLocked()
         let prepared = try prepareLocked(deviceID: deviceID)
-        stats = CallbackStats()
+        firstBufferNS = nil
+        stats = OSAllocatedUnfairLock(initialState: CallbackStats())
         let stats = stats
         let input = prepared.engine.inputNode
         let capture: AVAudioNodeTapBlock = { buffer, time in
-            stats.note(Int(buffer.frameLength))
+            stats.withLock { $0.note(Int(buffer.frameLength)) }
             onBuffer(buffer, time)
         }
         guard Self.installTap(on: input, format: prepared.policy.format, frames: frames, block: capture) ||
@@ -188,8 +191,10 @@ final class MicCapture: @unchecked Sendable {
         }
         if route == nil, let reused = IdleRouteSlot.take(deviceID: deviceID, defaultInputID: defaultInput, now: now) {
             route = reused
+            PerfMark.mark("mic.route_reused")
             return reused
         }
+        PerfMark.mark("mic.route_cold")
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if let deviceID, !MicrophoneDeviceSelector.select(on: input, deviceID: deviceID) {
@@ -216,6 +221,8 @@ final class MicCapture: @unchecked Sendable {
             tapInstalled = false
         }
         running.withLock { $0 = false }
+        let stats = self.stats.withLock { $0 }
+        firstBufferNS = stats.firstBufferNS
         lastCallbackSummary = stats.summary
         if stats.count > 0 { PerfMark.markDynamic("mic.callbacks.\(lastCallbackSummary)") }
         self.route = nil

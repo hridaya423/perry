@@ -76,6 +76,11 @@ enum VerifiedPlanCompiler {
         return after.expected.dropFirst(before.expected.count).allSatisfy(\.isLetter)
     }
 
+    static func compile(_ goal: String, reusing prepared: Compiled?) -> Compiled? {
+        if let prepared, prepared.goal.utf8.elementsEqual(goal.utf8) { return prepared }
+        return compile(goal)
+    }
+
     static func compile(_ goal: String) -> Compiled? {
         guard let intent = parse(goal), intent.edits.isEmpty || !PreparedText.isSensitive(goal) else { return nil }
         var steps = intent.edits.map { edit -> JSONValue in
@@ -130,7 +135,7 @@ enum VerifiedPlanCompiler {
 
     private static func parseEdits(_ text: String, allowFinalPeriod: Bool) -> [Edit]? {
         var reader = Reader(rest: Substring(text))
-        guard reader.take("set ") else { return nil }
+        guard reader.take("set ") || reader.take("change ") else { return nil }
         var edits: [Edit] = []
         var seen = Set<String>()
         repeat {
@@ -145,7 +150,7 @@ enum VerifiedPlanCompiler {
             guard reader.take(" to "), let value = reader.token(.value), value != old,
                   edits.count < maxEdits, seen.insert(PreparedText.key(label)).inserted else { return nil }
             edits.append(Edit(label: label, value: value, old: old))
-        } while reader.take(", ")
+        } while reader.take(", ") || reader.take(" and ")
         if allowFinalPeriod { _ = reader.take(".") }
         return reader.rest.isEmpty ? edits : nil
     }

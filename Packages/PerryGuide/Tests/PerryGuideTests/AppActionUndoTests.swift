@@ -3,15 +3,25 @@ import XCTest
 
 private final class FakeControl: AppUndoTarget, @unchecked Sendable {
     var value: String?
+    var editInFlight: String?
     var ignoresWrites = false
     private(set) var writes: [String] = []
 
     init(_ value: String?) { self.value = value }
 
-    func currentValue() async -> String? { value }
-    func restore(_ new: String) async {
+    func currentValue() async -> String? {
+        let seen = value
+        if let editInFlight {
+            value = editInFlight
+            self.editInFlight = nil
+        }
+        return seen
+    }
+    func restore(_ new: String, ifCurrent expected: String) async -> Bool {
+        guard value == expected else { return false }
         writes.append(new)
         if !ignoresWrites { value = new }
+        return true
     }
     func isSameControl(as other: any AppUndoTarget) -> Bool { (other as? FakeControl) === self }
 }
@@ -41,6 +51,12 @@ final class AppActionUndoTests: XCTestCase {
         XCTAssertEqual(field.writes, [])
         XCTAssertEqual(report.leftAlone, ["“Title” in Notes (changed since I edited it)"])
         XCTAssertTrue(report.settled.isEmpty)
+
+        let editing = FakeControl("b")
+        editing.editInFlight = "typed during undo"
+        let pending = await undo([entry("“Title”", editing, "a", "b")])
+        XCTAssertEqual(editing.value, "typed during undo")
+        XCTAssertTrue(pending.settled.isEmpty)
     }
 
     func testStopLeavesTheRestUntouched() async {

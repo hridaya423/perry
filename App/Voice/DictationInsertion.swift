@@ -19,6 +19,10 @@ extension VoiceController {
             return
         }
         let frontmostApplication = dictationTargetApplication
+        let focus = dictationFocus
+        let clipboard = dictationClipboardVersion
+        dictationFocus = nil
+        dictationClipboardVersion = nil
         dictationTargetApplication = nil
         let insertsWithoutPrefix = dictationInsertsWithoutPrefix
         dictationInsertsWithoutPrefix = false
@@ -49,22 +53,24 @@ extension VoiceController {
             requiresPrefix: !insertsWithoutPrefix
         ) {
             guard let frontmostApplication else {
-                keepUnsentDictation(insertion, language: lastDictationLanguageIdentifier)
+                keepUnsentDictation(insertion, language: lastDictationLanguageIdentifier, clipboard: clipboard)
                 return
             }
-            insertTextIntoFrontmostApp(insertion, target: frontmostApplication)
+            insertTextIntoFrontmostApp(insertion, target: frontmostApplication, focus: focus, clipboard: clipboard)
             return
         }
         if !request.isEmpty { warmSpeechForExpectedReply() }
         hooks.dispatch(request.isEmpty ? nil : request, voiceTaskScope)
     }
 
-    private func insertTextIntoFrontmostApp(_ text: String, target: NSRunningApplication) {
+    private func insertTextIntoFrontmostApp(
+        _ text: String, target: NSRunningApplication, focus: Task<CursorText.Focus?, Never>?, clipboard: Int?
+    ) {
         guard let bundleID = target.bundleIdentifier,
               bundleID != Bundle.main.bundleIdentifier else {
             dictationInsertionID = nil
             dictationWorkerTask?.cancel()
-            keepUnsentDictation(text, language: lastDictationLanguageIdentifier)
+            keepUnsentDictation(text, language: lastDictationLanguageIdentifier, clipboard: clipboard)
             return
         }
         let language = lastDictationLanguageIdentifier
@@ -88,11 +94,13 @@ extension VoiceController {
                 return
             }
             do {
+                guard let destination = await focus?.value, destination.pid == target.processIdentifier,
+                      !target.isTerminated else { throw ScreenError.targetMismatch }
                 try await self.workers.withWorker(
                     scope: .dictation,
                     resources: [.application(bundleID)]
                 ) { @MainActor worker in
-                    try await worker.insertText(text, target: targetHint)
+                    try await worker.insertText(text, target: targetHint, focus: destination)
                 }
                 self.recordDictationBackup(text, language: language, deferred: true)
                 guard self.dictationInsertionID == insertionID else { return }
@@ -111,14 +119,21 @@ extension VoiceController {
                     self.dictationWorkerTask = nil
                 }
                 guard !stopped, !Task.isCancelled else { return }
-                self.keepUnsentDictation(text, language: language, mayHaveTyped: true)
+                self.keepUnsentDictation(text, language: language, mayHaveTyped: true, clipboard: clipboard)
             }
         }
         dictationWorkerTask = task
     }
 
-    func keepUnsentDictation(_ text: String, language: String?, mayHaveTyped: Bool = false) {
-        recordDictationBackup(text, language: language)
+    func keepUnsentDictation(_ text: String, language: String?, mayHaveTyped: Bool = false, clipboard: Int? = nil) {
+        let saved = recordDictationBackup(text, language: language)
+        if let clipboard, pasteboard.changeCount != clipboard {
+            let message = saved ? "I couldn’t confirm the edit. Your dictation is in the backup."
+                                : "I couldn’t confirm or save the edit. Your clipboard hasn’t changed."
+            hooks.setStatus(message)
+            deliverVoiceReply(message)
+            return
+        }
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         let message = mayHaveTyped
@@ -132,17 +147,18 @@ extension VoiceController {
 
     /// A delivered insertion's backup is not needed to decide anything, so it leaves the ordered chain.
     /// A failed insertion records synchronously, before the clipboard is touched.
-    private func recordDictationBackup(_ text: String, language: String?, deferred: Bool = false) {
-        guard let support = supportDirectory() else { return }
+    @discardableResult
+    private func recordDictationBackup(_ text: String, language: String?, deferred: Bool = false) -> Bool {
+        guard let support = supportDirectory() else { return false }
         let store = DictationBackupStore(
             directory: support.appendingPathComponent(DictationBackupStore.directoryName, isDirectory: true)
         )
         let at = Date()
         if deferred {
             Self.backupQueue.async { try? store.record(text: text, language: language, at: at) }
-        } else {
-            try? store.record(text: text, language: language, at: at)
+            return true
         }
+        return Self.backupQueue.sync { (try? store.record(text: text, language: language, at: at)) != nil }
     }
 
     private func scheduleDictationLearnChecks(

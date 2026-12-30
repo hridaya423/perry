@@ -1,6 +1,7 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import PerryBrain
 
 final class ForegroundWorkerLease: @unchecked Sendable {
     private let lock = NSLock()
@@ -9,10 +10,11 @@ final class ForegroundWorkerLease: @unchecked Sendable {
     func withRun<Value: Sendable>(
         _ runID: UUID,
         workers: ScreenWorkerService,
+        interactive: Bool = true,
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
         if worker(for: runID) != nil { return try await operation() }
-        return try await workers.withWorker(scope: .background, resources: []) { worker in
+        return try await workers.withWorker(scope: interactive ? .interactive : .background, resources: [], wait: interactive, runID: runID) { worker in
             self.set(worker, for: runID)
             defer { self.set(nil, for: runID) }
             return try await operation()
@@ -39,7 +41,7 @@ func withScreenWorker<Value: Sendable>(
     resources: Set<BackgroundTaskResource>,
     _ body: @escaping @Sendable (ScreenWorkerHandle) async throws -> Value
 ) async throws -> Value {
-    try Task.checkCancellation()
+    try ToolContext.requireDispatch()
     let explained: @Sendable (ScreenWorkerHandle) async throws -> Value = { worker in
         do {
             return try await body(worker)
@@ -51,10 +53,11 @@ func withScreenWorker<Value: Sendable>(
     }
     if let lent = lease?.worker(for: runID) {
         try await lent.claimResources(resources, wait: true)
-        try Task.checkCancellation()
+        try await ToolContext.current?.checkContinuation()
+        try ToolContext.requireDispatch()
         return try await explained(lent)
     }
-    return try await workers.withWorker(scope: .background, resources: resources, wait: true, operation: explained)
+    return try await workers.withWorker(scope: .background, resources: resources, wait: true, runID: runID, operation: explained)
 }
 
 struct ComputerUseAccessError: LocalizedError {

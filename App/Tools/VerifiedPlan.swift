@@ -19,7 +19,7 @@ struct VerifiedControl: Sendable, Equatable {
         role == other.role && label == other.label && value == other.value && enabled == other.enabled && frame == other.frame
     }
 
-    fileprivate var isVisible: Bool {
+    var isVisible: Bool {
         !frame.isNull && !frame.isInfinite
             && frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite && frame.size.height.isFinite
             && frame.size.width > 0 && frame.size.height > 0
@@ -36,7 +36,7 @@ struct NothingSent: Error {}
 
 /// Describes the failing step only: `verified` steps before it are done, and `possibleSideEffect` says whether the
 /// failing step may already have changed the app. Never carries labels or values from the screen or the plan.
-struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
+struct VerifiedPlanError: ToolEffectError, Equatable, Sendable, CustomStringConvertible, LocalizedError {
     enum Reason: String, Sendable {
         case invalidPlan, sensitiveTarget
         case labelMissing, labelAmbiguous, wrongRole, disabled
@@ -50,7 +50,9 @@ struct VerifiedPlanError: Error, Equatable, Sendable, CustomStringConvertible, L
     let step: Int?
     let verified: Int
     let possibleSideEffect: Bool
+    var needsReconciliation: Bool { possibleSideEffect || verified > 0 }
     let detail: String?
+    var blockedReason: String? = nil
 
     var description: String {
         let place = step.map { "Plan step index \($0)" } ?? "Plan"
@@ -171,6 +173,11 @@ struct VerifiedPlan: Sendable {
     private var steps: [Step]
     private let timing: Timing
     private let jumps: [Int: Int]
+    private struct Reads: Sendable {
+        var before = Set<String>()
+        var after = Set<String>()
+    }
+    private let reads: [Reads]
     var branches: Bool { !jumps.isEmpty }
 
     init(wire: JSONValue, timing: Timing = .live) throws {
@@ -200,6 +207,22 @@ struct VerifiedPlan: Sendable {
         }
         guard open.isEmpty else { throw Self.invalid(nil, "incomplete branch") }
         jumps = edges
+
+        // Walk the forward graph backwards. Read only the current proof and the next
+        // precondition on this path. A branch has no successor until the app chooses one.
+        var reads = Array(repeating: Reads(), count: steps.count + 1)
+        for i in steps.indices.reversed() {
+            let next = reads[i + 1].before
+            switch steps[i] {
+            case .otherwise: reads[i].before = reads[edges[i] ?? steps.count].before
+            case .join, .wait: reads[i].before = next
+            case .setValue(let label, _, _), .press(let label, _):
+                reads[i] = Reads(before: [label], after: next.union([label]))
+            case .click(_, _, nil): reads[i].after = next
+            case .click: break
+            }
+        }
+        self.reads = reads
     }
 
     var count: Int { steps.count }
@@ -292,6 +315,9 @@ struct VerifiedPlan: Sendable {
     /// Returns the number of verified steps, which is every step on success. Both closures must honor cancellation.
     func run(
         spokenLabels: Bool = false,
+        anchored: Bool = false,
+        runID: UUID? = nil,
+        confirmPress: (@Sendable (VerifiedControl) async throws -> Bool)? = nil,
         read: @Sendable (_ valueLabels: Set<String>) async throws -> [VerifiedControl],
         perform: @Sendable (VerifiedAction, VerifiedControl) async throws -> Void,
         wake: (@Sendable (Duration) async throws -> Void)? = nil
@@ -310,27 +336,13 @@ struct VerifiedPlan: Sendable {
 
         func snapshot() async throws -> [VerifiedControl] {
             try Task.checkCancellation()
-            // Waits share the same evidence. Only the last write and the next mutation can need field values.
-            var valueLabels = Set<String>()
-            if acted, case .setValue(let label, _, _) = steps[index] { valueLabels.insert(label) }
-            if case .press(let label, _) = steps[index] { valueLabels.insert(label) }
-            let start = acted ? index + 1 : index
-            // Until the outcome is known neither alternative may inspect field values.
-            if acted, case .click(_, _, .some) = steps[index] {
-                valueLabels.removeAll()
-            } else {
-                for step in steps[start...] {
-                    if case .wait = step { continue }
-                    if case .setValue(let label, _, _) = step { valueLabels.insert(label) }
-                    break
-                }
-            }
+            let valueLabels = acted ? reads[index].after : reads[index].before
             do { return try await read(valueLabels) } catch let error as CancellationError {
                 throw error
             } catch {
                 try Task.checkCancellation()
                 let failure = error as? VerifiedAXSession.Failure
-                throw Abort(.readFailed, leftWindow: VerifiedAXSession.Failure.leftWindow.contains { $0 == failure }, midChange: failure == .staleControl)
+                throw Abort(.readFailed, leftWindow: failure == .windowChanged || failure == .modalPresent, midChange: failure == .staleControl)
             }
         }
 
@@ -392,6 +404,7 @@ struct VerifiedPlan: Sendable {
                 next += 1
                 index = position
                 acted = false
+                if let runID, PerfMark.isRecording { PerfMark.write("plan.step.\(position).begin", runID: runID) }
                 switch step {
                 case .setValue(let label, let value, let expected):
                     var before: [VerifiedControl] = []
@@ -454,9 +467,15 @@ struct VerifiedPlan: Sendable {
                               alternative.map({ visible($0, in: controls).isEmpty }) ?? true else { throw Abort(.expectationAlreadyPresent) }
                         let matches = visible(label, in: controls)
                         guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
-                        guard let control = matches.first else { return .pending(.labelMissing) }
+                        guard let control = matches.first else {
+                            if anchored { throw Abort(.labelMissing) }
+                            return .pending(.labelMissing)
+                        }
                         guard control.role == "AXButton" else { throw Abort(.wrongRole) }
-                        guard control.enabled else { return .pending(.disabled) }
+                        guard control.enabled else {
+                            if anchored { throw Abort(.disabled) }
+                            return .pending(.disabled)
+                        }
                         return .done(control)
                     }
                     try await act(.click, button)
@@ -469,20 +488,25 @@ struct VerifiedPlan: Sendable {
                     if let alternative, let second = jumps[position] {
                         if !first { next = second }
                         conditions.append(first ? (expectLabel, alternative) : (alternative, expectLabel))
-                        // Fetch values only from the selected branch, never the losing branch.
-                        evidence = nil
+                        if !reads[next].before.isEmpty { evidence = nil }
                     }
                 case .press(let label, let role):
                     var before: [VerifiedControl] = []
                     let control = try await poll { controls -> Poll<VerifiedControl> in
-                        let matches = controls.filter { $0.isVisible && $0.label == label && $0.role == role }
+                        let key = PreparedText.spokenLabel(label)
+                        let matches = controls.filter { $0.isVisible && PreparedText.spokenLabel($0.label) == key }
                         guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
-                        guard let control = matches.first else { throw Abort(.labelMissing) }
+                        guard let control = matches.first, control.role == role, control.label == label else { throw Abort(.labelMissing) }
                         guard control.enabled else { throw Abort(.disabled) }
                         before = controls
                         return .done(control)
                     }
                     try await act(.click, control)
+                    if steps.count == 1, try await confirmPress?(control) == true {
+                        try Task.checkCancellation()
+                        guard timing.now() < planDeadline else { throw Abort(.planTimedOut) }
+                        break
+                    }
                     do {
                         try await poll(afterPress: true, within: Self.isHarmlessClear(label) ? timing.clearTimeout : timing.pressTimeout, rereads: true) { controls -> Poll<Void> in
                             // A selectable control proves itself: it must end up selected, or a checkbox must flip.
@@ -493,7 +517,7 @@ struct VerifiedPlan: Sendable {
                             return controls.elementsEqual(before) { $0.looksLike($1) } ? .pending(.nothingChanged) : .done(())
                         }
                     } catch let abort as Abort where abort.leftWindow {
-                        // A dialog, menu, new window or app switch is the change.
+                        // A dialog or a new window in the same app can be the result.
                         evidence = nil
                     } catch let abort as Abort where abort.reason == .nothingChanged && Self.isHarmlessClear(label) {
                         // It was already clear.
@@ -507,10 +531,21 @@ struct VerifiedPlan: Sendable {
                     }
                 }
                 verified += 1
+                if let runID, PerfMark.isRecording { PerfMark.write("plan.step.\(position).verified", runID: runID) }
             }
             return verified
         } catch let abort as Abort {
-            throw VerifiedPlanError(reason: abort.reason, step: index, verified: verified, possibleSideEffect: acted, detail: nil)
+            var failure = VerifiedPlanError(reason: abort.reason, step: index, verified: verified, possibleSideEffect: acted, detail: nil)
+            if isQuickPress || anchored, !failure.needsReconciliation {
+                switch abort.reason {
+                case .labelAmbiguous: failure.blockedReason = QuickPick.Blocked.ambiguous.rawValue
+                case .disabled: failure.blockedReason = QuickPick.Blocked.disabled.rawValue
+                case .labelMissing, .wrongRole, .readFailed, .actionFailed, .planTimedOut, .expectationAlreadyPresent:
+                    failure.blockedReason = QuickPick.Blocked.changed.rawValue
+                default: break
+                }
+            }
+            throw failure
         }
     }
 }

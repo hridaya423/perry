@@ -174,6 +174,35 @@ final class AppSubsystems {
 
     lazy var talkOutput = SharedTalkOutput(voice: self.voice)
 
+    private var lastPreparation: (model: BrainController.ModelChoice, browser: Bool, at: ContinuousClock.Instant)?
+
+    private func prepareTalk() async {
+        guard !Task.isCancelled else { return }
+        let browser = PerryPreferences.browserIsConnected && app.guideBridge.guideTargetHint().bundleID.map(ChromeEndpoint.isBrowser) == true
+        let model = brain.modelChoice
+        if let lastPreparation, lastPreparation.model == model, lastPreparation.browser == browser,
+           .now - lastPreparation.at < .seconds(15) { return }
+        let started = ContinuousClock.now
+        lastPreparation = (model, browser, started)
+        let ready = await within(.seconds(3)) { @MainActor [weak self] () -> Bool? in
+            guard let self, !Task.isCancelled else { return nil }
+            async let vision = WindowEyes.prewarm()
+            async let planner: Void = self.preparePlanner(browser: browser)
+            guard let route = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)),
+                  !Task.isCancelled, self.brain.modelChoice == model else { return nil }
+            if browser { await route.provider.prepare(for: BrowserPlan.request()) }
+            else { await self.agentCoordinator.prepareSpokenTask(using: route.provider) }
+            _ = await (vision, planner)
+            return true
+        }
+        if ready == nil, lastPreparation?.at == started { lastPreparation = nil }
+    }
+
+    private func preparePlanner(browser: Bool) async {
+        guard !browser, let planner = await brain.planner(), !Task.isCancelled else { return }
+        await planner.prepare(for: OnePlan.request())
+    }
+
     lazy var talkSession: TalkSession = {
         app.talkSessionStarted = true
         let session = TalkSession(
@@ -195,6 +224,7 @@ final class AppSubsystems {
                     fallback: self.talkOutput
                 ),
                 capture: { [unowned self] in try await self.talkCapture.capture() },
+                picture: { await LocalTalkObserver.addingPicture(to: $0) },
                 acceptInput: { [unowned self] in self.homeController.acceptInput($0, threadID: $1, contextKey: $2) },
                 targetHint: { [unowned app = app] in app.guideBridge.guideTargetHint() },
                 circledArea: { [unowned self] in self.spatial.selection?.axRect },
@@ -210,15 +240,7 @@ final class AppSubsystems {
                     self.homeController.homeModel.conversationTargets[id] = spatial.target
                     self.guideCoordinator.startGuiding(goal: input.request.text, threadID: id, targetHint: spatial.target, full: full, waitingInput: input.request)
                 },
-                warm: { [unowned self] in
-                    let browser = PerryPreferences.browserIsConnected && self.app.guideBridge.guideTargetHint().bundleID.map(ChromeEndpoint.isBrowser) == true
-                    if !browser, let planner = await self.brain.planner() { Task { await planner.prepare(for: OnePlan.request()) } }
-                    Task { await self.agentCoordinator.prepareSpokenTask() }
-                    Task(priority: .utility) { while await !WindowEyes.prewarm() { try? await Task.sleep(for: .seconds(600)) } }
-                    guard let decision = try? await self.brain.route(RouteRequirement(capabilities: [.vision, .streaming], tier: .fast)), !Task.isCancelled else { return }
-                    if browser { await decision.provider.prepare(for: BrowserPlan.request()) }
-                    else { await decision.provider.warm() }
-                },
+                warm: { [weak self] in await self?.prepareTalk() },
                 skill: { [unowned self] observation in
                     self.talkSkillLibrary.promptContext(for: observation.snapshot.appBundleID)
                 },
@@ -254,8 +276,8 @@ final class AppSubsystems {
                 },
                 discardAhead: { [unowned self] in self.agentCoordinator.discardAhead() },
                 lookFor: { step, hint in
-                    guard VerifiedPlanTool.enabled else { return }
-                    await QuickPick.lookFor(step, hint: hint)
+                    guard VerifiedPlanTool.enabled else { return nil }
+                    return await QuickPick.lookFor(step, hint: hint)
                 },
                 actEarly: { [unowned self] step, screenIsChanging in
                     guard PerryPreferences.actsWhileTalking else { return .notFound }

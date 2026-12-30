@@ -15,6 +15,8 @@ enum Keys {
             return ["delete", "backspace", "forwarddelete"].contains(name) || (isCommand ? ["x", "v"].contains(name) : name.count == 1 || ["return", "enter", "tab", "space"].contains(name))
         }
 
+        var pastes: Bool { name == "v" && CGEventFlags(rawValue: flags).contains(.maskCommand) }
+
         var copies: Bool { CGEventFlags(rawValue: flags).contains(.maskCommand) && ["c", "x"].contains(name) }
 
         /// In a list or a drawing, whatever is selected goes: files, messages, slides.
@@ -109,13 +111,13 @@ enum Keys {
         return shortcuts.contains { $0[kHISymbolicHotKeyEnabled] as? Bool == true && $0[kHISymbolicHotKeyCode] as? Int == Int(code) && ($0[kHISymbolicHotKeyModifiers] as? Int).map { $0 & (cmdKey | shiftKey | optionKey | controlKey) } == held }
     }
 
-    static func send(_ press: Press, to pid: pid_t, isAnywhere: Bool = false) -> Bool {
+    static func send(_ press: Press, to pid: pid_t, isAnywhere: Bool = false, pasteVersion: Int? = nil) -> Bool {
         guard mayType(to: pid, press), let (code, extra) = key(for: press.name),
               let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] { event.flags = CGEventFlags(rawValue: press.flags).union(extra) }
-        guard ToolContext.mayDispatch else { return false }
+        guard ToolContext.mayDispatch, pasteVersion.map({ $0 == Copied.count }) != false else { return false }
         if isAnywhere { for event in [down, up] { event.sendInput(tap: .cgSessionEventTap) } } else { post([down, up], to: pid) }
         return true
     }
@@ -295,10 +297,12 @@ enum Keys {
     /// Unless it has drawn something since the last step and then come to rest: a sheet can show the result and still be busy for seconds.
     static func awaken(_ pid: pid_t, within limit: Duration = .seconds(8), orDrawnSince acted: ContinuousClock.Instant? = nil) async {
         let deadline = ContinuousClock.now + patience(pid, limit)
-        while !isAnswering(pid) {
+        while !Task.isCancelled {
+            let revision = WindowRevision(pid: pid)
+            if isAnswering(pid) { return }
             guard ContinuousClock.now < deadline else { return gaveUp(on: pid) }
             if let acted, let drawn = WindowFeed.lastDrawn(pid), drawn > acted, drawn.duration(to: .now) > .milliseconds(300) { return }
-            guard (try? await Task.sleep(for: .milliseconds(40))) != nil else { return }
+            await revision.wait(within: min(.milliseconds(40), deadline - .now))
         }
     }
 

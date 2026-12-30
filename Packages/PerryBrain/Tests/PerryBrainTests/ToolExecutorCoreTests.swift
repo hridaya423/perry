@@ -106,6 +106,30 @@ final class ToolExecutorCoreTests: XCTestCase {
         XCTAssertTrue(blocked.isError)
         XCTAssertEqual(try Data(contentsOf: path), original)
         try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: path.path)
+        let approveAfterReplacement = ToolContext(surface: .agent, approve: { _, _ in
+            do { try original.write(to: path, options: .atomic) }
+            catch { XCTFail(error.localizedDescription) }
+            return .approvedOnce
+        })
+        let replaced = await host.handle(export, context: approveAfterReplacement)
+        XCTAssertTrue(replaced.isError)
+        XCTAssertEqual(try Data(contentsOf: path), original)
+        guard replaced.isError else { return }
+
+        let existing = "xl/worksheets/Sheet2.xml"
+        try Data("Other worksheet".utf8).write(to: root.appendingPathComponent(existing))
+        let add = Process()
+        add.currentDirectoryURL = root
+        add.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        add.arguments = ["-q", path.path, existing]
+        try add.run()
+        add.waitUntilExit()
+        XCTAssertEqual(add.terminationStatus, 0)
+        let ambiguous = try Data(contentsOf: path)
+        let collision = await host.handle(export, context: context)
+        XCTAssertTrue(collision.isError)
+        XCTAssertEqual(try Data(contentsOf: path), ambiguous)
+        try original.write(to: path)
         for changed in [false, true] {
             let result = await host.handle(export, context: context)
             guard !result.isError else { return XCTFail(String(describing: result.content)) }

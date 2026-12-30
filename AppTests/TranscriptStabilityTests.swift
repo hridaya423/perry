@@ -14,7 +14,10 @@ final class TranscriptStabilityTests: XCTestCase {
         let digits = stable([("set a timer for 25", 0)])
         let negated = stable([("do not open it", 0)])
         let base = plain.settleDelay(afterRelease: false, now: 1)
-        for risky in [number, digits, negated] {
+        let corrected = stable([("change city to Paris", 0.8), ("change city", 0.9)])
+        let spoken = stable([("don’t click reply", 0)])
+        let amount = stable([("pay 25 dollars", 0)])
+        for risky in [number, digits, negated, corrected, spoken, amount] {
             XCTAssertEqual(risky.settleDelay(afterRelease: false, now: 1), base * 1.75, accuracy: 1e-9)
         }
     }

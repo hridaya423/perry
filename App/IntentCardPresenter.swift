@@ -7,7 +7,10 @@ final class IntentCardPresenter {
     static let shared = IntentCardPresenter()
 
     private let presentation: NotchPresentation
-    private var currentID: UUID?
+    private let changes = SurfaceChanges()
+    private var currentID: UUID? {
+        didSet { if currentID == nil { changes.signal() } }
+    }
 
     init(presentation: NotchPresentation = .shared) {
         self.presentation = presentation
@@ -23,7 +26,9 @@ final class IntentCardPresenter {
         onAlwaysAllow: (() -> Void)? = nil
     ) async -> Bool {
         // A second card waits for the first. Replacing it would answer no for the user, or put their click on another question.
-        while currentID != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+        while currentID != nil, !Task.isCancelled {
+            await changes.wait(after: changes.revision, within: .seconds(60))
+        }
         guard !Task.isCancelled else { return false }
         currentID = id
         let frontmost = NSWorkspace.shared.frontmostApplication

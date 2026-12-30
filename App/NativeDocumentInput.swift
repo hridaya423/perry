@@ -1,8 +1,14 @@
 import AppKit
 import Carbon.HIToolbox
+import PerryBrain
 
 /// Puts words where the cursor is and proves that they landed.
 enum NativeDocumentInput {
+    struct Unconfirmed: ToolEffectError, LocalizedError {
+        let needsReconciliation = true
+        var errorDescription: String? { "I couldn’t confirm the text in the original editor. Check the document before trying again." }
+    }
+
     static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"]
     private static let limit: Duration = .milliseconds(300)
     static let maxCompared = 65_536
@@ -40,7 +46,7 @@ enum NativeDocumentInput {
     }
 
     /// False when nothing was sent, because the cursor isn't in an editor that says what it holds.
-    static func insert(_ insertion: String, into target: ScreenWindowTarget) async throws -> Bool {
+    static func insert(_ insertion: String, into target: ScreenWindowTarget, focus destination: CursorText.Focus? = nil, verbatim: Bool = false) async throws -> Bool {
         try Task.checkCancellation()
         guard target.isOnScreen, !insertion.isEmpty else { return false }
         PerfMark.write("editor.insert.begin")
@@ -80,45 +86,58 @@ enum NativeDocumentInput {
               editable.boolValue,
               let before = AXQuery.words(field), before.utf8.count <= maxCompared else { return false }
 
-        guard CGPreflightPostEventAccess(),
-              role == kAXTextAreaRole || !insertion.contains(where: { $0 == "\n" || $0 == "\t" }),
+        guard role == kAXTextAreaRole || !insertion.contains(where: { $0 == "\n" || $0 == "\t" }),
               let selection = NativeInputPlan.range(attributes[3]),
-              let range = Range(selection, in: before), NSRange(range, in: before) == selection,
-              case let pressesReturn = insertion.contains("\n") && CursorText.dropsLineBreaks(field),
-              let events = events(pressesReturn ? CursorText.Cursor.keys(insertion) : [insertion], pressingReturn: pressesReturn) else { return false }
+              let range = Range(selection, in: before), NSRange(range, in: before) == selection else { return false }
+        let direct = (subrole ?? "").isEmpty && role != kAXComboBoxRole && !CursorText.isInPage(field) && !CursorText.dropsLineBreaks(field)
+        let pressesReturn = !direct && insertion.contains("\n") && CursorText.dropsLineBreaks(field)
+        let keys = direct ? nil : events(pressesReturn ? CursorText.Cursor.keys(insertion) : [insertion], pressingReturn: pressesReturn)
+        guard direct || (keys != nil && CGPreflightPostEventAccess()) else { return false }
         let expected = before.replacingCharacters(in: range, with: insertion)
-        // Boxes such as Go to Folder open with the last words in them, selected.
-        guard !expected.utf8.elementsEqual(before.utf8) else { return true }
         // Subscribe before writing, so a value change that lands before the first read still wakes the wait.
         let changes = AXAppChangeMonitor()
         let isSubscribed = changes.arm(pid: target.processID, notifications: [kAXValueChangedNotification]) != nil
         defer { DispatchQueue.global(qos: .utility).async { changes.release() } }
-        try Task.checkCancellation()
-        guard let identity = AXQuery.batch(window, [kAXDocumentAttribute, kAXTitleAttribute]),
-              identity[0] as? String == path, (identity[1] as? String ?? "") == target.title,
-              let text = AXQuery.words(field), text.utf8.elementsEqual(before.utf8),
-              AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection,
-              let current = focus(), CFEqual(current.field, field), CFEqual(current.window, window) else { throw ScreenError.targetMismatch }
-        try Task.checkCancellation()
+        func stillFocused() -> Bool {
+            guard !running.isTerminated, let current = focus(), CFEqual(current.field, field), CFEqual(current.window, window),
+                  AXQuery.raw(app, kAXFrontmostAttribute) as? Bool == true,
+                  let live = AXQuery.batch(field, [kAXRoleAttribute, kAXSubroleAttribute, kAXEnabledAttribute]),
+                  live[0] as? String == role, live[1] as? String == subrole, live[2] as? Bool != false else { return false }
+            return AXQuery.string(window, kAXDocumentAttribute) == path
+        }
+        try await ToolContext.current?.checkContinuation()
+        guard let identity = AXQuery.batch(window, [kAXTitleAttribute, kAXMinimizedAttribute, "AXModal"]),
+              (identity[0] as? String ?? "") == target.title, identity[1] as? Bool != true, identity[2] as? Bool != true,
+              destination?.stillMatches() != false, stillFocused(), let text = AXQuery.words(field), text.utf8.elementsEqual(before.utf8),
+              AXQuery.raw(field, kAXSelectedTextRangeAttribute).flatMap(NativeInputPlan.range) == selection else {
+            throw ScreenError.targetMismatch
+        }
+        guard !expected.utf8.elementsEqual(before.utf8) else { return true }
+        try ToolContext.requireDispatch()
         let mark = changes.changeCount
         PerfMark.write("editor.insert.dispatch")
-        Keys.post(events, to: target.processID)
-        let landed = try await SettleWait.until(
-            signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16)
-        ) {
-            AXQuery.string(field, kAXValueAttribute)?.utf8.elementsEqual(expected.utf8) == true
+        if let keys {
+            Keys.post(keys, to: target.processID)
+        } else {
+            let result = InputDispatch.set(field, kAXSelectedTextAttribute as CFString, insertion as CFString)
+            guard result == .success || result == .cannotComplete else { throw Unconfirmed() }
         }
-        if !landed {
-            // Editors correct words and swap quotes as they go in, and one that is saving takes a while to say anything.
-            await Keys.awaken(target.processID)
-            let wanted = WindowEyes.Writing.bare(expected), slack = max(8, insertion.count / 10)
-            let changed = try await SettleWait.until(signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16)) {
-                guard let now = AXQuery.words(field), now != before else { return false }
-                return abs(now.count - expected.count) <= slack || WindowEyes.Writing.bare(now) == wanted
+        func verified() -> Bool {
+            guard stillFocused(), let now = AXQuery.words(field) else { return false }
+            return verbatim ? now.utf8.elementsEqual(expected.utf8) : NativeInputPlan.matches(now, expected)
+        }
+        if !direct || !verified() {
+            let landed = try await SettleWait.until(
+                signals: isSubscribed ? changes : nil, after: mark, limit: limit, early: .milliseconds(6), late: .milliseconds(16),
+                check: verified
+            )
+            if !landed {
+                await Keys.awaken(target.processID)
+                let settled = try await SettleWait.until(signals: isSubscribed ? changes : nil, after: changes.changeCount,
+                                                       limit: limit, early: .milliseconds(6), late: .milliseconds(16), check: verified)
+                guard settled else { throw Unconfirmed() }
             }
-            guard changed else { throw ScreenError.toolRejected("Text was sent but could not be verified. Observe again before retrying.") }
         }
-        if !landed { PerfMark.write("editor.insert.corrected") }
         PerfMark.write("editor.insert.verified")
         return true
     }
@@ -174,6 +193,18 @@ enum SettleWait {
 
 enum NativeInputPlan {
     static let limit = ProcessInfo.processInfo.environment["PERRY_NATIVE_INPUT_BULK"] == "0" ? 64 : 1024
+
+    static func matches(_ actual: String, _ expected: String) -> Bool {
+        if actual.utf8.elementsEqual(expected.utf8) { return true }
+        // Editors may substitute typographic quotes and dashes, but a similar length is never evidence.
+        func plain(_ text: String) -> String {
+            text.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
+                .replacingOccurrences(of: "‘", with: "'").replacingOccurrences(of: "’", with: "'")
+                .replacingOccurrences(of: "—", with: "--").replacingOccurrences(of: "…", with: "...")
+                .replacingOccurrences(of: "\r\n", with: "\n")
+        }
+        return plain(actual) == plain(expected)
+    }
 
     static func range(_ raw: Any) -> NSRange? {
         let reference = raw as CFTypeRef

@@ -340,7 +340,7 @@ public enum FileToolExecutors {
         }
     }
 
-    private struct SheetTool: ToolExecutor {
+    private struct SheetTool: ScopedToolExecutor {
         let backend: LocalWorkspaceFiles
         let restoring: Bool
 
@@ -358,6 +358,23 @@ public enum FileToolExecutors {
                 inputSchema: .object(["type": .string("object"), "properties": .object(fields),
                                       "required": .array(keys.map(JSONValue.string)), "additionalProperties": .bool(false)]),
                 tier: .orange, surfaces: [.agent])
+        }
+
+        func scope(for call: ToolCall, context: ToolContext) async throws -> ToolApprovalScope {
+            guard !context.unattended else { throw WorkspaceFileError("Workbook edits require your approval.") }
+            let path = try FileToolExecutors.path(call)
+            let url = try backend.resolve(path, create: true)
+            guard url.pathExtension.lowercased() == "xlsx", Self.editable(url),
+                  let version = LocalWorkspaceFiles.revision(of: url) else { throw WorkbookError.changed }
+            var detail = path
+            if !restoring {
+                let source = try FileToolExecutors.path(call, "source"), sheet = try FileToolExecutors.path(call, "sheet")
+                detail += "\nCopy matching rows from “\(source)” to “\(sheet)”."
+            }
+            return ToolApprovalScope(detail: detail) {
+                guard try backend.resolve(path, create: true) == url, Self.editable(url),
+                      LocalWorkspaceFiles.revision(of: url) == version else { throw WorkbookError.changed }
+            }
         }
 
         private static func editable(_ url: URL, replacingWith other: URL? = nil) -> Bool {
@@ -379,6 +396,7 @@ public enum FileToolExecutors {
             let url = try backend.resolve(path, create: true)
             guard url.pathExtension.lowercased() == "xlsx", Self.editable(url), let before = LocalWorkspaceFiles.revision(of: url),
                   let bytes = LocalWorkspaceFiles.stableSnapshot(of: url) else { throw WorkbookError.changed }
+            try await context.approvalScope?.validate()
             let token = try restoring ? FileToolExecutors.path(call, "backup") : UUID().uuidString
             guard UUID(uuidString: token)?.uuidString == token else { throw WorkbookError.changed }
             let folder = url.deletingLastPathComponent()
@@ -391,10 +409,7 @@ public enum FileToolExecutors {
                 replacement = data
                 count = 0
             } else {
-                let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-                defer { try? FileManager.default.removeItem(at: stage) }
-                (replacement, count) = try Workbook(directory: stage, bytes: bytes).adding(
+                (replacement, count) = try Workbook(bytes: bytes).adding(
                     source: FileToolExecutors.path(call, "source"), sheet: FileToolExecutors.path(call, "sheet"), options: call.arguments)
             }
             try await context.checkContinuation()
@@ -435,9 +450,7 @@ public enum FileToolExecutors {
             guard let after = LocalWorkspaceFiles.revision(of: url), after == prepared,
                   LocalWorkspaceFiles.stableSnapshot(of: url) == replacement,
                   LocalWorkspaceFiles.revision(of: other) == before, LocalWorkspaceFiles.stableSnapshot(of: other) == bytes else {
-                var result = ToolResult.text(call.id, "The workbook changed during publication. Both versions were retained. Inspect it before continuing.", isError: true)
-                result.isOver = true
-                return result
+                return .unresolved(call.id, "The workbook changed during publication. Both versions were retained. Inspect it before continuing.")
             }
             if restoring {
                 if LocalWorkspaceFiles.revision(of: other) == before { try? FileManager.default.removeItem(at: other) }
@@ -519,9 +532,7 @@ public enum FileToolExecutors {
             guard LocalWorkspaceFiles.revision(of: output) == revision,
                   LocalWorkspaceFiles.stableSnapshot(of: output) == data,
                   LocalWorkspaceFiles.revision(of: output) == revision else {
-                var unknown = ToolResult.text(call.id, "Published \(path) but could not verify it. Inspect it before making any more changes.", isError: true)
-                unknown.isOver = true
-                return unknown
+                return .unresolved(call.id, "Published \(path) but could not verify it. Inspect it before making any more changes.")
             }
             return FileToolExecutors.json(call, [
                 "path": .string(path), "rows": .number(Double(count)), "verified": .bool(true),

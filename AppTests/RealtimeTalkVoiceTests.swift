@@ -114,6 +114,36 @@ final class RealtimeTalkVoiceTests: XCTestCase {
         XCTAssertEqual(operations, [.sendText("First sentence."), .sendText("Second sentence.")])
     }
 
+    func testInterruptCutsOffBufferedSpeechAfterTheServerFinishes() async throws {
+        let transport = ResponseStreamFixture(
+            configuration: RealtimeVoiceConfiguration(endpoint: endpoint, model: "test"),
+            frames: [
+                #"{"type":"response.created","response":{"id":"first","metadata":{"\#(RealtimeVoiceResponseRequest.metadataKey)":"\#(responseRequestTokenPlaceholder)"}}}"#,
+                #"{"type":"response.output_audio.delta","response_id":"first","delta":"AQACAAMA"}"#,
+                #"{"type":"response.done","response":{"id":"first","status":"completed"}}"#,
+            ],
+            acceptsText: true
+        )
+        let voice = makeVoice(transport: transport)
+        defer { voice.session.stop() }
+        voice.session.beginEmptyInputFixture()
+        voice.session.audioStartOverrideForTesting = {}
+        var played: (() -> Void)?
+        voice.session.outputScheduleOverrideForTesting = { _, callback in played = callback }
+
+        try await voice.input.start()
+        voice.output.speak("Still playing.")
+        let started = await transport.waitUntilRequestCount(1)
+        XCTAssertTrue(started)
+        await voice.session.receiveCurrentFixtureEvents()
+        let finish = try XCTUnwrap(played)
+        XCTAssertTrue(voice.output.isSpeaking)
+        voice.output.shutUp()
+        XCTAssertFalse(voice.output.isSpeaking)
+        finish()
+        XCTAssertFalse(voice.output.isSpeaking)
+    }
+
     func testInputFallsBackWhenSessionCannotListen() async throws {
         let gate = SendGate()
         let blocked = ConnectionFixture(gate: gate)

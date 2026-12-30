@@ -147,6 +147,10 @@ final class AgentObservationStore: @unchecked Sendable {
 
     func errand(runID: UUID) -> Errand { lock.withLock { errands[runID] ?? Errand() } }
 
+    func prepareFile(_ lookup: FileFinder.Lookup, runID: UUID) { lock.withLock { errands[runID]?.fileLookup = lookup } }
+
+    func copied(_ version: Int, runID: UUID) { lock.withLock { errands[runID]?.copyVersion = version } }
+
     func prepareBrowserPath(_ call: ToolCall, plan: BrowserPlan? = nil, runID: UUID) {
         lock.withLock { contexts[runID]?.browserPath = (call, plan) }
     }
@@ -178,7 +182,13 @@ final class AgentObservationStore: @unchecked Sendable {
     }
 
     /// What the user added while the task was running.
-    func alsoAsked(_ text: String, runID: UUID) { lock.withLock { errands[runID]?.request += ". " + text } }
+    func alsoAsked(_ text: String, runID: UUID) {
+        lock.withLock {
+            errands[runID]?.fileLookup?.result.cancel()
+            errands[runID]?.fileLookup = nil
+            errands[runID]?.request += ". " + text
+        }
+    }
 
     func forgetScreen(runID: UUID) { lock.withLock { errands[runID]?.wholeScreen = nil } }
 
@@ -354,6 +364,7 @@ final class AgentObservationStore: @unchecked Sendable {
         lock.lock()
         contexts[runID] = nil
         generations[runID] = nil
+        errands[runID]?.fileLookup?.result.cancel()
         errands[runID] = nil
         lock.unlock()
         Leave.forget(runID)

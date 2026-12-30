@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import PerryGuide
-import ScreenCaptureKit
 
 struct LocalTalkObserver: GuideObserving {
     let hint: ScreenTargetHint
@@ -19,15 +18,11 @@ struct LocalTalkObserver: GuideObserving {
     private static let pictureLimit: Duration = .milliseconds(1200)
     private static let maxSiblingDescribes = 30
     private static let maxHitChildDescribes = 10
-    private static let screenshotMaxPoints: CGFloat = 1600
+    private static let screenshotMaxPoints = 1600
     private static let jpegQuality: CGFloat = 0.75
 
     func observe() async throws -> GuideObservation {
-        try await observation(includeScreenshot: true)
-    }
-
-    func observeElements() async throws -> GuideObservation {
-        try await observation(includeScreenshot: false)
+        try await Self.addingPicture(to: observeElements())
     }
 
     func awaitUIChange(within: Duration) async -> Bool {
@@ -35,13 +30,11 @@ struct LocalTalkObserver: GuideObserving {
         return await changes.waitForChange(pid: pid, within: within)
     }
 
-    private func observation(includeScreenshot: Bool) async throws -> GuideObservation {
+    func observeElements() async throws -> GuideObservation {
         guard AXIsProcessTrusted() else { throw Failure.accessibilityNotTrusted }
         let hint = self.hint
         let anchor = pointerAXPoint
         guard let window = await Self.resolve(hint, anchor) else { throw Failure.noTargetWindow }
-        async let shot = includeScreenshot
-            ? within(Self.pictureLimit) { await Self.captureJPEG(windowID: window.windowID, bounds: window.bounds) } : nil
         let elements = await within(Self.nearbyLimit) { await Self.nearby(window, anchor) }
         if elements == nil { PerfMark.mark("talk.capture_app_busy") }
         await targetStore.set(window.hint)
@@ -53,8 +46,6 @@ struct LocalTalkObserver: GuideObserving {
                 x: Double(window.bounds.minX), y: Double(window.bounds.minY),
                 width: Double(window.bounds.width), height: Double(window.bounds.height)
             ),
-            screenshotData: await shot,
-            screenshotMIMEType: "image/jpeg",
             observationID: "local-\(window.windowID)-\(Int(Date().timeIntervalSince1970 * 1000))"
         )
     }
@@ -120,7 +111,7 @@ struct LocalTalkObserver: GuideObserving {
             pid: pid,
             windowID: Int64(number),
             title: (info[kCGWindowName as String] as? String) ?? "",
-            bounds: bounds,
+            bounds: WindowFlight.end(of: Int64(number), pid: pid) ?? bounds,
             bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
         )
     }
@@ -198,16 +189,29 @@ struct LocalTalkObserver: GuideObserving {
         return nil
     }
 
-    private static func captureJPEG(windowID: Int64, bounds: CGRect) async -> Data? {
-        guard CGPreflightScreenCaptureAccess(),
-              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-              let window = content.windows.first(where: { $0.windowID == CGWindowID(windowID) }) else { return nil }
-        let (filter, shape) = WindowCamera.view(of: window, in: content), configuration = shape.configuration
-        // Asked for larger than the display draws it, a window comes out small in the corner of its picture.
-        let scale = min(1, screenshotMaxPoints / CGFloat(max(shape.width, shape.height, 1)))
-        (configuration.width, configuration.height) = (Int(CGFloat(shape.width) * scale), Int(CGFloat(shape.height) * scale))
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { return nil }
-        return ModelImage.jpeg(image, quality: jpegQuality)
+    @concurrent static func addingPicture(to observation: GuideObservation) async -> GuideObservation {
+        guard observation.screenshotData == nil, let pid = observation.processID, let id = observation.windowID,
+              let bounds = observation.windowBounds, !Task.isCancelled, CGPreflightScreenCaptureAccess(),
+              (try? GuideTargetValidator.requireUnprotected(observation)) != nil else { return observation }
+        let window = ScreenWindowTarget(
+            bundleID: observation.snapshot.appBundleID, processID: pid, windowID: id, title: observation.snapshot.windowTitle,
+            x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height
+        )
+        PerfMark.mark("talk.picture_begin")
+        let data: Data? = await within(pictureLimit) {
+            if !WindowCamera.isShareable(window) { await WindowFlight.landed() }
+            guard let camera = try? await WindowCamera.open(window),
+                  let image = await camera.shot(width: Int(Double(screenshotMaxPoints) * bounds.width / max(1, bounds.width, bounds.height))),
+                  !Task.isCancelled else { return nil }
+            return ModelImage.jpeg(WindowEyes.resized(image, longEdge: screenshotMaxPoints), quality: jpegQuality)
+        }
+        guard let data, !Task.isCancelled, WindowCamera.isShareable(window) else {
+            PerfMark.mark("talk.capture_no_screenshot")
+            return observation
+        }
+        PerfMark.mark("talk.picture_ready")
+        return GuideObservation(snapshot: observation.snapshot, processID: pid, windowID: id, windowBounds: bounds,
+                                screenshotData: data, screenshotMIMEType: "image/jpeg", observationID: observation.observationID)
     }
 }
 

@@ -12,13 +12,14 @@ enum ToolApprovalPresenter {
         unattended: Bool = false,
         targetFrame: CGRect? = nil
     ) async -> ToolApproval {
-        guard !Task.isCancelled else { return .denied }
-        if let consentScope,
+        guard ToolContext.mayDispatch else { return .denied }
+        let mayRemember = spec.name != "press.verifyRecipients"
+        if let consentScope, mayRemember,
            spec.tier < .red,
            await consentStore.isGranted(tool: spec.name, threadID: consentScope) {
             return .approvedOnce
         }
-        guard !Task.isCancelled else { return .denied }
+        guard ToolContext.mayDispatch else { return .denied }
 #if DEBUG
         if ProcessInfo.processInfo.environment["PERRY_LAB_AUTO_APPROVE"] == "1", spec.tier < .red {
             AgentTrace.record(.note("approval asked: \(call.name)"))
@@ -28,18 +29,22 @@ enum ToolApprovalPresenter {
         let target = targetValue(call)
         let card = IntentCard(
             title: headline(call, target: target),
-            detail: call.arguments["detail"]?.stringValue,
+            detail: ToolContext.current?.approvalScope?.detail ?? call.arguments["detail"]?.stringValue,
             tier: spec.tier,
             targetSummary: "",
             requiredPhrase: spec.tier >= .red ? (target ?? call.name) : nil,
             approveLabel: "Approve"
         )
+        let request = ToolContext.current
         let approved = await IntentCardPresenter.shared.present(
             card: card,
             isQuiet: unattended,
-            alwaysAllowLabel: consentScope != nil && spec.tier < .red && spec.name != "press.pay" ? "Always approve" : nil,
+            alwaysAllowLabel: mayRemember && consentScope != nil && spec.tier < .red && spec.name != "press.pay" ? "Always approve" : nil,
             onAlwaysAllow: consentScope.map { scope in
-                { Task { try? await consentStore.grantAlways(tool: spec.name, threadID: scope) } }
+                {
+                    guard request?.allowsDispatch != false else { return }
+                    Task { try? await consentStore.grantAlways(tool: spec.name, threadID: scope) }
+                }
             }
         )
         guard approved else { return .denied }
@@ -61,6 +66,7 @@ enum ToolApprovalPresenter {
         case "memory.write": return "Remember this?"
         case "perry.createPerry": return "Make a new helper?"
         case "perry.schedule": return "Schedule this?"
+        case "press.verifyRecipients": return "Send to the recipients shown?"
         case "press.send", "press.pay", "press.remove", "press.goOut": return "Press “\(target ?? "this")”?"
         case "window.look": return "Let Perry use the private page in \(target ?? "this app")?"
         case "terminal.type": return "Let Perry type in \(target ?? "your terminal")?"

@@ -54,6 +54,7 @@ final class VoiceMode {
     private var failures = 0
     private var listensAgainAt = -TimeInterval.infinity
     private var isLocked = false
+    private var pending: Task<Void, Never>?
     private var lineEnds: Task<Void, Never>?
     private var tending: Task<Void, Never>?
     private var spokeAt = -TimeInterval.infinity
@@ -171,8 +172,9 @@ final class VoiceMode {
         input.onHeard = { [weak self] in self?.hear($0, generation: generation) }
         input.onStreamed = input.onHeard
         input.onLevel = { [weak self] time, rms in
-            guard let outcome = endpointer.frame(rms: rms, at: time, generation: generation), outcome == .commit || outcome == .abort else { return }
-            Task { @MainActor in self?.ended(generation: generation) }
+            guard let outcome = endpointer.frame(rms: rms, at: time, generation: generation) else { return }
+            if case .meter = outcome { return }
+            Task { @MainActor in self?.receive(outcome, generation: generation) }
         }
         endpointer.arm(generation: generation, startedAt: ProcessInfo.processInfo.systemUptime, parameters: parameters)
         ear = Ear(input: input, generation: generation)
@@ -193,7 +195,30 @@ final class VoiceMode {
         if failures >= Self.maxFailures { fail(error) }
     }
 
+    private func receive(_ outcome: ClickEndpointer.Outcome, generation: Int) {
+        guard let ear, ear.generation == generation else { return }
+        pending?.cancel()
+        pending = nil
+        switch outcome {
+        case .pending where ear.isTaken:
+            PerfMark.mark("talk.end.pending")
+            pending = Task { [weak self] in
+                guard let target = await self?.talk.pendingTarget(ear.heard), !Task.isCancelled,
+                      let self, self.ear?.generation == generation, self.ear?.heard == ear.heard else { return }
+                show("Click \(target)?", isHearing: true, for: .seconds(2))
+            }
+        case .resumed where ear.isTaken:
+            PerfMark.mark("talk.end.resumed")
+            talk.resumedSpeaking()
+            show(ear.heard, isHearing: true, for: .seconds(3))
+        case .abort, .commit: ended(generation: generation)
+        default: break
+        }
+    }
+
     private func drop() {
+        pending?.cancel()
+        pending = nil
         endpointer.disarm()
         ear?.input.onLevel = nil
         if ear?.isTaken == false { ear?.input.cancel() }
@@ -223,7 +248,9 @@ final class VoiceMode {
         if ear.isTaken { self.ear?.heard = text }
         let said = withoutEcho(text)
         if !said.isEmpty { show(said, isHearing: true, for: .seconds(3)) }
-        _ = endpointer.transcript(text, at: ProcessInfo.processInfo.systemUptime, generation: ear.generation)
+        if let event = endpointer.transcript(text, at: ProcessInfo.processInfo.systemUptime, generation: ear.generation) {
+            receive(event, generation: ear.generation)
+        }
     }
 
     private func take() {
@@ -237,6 +264,9 @@ final class VoiceMode {
     }
 
     private func release() {
+        pending?.cancel()
+        pending = nil
+        endpointer.disarm()
         ear?.input.onLevel = nil
         ear = nil
         talk.keyUp()

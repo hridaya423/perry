@@ -21,7 +21,9 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
     let pid: pid_t
     let role: String
     let label: String?
+    private let owner: AXUIElement?
     private let windowTitle: String?
+    private let document: String?
 
     private init(_ element: AXUIElement, pid: pid_t) {
         AXUIElementSetMessagingTimeout(element, Self.timeout)
@@ -29,7 +31,9 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
         self.pid = pid
         role = AXQuery.string(element, kAXRoleAttribute) ?? ""
         label = Self.label(element, role: role)
-        windowTitle = Self.windowTitle(element)
+        owner = AXQuery.element(element, kAXWindowAttribute)
+        windowTitle = owner.flatMap { AXQuery.string($0, kAXTitleAttribute) }
+        document = owner.flatMap { AXQuery.string($0, kAXDocumentAttribute) }
     }
 
     static func at(_ point: CGPoint, pid: pid_t) -> AXUndoControl? {
@@ -58,7 +62,7 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
 
     /// Web fields and Finder names are excluded: a written value can read back without the page or file changing.
     var isRestorable: Bool {
-        guard isField || isToggle else { return false }
+        guard owner != nil, isField || isToggle else { return false }
         if NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder" { return false }
         if AXQuery.string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return false }
         if let label, PreparedText.isSensitive(label) { return false }
@@ -77,28 +81,29 @@ final class AXUndoControl: AppUndoTarget, @unchecked Sendable {
         return AXQuery.string(element, kAXValueAttribute)
     }
 
-    func currentValue() async -> String? {
-        guard NSRunningApplication(processIdentifier: pid)?.isTerminated == false,
-              AXQuery.string(element, kAXRoleAttribute) == role,
-              Self.label(element, role: role) == label,
-              Self.windowTitle(element) == windowTitle else { return nil }
+    private func liveValue() -> String? {
+        guard NSRunningApplication(processIdentifier: pid)?.isTerminated == false, let owner,
+              let window = AXQuery.element(element, kAXWindowAttribute), CFEqual(window, owner),
+              AXQuery.string(window, kAXTitleAttribute) == windowTitle,
+              AXQuery.string(window, kAXDocumentAttribute) == document,
+              AXQuery.string(element, kAXRoleAttribute) == role, Self.label(element, role: role) == label else { return nil }
         return value()
     }
 
-    func restore(_ value: String) async {
+    func currentValue() async -> String? { liveValue() }
+
+    func restore(_ value: String, ifCurrent expected: String) async -> Bool {
+        guard liveValue()?.utf8.elementsEqual(expected.utf8) == true, ToolContext.mayDispatch else { return false }
         if isToggle {
             InputDispatch.perform(element, kAXPressAction as CFString)
         } else {
             InputDispatch.set(element, kAXValueAttribute as CFString, value as CFString)
         }
+        return true
     }
 
     func isSameControl(as other: any AppUndoTarget) -> Bool {
         (other as? AXUndoControl).map { CFEqual($0.element, element) } ?? false
-    }
-
-    private static func windowTitle(_ element: AXUIElement) -> String? {
-        AXQuery.element(element, kAXWindowAttribute).flatMap { AXQuery.string($0, kAXTitleAttribute) }
     }
 
     private static func label(_ element: AXUIElement, role: String) -> String? {
@@ -288,8 +293,13 @@ struct AppUndoTool: ToolExecutor {
 
     func run(_ call: ToolCall, context: ToolContext) async throws -> ToolResult {
         guard !context.unattended else { return .text(call.id, "Undo needs you here.", isError: true) }
-        let report = await AppUndoEngine.undo(selected, checkContinuation: context.checkContinuation)
+        guard journal.matches(selected) else { throw ScreenError.targetMismatch }
+        let report = await AppUndoEngine.undo(selected) {
+            try await context.checkContinuation()
+            guard context.allowsDispatch, journal.matches(selected) else { throw CancellationError() }
+        }
         journal.remove(report.settled, run: selected.id)
+        if !report.unconfirmed.isEmpty { return .unresolved(call.id, report.message) }
         return .text(call.id, report.message)
     }
 }

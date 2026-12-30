@@ -31,11 +31,12 @@ final class TalkObservationCapture {
                         hint: hint,
                         pointerAXPoint: PointerTraceRecorder.mouseLocationInAXSpace(),
                         targetStore: targetStore
-                    ).observe()
-                    PerfMark.mark("talk.capture_local")
-                    if observation.screenshotData == nil {
-                        PerfMark.mark("talk.capture_no_screenshot")
+                    ).observeElements()
+                    if observation.processID == hint.processID, observation.windowID == hint.windowID,
+                       (try? GuideTargetValidator.requireUnprotected(observation)) != nil {
+                        WindowFeed.follow(hint)
                     }
+                    PerfMark.mark("talk.capture_local")
                     PerfMark.mark("capture.done")
                     return observation
                 } catch {

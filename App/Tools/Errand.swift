@@ -10,6 +10,13 @@ struct Errand: Sendable {
     var done: [String] = []
     var documentWrite: (call: ToolCall, text: String)?
     var typed: [String] = []
+    var fileLookup: FileFinder.Lookup?
+    var copyVersion: Int?
+
+    func checkPaste(_ current: Int) throws {
+        if let copyVersion, copyVersion != current { throw Copied.Lost.replaced }
+    }
+
     /// What was asked about already. Only the model can tell a reworded part from a missed one, so each is asked about once.
     var asked: Set<String> = []
     var answersHeld = 0
@@ -221,7 +228,7 @@ struct Errand: Sendable {
         case .key(let keys): "Pressed \(keys)."
         case .menu(let path): "Chose \(path)."
         case .spot(let spot): [.click, .doubleclick, .tripleclick].contains(spot.action) ? (spot.seen?.point ?? spot.point).map { "Clicked at \(Int($0.x)), \(Int($0.y))." } : nil
-        case .open, .type, .wait, .hold, .sum, .find, .file: nil
+        case .open, .type, .wait, .hold, .sum, .find, .file, .keepText, .pasteText: nil
         }
     }
 

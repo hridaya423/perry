@@ -1,6 +1,7 @@
 import AppKit
 import os
 import PerryBrain
+import PerryCore
 
 /// Chooses the one on-screen control that does a short request, without the full agent.
 /// Any doubt returns nil and the request takes the normal path.
@@ -9,10 +10,11 @@ enum QuickPick {
         let call: ToolCall
         let receipt: String
         /// Nil for an app launch, which needs no window.
-        let preparation: VerifiedAXSession.LocalPreparation?
+        var preparation: VerifiedAXSession.LocalPreparation?
         /// A model picked it. A name the user said outright is certain.
         var isPicked = false
         var browserPlan: BrowserPlan?
+        var target: VerifiedControl? { preparation?.anchor }
 
         /// Opening an app, or a tab, list row or link that only shows something else.
         func isHarmless(for step: String) -> Bool {
@@ -21,6 +23,12 @@ enum QuickPick {
                   case .string(let label) = press[1], case .string(let role) = press[2], !SpokenSteps.isConsequential(label) else { return false }
             return ["AXRadioButton", "AXRow", "AXLink"].contains(role) || (role == "AXButton" && SpokenSteps.movesBetweenScreens(step))
         }
+    }
+
+    enum Blocked: String, Error {
+        case ambiguous = "Several controls have that name. Which one did you mean?"
+        case disabled = "That control is disabled."
+        case changed = "That control changed before I could press it."
     }
 
     enum Answer: Equatable {
@@ -101,7 +109,7 @@ enum QuickPick {
     }
 
     static func named(_ goal: String, labels: [String]) -> Int? {
-        let keys = labels.map(spokenLabel)
+        let keys = labels.map(PreparedText.spokenLabel)
         for wanted in bareNames(goal).map(PreparedText.key) {
             let found = keys.indices.filter { keys[$0] == wanted }
             if !found.isEmpty { return found.count == 1 ? found[0] : nil }
@@ -112,7 +120,7 @@ enum QuickPick {
     /// "Disc" for Disk. Only tabs and list rows, where pressing the wrong one of two similar names does no harm.
     static func pageThatSoundsLike(_ goal: String, in controls: [VerifiedControl]) -> Int? {
         guard let wanted = bareNames(goal).last.flatMap({ sounds(PreparedText.key($0)) }) else { return nil }
-        let alike = controls.indices.filter { sounds(spokenLabel(controls[$0].label)) == wanted }
+        let alike = controls.indices.filter { sounds(PreparedText.spokenLabel(controls[$0].label)) == wanted }
         guard alike.count == 1, ["AXRadioButton", "AXRow"].contains(controls[alike[0]].role),
               !SpokenSteps.isConsequential(controls[alike[0]].label) else { return nil }
         return alike[0]
@@ -148,23 +156,49 @@ enum QuickPick {
         return [said, bare]
     }
 
-    /// Nobody says the ellipsis in "Screen Saver…".
-    private static func spokenLabel(_ label: String) -> String {
-        let text = label.unicodeScalars.contains("\u{2019}") ? label.replacingOccurrences(of: "\u{2019}", with: "'") : label
-        guard text.unicodeScalars.contains("…") || text.contains("...") else { return PreparedText.key(text) }
-        return PreparedText.key(text.replacing(#/(?:\u{2026}|\.\.\.)\s*$/#, with: ""))
+    /// A button in the front window cannot finish a request directed to another app.
+    @concurrent static func namesAnotherApp(_ goal: String, window: ScreenTargetHint) async -> Bool {
+        guard let current = window.bundleID, goal.utf8.count <= maxGoalBytes,
+              let phrase = spokenGoal(goal).firstMatch(of: #/.*\b(?:in|into|using|via) (?:the )?([\p{L}\p{N} -]{2,65}?)(?: app)?$/#)
+        else { return false }
+        let wanted = phrase.1.filter { $0 != " " }
+        return NSWorkspace.shared.runningApplications.contains { app in
+            guard app.activationPolicy == .regular, let id = app.bundleIdentifier, id != current else { return false }
+            return [app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent].contains { name in
+                name?.lowercased().filter { $0 != " " } == wanted
+            }
+        }
     }
 
     /// "Open Safari" names an installed app, so it launches directly and never presses a control that shares the name.
     static func appToLaunch(_ goal: String, installed: @autoclosure () -> [URL]) -> URL? {
-        if goal.hasPrefix("go to "), let browser = AppTools.browser(called: String(goal.dropFirst(6))) { return browser }
-        guard let wanted = appName(in: goal) else { return nil }
+        let words = spokenGoal(goal)
+        let going = words.hasPrefix("go to ")
+        guard let wanted = going ? String(words.dropFirst(6)) : appName(in: goal) else { return nil }
         if let browser = AppTools.browser(called: wanted) { return browser }
+        if going, !wanted.contains(" ") || site(in: goal) != nil || wanted.hasPrefix("the ") { return nil }
         let installed = installed()
         func name(_ url: URL) -> String { OnePartial.answer(.appName(url)) { PreparedText.key(url.deletingPathExtension().lastPathComponent) } }
-        if let exact = installed.first(where: { name($0) == wanted }) ?? installed.first(where: { PreparedText.key(shownName($0)) == wanted }) { return exact }
+        var exact = installed.filter { name($0) == wanted }
+        if exact.isEmpty { exact = installed.filter { PreparedText.key(shownName($0)) == wanted } }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
+        if let app = abbreviatedApp(wanted, in: installed) { return app }
+        guard !going else { return nil }
         let ending = installed.filter { name($0).hasSuffix(" " + wanted) }
         return ending.count == 1 ? ending[0] : nil
+    }
+
+    /// “VS Code” keeps the last word. Initials alone also name documents, tabs and controls.
+    static func abbreviatedApp(_ name: String, in installed: [URL]) -> URL? {
+        let words = name.split(separator: " ")
+        guard words.count >= 2, let prefix = words.first, (2...5).contains(prefix.count),
+              prefix.allSatisfy(\.isLetter), let last = words.last, last.count >= 3 else { return nil }
+        let matches = installed.filter { url in
+            let full = url.deletingPathExtension().lastPathComponent.lowercased().split(separator: " ")
+            return full.count == prefix.count + words.count - 1 && full.dropFirst(prefix.count).elementsEqual(words.dropFirst())
+                && full.prefix(prefix.count).compactMap(\.first).elementsEqual(prefix)
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     private static func appName(in goal: String) -> String? {
@@ -280,8 +314,9 @@ enum QuickPick {
     /// A look-alike or a risky control always goes through the normal path, whoever chose it.
     static func call(for index: Int, in controls: [VerifiedControl]) -> (call: ToolCall, receipt: String)? {
         let control = controls[index]
-        guard !PreparedText.isSensitive(control.label), !spokenLabel(control.label).hasPrefix("don't"),
-              controls.filter({ PreparedText.key($0.label) == PreparedText.key(control.label) }).count == 1 else { return nil }
+        let key = PreparedText.spokenLabel(control.label)
+        guard control.enabled, !key.isEmpty, !PreparedText.isSensitive(control.label), !key.hasPrefix("don't"),
+              !controls.indices.contains(where: { $0 != index && PreparedText.spokenLabel(controls[$0].label) == key }) else { return nil }
         let steps = JSONValue.array([.array([.string("press"), .string(control.label), .string(control.role)])])
         let arguments = JSONValue.object(["steps": steps])
         guard (try? VerifiedPlan(wire: arguments)) != nil else { return nil }
@@ -316,7 +351,13 @@ enum QuickPick {
     /// asked exactly the same thing about exactly the same controls.
     @concurrent static func rehearse(_ heard: String, hint: ScreenTargetHint, provider: (any ModelProvider)?, eyes: (any ModelProvider)?) async {
         guard languageSupported, eligible(heard), let last = spokenGoal(heard).split(separator: " ").last,
-              !leadingWords.contains(String(last)), !opens(heard) else { return }
+              !leadingWords.contains(String(last)), !opens(heard), !(await namesAnotherApp(heard, window: hint)) else { return }
+        if literal(heard) != nil {
+            await SharedLook.take(hint)
+            return
+        }
+        if eyes != nil { await WindowEyes.prepare(hint) }
+        guard !Task.isCancelled else { return }
         if let (glimpse, _) = await WindowEyes.prepared(for: hint) {
             if let eyes { await WindowEyes.rehearse(heard, in: glimpse, provider: eyes) }
             return
@@ -410,6 +451,33 @@ enum QuickPick {
 
     static func opens(_ goal: String) -> Bool { OnePartial.answer(.opens(goal)) { launch(goal) != nil } }
 
+    @concurrent static func explicitDocument(_ goal: String, lookup: FileFinder.Lookup) async -> Choice? {
+        guard languageSupported, !SpokenSteps.takesBack(goal), !PreparedText.isSensitive(goal),
+              let match = goal.wholeMatch(of: #/(?i)(?:please )?open (\S+) (?:in|with) ([\p{L}\p{N} _-]+)\.?/#) else { return nil }
+        let token = String(match.1), app = String(match.2)
+        let reference = lookup.reference
+        guard token.lowercased() == reference.name || reference.path.map({ AppTools.path(token)?.standardizedFileURL.path == $0.path }) == true,
+              let chosen = appToLaunch("open " + app, installed: installedApps()),
+              let id = Bundle(url: chosen)?.bundleIdentifier, !TrustGuard().isAppBlocked(id),
+              !NativeDocumentInput.terminals.contains(id),
+              let file = await lookup.result.value, !lookup.result.isCancelled, !Task.isCancelled else { return nil }
+        return NamedStepsTool.one(.open(reference.name + " in " + app), told: "Opened \(file.url.lastPathComponent) in \(app).")
+    }
+
+    @concurrent static func explicitLaunch(_ goal: String) async -> Choice? {
+        guard let match = goal.lowercased().wholeMatch(of: #/(?:open|launch|switch to) ([\p{L}\p{N} _-]+)\.?/#),
+              languageSupported, eligible(goal), !SpokenSteps.takesBack(goal), !PreparedText.isSecret(goal) else { return nil }
+        let name = String(match.1)
+        let matches = installedApps().filter {
+            $0.deletingPathExtension().lastPathComponent.lowercased() == name || shownName($0).lowercased() == name
+        }
+        guard matches.count == 1, let app = matches.first, let id = Bundle(url: app)?.bundleIdentifier,
+              !TrustGuard().isAppBlocked(id),
+              NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath(),
+              !Task.isCancelled else { return nil }
+        return launch(app, bundleID: id)
+    }
+
     static func launch(_ goal: String, bySound: Bool = false) -> Choice? {
         if let address = address(in: goal) {
             return NamedStepsTool.one(.open(address.absoluteString), told: "Opened \(address.host() ?? address.absoluteString).")
@@ -417,51 +485,108 @@ enum QuickPick {
         guard let app = bySound ? appThatSoundsLike(goal, installed: installedApps()) : appToLaunch(goal, installed: installedApps()), let bundleID = Bundle(url: app)?.bundleIdentifier else {
             return bySound ? nil : site(in: goal).map { NamedStepsTool.one(.open($0.address), told: "Opened \($0.name).") }
         }
-        return Choice(
+        return launch(app, bundleID: bundleID)
+    }
+
+    private static func launch(_ app: URL, bundleID: String) -> Choice {
+        Choice(
             call: ToolCall(id: UUID().uuidString, name: AppTools.launchName, arguments: .object(["name": .string(bundleID)])),
             receipt: "Opened \(shownName(app)).", preparation: nil
         )
     }
 
+    static func literal(_ goal: String) -> String? {
+        guard languageSupported, eligible(goal), namesAControl(goal), !SpokenSteps.takesBack(goal),
+              let match = spokenGoal(goal).wholeMatch(of: #/(?:click|tap|press|hit|choose|select)(?: on)? ([\p{L}\p{N}][\p{L}\p{N} '\-]*)/#),
+              !SpokenSteps.isConsequential(String(match.1)) else { return nil }
+        return PreparedText.spokenLabel(String(match.1))
+    }
+
+    /// Keep the control seen during speech. Re-resolving its name at release can hit a replacement.
+    @concurrent static func requested(
+        _ transcript: String, prepared: VerifiedPlanCompiler.Compiled?, hint: ScreenTargetHint,
+        glimpse: Task<VerifiedAXSession.QuickView, Never>, runID: UUID
+    ) async -> Choice? {
+        guard let app = hint.bundleID, !AppTools.isBrowser(app), !Task.isCancelled,
+              !(await namesAnotherApp(transcript, window: hint)) else { return nil }
+        if let name = literal(transcript) {
+            let view = await glimpse.value
+            return await exact(name, in: view, runID: runID)
+        }
+        if let command = VerifiedPlanCompiler.compile(transcript, reusing: prepared), command.intent.edits.isEmpty,
+           let click = command.intent.click,
+           case .controls(let controls, let session, let window, false) = await glimpse.value,
+           command.intent.isReady(in: controls, spokenLabels: true),
+           let button = controls.first(where: { $0.matches(click.button, spoken: true) }),
+           !PreparedText.isSensitive(button.label), !SpokenSteps.isConsequential(button.label),
+           !Task.isCancelled, !(await session.isPartial), !(await session.isWorking) {
+            return .init(call: command.call, receipt: command.receipt, preparation: .init(
+                window: window, session: session, callID: command.call.id, values: [:], anchor: button
+            ))
+        }
+        let step = spokenGoal(transcript)
+        guard SpokenSteps.movesBetweenScreens(step), languageSupported, eligible(step),
+              !SpokenSteps.takesBack(step), !SpokenSteps(step).pointsAtSomething, !SpokenSteps.isConsequential(step),
+              !opens(step) else { return nil }
+        let view = await glimpse.value
+        guard case .controls(let controls, _, _, false) = view,
+              let index = named(step, in: controls),
+              let choice = await exact(PreparedText.spokenLabel(controls[index].label), in: view, runID: runID),
+              choice.isHarmless(for: step),
+              MenuCommand.meant(step, app: appName(app), in: await MenuCommand.entries(hint.processID)) == nil,
+              !Task.isCancelled else { return nil }
+        return choice
+    }
+
+    static func exact(_ name: String, in view: VerifiedAXSession.QuickView, runID: UUID) async -> Choice? {
+        guard case .controls(let controls, let session, let window, false) = view,
+              let index = controls.firstIndex(where: { PreparedText.spokenLabel($0.label) == name }),
+              VerifiedPlan.pressableRoles.contains(controls[index].role),
+              !SpokenSteps.isConsequential(controls[index].label),
+              !(await session.isPartial), !(await session.isWorking), !Task.isCancelled,
+              let match = choice(index, in: controls, window: window, session: session, anchor: controls[index]) else { return nil }
+        PerfMark.write("quick.named", runID: runID)
+        return match
+    }
+
     static func choose(
         _ goal: String, hint: ScreenTargetHint, runID: UUID, provider: (any ModelProvider)?, eyes: (any ModelProvider)? = nil
     ) async -> Choice? {
+        guard !(await namesAnotherApp(goal, window: hint)) else { return nil }
         PerfMark.mark("quick.begin", runID: runID)
         let controls: [VerifiedControl], everything: [VerifiedControl], session: VerifiedAXSession, window: ScreenWindowTarget, isDialog: Bool
         let asked = ContinuousClock.now
-        if let (glimpse, session) = await WindowEyes.prepared(for: hint) {
+        let name = literal(goal)
+        if name == nil, let (glimpse, session) = await WindowEyes.prepared(for: hint) {
             PerfMark.write("eyes.prepared", runID: runID)
-            return await seen(goal, in: glimpse, checked: asked, session: session, runID: runID, eyes: eyes)
+            if let choice = await seen(goal, in: glimpse, checked: asked, session: session, runID: runID, eyes: eyes) {
+                return choice
+            }
         }
-        async let early = WindowEyes.frontGlimpse(hint)
-        switch await SharedLook.open(hint, runID: runID) {
+        let early = name == nil ? Task { await WindowEyes.frontGlimpse(hint) } : nil
+        defer { early?.cancel() }
+        let view = await SharedLook.open(hint, runID: runID)
+        switch view {
         case .unavailable:
             return nil
         case .unreadable(let session, let window, let isEmpty):
-            return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: isEmpty ? eyes : nil)
+            return await seen(goal, session: session, window: window, early: await early?.value, runID: runID, eyes: isEmpty ? eyes : nil)
         case .controls(let found, let itsSession, let itsWindow, let dialog):
             (everything, controls, session, window, isDialog) = (found, pressable(found), itsSession, itsWindow, dialog)
         }
         PerfMark.write("quick.controls", runID: runID)
         guard !Task.isCancelled else { return nil }
+        if let name, !isDialog {
+            guard !(await session.isPartial), !(await session.isWorking) else { return nil }
+            if everything.contains(where: { PreparedText.spokenLabel($0.label) == name }) {
+                return await exact(name, in: view, runID: runID)
+            }
+        }
         let isBlind = !isDialog && isBlind(everything, in: window)
         WindowEyes.remember(window.bundleID, isBlind: isBlind)
-        if isBlind { return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: eyes) }
+        if isBlind { return await seen(goal, session: session, window: window, early: await early?.value, runID: runID, eyes: eyes) }
         guard !controls.isEmpty else { return nil }
-        if controls.count > maxControls {
-            guard !isDialog, !(await session.isPartial), !(await session.isWorking),
-                  namesAControl(goal), eligible(goal), !SpokenSteps.takesBack(goal),
-                  let match = goal.lowercased().wholeMatch(of: #/(?:click|tap|press|hit|choose|select) (.+)/#) else { return nil }
-            let name = String(match.1)
-            let key = spokenLabel(name)
-            // Disabled controls can share the name even though they cannot be pressed.
-            guard !key.isEmpty, !SpokenSteps.isConsequential(name),
-                  let index = controls.firstIndex(where: { $0.label.lowercased() == name }),
-                  everything.count(where: { VerifiedPlan.pressableRoles.contains($0.role) && spokenLabel($0.label) == key }) == 1,
-                  !Task.isCancelled else { return nil }
-            PerfMark.write("quick.named", runID: runID)
-            return choice(index, in: controls, window: window, session: session)
-        }
+        guard controls.count <= maxControls else { return nil }
         // A dialog's OK can confirm anything, so the user must name the button and the text must be harmless.
         guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }) else {
             PerfMark.write("quick.dialog_refused", runID: runID)
@@ -481,7 +606,7 @@ enum QuickPick {
             guard case .control(let picked) = await ask(provider, goal: goal, controls: controls) else {
                 PerfMark.write("quick.declined", runID: runID)
                 guard describesNothing(everything, in: window) else { return nil }
-                return await seen(goal, session: session, window: window, early: await early, runID: runID, eyes: eyes)
+                return await seen(goal, session: session, window: window, early: await early?.value, runID: runID, eyes: eyes)
             }
             (index, isPicked) = (picked, true)
             PerfMark.write("quick.picked", runID: runID)
@@ -508,9 +633,14 @@ enum QuickPick {
         return choice(index, in: controls, window: window, session: session)
     }
 
-    private static func choice(_ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession) -> Choice? {
+    private static func choice(
+        _ index: Int, in controls: [VerifiedControl], window: ScreenWindowTarget, session: VerifiedAXSession,
+        anchor: VerifiedControl? = nil
+    ) -> Choice? {
         guard let (call, receipt) = call(for: index, in: controls) else { return nil }
-        return Choice(call: call, receipt: receipt, preparation: .init(window: window, session: session, callID: call.id, values: [:]))
+        return Choice(call: call, receipt: receipt, preparation: .init(
+            window: window, session: session, callID: call.id, values: [:], anchor: anchor
+        ))
     }
 
     enum NameSearch {
@@ -529,11 +659,19 @@ enum QuickPick {
     private static let looks = EarlyAnswers<Look, NameSearch>()
 
     /// Finds the control while the user is still saying its name. Pressing it checks that it hasn't changed since.
-    @concurrent static func lookFor(_ step: String, hint: ScreenTargetHint) async {
-        guard languageSupported, bareNames(step).last?.isEmpty == false, launch(step) == nil else { return }
+    @concurrent static func lookFor(_ step: String, hint: ScreenTargetHint) async -> VerifiedControl? {
+        if let name = literal(step) {
+            guard let choice = await SharedLook.named(name, hint: hint, runID: UUID()),
+                  let preparation = choice.preparation, let control = choice.target,
+                  preparation.window.frame.contains(control.frame),
+                  await preparation.session.canReuse(hint, within: .seconds(3)) else { return nil }
+            return control
+        }
+        guard languageSupported, bareNames(step).last?.isEmpty == false, launch(step) == nil else { return nil }
         await SharedLook.take(hint)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return nil }
         await looks.ask(Look(goal: step, hint: hint)) { await search(step, hint: hint, runID: UUID()) }
+        return nil
     }
 
     /// The control with exactly this name. Never asks a model and never takes a picture.
@@ -560,7 +698,8 @@ enum QuickPick {
             return .unreadable
         }
         let controls = pressable(everything)
-        guard !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }),
+        guard !(await session.isPartial), !(await session.isWorking),
+              !isDialog || !everything.contains(where: { PreparedText.isSensitive($0.label) }),
               let index = named(goal, in: controls) ?? pageThatSoundsLike(goal, in: controls) ?? viewDescribed(goal, in: controls), let choice = choice(index, in: controls, window: window, session: session) else { return .missing(isLoading: await session.isLoadingPage(), session: session) }
         PerfMark.write("quick.named", runID: runID)
         return .found(choice)
@@ -589,7 +728,10 @@ enum QuickPick {
     private static func seen(
         _ goal: String, in glimpse: WindowEyes.Glimpse, checked: ContinuousClock.Instant, session: VerifiedAXSession, runID: UUID, eyes: (any ModelProvider)?
     ) async -> Choice? {
-        guard let target = await WindowEyes.target(goal, in: glimpse, checked: checked, runID: runID, provider: eyes), !Task.isCancelled else { return nil }
+        guard let target = await WindowEyes.target(goal, in: glimpse, checked: checked, runID: runID, provider: eyes), !Task.isCancelled else {
+            if !Task.isCancelled { WindowEyes.discard(glimpse) }
+            return nil
+        }
         let steps = JSONValue.array([.array([.string("press"), .string(target.label), .string("AXButton")])])
         let arguments = JSONValue.object(["steps": steps])
         guard (try? VerifiedPlan(wire: arguments)) != nil else { return nil }

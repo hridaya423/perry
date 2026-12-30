@@ -61,6 +61,10 @@ public struct EndOfTurnDetector: Sendable {
     private var transcript = ""
     private var silenceProgress = 0.0
     private var pendingAnnounced = false
+    public private(set) var isUnfinished = false
+    private var pause: TimeInterval?
+    private var secondsPerWord: TimeInterval?
+    private var wordCount = 0
 
     public init(startedAt: TimeInterval, noiseFloor: Double? = nil, parameters: Parameters = Parameters()) {
         self.startedAt = startedAt
@@ -70,28 +74,40 @@ public struct EndOfTurnDetector: Sendable {
 
     public var isPending: Bool { pendingAnnounced }
 
-    public var isUnfinished: Bool {
-        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let last = text.split(whereSeparator: \.isWhitespace).last else { return false }
-        let word = last.lowercased().trimmingCharacters(in: .punctuationCharacters)
-        let terminated = text.hasSuffix(".") || text.hasSuffix("?") || text.hasSuffix("!")
-        return text.hasSuffix(",") || text.hasSuffix("-") || text.hasSuffix("\u{2014}") || text.hasSuffix("\u{2026}")
-            || text.hasSuffix("..") || (!terminated && Self.continuationWords.contains(word))
+    public var requiredSilence: TimeInterval {
+        min((pause ?? parameters.baseSilence) + parameters.widening * Double(widenings), parameters.hardCap)
     }
 
-    public var requiredSilence: TimeInterval {
-        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    private mutating func updatePause(_ text: String, at time: TimeInterval) {
         let words = text.split(whereSeparator: \.isWhitespace)
-        let ended = text.hasSuffix(".") || text.hasSuffix("?") || text.hasSuffix("!")
-        let base: TimeInterval
-        if isUnfinished {
-            base = parameters.continuationSilence
-        } else if ended {
-            base = words.count >= 4 ? parameters.clearEndSilence : parameters.baseSilence
-        } else {
-            base = text.isEmpty ? parameters.baseSilence : parameters.unpunctuatedSilence
+        if let changed = wordsChangedAt, words.count > wordCount, text.hasPrefix(transcript + " ") {
+            let interval = (time - changed) / Double(words.count - wordCount)
+            if (0.1...0.8).contains(interval) {
+                secondsPerWord = secondsPerWord.map { ($0 + interval) / 2 } ?? interval
+            }
+        } else if !text.hasPrefix(transcript) {
+            secondsPerWord = nil
         }
-        return min(base + parameters.widening * Double(widenings), parameters.hardCap)
+        wordCount = words.count
+        let last = words.last?.lowercased().trimmingCharacters(in: .punctuationCharacters) ?? ""
+        let ended = text.hasSuffix(".") || text.hasSuffix("?") || text.hasSuffix("!")
+        let trailing = Self.continuationWords.contains(last)
+        isUnfinished = text.hasSuffix(",") || text.hasSuffix("-") || text.hasSuffix("\u{2014}") || text.hasSuffix("\u{2026}")
+            || text.hasSuffix("..") || (!ended && trailing)
+        if isUnfinished {
+            pause = parameters.continuationSilence
+        } else if !ended {
+            pause = parameters.unpunctuatedSilence
+        } else if words.count < 4 {
+            pause = parameters.baseSilence
+        } else if text.hasSuffix("?"), !trailing, let pace = secondsPerWord, widenings == 0,
+                  let first = words.first?.lowercased(), ["what", "where", "when", "who", "why", "how"].contains(first),
+                  !text.contains(where: \.isNumber),
+                  !words.contains(where: { ["and", "or", "no", "not", "wait", "actually", "instead"].contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters)) }) {
+            pause = min(parameters.clearEndSilence, max(0.32, pace * 1.8))
+        } else {
+            pause = parameters.clearEndSilence
+        }
     }
 
     public mutating func frame(at t: TimeInterval, rms: Double) -> Event? {
@@ -138,15 +154,21 @@ public struct EndOfTurnDetector: Sendable {
     }
 
     public mutating func transcript(at t: TimeInterval, text: String, lastWordEnd: TimeInterval) -> Event? {
-        guard !finished, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finished, !text.isEmpty else { return nil }
         let changed = text != transcript
-        transcript = text
-        if changed { wordsChangedAt = t }
+        if changed {
+            updatePause(text, at: t)
+            transcript = text
+            wordsChangedAt = t
+        }
         if lastWordEnd > self.lastWordEnd {
             self.lastWordEnd = lastWordEnd
         }
         guard speaking else { return startSpeech(at: t) }
         if changed, pendingAnnounced {
+            self.lastWordEnd = max(self.lastWordEnd, t)
+            silenceProgress = 0
             pendingAnnounced = false
             return .resumed
         }

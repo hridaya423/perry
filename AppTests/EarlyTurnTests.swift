@@ -34,7 +34,10 @@ final class EarlyTurnTests: XCTestCase {
     }
 
     private func run(_ coordinator: AgentCoordinator, _ goal: String, in thread: UUID, unreadableWindow: Int64? = nil) async -> String {
-        var spatial = AgentCoordinator.SpatialContext(observation: observation, bindings: [], skill: nil)
+        let elements = GuideObservation(snapshot: observation.snapshot, processID: observation.processID,
+                                        windowID: observation.windowID, observationID: observation.observationID)
+        var spatial = AgentCoordinator.SpatialContext(observation: elements, bindings: [], skill: nil)
+        spatial.picture = { [observation] _ in observation }
         if let unreadableWindow {
             var front = spatial.target
             front.windowID = unreadableWindow

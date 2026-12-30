@@ -1,50 +1,19 @@
 import Foundation
 
 /// Updates the three Open XML indexes and one worksheet in a private copy.
-/// The archive is never extracted. Only known part names can reach unzip.
 struct Workbook {
-    private let directory: URL
-    private let archive: URL
+    private let archive: WorkbookArchive
     private static let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     private static let relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private static let unsupported = WorkspaceFileError("Use an ordinary .xlsx workbook and a rectangular sheet of plain text and numbers.")
     private static let limit = LocalWorkspaceFiles.maximumWriteBytes
 
-    init(directory: URL, bytes: Data) throws {
-        self.directory = directory
-        archive = directory.appendingPathComponent("book.xlsx")
-        try bytes.write(to: archive, options: .withoutOverwriting)
-    }
-
-    private func run(_ program: String, _ arguments: [String]) throws -> Data {
-        try ToolContext.requireDispatch()
-        let task = Process(), pipe = Pipe()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/" + program)
-        task.currentDirectoryURL = directory
-        task.environment = ["LC_ALL": "C"]
-        task.arguments = arguments
-        task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        task.standardInput = FileHandle.nullDevice
-        try task.run()
-        defer { if task.isRunning { task.terminate() } }
-        var bytes = Data()
-        while let chunk = try pipe.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-            try ToolContext.requireDispatch()
-            guard bytes.count + chunk.count <= Self.limit else { throw Self.unsupported }
-            bytes.append(chunk)
-        }
-        task.waitUntilExit()
-        guard task.terminationStatus == 0 else { throw Self.unsupported }
-        return bytes
-    }
-
-    private func part(_ path: String) throws -> Data {
-        try run("unzip", ["-p", archive.path, path.replacingOccurrences(of: "[", with: "\\[")])
+    init(bytes: Data) throws {
+        archive = try WorkbookArchive(bytes)
     }
 
     private func xml(_ path: String) throws -> XMLDocument {
-        let bytes = try part(path)
+        let bytes = try archive.read(path)
         guard let text = String(data: bytes, encoding: .utf8), !text.contains("<!DOCTYPE"), !text.contains("\0") else {
             throw Self.unsupported
         }
@@ -95,10 +64,11 @@ struct Workbook {
               !sheet.contains(where: { "[]:*?/\\'".contains($0) }), !sheet.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw WorkspaceFileError("Choose a valid new sheet name.")
         }
-        let names = String(decoding: try run("unzip", ["-Z1", archive.path]), as: UTF8.self).split(separator: "\n").map(String.init)
-        let parts = Set(names)
-        guard parts.count == names.count, parts.count < 4096,
-              !parts.contains(where: { $0.hasPrefix("_xmlsignatures/") || $0.contains("vbaProject") }) else { throw Self.unsupported }
+        let parts = archive.names
+        guard !parts.contains(where: {
+            let name = $0.lowercased()
+            return name.hasPrefix("_xmlsignatures/") || name.contains("vbaproject")
+        }) else { throw Self.unsupported }
         let book = "xl/workbook.xml", links = "xl/_rels/workbook.xml.rels", types = "[Content_Types].xml"
         let workbook = try xml(book), references = try xml(links), content = try xml(types)
         guard let root = workbook.rootElement(), root.elements(forName: "workbookProtection").isEmpty,
@@ -121,7 +91,7 @@ struct Workbook {
         guard ids.count == entries.count, let last = ids.max(), last > 0, last < 1_000_000 else { throw Self.unsupported }
         let newID = last + 1, link = "rPerry" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let output = "xl/worksheets/sheet\(newID).xml"
-        guard !parts.contains(output) else { throw Self.unsupported }
+        guard !parts.contains(where: { $0.lowercased() == output }) else { throw Self.unsupported }
         let item = XMLElement(name: "sheet")
         item.addNamespace(XMLNode.namespace(withName: "r", stringValue: Self.relationships) as! XMLNode)
         item.setAttributesWith(["name": sheet, "sheetId": String(newID), "r:id": link])
@@ -148,19 +118,14 @@ struct Workbook {
             data.addChild(row)
         }
         let updates = [book: workbook.xmlData, links: references.xmlData, types: content.xmlData, output: XMLDocument(rootElement: outputSheet).xmlData]
-        for (name, data) in updates {
-            let file = directory.appendingPathComponent(name)
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: file, options: .withoutOverwriting)
-        }
-        _ = try run("zip", ["-q", archive.path] + updates.keys.sorted())
-        for (name, bytes) in updates where try part(name) != bytes { throw Self.unsupported }
-        guard try table(output, parts: parts).0 == rows,
-              try xml(book).rootElement()?.elements(forName: "sheets").first?.elements(forName: "sheet").last?.attributes?.first(where: { $0.localName == "id" })?.stringValue == link,
-              try xml(links).rootElement()?.elements(forName: "Relationship").last?.attr("Id") == link,
-              try xml(types).rootElement()?.elements(forName: "Override").last?.attr("PartName") == "/" + output,
-              let data = LocalWorkspaceFiles.stableSnapshot(of: archive) else { throw Self.unsupported }
-        return (data, chosen.count - 1)
+        let result = try archive.replacing(updates)
+        let checked = try Workbook(bytes: result)
+        for (name, bytes) in updates where try checked.archive.read(name) != bytes { throw Self.unsupported }
+        guard try checked.table(output, parts: parts).0 == rows,
+              try checked.xml(book).rootElement()?.elements(forName: "sheets").first?.elements(forName: "sheet").last?.attributes?.first(where: { $0.localName == "id" })?.stringValue == link,
+              try checked.xml(links).rootElement()?.elements(forName: "Relationship").last?.attr("Id") == link,
+              try checked.xml(types).rootElement()?.elements(forName: "Override").last?.attr("PartName") == "/" + output else { throw Self.unsupported }
+        return (result, chosen.count - 1)
     }
 }
 

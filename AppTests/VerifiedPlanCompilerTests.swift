@@ -7,6 +7,8 @@ import XCTest
 
 final class VerifiedPlanCompilerTests: XCTestCase {
     private let accepted: [(goal: String, steps: [[String]], receipt: String)] = [
+        ("Change City from Rome to Oslo", [["set", "City", "Rome", "Oslo"]], "Set one field."),
+        ("Set City to Oslo and Region to West", [["fill", "City", "Oslo"], ["fill", "Region", "West"]], "Set 2 fields."),
         ("Set City to Oslo", [["fill", "City", "Oslo"]], "Set one field."),
         ("set the City field to Oslo.", [["fill", "City", "Oslo"]], "Set one field."),
         (#"Set "First name" to "Ada Lovelace""#, [["fill", "First name", "Ada Lovelace"]], "Set one field."),
@@ -45,6 +47,7 @@ final class VerifiedPlanCompilerTests: XCTestCase {
         let refused: [String] = [
             "", "   ", "Set", "Set City", "Set City to", "Set to Oslo", "Set City Oslo",
             "Set City to Oslo and click Overview and wait for Details",
+            "Set City to Oslo and send to Bob", "Change City to Oslo and City to Rome", "Change Password to oslo",
             "Set City to Oslo if the form is empty", "Set City to Oslo unless it is Rome", "Set City to Oslo please",
             "Set City to Oslo Norway", "Set City to Oslo then Region to East", "Please set City to Oslo",
             "Don't set City to Oslo", "Never set City to Oslo", "Set City to Oslo?", "Set City to Oslo!",
@@ -213,6 +216,51 @@ final class LocalPlanControlTests: XCTestCase {
         XCTAssertEqual(events.last, .finished(.interrupted))
         XCTAssertEqual(rig.counter.value, 0)
         XCTAssertTrue(rig.provider.requests.isEmpty)
+    }
+
+    func testAnUnconfirmedWriteCannotBeRepeatedOrReportedAsDone() async throws {
+        let rig = try make { _ in
+            throw VerifiedPlanError(reason: .readbackMismatch, step: 0, verified: 0, possibleSideEffect: true, detail: nil)
+        }
+        let events = await start(rig.loop, rig.compiled).value
+        XCTAssertEqual(rig.counter.value, 1)
+        XCTAssertTrue(rig.provider.requests.isEmpty)
+        guard case .finished(.failed) = events.last else { return XCTFail("The write is still unconfirmed") }
+    }
+
+    func testCorrectionReleasesAQueuedPlanBeforeTheOtherAppFinishes() async throws {
+        let workers = ScreenWorkerService()
+        let app: Set<BackgroundTaskResource> = [.application("com.example.Editor")]
+        let busy = expectation(description: "The other task owns the editor")
+        let other = Task {
+            try await workers.withWorker(scope: .background, resources: app) { _ in
+                busy.fulfill()
+                try await Task.sleep(for: .seconds(3))
+            }
+        }
+        defer { other.cancel() }
+        await fulfillment(of: [busy], timeout: 0.5)
+        let entered = expectation(description: "Perry is trying to use the editor")
+        let stopped = expectation(description: "The correction took effect while the editor was busy")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let rig = try make { call in
+            entered.fulfill()
+            defer { stopped.fulfill() }
+            try await workers.withWorker(scope: .interactive, resources: app, wait: true) { _ in
+                try Data("superseded".utf8).write(to: file)
+            }
+            return .text(call.id, "ok")
+        }
+        let task = start(rig.loop, rig.compiled)
+        await fulfillment(of: [entered], timeout: 0.5)
+        await rig.loop.steer("Leave the editor alone")
+        let status = await XCTWaiter.fulfillment(of: [stopped], timeout: 0.5)
+        other.cancel()
+        _ = await other.result
+        _ = await task.value
+        XCTAssertEqual(status, .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testStopDuringTheCallIsNeverReportedAsCompleted() async throws {

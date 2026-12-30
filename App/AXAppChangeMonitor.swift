@@ -5,7 +5,11 @@ final class AXAppChangeMonitor: @unchecked Sendable {
     /// What a notification is handed. It can arrive while the monitor is being freed on another thread.
     private final class Address: @unchecked Sendable {
         private(set) weak var monitor: AXAppChangeMonitor?
-        init(_ monitor: AXAppChangeMonitor) { self.monitor = monitor }
+        let pid: pid_t
+        init(_ monitor: AXAppChangeMonitor, pid: pid_t) {
+            self.monitor = monitor
+            self.pid = pid
+        }
     }
 
     private struct State {
@@ -29,6 +33,9 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         kAXWindowCreatedNotification,
     ]
 
+    static let windows = [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification]
+    static let lists = notifications + [kAXRowCountChangedNotification, kAXSelectedRowsChangedNotification, kAXLayoutChangedNotification]
+
     deinit { tearDownObserver() }
 
     func waitForChange(pid: pid_t, within: Duration) async -> Bool {
@@ -42,8 +49,8 @@ final class AXAppChangeMonitor: @unchecked Sendable {
     var changeCount: Int { changes.revision }
 
     /// Each notification name costs one cross-process call.
-    func arm(pid: pid_t, notifications: [String] = AXAppChangeMonitor.notifications) -> Int? {
-        guard ensureObserver(pid: pid, messagingTimeout: 0.25, names: notifications) else { return nil }
+    func arm(pid: pid_t, notifications: [String] = AXAppChangeMonitor.notifications, timeout: Float = 0.25) -> Int? {
+        guard ensureObserver(pid: pid, messagingTimeout: timeout, names: notifications) else { return nil }
         return changeCount
     }
 
@@ -66,10 +73,12 @@ final class AXAppChangeMonitor: @unchecked Sendable {
         tearDownObserverLocked()
         guard AXIsProcessTrusted() else { return false }
         var observer: AXObserver?
-        let address = Address(self), refcon = Unmanaged.passUnretained(address).toOpaque()
+        let address = Address(self, pid: pid), refcon = Unmanaged.passUnretained(address).toOpaque()
         guard AXObserverCreate(pid, { _, _, _, refcon in
             guard let refcon else { return }
-            Unmanaged<Address>.fromOpaque(refcon).takeUnretainedValue().monitor?.noteSignal()
+            let address = Unmanaged<Address>.fromOpaque(refcon).takeUnretainedValue()
+            WindowRevision.changed(pid: address.pid)
+            address.monitor?.noteSignal()
         }, &observer) == .success, let observer else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)

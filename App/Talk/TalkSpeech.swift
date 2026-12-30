@@ -11,7 +11,7 @@ protocol TalkSpeechInput: AnyObject {
     func start() async throws
     func finalize() async -> (transcript: String, words: [SpokenWord])
     func cancel()
-    func drainAfterRelease() async throws
+    func drainAfterRelease(whileWaiting: () -> Void) async throws
     func prepare()
     var needsLabels: Bool { get }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { get }
@@ -29,7 +29,7 @@ protocol TalkSpeechInput: AnyObject {
 
 extension TalkSpeechInput {
     func startIfReady() throws -> Bool { false }
-    func drainAfterRelease() async throws { try await Task.sleep(for: .milliseconds(250)) }
+    func drainAfterRelease(whileWaiting: () -> Void) async throws { try await Task.sleep(for: .milliseconds(250)) }
     func prepare() {}
     var needsLabels: Bool { false }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { nil }
@@ -142,14 +142,19 @@ struct SpeechReleaseTail {
     }
 
     func receivedQuiet(after release: TimeInterval, now: TimeInterval, agreedClick: Bool = false) -> Bool {
-        guard let lastBuffer, let lastVoice, lastVoice <= release, lastBuffer >= release,
+        guard let lastBuffer, let lastVoice, lastVoice <= release, lastBuffer >= release + 0.020,
               (0...0.04).contains(now - lastBuffer) else { return false }
         if agreedClick, let consecutiveQuiet, consecutiveQuiet >= 4, now - lastBuffer <= 0.012,
-           lastBuffer >= release + 0.020, lastBuffer >= lastVoice + 0.024 { return true }
+           lastBuffer >= lastVoice + 0.024 { return true }
         return lastBuffer >= lastVoice + 0.04
     }
 
     var quiet: Double { level.quiet }
+
+    func canPrepare(after release: TimeInterval) -> Bool {
+        guard let lastBuffer, let lastVoice else { return false }
+        return lastVoice <= release && lastBuffer >= release && hasPredictivePause
+    }
 
     var hasPredictivePause: Bool {
         guard let lastBuffer, let lastVoice else { return false }
@@ -218,7 +223,7 @@ struct SpeechPlanPreparation {
         case "click", "tap":
             anticipatingClick = true
             candidate = VerifiedPlanCompiler.compile(goal)
-        case "set": candidate = VerifiedPlanCompiler.compile(goal)
+        case "set", "change": candidate = VerifiedPlanCompiler.compile(goal)
         default: break
         }
     }
@@ -242,27 +247,18 @@ final class SFSpeechInput: TalkSpeechInput {
     }
     private lazy var dictation: DictationController = {
         let controller = DictationController(
-            onTranscript: { [weak self] transcript in
-                Task { @MainActor in self?.finish(transcript: transcript, confirmed: true) }
-            },
-            onUnconfirmed: { [weak self] transcript in
-                Task { @MainActor in self?.finish(transcript: transcript) }
-            },
-            onPartial: { [weak self] transcript in
-                Task { @MainActor in self?.receivePartial(transcript) }
-            },
+            onTranscript: { [weak self] in self?.finish(transcript: $0, confirmed: true) },
+            onUnconfirmed: { [weak self] in self?.finish(transcript: $0) },
+            onPartial: { [weak self] in self?.receivePartial($0) },
             onLevel: { [tail, levels] time, rms in
                 tail.withLock { $0.record(time: time, rms: rms) }
                 levels.withLock { $0 }?(time, rms)
             },
-            onFailure: { [weak self] _ in
-                Task { @MainActor in self?.finish(transcript: nil) }
-            },
-            onWords: { [weak self] words in
-                Task { @MainActor [weak self] in self?.latestWords = words }
-            }
+            onFailure: { [weak self] _ in self?.finish(transcript: nil) },
+            onWords: { [weak self] in self?.latestWords = $0 }
         )
         controller.fastResults = true
+        controller.onDrainingFinal = { [tail] in tail.withLock { _ = $0.updates?.yield() } }
         controller.onStreamed = { [weak self] in self?.receiveStreamed($0) }
         return controller
     }()
@@ -276,7 +272,7 @@ final class SFSpeechInput: TalkSpeechInput {
     private var latestTranscript = ""
     private var settled = false
     private var recording = false
-    private var abandoned = false
+    private var permissionRequest: UUID?
     private var finalization: CheckedContinuation<Void, Never>?
 
     func warmUp() {
@@ -312,15 +308,17 @@ final class SFSpeechInput: TalkSpeechInput {
         latestWords = []
         latestTranscript = ""
         settled = false
-        abandoned = false
-        guard await DictationController.ensurePermission() else {
-            throw DictationController.DictationError.permissionDenied
-        }
-        guard !abandoned else { return }
+        let request = UUID()
+        permissionRequest = request
+        let granted = await DictationController.ensurePermission()
+        guard permissionRequest == request else { return }
+        permissionRequest = nil
+        guard granted else { throw DictationController.DictationError.permissionDenied }
         try begin()
     }
 
     private func resetTurn() {
+        permissionRequest = nil
         checkedPartial = nil
         latestWords = []
         latestTranscript = ""
@@ -340,11 +338,11 @@ final class SFSpeechInput: TalkSpeechInput {
     func finalize() async -> (transcript: String, words: [SpokenWord]) {
         guard !settled else { return (latestTranscript, latestWords) }
         guard recording else {
-            abandoned = true
+            permissionRequest = nil
             finish(transcript: nil, confirmed: false)
             return (latestTranscript, latestWords)
         }
-        dictation.finish(checkedPartial: checkedPartial, interruptOnResumption: plan.anticipatingClick) {
+        dictation.finish(checkedPartial: checkedPartial, interruptOnResumption: true) {
             latestTranscript = ""
             latestWords = []
             plan = SpeechPlanPreparation()
@@ -367,7 +365,7 @@ final class SFSpeechInput: TalkSpeechInput {
         dictation.prepare()
     }
 
-    func drainAfterRelease() async throws {
+    func drainAfterRelease(whileWaiting: () -> Void) async throws {
         let clock = ContinuousClock()
         let start = clock.now
         let release = AVAudioTime.seconds(forHostTime: mach_absolute_time())
@@ -386,12 +384,17 @@ final class SFSpeechInput: TalkSpeechInput {
             let overlapping = dictation.beginRelease()
             let stream = overlapping && latency <= 0.012 && (plan.anticipatingClick || initiallyEmpty)
                 ? dictation.drainingStream : nil
-            guard !risky, stream != nil || !initiallyEmpty else {
+            guard !risky, overlapping || !initiallyEmpty else {
                 try await clock.sleep(until: deadline, tolerance: .zero)
                 return
             }
             let (updates, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             tail.withLock { $0.updates = signal }
+            defer {
+                tail.withLock { $0.updates = nil }
+                signal.finish()
+            }
+            signal.yield()
             var decoded: String?
             let decoder = stream.map { stream in
                 Task { @MainActor in
@@ -400,30 +403,37 @@ final class SFSpeechInput: TalkSpeechInput {
                     signal.yield()
                 }
             }
-            defer {
-                decoder?.cancel()
-                tail.withLock { $0.updates = nil }
-                signal.finish()
-            }
+            defer { decoder?.cancel() }
             let timeout = Task {
                 try await clock.sleep(until: deadline, tolerance: .zero)
                 signal.finish()
             }
             defer { timeout.cancel() }
+            var prepared = false
             for await _ in updates {
-                guard !latestTranscript.isEmpty, overlapping || plan.anticipatingClick else { continue }
+                if !prepared, !Task.isCancelled, tail.withLock({ $0.canPrepare(after: release) }) {
+                    prepared = true
+                    whileWaiting()
+                }
+                let final = dictation.drainingTranscript
+                guard final != nil || !latestTranscript.isEmpty, overlapping || plan.anticipatingClick else { continue }
                 let agreed: Bool
                 if let stream, let decoded, let candidate = plan.clickCandidate {
                     agreed = dictation.agreesWithDrainingStream(stream, final: decoded, candidate: candidate)
                 } else {
                     agreed = false
                 }
-                guard !initiallyEmpty || agreed else { continue }
+                guard !initiallyEmpty || agreed || final != nil else { continue }
                 let now = AVAudioTime.seconds(forHostTime: mach_absolute_time())
                 if tail.withLock({ $0.receivedQuiet(after: release, now: now, agreedClick: agreed) }),
                    !stability.endsRisky(now: ProcessInfo.processInfo.systemUptime) {
-                    if agreed { PerfMark.mark("talk.stt.agreed_click") }
-                    checkedPartial = latestTranscript
+                    if let final {
+                        guard !TranscriptStability.hasRiskyEnding(final), !SpokenSteps.takesBack(final) else { continue }
+                        PerfMark.mark("talk.stt.confirmed_quiet")
+                    } else {
+                        if agreed { PerfMark.mark("talk.stt.agreed_click") }
+                        checkedPartial = latestTranscript
+                    }
                     PerfMark.mark("talk.stt.quiet_after_release")
                     try Task.checkCancellation()
                     return
@@ -434,7 +444,7 @@ final class SFSpeechInput: TalkSpeechInput {
         try Task.checkCancellation()
     }
 
-    var needsLabels: Bool { plan.anticipatingClick || plan.hasCandidate }
+    var needsLabels: Bool { plan.hasCandidate && plan.clickCandidate == nil }
     var preparedSpeech: VerifiedPlanCompiler.Compiled? { plan.usable }
 
     var allowsSpeechPlan: Bool { plan.confirmed }
@@ -445,7 +455,13 @@ final class SFSpeechInput: TalkSpeechInput {
         return tail.withLock { $0.lastVoicedUptime(hostNow: hostNow, uptimeNow: uptimeNow) }
     }
 
+    var firstBufferNS: UInt64? { dictation.firstBufferNS }
     var isPausing: Bool { dictation.isPausing }
+
+    func waitForPause(within limit: Duration) async {
+        let mark = dictation.pauses.revision
+        if !isPausing { await dictation.pauses.wait(after: mark, within: limit) }
+    }
 
     private var settlement: Task<Void, Never>?
     private var stability = TranscriptStability()
@@ -462,7 +478,7 @@ final class SFSpeechInput: TalkSpeechInput {
         latestTranscript = text
         plan.partial(text)
         dictation.updateClickPrediction(plan.clickCandidate)
-        if plan.hasCandidate { onPlanCandidate?() }
+        if needsLabels { onPlanCandidate?() }
         onHeard?(text)
         if finalization != nil { scheduleSettlement(afterRelease: false) }
     }
@@ -483,7 +499,7 @@ final class SFSpeechInput: TalkSpeechInput {
     }
 
     func cancel() {
-        abandoned = true
+        permissionRequest = nil
         plan = SpeechPlanPreparation()
         dictation.cancel()
         finish(transcript: nil, confirmed: false)
@@ -518,7 +534,10 @@ final class SharedTalkOutput: TalkSpeechOutput {
 
     var isSpeaking: Bool { voice.isSpeaking }
 
-    func speak(_ sentence: String) { voice.enqueueSpeech(sentence) }
+    func speak(_ sentence: String) {
+        SpeechTrace.current?.first("speech.requested")
+        voice.enqueueSpeech(sentence)
+    }
 
     func shutUp() { voice.shutUp() }
 

@@ -26,6 +26,7 @@ final class QuickPickTests: XCTestCase {
         XCTAssertEqual(QuickPick.call(for: 0, in: controls)?.receipt, "Clicked Reply.")
         XCTAssertNil(QuickPick.call(for: 1, in: controls))
         XCTAssertNil(QuickPick.call(for: 2, in: controls))
+        XCTAssertNil(QuickPick.call(for: 0, in: [control("Reply"), control("Reply…", enabled: false)]))
     }
 
     private actor Screen {
@@ -45,21 +46,42 @@ final class QuickPickTests: XCTestCase {
     }
 
     func testNoVisibleChangeFailsAfterOnePress() async throws {
-        let screen = Screen([.success([control("Reply")])])
-        do { _ = try await run(screen); XCTFail("expected a failure") } catch let error as VerifiedPlanError {
-            XCTAssertEqual(error.reason, .nothingChanged)
+        let same = Result<[VerifiedControl], VerifiedAXSession.Failure>.success([control("Reply")])
+        for after in [same, .failure(.notFrontmost), .failure(.ambiguousWindow)] {
+            let screen = Screen([same, after])
+            do { _ = try await run(screen); XCTFail("A lost target cannot prove a click") } catch let error as VerifiedPlanError {
+                if case .success = after { XCTAssertEqual(error.reason, .nothingChanged) }
+                XCTAssertTrue(error.possibleSideEffect)
+            }
+            let presses = await screen.presses
+            XCTAssertEqual(presses, ["Reply"])
         }
-        let presses = await screen.presses
-        XCTAssertEqual(presses, ["Reply"])
     }
 
     func testAMissingDisabledOrRepeatedTargetIsNeverPressed() async throws {
-        for controls in [[], [control("Reply", enabled: false)], [control("Reply"), control("Reply")], [control("Reply", role: "AXLink")]] {
+        for controls in [[], [control("Reply", enabled: false)], [control("Reply"), control("Reply")],
+                         [control("Reply"), control("Reply…", role: "AXLink", enabled: false)],
+                         [control("Reply", role: "AXLink")]] {
             let screen = Screen([.success(controls)])
             do { _ = try await run(screen); XCTFail("expected a refusal") } catch let error as VerifiedPlanError {
                 XCTAssertFalse(error.possibleSideEffect)
             }
             let presses = await screen.presses
+            XCTAssertEqual(presses, [])
+        }
+
+        let click = try XCTUnwrap(VerifiedPlanCompiler.compile("Click Reply and wait for Draft"))
+        let plan = try VerifiedPlan(wire: click.call.arguments)
+        for lost in [[], [control("Reply", enabled: false)]] {
+            let replacement = Screen([.success(lost), .success([control("Reply")]), .success([control("Draft")])])
+            do {
+                _ = try await plan.run(anchored: true, read: { _ in try await replacement.read() },
+                                       perform: { _, button in await replacement.press(button) })
+                XCTFail("The original button is no longer available")
+            } catch let error as VerifiedPlanError {
+                XCTAssertNotNil(error.blockedReason)
+            }
+            let presses = await replacement.presses
             XCTAssertEqual(presses, [])
         }
     }

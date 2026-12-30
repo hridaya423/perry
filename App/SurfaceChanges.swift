@@ -47,3 +47,33 @@ final class SurfaceChanges: Sendable {
         state.withLock { $0.waiters.removeValue(forKey: id) }?.resume(returning: false)
     }
 }
+
+/// A generation of one app's foreground window. AX notifications can omit the window ID, so any
+/// mutation by that app invalidates its readers. The target still has to match when a reader acts.
+struct WindowRevision: Sendable {
+    private static let sources = OSAllocatedUnfairLock(uncheckedState: NSMapTable<NSNumber, SurfaceChanges>.strongToWeakObjects())
+    private let changes: SurfaceChanges
+    private let mark: Int
+
+    init(pid: pid_t) {
+        let source = Self.sources.withLockUnchecked { sources in
+            let key = NSNumber(value: pid)
+            if let existing = sources.object(forKey: key) { return existing }
+            let source = SurfaceChanges()
+            sources.setObject(source, forKey: key)
+            return source
+        }
+        changes = source
+        mark = source.revision
+    }
+
+    var isCurrent: Bool { changes.revision == mark }
+
+    func wait(within limit: Duration) async {
+        await changes.wait(after: mark, within: limit)
+    }
+
+    static func changed(pid: pid_t) {
+        sources.withLockUnchecked { $0.object(forKey: NSNumber(value: pid)) }?.signal()
+    }
+}

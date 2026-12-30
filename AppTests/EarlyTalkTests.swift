@@ -32,8 +32,17 @@ final class EarlyTalkTests: XCTestCase {
         var final = "", allowsSpeechPlan = true, isPausing = false, isOn = false
         func startIfReady() throws -> Bool { isOn = true; return true }
         func start() async throws {}
-        func drainAfterRelease() async throws {}
-        func finalize() async -> (transcript: String, words: [SpokenWord]) { isOn = false; return (final, []) }
+        func drainAfterRelease(whileWaiting: () -> Void) async throws {}
+        var duringFinalization: (() -> Void)?
+        func finalize() async -> (transcript: String, words: [SpokenWord]) {
+            isOn = false
+            if let duringFinalization {
+                self.duringFinalization = nil
+                await Task.yield()
+                duringFinalization()
+            }
+            return (final, [])
+        }
         func cancel() { isOn = false }
     }
 
@@ -202,6 +211,11 @@ final class EarlyTalkTests: XCTestCase {
         gate = nil
         talk.keyDown()
         talk.holdCommitted()
+        input.duringFinalization = {
+            talk.keyDown()
+            talk.holdCommitted()
+        }
+        await finish(talk, saying: "Open Mail")
         await finish(talk, saying: "Open Calendar")
         XCTAssertEqual(ran.map(\.early), [["open calendar"]], "A new request must not inherit steps from a cancelled one")
     }
@@ -303,5 +317,16 @@ final class EarlyTalkTests: XCTestCase {
         XCTAssertFalse(asked.isEmpty)
         XCTAssertFalse(dispatched)
         corrected.cancel()
+
+        let planning = self.talk()
+        input.isPausing = true
+        planningTakes = .seconds(2)
+        let request = "Find a quiet cafe near me"
+        input.onHeard?(request)
+        for _ in 0..<30 where !planned.contains(request) { await pause(10) }
+        input.onHeard?("No, wait")
+        for _ in 0..<20 where !cut.contains(request) { await pause(5) }
+        XCTAssertTrue(cut.contains(request), "A retracted request must not continue using the provider")
+        planning.cancel()
     }
 }

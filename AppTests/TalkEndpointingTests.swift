@@ -8,6 +8,8 @@ final class SpeechReleaseTailTests: XCTestCase {
         tail.record(time: 1, rms: 0.03)
         tail.record(time: 1.021, rms: 0)
         XCTAssertFalse(tail.receivedQuiet(after: 1.022, now: 1.03))
+        tail.record(time: 1.041, rms: 0)
+        XCTAssertFalse(tail.receivedQuiet(after: 1.035, now: 1.046))
         tail.record(time: 1.042, rms: 0)
         XCTAssertTrue(tail.receivedQuiet(after: 1.022, now: 1.05))
         XCTAssertFalse(tail.receivedQuiet(after: 1.022, now: 1.15))
@@ -109,12 +111,17 @@ final class ClickEndpointerTests: XCTestCase {
         XCTAssertEqual(feed.decisions, [.pending])
         XCTAssertEqual(feed.endpointer.transcript("Open my notes. And my calendar", at: feed.time, generation: 1), .resumed)
         XCTAssertNil(feed.endpointer.transcript("Open my notes. And my calendar", at: feed.time, generation: 1))
+        feed.frames(0.52, rms: 0.001)
+        feed.frames(0.1, rms: 0.05)
+        XCTAssertFalse(feed.decisions.contains(.commit), "Do not commit before the correction has its own pause")
     }
 }
 
 final class TalkCaptureFreshnessTests: XCTestCase {
     func testAnotherWindowOrProcessIsRejected() {
         let hint = ScreenTargetHint(processID: 10, windowID: 20)
+        XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: nil, windowID: 20, hint: hint, age: 1))
+        XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: 10, windowID: nil, hint: hint, age: 1))
         XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: 11, windowID: 20, hint: hint, age: 1))
         XCTAssertFalse(TalkCaptureFreshness.isUsable(processID: 10, windowID: 21, hint: hint, age: 1))
     }

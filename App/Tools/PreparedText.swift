@@ -1,6 +1,13 @@
 import Foundation
 
 enum PreparedText {
+    /// Nobody says the ellipsis in "Screen Saver…".
+    static func spokenLabel(_ label: String) -> String {
+        let text = label.unicodeScalars.contains("\u{2019}") ? label.replacingOccurrences(of: "\u{2019}", with: "'") : label
+        guard text.unicodeScalars.contains("…") || text.contains("...") else { return key(text) }
+        return key(text.replacing(#/(?:\u{2026}|\.\.\.)\s*$/#, with: ""))
+    }
+
     static func key(_ text: String) -> String {
         var previousWasSpace = true
         if text.utf8.allSatisfy({ byte in

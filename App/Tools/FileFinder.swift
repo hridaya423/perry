@@ -7,6 +7,97 @@ import UniformTypeIdentifiers
 struct FileFinder {
     private struct Found { let url: URL, isFolder: Bool, bytes: Int, changed: Date }
 
+    /// A literal document name from the user's words. A ranked or unfinished search cannot authorize an open.
+    struct Reference: Equatable, Sendable {
+        let name: String
+        let parent: String?
+        let path: URL?
+
+        private static let literal = #/(?:^|[\s“"'])((?:~?\/(?:[\p{L}\p{N}_.-]+\/)*)?(?:[\p{L}\p{N}_-]+\.){1,4}[\p{L}0-9]{1,12})(?=$|[\s,!?;”"']|\.(?:$|\s))/#
+
+        init?(_ request: String) {
+            guard request.utf8.count <= 4096, request.contains(".") || request.localizedCaseInsensitiveContains(" dot ") else { return nil }
+            let words = request.replacing(#/(?i) dot /#, with: ".")
+            let names = Set(words.matches(of: Self.literal).compactMap { match -> String? in
+                let token = String(match.1)
+                guard token.utf8.count <= 1024, let ext = token.split(separator: ".").last?.lowercased(),
+                      !["ai", "app", "com"].contains(ext), let type = UTType(filenameExtension: ext), type.isDeclared,
+                      [.text, .pdf, .image, .spreadsheet, .presentation].contains(where: { type.conforms(to: $0) }),
+                      !type.conforms(to: .script), !type.conforms(to: .executable), !PreparedText.isSecret(token) else { return nil }
+                return token
+            })
+            guard names.count == 1, let token = names.first else { return nil }
+            let folders = Set(words.lowercased().matches(of: #/\b(?:open|go to|in|under|inside|from) (?:the |my )?([\p{L}\p{N}_-]+) folder\b/#).map { String($0.1) })
+            guard folders.count <= 1 else { return nil }
+            parent = folders.first
+            path = token.contains("/") ? URL(filePath: (token as NSString).expandingTildeInPath, directoryHint: .notDirectory).standardizedFileURL : nil
+            name = (path?.lastPathComponent ?? token).lowercased()
+            if let path, !matches(path) { return nil }
+        }
+
+        var canPrepare: Bool {
+            guard let path else { return true }
+            return path.path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path + "/") && !isGuarded(path)
+        }
+
+        func matches(_ url: URL) -> Bool {
+            guard url.lastPathComponent.lowercased() == name,
+                  parent == nil || parent == url.deletingLastPathComponent().lastPathComponent.lowercased() else { return false }
+            guard let path, url.standardizedFileURL.path != path.path else { return true }
+            guard url.path.caseInsensitiveCompare(path.path) == .orderedSame, let original = Document(path) else { return false }
+            return original == Document(url)
+        }
+
+        static func permitsSelection(_ document: URL?, request: String) -> Bool {
+            if let asked = Self(request) { return document.map(asked.matches) == true }
+            return request.utf8.count <= 4096 && !request.localizedCaseInsensitiveContains(" dot ") && request.firstMatch(of: literal) == nil
+        }
+    }
+
+    struct Document: Equatable, Sendable {
+        let url: URL
+        private let device: dev_t, node: ino_t, size: off_t
+        private let seconds: Int, nanos: Int
+
+        init?(_ file: URL) {
+            let path = file.standardizedFileURL
+            guard path.isFileURL, !isClutter(path.path) else { return nil }
+            // Foundation spells the system aliases /var and /tmp without their /private prefix.
+            let native = path.path.hasPrefix("/var/") || path.path.hasPrefix("/tmp/") ? "/private" + path.path : path.path
+            let fd = Darwin.open(native, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+            guard fd >= 0 else { return nil }
+            defer { Darwin.close(fd) }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o111 == 0 else { return nil }
+            var bytes = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(fd, F_GETPATH, &bytes) == 0 else { return nil }
+            let actual = URL(fileURLWithFileSystemRepresentation: bytes, isDirectory: false, relativeTo: nil)
+            guard actual.path.caseInsensitiveCompare(native) == .orderedSame else { return nil }
+            (url, device, node, size) = (actual, info.st_dev, info.st_ino, info.st_size)
+            (seconds, nanos) = (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
+        }
+
+        var isCurrent: Bool { Self(url) == self }
+    }
+
+    /// Search metadata only. The owning turn can discard this task as soon as the speaker corrects the name.
+    struct Lookup: Sendable {
+        let reference: Reference
+        let result: Task<Document?, Never>
+
+        init(_ reference: Reference) {
+            self.reference = reference
+            result = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return nil }
+                if let path = reference.path { return Document(path) }
+                let matches = await indexed(["kMDItemFSName == \"\(reference.name)\"c"], in: FileManager.default.homeDirectoryForCurrentUser, needsAll: true)
+                let exact = matches.filter { reference.matches($0.url) }
+                guard !Task.isCancelled, exact.count == 1 else { return nil }
+                return Document(exact[0].url)
+            }
+        }
+    }
+
     private let words: [String], kind: Kind?, folder: URL?, wants: String
     private static let most = 10, patience: Duration = .milliseconds(1500), slowIndex: Duration = .seconds(4)
     private static let filler: Set<String> = ["the", "a", "an", "my", "that", "file", "files", "document", "called", "named", "with", "name", "about", "newest", "latest", "recent", "last", "most", "of", "all", "any", "for", "and"]
@@ -202,23 +293,25 @@ struct FileFinder {
         return hasAnswered || !found.isEmpty ? found : nil
     }
 
-    private static func indexed(_ parts: [String], in folder: URL) async -> [Found] {
+    private static func indexed(_ parts: [String], in folder: URL, needsAll: Bool = false) async -> [Found] {
         let seen = OSAllocatedUnfairLock(initialState: [Found]()), started = ContinuousClock.now
-        _ = await waiting(slowIndex) { isLate in
+        let complete = await waiting(needsAll ? patience : slowIndex) { isLate in
             guard let query = MDQueryCreate(kCFAllocatorDefault, parts.joined(separator: " && ") as CFString, nil, nil) else { return }
             // Asked about a folder Perry may not look in, the index never says that it is done.
             MDQuerySetSearchScope(query, [isGuarded(folder) ? FileManager.default.homeDirectoryForCurrentUser.path : folder.path] as CFArray, 0)
             guard MDQueryExecute(query, CFOptionFlags(kMDQueryWantsUpdates.rawValue)) else { return }
-            while !MDQueryIsGatheringComplete(query), !isLate() || MDQueryGetResultCount(query) == 0 && ContinuousClock.now < started + slowIndex { CFRunLoopRunInMode(.defaultMode, 0.03, false) }
+            while !MDQueryIsGatheringComplete(query), !isLate() || !needsAll && MDQueryGetResultCount(query) == 0 && ContinuousClock.now < started + slowIndex { CFRunLoopRunInMode(.defaultMode, 0.03, false) }
+            defer { MDQueryStop(query) }
+            guard !needsAll || MDQueryIsGatheringComplete(query) && MDQueryGetResultCount(query) <= 3000 else { return }
             MDQueryDisableUpdates(query)
             for index in 0..<min(MDQueryGetResultCount(query), 3000) {
                 guard let raw = MDQueryGetResultAtIndex(query, index) else { continue }
                 let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
-                guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String, path.hasPrefix(folder.path), !isClutter(path), let found = read(URL(filePath: path)) else { continue }
+                guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String, path.hasPrefix(folder.path + "/"), !isClutter(path), let found = read(URL(filePath: path)) else { continue }
                 seen.withLock { $0.append(found) }
             }
-            MDQueryStop(query)
         }
+        guard !needsAll || complete else { return [] }
         return seen.withLock { $0 }
     }
 

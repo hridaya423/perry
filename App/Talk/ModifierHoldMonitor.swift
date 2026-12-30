@@ -90,6 +90,7 @@ final class ModifierHoldMonitor {
                 holding = true
                 holdStartedAt = timestamp
                 committed = false
+                let commitAt = ContinuousClock.now + .seconds(commitDelay)
                 PerfMark.mark("talk.keydown")
                 onHoldStart()
                 if commitDelay <= 0 {
@@ -97,7 +98,7 @@ final class ModifierHoldMonitor {
                     onHoldCommit()
                 } else {
                     commitTask = Task { [weak self] in
-                        try? await Task.sleep(nanoseconds: UInt64(commitDelay * 1_000_000_000))
+                        try? await Task.sleep(until: commitAt, tolerance: .zero)
                         guard let self, !Task.isCancelled, self.holding, !self.committed else { return }
                         self.committed = true
                         self.onHoldCommit()

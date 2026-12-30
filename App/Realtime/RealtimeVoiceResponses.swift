@@ -62,10 +62,12 @@ final class RealtimeVoiceOutputReservationLedger {
         return reservation
     }
 
-    func complete(_ reservation: RealtimeVoiceOutputReservation) {
-        guard let current = reservations[reservation.token], current == reservation else { return }
+    @discardableResult
+    func complete(_ reservation: RealtimeVoiceOutputReservation) -> Bool {
+        guard let current = reservations[reservation.token], current == reservation else { return false }
         reservations.removeValue(forKey: reservation.token)
         reservedFrames -= current.frameCount
+        return true
     }
 
     func invalidate(tag: RealtimeVoicePacketTag, responseID: String? = nil) {

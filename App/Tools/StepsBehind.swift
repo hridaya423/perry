@@ -100,7 +100,7 @@ struct StepsBehind {
     /// Menus, shortcuts and the like do nothing in an app that isn't in front.
     private static func needsFront(_ step: OnePlan.Step) -> Bool {
         switch step {
-        case .menu, .key, .hold: true
+        case .menu, .key, .hold, .keepText, .pasteText: true
         case .spot(let spot): !spot.held.isEmpty || [.chase, .hover, .tripleclick].contains(spot.action) || spot.endControl != nil
         case .open, .press, .type, .wait, .sum, .find, .file: false
         }
@@ -164,7 +164,7 @@ struct StepsBehind {
         switch step {
         case .open(let app):
             return (try await open(app, in: handle, context: context), 1, true)
-        case .menu, .key, .hold:
+        case .menu, .key, .hold, .keepText, .pasteText:
             throw ScreenError.windowNotInFront
         case .file(let step) where step.action == .attach:
             throw ScreenError.windowNotInFront

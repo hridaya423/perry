@@ -26,13 +26,75 @@ enum Leave {
 
     // MARK: What the user asked for
 
-    private static let goAhead = #/^(?:yes|yeah|yep|ok|okay|sure|do it|go ahead|go for it|please do|confirm|approved?)\b.{0,40}$/#.ignoresCase()
+    private static let goAhead = #/(?:yes|yeah|yep|ok|okay|sure|do it|go ahead|go for it|please do|confirm|approved?)(?:[,\s]+(?:please|go ahead|do it))?[.! ]*/#
+
+    static func withholdsSend(_ request: String) -> Bool {
+        let words = request.replacing("’", with: "'").lowercased()
+        return words.firstMatch(of: #/\b(?:don't|dont|do not|without|never|not|before|stop|cancel|hold off)\s+(?:\w+\s+){0,3}?(?:send|post|submit|publish|tweet|shar|reply|e-?mail|mail|messag|text|dm|forward)/#) != nil
+            || words.firstMatch(of: #/\b(?:(?:keep|leave|save)(?: \w+){0,3} as (?:a )?draft|(?:only|just) (?:a )?draft|draft only|(?:cancel|scratch|forget) (?:it|that)|never mind|nevermind)\b/#) != nil
+    }
+
+    struct Unsent: ToolEffectError, LocalizedError {
+        let needsReconciliation = false
+        let blockedReason: String?
+        var errorDescription: String? { blockedReason }
+    }
+
+    private static let recipientLabels: Set<String> = ["To", "To:", "Recipients", "Cc", "Cc:", "CC", "CC:", "Bcc", "Bcc:", "BCC", "BCC:"]
+    private static let address = #/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/#
+
+    enum Recipients { case confirmed, different, unknown }
+
+    static func recipients(_ controls: [VerifiedControl], requested: String) -> Recipients {
+        let boxes = controls.filter { recipientLabels.contains($0.label) && VerifiedPlan.isBox($0.role) }
+        var to = 0
+        for box in boxes {
+            guard let value = box.value?.trimmingCharacters(in: .whitespacesAndNewlines) else { return .unknown }
+            if ["To", "To:", "Recipients"].contains(box.label) {
+                to += 1
+                if value == requested { continue }
+                if value.matches(of: address).contains(where: { String($0.output) != requested }) { return .different }
+                return .unknown
+            }
+            if !value.isEmpty { return .different }
+        }
+        return to == 1 ? .confirmed : .unknown
+    }
+
+    static func approvedRecipients(_ request: String, bundleID: String?, context: ToolContext) async throws -> Bool {
+        guard !withholdsSend(request) else { throw Unsent(blockedReason: "You asked me to leave the draft unsent.") }
+        guard request.contains("@") else { return false }
+        let addresses = Set(request.matches(of: address).map { String($0.output) })
+        guard !addresses.isEmpty else { return false }
+        let front = EnvironmentProbe.frontmostTarget()
+        if addresses.count == 1, let requested = addresses.first, !context.unattended, front.bundleID == bundleID,
+           try await VerifiedAXSession.readyTarget(front) != nil,
+           case let .controls(controls, session, _, _) = await VerifiedAXSession.open(front, runID: context.runID, budget: .milliseconds(300), valueLabels: recipientLabels),
+           await !session.isPartial, await !session.isWorking, EnvironmentProbe.frontmostTarget() == front {
+            switch recipients(controls, requested: requested) {
+            case .confirmed:
+                try await context.checkContinuation()
+                return false
+            case .different:
+                throw Unsent(blockedReason: "The recipients differ from your request. I left the draft unsent.")
+            case .unknown: break
+            }
+        }
+        let detail = "I couldn’t verify every recipient. Check To, Cc and Bcc before approving."
+        guard !context.unattended, front.bundleID == bundleID, front.windowID != nil,
+              await ask("press.verifyRecipients", "Send", detail: detail, lasts: false, context: context),
+              EnvironmentProbe.frontmostTarget() == front else {
+            throw Unsent(blockedReason: "I couldn’t verify the recipients. I left the draft unsent.")
+        }
+        try await context.checkContinuation()
+        return true
+    }
 
     static func wasAsked(_ matter: Matter, title: String, request: String) -> Bool {
         let request = request.replacing("’", with: "'").lowercased()
         if request.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: goAhead) != nil { return true }
         let isLeft = switch matter {
-        case .send: request.firstMatch(of: #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:send|post|submit|publish|tweet|shar|reply)/#) != nil
+        case .send: withholdsSend(request)
         case .pay: request.firstMatch(of: #/\b(?:don't|do not|without|never|not|before)\s+(?:\w+\s+){0,2}?(?:pay|buy|purchas|order|book|check ?out|subscri|donat|transfer|plac)/#) != nil
         case .remove: request.firstMatch(of: #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:delet|remov|eras|los|clear|empty|discard)/#) != nil
         case .goOut: request.firstMatch(of: #/\b(?:don't|do not|without|never|not)\s+(?:\w+\s+){0,2}?(?:sign|log|shut|restart|quit)/#) != nil
@@ -84,7 +146,7 @@ enum Leave {
             guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
         }
         defer { state.withLock { _ = $0.asking.remove(question) } }
-        if let known = state.withLock({ $0.answers[question] }), !known.isYes || lasts || known.at.duration(to: .now) < life { return known.isYes }
+        if tool != "press.verifyRecipients", let known = state.withLock({ $0.answers[question] }), !known.isYes || lasts || known.at.duration(to: .now) < life { return known.isYes }
         guard let approve = context.approve else { return false }
         var arguments: [String: JSONValue] = ["label": .string(label)]
         arguments["detail"] = detail.map { .string($0) }
@@ -138,6 +200,7 @@ extension ToolWorkerContext {
     func leave(toPress title: String, in bundleID: String?, context: ToolContext) async throws {
         guard bundleID != "com.apple.calculator", let matter = Leave.matter(of: title) else { return }
         let errand = observations.errand(runID: context.runID), request = errand.request
+        if matter == .send, try await Leave.approvedRecipients(request, bundleID: bundleID, context: context) { return }
         guard !Leave.wasAsked(matter, title: title, request: request), !(matter == .remove && Leave.undoes(title, done: errand.done)) else { return }
         if matter == .remove, !request.isEmpty, Leave.objects("press \(PreparedText.key(title))", runID: context.runID) {
             PerfMark.write("leave.objected", runID: context.runID)

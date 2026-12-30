@@ -93,6 +93,23 @@ final class AnalyzerRecognitionTests: XCTestCase {
             controller.handleRecognition(result, generation: generation)
         }
         XCTAssertEqual(finals, ["ready"])
+
+        let click = try Self.synthesizedSpeech("Click Overview.")
+        defer { try? FileManager.default.removeItem(at: click) }
+        let prefix = try Self.tapBuffers(from: click)
+        let onset = prefix.drop(while: { MicCapture.rms($0) < 0.012 })
+        let stopped = expectation(description: "A click interrupted mid-word must not be confirmed")
+        let interrupted = DictationController(
+            onTranscript: { XCTFail("Clipped command was delivered: \($0)"); stopped.fulfill() },
+            onFailure: { _ in stopped.fulfill() }
+        )
+        interrupted.fastResults = true
+        try interrupted.startReplay(target: target)
+        for buffer in prefix { interrupted.appendReplay(buffer, at: 0) }
+        XCTAssertTrue(interrupted.beginRelease())
+        for buffer in onset.prefix(5) { interrupted.appendReplay(buffer, at: 1) }
+        interrupted.finish(interruptOnResumption: true, onReplay: {})
+        await fulfillment(of: [stopped], timeout: 1)
     }
 
     @MainActor

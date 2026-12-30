@@ -62,6 +62,47 @@ enum CursorText {
         }
     }
 
+    /// The intended destination before waiting on speech, worker admission or promised clipboard data.
+    struct Focus: @unchecked Sendable {
+        let pid: pid_t
+        let windowID: Int64
+        private let window: AXUIElement
+        fileprivate let field: AXUIElement?
+        fileprivate let selection: NSRange?
+        private let length: Int?
+
+        init?(_ pid: pid_t) {
+            guard !Task.isCancelled, AXIsProcessTrusted(), pid != getpid() else { return nil }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.15)
+            guard let values = AXQuery.batch(app, [kAXFrontmostAttribute, kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
+                  values[0] as? Bool == true, let window = AXQuery.element(values[1]), let id = AXQuery.windowID(window) else { return nil }
+            self.pid = pid
+            self.window = window
+            windowID = id
+            field = AXQuery.element(values[2]) ?? AXQuery.element(app, kAXFocusedUIElementAttribute)
+            if let field {
+                guard let info = AXQuery.batch(field, [kAXRoleAttribute, kAXSubroleAttribute, kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute]),
+                      let role = info[0] as? String, !AXQuery.isSecure(role: role, subrole: info[1] as? String) else { return nil }
+                selection = NativeInputPlan.range(info[2])
+                length = info[3] as? Int
+            } else {
+                selection = nil
+                length = nil
+            }
+        }
+
+        func stillMatches() -> Bool {
+            guard let now = Focus(pid), windowID == now.windowID, CFEqual(window, now.window),
+                  selection == now.selection, length == now.length else { return false }
+            switch (field, now.field) {
+            case let (old?, live?): return CFEqual(old, live)
+            case (nil, nil): return true
+            default: return false
+            }
+        }
+    }
+
     /// The box or document that words are going into, so that the rest of them can't end up in another.
     struct Box: @unchecked Sendable {
         let field: AXUIElement
@@ -191,6 +232,56 @@ enum CursorText {
         }
     }
 
+    /// Lives only inside the foreground tool call. The model gets a receipt, never a copy of the selection as a tool argument.
+    struct Selection: @unchecked Sendable {
+        let text: String
+        private let field: AXUIElement
+        private let range: NSRange
+        let document: URL?
+        private let original: FileFinder.Document?
+        private let pid: pid_t
+
+        init?(_ pid: pid_t, request: String) {
+            guard request.firstMatch(of: #/(?i)\b(?:paste|transfer|insert|quote|include|put|copy .+ (?:to|into|over))\b/#) != nil,
+                  request.firstMatch(of: #/(?i)\b(?:don['’]?t|do not|never|without|stop|cancel|before)\s+(?:\w+\s+){0,3}(?:past|transfer|insert|quot|includ|put|copy)/#) == nil,
+                  !PreparedText.isSecret(request), let focus = Focus(pid), let field = focus.field,
+                  AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole,
+                  let attrs = AXQuery.batch(field, [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute]),
+                  let text = attrs[0] as? String, !text.isEmpty, text.utf16.count <= NativeInputPlan.limit,
+                  let range = NativeInputPlan.range(attrs[1]), range == focus.selection, range.length == text.utf16.count,
+                  CursorText.typable(text).utf8.elementsEqual(text.utf8),
+                  !PreparedText.isSecret(text), focus.stillMatches() else { return nil }
+            self.text = text
+            self.field = field
+            self.range = range
+            self.pid = pid
+            self.document = FileStep.open(in: pid)
+            guard FileFinder.Reference.permitsSelection(document, request: request) else { return nil }
+            original = document.flatMap(FileFinder.Document.init)
+            if document != nil && original == nil { return nil }
+        }
+
+        func insert(into target: ScreenWindowTarget, context: ToolContext) async throws -> Bool {
+            guard let focus = Focus(target.processID), focus.windowID == target.windowID, focus.selection?.length == 0,
+                  let editor = focus.field, AXQuery.string(editor, kAXRoleAttribute) == kAXTextAreaRole else { return false }
+            let undo = AppUndoCapture([.init(action: .type(text, into: nil))], pid: target.processID)
+            try await context.checkContinuation()
+            guard original?.isCurrent != false, FileStep.open(in: pid) == document,
+                  let attrs = AXQuery.batch(field, [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute]),
+                  NativeInputPlan.range(attrs[1]) == range, let current = attrs[0] as? String,
+                  current.utf8.elementsEqual(text.utf8), focus.stillMatches() else { return false }
+            do {
+                guard try await NativeDocumentInput.insert(text, into: target, focus: focus, verbatim: true) else { return false }
+            } catch {
+                undo.record(runID: context.runID, succeeded: false)
+                throw error
+            }
+            undo.record(runID: context.runID, succeeded: true)
+            SharedLook.forget()
+            return true
+        }
+    }
+
     /// The words selected in that document, which typing would replace.
     static func selection(_ pid: pid_t?) -> String? {
         guard let pid, let field = field(pid), AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return nil }
@@ -202,31 +293,61 @@ enum CursorText {
     struct Cursor: @unchecked Sendable {
         /// Saving a new document can hold an app up for seconds.
         private static let patience: Duration = .seconds(15)
-        private static let lost: Duration = .milliseconds(700)
-        /// Small corrections by the editor move the cursor a little.
-        private static let slack = 8
+
+        private struct Position: Equatable, Sendable {
+            let selection: NSRange
+            let length: Int?
+        }
 
         private let pid: pid_t
         private let field: AXUIElement
-        private let place = OSAllocatedUnfairLock(initialState: 0)
+        private let app: AXUIElement
+        private let window: AXUIElement
+        private let place: OSAllocatedUnfairLock<Position>
+        private let changes = AXAppChangeMonitor()
 
         init?(_ pid: pid_t, in box: Box) async {
             var now = box.now(pid)
-            // While a page swaps its box for a new one, the cursor is in neither.
             for _ in 0..<15 where now == nil {
+                guard !Task.isCancelled else { return nil }
                 try? await Task.sleep(for: .milliseconds(20))
                 now = box.now(pid)
             }
-            guard let now else { return nil }
-            (self.pid, field) = (pid, now.field)
-            guard let at = location else { return nil }
-            place.withLock { $0 = at }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            guard let now, CFEqual(now.field, box.field), let window = AXQuery.frontWindow(app),
+                  let position = Self.position(in: now.field), let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+                  !NativeDocumentInput.terminals.contains(bundle) else { return nil }
+            (self.pid, field, self.app, self.window) = (pid, now.field, app, window)
+            place = OSAllocatedUnfairLock(initialState: position)
         }
 
-        private var location: Int? {
-            guard let values = AXQuery.batch(field, [kAXSelectedTextRangeAttribute]), let selected = CursorText.range(values[0]) else { return nil }
-            // A word the editor suggests is selected after the cursor until the next one replaces it.
-            return selected.location
+        private static func position(in field: AXUIElement) -> Position? {
+            guard let values = AXQuery.batch(field, [kAXRoleAttribute, kAXSubroleAttribute, kAXEnabledAttribute,
+                                                     kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute]),
+                  let role = values[0] as? String, [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role),
+                  !AXQuery.isSecure(role: role, subrole: values[1] as? String), values[2] as? Bool != false,
+                  let range = NativeInputPlan.range(values[3]) else { return nil }
+            return Position(selection: range, length: values[4] as? Int)
+        }
+
+        private var focused: Bool {
+            guard let values = AXQuery.batch(app, [kAXFrontmostAttribute, kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute]),
+                  values[0] as? Bool == true, let owner = AXQuery.element(values[1]), CFEqual(window, owner),
+                  let editor = AXQuery.element(values[2]) ?? CursorText.field(pid) else { return false }
+            return CFEqual(editor, field)
+        }
+
+        private func inserted(at start: Int, through end: Int) -> String? {
+            guard end > start else { return nil }
+            var range = CFRange(location: start, length: end - start)
+            var text: CFTypeRef?
+            if let value = AXValueCreate(.cfRange, &range),
+               AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute as CFString, value, &text) == .success {
+                return text as? String
+            }
+            guard let all = AXQuery.words(field), let slice = Range(NSRange(location: start, length: end - start), in: all) else { return nil }
+            return String(all[slice])
         }
 
         /// A key that begins with a line break can be taken for Return alone, and the words after it are lost.
@@ -237,70 +358,76 @@ enum CursorText {
             }.filter { !$0.isEmpty }
         }
 
-        private var length: Int? { AXQuery.batch(field, [kAXNumberOfCharactersAttribute])?.first as? Int }
-
-        private func now() async throws -> Int {
-            let deadline = ContinuousClock.now + Self.patience
-            while ContinuousClock.now < deadline {
-                try Task.checkCancellation()
-                if let location { return location }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            throw ScreenError.targetMismatch
+        private var canReplaceRange: Bool {
+            var writable = DarwinBoolean(false)
+            return AXQuery.string(field, kAXRoleAttribute) == kAXTextAreaRole &&
+                (AXQuery.string(field, kAXSubroleAttribute) ?? "").isEmpty &&
+                !CursorText.isInPage(field) && !CursorText.dropsLineBreaks(field) &&
+                AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success &&
+                writable.boolValue
         }
 
         func write(_ text: String) async throws {
+            let watching = changes.arm(pid: pid, notifications: [kAXValueChangedNotification, kAXSelectedTextChangedNotification]) != nil
+            var didWrite = false
             var rest = Substring(text)
             // A page can put a line in after the one that was sent behind it, so there each has to land before the next is sent.
-            let goesByLine = text.contains("\n") && CursorText.isInPage(field)
+            let multiline = text.contains("\n")
+            let goesByLine = multiline && CursorText.isInPage(field)
+            let direct = !multiline && text.utf16.count > NativeInputPlan.limit && canReplaceRange
+            let limit = direct ? NativeDocumentInput.maxCompared : NativeInputPlan.limit
             while !rest.isEmpty {
-                var piece = ""
-                while let next = rest.first, piece.utf16.count + next.utf16.count <= NativeInputPlan.limit {
-                    if goesByLine, !piece.isEmpty, next == "\n" || piece == "\n" { break }
-                    piece.append(next)
-                    rest = rest.dropFirst()
+                let startIndex = rest.startIndex
+                if direct, rest.utf16.count <= limit {
+                    rest = rest[rest.endIndex...]
+                } else {
+                    var count = 0
+                    while let next = rest.first, count + next.utf16.count <= limit {
+                        if goesByLine, count > 0, next == "\n" || text[startIndex] == "\n" { break }
+                        count += next.utf16.count
+                        rest = rest.dropFirst()
+                    }
                 }
-                let count = piece.utf16.count, keys = Self.keys(piece), pressesReturn = keys.contains("\n") && CursorText.dropsLineBreaks(field)
-                guard count > 0 else { throw ScreenError.targetMismatch }
-                let start = try await now()
-                guard abs(start - place.withLock { $0 }) <= Self.slack, await isFocused() else { throw ScreenError.targetMismatch }
-                func send() throws {
-                    guard let events = NativeDocumentInput.events(keys, pressingReturn: pressesReturn) else { throw ScreenError.targetMismatch }
+                let piece = String(text[startIndex..<rest.startIndex]), count = piece.utf16.count
+                let keys = direct ? [] : Self.keys(piece)
+                let events = direct ? nil : NativeDocumentInput.events(keys, pressingReturn: keys.contains("\n") && CursorText.dropsLineBreaks(field))
+                guard count > 0, direct || events != nil else {
+                    if didWrite { throw NativeDocumentInput.Unconfirmed() }
+                    throw ScreenError.targetMismatch
+                }
+                try await ToolContext.current?.checkContinuation()
+                let before = place.withLock { $0 }
+                guard focused, Self.position(in: field) == before else {
+                    if didWrite { throw NativeDocumentInput.Unconfirmed() }
+                    throw ScreenError.targetMismatch
+                }
+                try ToolContext.requireDispatch()
+                let mark = changes.changeCount
+                if let events {
                     for event in events { event.sendInput(to: pid) }
+                } else {
+                    let result = InputDispatch.set(field, kAXSelectedTextAttribute as CFString, piece as CFString)
+                    guard result == .success || result == .cannotComplete else { throw NativeDocumentInput.Unconfirmed() }
                 }
-                let length = self.length, sent = ContinuousClock.now, deadline = sent + Self.patience
-                try send()
-                var delay = Duration.milliseconds(1), at = start, isSentAgain = false
-                while at < start + count - max(count / 10, Self.slack) || at == start {
-                    // Some editors don't say that the cursor has moved until the new line holds something.
-                    if goesByLine, piece == "\n", sent.duration(to: .now) > .milliseconds(150) { break }
-                    guard ContinuousClock.now < deadline else {
-                        PerfMark.write("cursor.stuck.\(start).\(count).\(at).\(length ?? -1).\(self.length ?? -1)")
-                        throw ScreenError.toolRejected("The app stopped taking them.")
+                didWrite = true
+                let start = before.selection.location
+                let landed = try await SettleWait.until(signals: watching ? changes : nil, after: mark,
+                                                       limit: Self.patience, early: .milliseconds(6), late: .milliseconds(20)) {
+                    guard let after = Self.position(in: field) else { return false }
+                    let end = after.selection.location
+                    guard end > start else { return false }
+                    guard focused else { throw NativeDocumentInput.Unconfirmed() }
+                    guard end - start <= count + 8, let written = inserted(at: start, through: end),
+                          NativeInputPlan.matches(written, piece) else { return false }
+                    if let old = before.length, let new = after.length, new != old - before.selection.length + end - start {
+                        return false
                     }
-                    if !isSentAgain, sent.duration(to: .now) > Self.lost {
-                        guard await isFocused() else { throw ScreenError.targetMismatch }
-                        // Keys can get lost while an app saves. It answers again, and nothing has changed in it since.
-                        if location == start, let length, self.length == length {
-                            PerfMark.write("cursor.sent_again.\(count)")
-                            isSentAgain = true
-                            try send()
-                        }
-                    }
-                    try await Task.sleep(for: delay)
-                    delay = min(delay * 2, .milliseconds(16))
-                    at = location ?? at
+                    guard Self.position(in: field) == after else { return false }
+                    place.withLock { $0 = after }
+                    return true
                 }
-                place.withLock { $0 = at }
+                guard landed else { throw NativeDocumentInput.Unconfirmed() }
             }
-        }
-
-        private func isFocused() async -> Bool {
-            for _ in 0..<50 {
-                if let now = CursorText.field(pid) { return CFEqual(now, field) }
-                try? await Task.sleep(for: .milliseconds(20))
-            }
-            return false
         }
 
         /// Whether the document holds these words, whatever the editor made of the quotes and dashes.

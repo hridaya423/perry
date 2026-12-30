@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum PerryOverlaySpace {
@@ -63,6 +64,8 @@ private final class OverlayHost {
     let boundState: PerryCursorState
     private(set) var hostingView: NSHostingView<PerryOverlaySurface>?
     var hasPresented = false
+    private let outline = CAShapeLayer()
+    private var target: AnyCancellable?
 
     init(screen: NSScreen, state: PerryCursorState) {
         self.window = OverlayWindow(screen: screen)
@@ -77,8 +80,45 @@ private final class OverlayHost {
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.frame = NSRect(origin: .zero, size: window.frame.size)
         hostingView.autoresizingMask = [.width, .height]
-        window.contentView = hostingView
+        let canvas = NSView(frame: hostingView.frame)
+        canvas.wantsLayer = true
+        canvas.addSubview(hostingView)
+        window.contentView = canvas
         self.hostingView = hostingView
+
+        outline.isHidden = true
+        outline.fillColor = nil
+        outline.strokeColor = NSColor(PerryOverlayTheme.Colors.accent).cgColor
+        outline.lineWidth = 2
+        outline.lineCap = .round
+        outline.lineDashPattern = [5, 4]
+        outline.shadowColor = NSColor.black.cgColor
+        outline.shadowRadius = 1
+        outline.shadowOffset = .zero
+        outline.shadowOpacity = 0.55
+        outline.zPosition = 1
+        canvas.layer?.addSublayer(outline)
+        target = boundState.tentativeTarget.sink { [weak self] in self?.preview($0) }
+    }
+
+    private func preview(_ frame: CGRect?) {
+        let shown = frame?.intersects(window.frame) == true
+        guard shown || !outline.isHidden else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer {
+            CATransaction.commit()
+            CATransaction.flush()
+        }
+        guard shown, let frame else {
+            outline.isHidden = true
+            return
+        }
+        outline.contentsScale = window.backingScaleFactor
+        outline.frame = window.convertFromScreen(frame).insetBy(dx: -6, dy: -6)
+        let rect = outline.bounds.insetBy(dx: 3, dy: 3), r = min(9, rect.height / 2, rect.width / 2)
+        outline.path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
+        outline.isHidden = false
     }
 }
 

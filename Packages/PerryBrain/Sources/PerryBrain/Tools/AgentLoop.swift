@@ -15,7 +15,9 @@ public enum AgentLoopEvent: Sendable, Equatable {
 }
 
 public actor AgentLoop {
-    private var provider: any ModelProvider
+    public typealias Fallback = @Sendable () async throws -> (provider: any ModelProvider, system: String, messages: [ModelMessage])
+    private var provider: (any ModelProvider)?
+    private var fallback: Fallback?
     private let host: PerryToolHost
     private var initialToolNames: Set<String>?
     private static let maxConcurrentReads = 6
@@ -114,6 +116,12 @@ public actor AgentLoop {
         pauseRequested = paused
     }
 
+    /// Runs one foreground tool with the usual dispatch permit. Only a turn that still needs help opens a model.
+    public init(host: PerryToolHost, fallback: @escaping Fallback) {
+        self.host = host
+        self.fallback = fallback
+    }
+
     /// Cancels the model call in flight and drops its unstarted tool calls. A tool already being dispatched finishes first.
     public func steer(_ text: String) {
         initialToolNames = nil
@@ -148,7 +156,7 @@ public actor AgentLoop {
     private func cutSupersededModelCall() {
         // A call that is only being written has not been asked for yet, so cutting it off loses nothing the provider waits for.
         let isOnlyDrafting = drafted?.run != nil && drafted?.isClaimed == false && dispatching == 1
-        guard !steerQueue.isEmpty || provider.executesTools && isHandingOver, !provider.executesTools || dispatching == 0 || isOnlyDrafting else { return }
+        guard let provider, !steerQueue.isEmpty || provider.executesTools && isHandingOver, !provider.executesTools || dispatching == 0 || isOnlyDrafting else { return }
         cutModelCall?()
         cutModelCall = nil
     }
@@ -168,7 +176,7 @@ public actor AgentLoop {
 
     /// The last tool is still making sure of its result, and this is what comes next if nothing changes.
     private func askAhead(_ request: ModelRequest) {
-        guard !Task.isCancelled, !interrupted, !pauseRequested, steerQueue.isEmpty, ahead?.request != request else { return }
+        guard let provider, !Task.isCancelled, !interrupted, !pauseRequested, steerQueue.isEmpty, ahead?.request != request else { return }
         ahead?.cancel()
         ahead = Reply(to: request, from: provider.stream(request, executeTool: { call in .text(call.id, Self.supersededResult, isError: true) }, overlaps: { _ in false }))
     }
@@ -228,8 +236,6 @@ public actor AgentLoop {
         if interrupted { task.cancel() }
     }
 
-    private func usable(_ offered: [ToolSpec]) -> [ToolSpec] { Self.usable(offered, by: provider) }
-
     private static func usable(_ offered: [ToolSpec], by provider: any ModelProvider) -> [ToolSpec] {
         offered.filter { provider.capabilities.isSuperset(of: $0.requiredCapabilities) }.map { $0.told(to: provider.capabilities) }
     }
@@ -285,8 +291,8 @@ public actor AgentLoop {
     /// Room for about 2,000 words in one step, and some thinking before it.
     private static let maxOutputTokens = 8192
 
-    private func request(system: String, messages: [ModelMessage], context: ToolContext, tier: ModelTier) -> ModelRequest {
-        let tools = usable(host.specs(for: context.surface))
+    private func request(system: String, messages: [ModelMessage], context: ToolContext, tier: ModelTier, provider: any ModelProvider) -> ModelRequest {
+        let tools = Self.usable(host.specs(for: context.surface), by: provider)
         return ModelRequest(system: system, messages: messages, tools: menuCache.menu(for: tools)?.offered ?? tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID)
     }
 
@@ -294,7 +300,8 @@ public actor AgentLoop {
         thread: PerryThread, question: String, runID: UUID, store: ThreadStore,
         system: String, context: ToolContext, tier: ModelTier, currentParts: [ModelContentPart]
     ) async throws -> PreparedConversation {
-        let base = request(system: system, messages: [.user(currentParts)], context: context, tier: tier)
+        guard let provider else { throw CancellationError() }
+        let base = request(system: system, messages: [.user(currentParts)], context: context, tier: tier, provider: provider)
         return try await ConversationContext.prepareDeferringSummary(
             thread: thread, question: question, runID: runID, store: store, provider: provider, baseRequest: base
         )
@@ -310,7 +317,7 @@ public actor AgentLoop {
         doubt: Doubt?,
         sink: AsyncStream<AgentLoopEvent>.Continuation
     ) async {
-        var messages = messages, tier = tier
+        var system = system, messages = messages, tier = tier
         toolCallCount = 0
         claimedCalls = []
         (timesStuck, timesHeeded, isLastWord, timesRefused) = (0, 0, false, 0)
@@ -320,8 +327,11 @@ public actor AgentLoop {
         answerTail = nil
         toolCallsAtLastText = 0
         let offered = host.specs(for: context.surface)
-        var available = usable(offered)
-        let availableNames = Set(available.map(\.name))
+        var available = provider.map { Self.usable(offered, by: $0) } ?? []
+        var availableNames = Set(available.map(\.name))
+        if fallback != nil, let prepared, offered.contains(where: { $0.name == prepared.call.name && $0.tier == .yellow }) {
+            availableNames = [prepared.call.name]
+        }
         let surfaceToolNames = Set(offered.map(\.name))
 
         func finish(_ reason: AgentFinish) {
@@ -366,6 +376,23 @@ public actor AgentLoop {
                 if Task.isCancelled || interrupted { finish(.interrupted); return }
                 sink.yield(.note("resumed"))
             }
+            if let fallback {
+                self.fallback = nil
+                do {
+                    let opening = try await fallback()
+                    try Task.checkCancellation()
+                    let selected = CachedContextWindowProvider(opening.provider)
+                    provider = selected
+                    available = Self.usable(offered, by: selected)
+                    availableNames = Set(available.map(\.name))
+                    system = opening.system
+                    messages.insert(contentsOf: opening.messages, at: 0)
+                    continue
+                } catch {
+                    finish(interrupted || Task.isCancelled || error is CancellationError ? .interrupted : .providerError(error.localizedDescription))
+                    return
+                }
+            }
             for steer in drainSteers() {
                 messages.append(.user([.text(steer)]))
                 sink.yield(.note("steer: \(steer)"))
@@ -373,7 +400,8 @@ public actor AgentLoop {
             if timesStuck > timesHeeded {
                 if let helper = await takeHelper() {
                     (provider, tier) = (CachedContextWindowProvider(helper.provider), helper.tier)
-                    available = usable(offered)
+                    available = Self.usable(offered, by: helper.provider)
+                    availableNames = Set(available.map(\.name))
                     sink.yield(.note("handed over to \(helper.provider.displayName)"))
                     messages.append(.user([.text(Self.takeOver)]))
                     timesStuck = 0
@@ -385,6 +413,7 @@ public actor AgentLoop {
             }
             if timesRefused > 2 { finish(.failed("I kept getting the same result, so I stopped. Check what is done already before you ask again.")); return }
             if Task.isCancelled || interrupted { finish(.interrupted); return }
+            guard let provider else { finish(.failed("No model is available to continue.")); return }
             let epoch = steerCount
             nativeExchanges.removeAll()
 
@@ -409,11 +438,11 @@ public actor AgentLoop {
             let (previews, preview) = AsyncStream<ToolResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { preview.finish() }
 
-            let request = { [timesRanOut, tier] (messages: [ModelMessage]) async throws -> ModelRequest in
+            let request = { [timesRanOut, tier, system] (messages: [ModelMessage]) async throws -> ModelRequest in
                 var request = try ModelRequest(
                     system: system, messages: messages, tools: tools, tier: tier, maxOutputTokens: Self.maxOutputTokens, conversationKey: context.threadID,
-                    minimalReasoning: !tools.isEmpty && !context.unattended && !self.provider.executesTools && (timesRanOut > 0 || !Self.hasTrouble(messages))
-                ).reservingOutput(in: await self.provider.contextWindow(for: tier))
+                    minimalReasoning: !tools.isEmpty && !context.unattended && !provider.executesTools && (timesRanOut > 0 || !Self.hasTrouble(messages))
+                ).reservingOutput(in: await provider.contextWindow(for: tier))
                 request.needsAuthErrorBody = false
                 return request
             }
@@ -1051,10 +1080,16 @@ public actor AgentLoop {
         permit.revoke()
         permits[ObjectIdentifier(permit)] = nil
         dispatching -= 1
+        if let reason = result.stopReason {
+            sink.yield(.toolCallFinished(result))
+            try Task.checkCancellation()
+            guard !interrupted else { throw CancellationError() }
+            throw ToolExecutionStopped(reason: .failed(reason))
+        }
         if result.isError, let help = menu?.help(for: call), let fault = PerryToolHost.validate(call.arguments, against: host.spec(named: call.name)?.inputSchema ?? .null) {
             result = .text(call.id, "\(fault)\n\(help)", isError: true)
         }
-        if provider.executesTools { nativeExchanges.append((call, result)) }
+        if provider?.executesTools == true { nativeExchanges.append((call, result)) }
         let asked = "\(call.name) \(call.arguments)"
         if host.spec(named: call.name)?.readOnly != true {
             (looks, looksAgain) = ([], 0)

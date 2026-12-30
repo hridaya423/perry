@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 public enum PerryOverlayTheme {
@@ -101,6 +102,11 @@ public final class PerryCursorState: ObservableObject {
     @Published public var circleSelectLivePoints: [CGPoint] = []
     @Published public var circleSelectSnappedRect: CGRect?
     @Published public var circleSelectSnapLabel: String?
+    let tentativeTarget = CurrentValueSubject<CGRect?, Never>(nil)
+    @MainActor public var tentativeControlRect: CGRect? {
+        get { tentativeTarget.value }
+        set { if tentativeTarget.value != newValue { tentativeTarget.send(newValue) } }
+    }
     @Published public var activeControlGlowRect: CGRect?
     @Published public var activeControlGlowLabel: String?
     @Published public var overlayVisible: Bool = false
