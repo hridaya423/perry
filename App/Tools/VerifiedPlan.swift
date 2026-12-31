@@ -123,8 +123,17 @@ struct VerifiedPlan: Sendable {
 
     /// "30" in a field that shows "100%", or "12" in one that shows "11 pt": the app puts the unit back.
     static func isSameAmount(_ typed: String, _ shown: String?) -> Bool {
-        guard let shown, let typed = amount(typed), let shown = amount(shown) else { return false }
-        return typed == shown
+        func parse(_ text: String) -> (number: String, unit: Substring)? {
+            guard let match = text.wholeMatch(of: #/([+−-]?)([0-9]+)(?:\.([0-9]+))?(?: *(%|°[CF]?|[A-Za-z]{1,3}))?/#) else { return nil }
+            let sign = match.1 == "−" ? "-" : String(match.1)
+            var fraction = match.3 ?? ""
+            while fraction.last == "0" { fraction.removeLast() }
+            return ("\(sign)\(match.2).\(fraction)", match.4 ?? "")
+        }
+
+        guard let shown, let input = parse(typed), let output = parse(shown),
+              input.number == output.number else { return false }
+        return input.unit == output.unit || (input.unit.isEmpty && ["%", "pt", "°"].contains(output.unit))
     }
 
     static func amount(_ text: String) -> Double? {
