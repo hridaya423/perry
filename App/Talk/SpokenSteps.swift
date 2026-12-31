@@ -241,7 +241,13 @@ struct SpokenSteps: Equatable {
         if one == other { return true }
         // Joining words loses decimal points, and phonetic matching collapses repeated digits and unit letters.
         func quantities(_ step: String) -> [String] {
-            step.lowercased().matches(of: #/(?:[\p{Sc}+#−-]\s*)*\.?\p{N}+(?:\s*[.,:/−-]\s*\p{N}+)*(?:\s*[%‰°\p{Sc}+])?(?:\s*\p{L}+)?/#).map {
+            let quantity = #/
+                (?:[\p{Sc}+\#−-]\s*){0,2}
+                \.?\p{N}+(?:\s*[.,:/−-]\s*\p{N}+)*
+                (?:\s*[%‰°\p{Sc}+])?
+                (?:\p{L}+|\s+(?:mm|cm|km|m|mg|kg|g|ml|l|ms|s|min|h|hz|khz|mhz|ghz|kb|mb|gb|tb|px|pt|ft|oz|lb|mph|c|f)\b)?
+            /#
+            return step.lowercased().matches(of: quantity).map {
                 String($0.output.filter { !$0.isWhitespace }).replacing("−", with: "-")
             }
         }
