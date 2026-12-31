@@ -236,9 +236,19 @@ struct Errand: Sendable {
     func untried(among steps: [String]) -> [String] {
         let done = done.joined(separator: " "), asked = Self.content(request)
         var known = Set<String>()
-        let left = steps.filter { step in step.split(separator: " ", maxSplits: 1).dropFirst().first.map { !done.contains($0) } == true && known.insert(step).inserted }
-        func isAsked(_ name: String) -> Bool { Self.content(name).contains { word in asked.contains { Self.alike($0, word) } } }
-        return Array((left.filter(isAsked) + left.filter { !isAsked($0) }).prefix(10))
+        let limit = 10
+        var matches = [String](), others = [String]()
+        for step in steps {
+            guard let name = step.split(separator: " ", maxSplits: 1).dropFirst().first,
+                  !done.contains(name), known.insert(step).inserted else { continue }
+            if Self.content(step).contains(where: { word in asked.contains { Self.alike($0, word) } }) {
+                matches.append(step)
+                if matches.count == limit { return matches }
+            } else if others.count < limit {
+                others.append(step)
+            }
+        }
+        return matches + others.prefix(limit - matches.count)
     }
 
     /// The same search, sentence, or steps with the same outcome, for a third time, or steps that only lead back to a window already seen.
