@@ -17,46 +17,68 @@ extension NamedStepsTool {
 
     private static let shortcut = #/(?i)^(?:cmd|command|ctrl|control|opt|option|alt|shift)\+\S{1,9}$/#
 
+    private enum Pattern {
+        static let calculation = #/(?i)(?:work out|calculate|compute)\s+(.{1,300})/#
+        static let fileSearch = #/(?i)(?:find|look for|locate|search for)\s+(.{0,200}?\b(?:files?|documents?|folders?|pdfs?|photos?|pictures?|screenshots?|videos?|spreadsheets?|presentations?)\b.{0,200})/#
+        static let keyPress = #/(?i)(?:press|hit|tap)\s+(?:the\s+)?(?:key\s+(\S+)|(left|right|up|down)\s+arrow(?:\s+key)?|(\S+)\s+key)((?:\s+\d{1,3}\s+times)?)/#
+        static let indirectSpot = #/(?i)(?:press|do|perform|mouse)\s+(.*(?:click|tap|drag|scroll|hover)\b.+)/#
+        static let repetition = #/(?i)((?:click|tap|press)\s.{1,200}?),?\s+(\d{1,3})\s+times/#
+        static let timedWait = #/(?i)wait\s+(for\s+)?(\d{1,3}(?:\.\d+)?)\s*(s|secs?|seconds?)?/#
+        static let conditionalWait = #/(?i)wait\s+(?:for|until)\s+(.{1,200}?)(?:,\s*(\d{1,3})|,?\s+(?:for\s+)?(?:up to\s+|at most\s+)?(\d{1,3})\s*(?:s|secs?|seconds?))?/#
+        static let hold = #/(?i)(?:hold|key|press)\s+(?:down\s+)?(\S{1,30})\s+(?:for\s+)?(\d{1,2}(?:\.\d+)?)\s*(?:s|secs?|seconds?)/#
+        static let selectAll = #/(?i)select\s+(?:all|everything)/#
+        static let navigation = #/(?i)(?:go|navigate|switch|change)\s+to\s+(.+)|(?:visit|launch|start|activate|focus)\s+(.+)/#
+        static let setting = #/(?i)set\s+(?:the\s+)?(\S.*)\s+to\s+(\S.*)/#
+        static let enter = #/(?is)enter\s+(.+)/#
+        static let command = #/(?is)(open|press|click|select|choose|pick|push|hit|tick|check|tap|type|write|menu|key|hotkey)\s+(.+)/#
+        static let filePrefix = #/^(?i)(?:the\s+)?(?:file|folder|document)\s+(?=["“']?[~\/])/#
+        static let numberedControl = #/\[?\d{1,5}\]?[:\s]\s*(\p{L}{2}.*)/#
+        static let numberPrefix = #/^\[?\d+\]?:|^\[/#
+        static let escapedText = #/(?s)"((?:[^"\\]|\\.)*\\"(?:[^"\\]|\\.)*)"/#
+        static let escapedCharacter = #/\\(["\\])/#
+        static let quotedField = #/(?:"[^"]*"|“[^”]*”)( in )\S.*/#
+    }
+
     static func parse(_ text: String) -> [OnePlan.Step]? {
         let text = Sum.filled(text).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.lowercased() == "keep selected text" { return [.keepText] }
         if text.lowercased() == "paste kept text" { return [.pasteText] }
-        if let match = text.wholeMatch(of: #/(?i)(?:work out|calculate|compute)\s+(.{1,300})/#) { return [.sum(plain(String(match.1)))] }
+        if let match = text.wholeMatch(of: Pattern.calculation) { return [.sum(plain(String(match.1)))] }
         if text.utf8.count <= 2000, let step = FileStep(text) { return [.file(step)] }
-        if let match = text.wholeMatch(of: #/(?i)(?:find|look for|locate|search for)\s+(.{0,200}?\b(?:files?|documents?|folders?|pdfs?|photos?|pictures?|screenshots?|videos?|spreadsheets?|presentations?)\b.{0,200})/#) { return [.find(plain(String(match.1)))] }
-        if let match = text.wholeMatch(of: #/(?i)(?:press|hit|tap)\s+(?:the\s+)?(?:key\s+(\S+)|(left|right|up|down)\s+arrow(?:\s+key)?|(\S+)\s+key)((?:\s+\d{1,3}\s+times)?)/#),
+        if let match = text.wholeMatch(of: Pattern.fileSearch) { return [.find(plain(String(match.1)))] }
+        if let match = text.wholeMatch(of: Pattern.keyPress),
            let keys = Keys.presses("\(match.1 ?? match.2 ?? match.3 ?? "")\(match.4)") { return keys.map { .key($0) } }
         if text.utf8.count <= 300, let spot = Spot(text) { return [.spot(spot)] }
-        if text.utf8.count <= 300, let match = text.wholeMatch(of: #/(?i)(?:press|do|perform|mouse)\s+(.*(?:click|tap|drag|scroll|hover)\b.+)/#), let spot = Spot(String(match.1)), spot.point != nil || spot.action == .scroll { return [.spot(spot)] }
-        if let match = text.wholeMatch(of: #/(?i)((?:click|tap|press)\s.{1,200}?),?\s+(\d{1,3})\s+times/#), let count = Int(match.2), (1...500).contains(count), let once = parse(String(match.1)) {
+        if text.utf8.count <= 300, let match = text.wholeMatch(of: Pattern.indirectSpot), let spot = Spot(String(match.1)), spot.point != nil || spot.action == .scroll { return [.spot(spot)] }
+        if let match = text.wholeMatch(of: Pattern.repetition), let count = Int(match.2), (1...500).contains(count), let once = parse(String(match.1)) {
             // A button called Left isn't pressed twenty times, and the arrow is.
             if count > 1, case .press(let name)? = once.first, once.count == 1, ["left", "right", "up", "down"].contains(name.lowercased()) { return Array(repeating: .key(name.lowercased()), count: count) }
             return Array(repeating: once, count: count).flatMap(\.self)
         }
-        if let match = text.wholeMatch(of: #/(?i)wait\s+(for\s+)?(\d{1,3}(?:\.\d+)?)\s*(s|secs?|seconds?)?/#), let seconds = Double(match.2) {
+        if let match = text.wholeMatch(of: Pattern.timedWait), let seconds = Double(match.2) {
             // "Wait for 299" is for a price or a count to show up.
             return [match.1 != nil && match.3 == nil && seconds > 15 ? .wait(8, String(match.2)) : .wait(seconds, nil)]
         }
-        if let match = text.wholeMatch(of: #/(?i)wait\s+(?:for|until)\s+(.{1,200}?)(?:,\s*(\d{1,3})|,?\s+(?:for\s+)?(?:up to\s+|at most\s+)?(\d{1,3})\s*(?:s|secs?|seconds?))?/#) {
+        if let match = text.wholeMatch(of: Pattern.conditionalWait) {
             return [.wait((match.2 ?? match.3).flatMap { Double($0) } ?? 8, plain(String(match.1)))]
         }
-        if let match = text.wholeMatch(of: #/(?i)(?:hold|key|press)\s+(?:down\s+)?(\S{1,30})\s+(?:for\s+)?(\d{1,2}(?:\.\d+)?)\s*(?:s|secs?|seconds?)/#), Keys.parse(plain(String(match.1))) != nil, let seconds = Double(match.2) {
+        if let match = text.wholeMatch(of: Pattern.hold), Keys.parse(plain(String(match.1))) != nil, let seconds = Double(match.2) {
             return [.hold(plain(String(match.1)), seconds)]
         }
         if text.contains(shortcut) { return Keys.presses(text)?.map { .key($0) } }
-        if text.wholeMatch(of: #/(?i)select\s+(?:all|everything)/#) != nil { return Keys.presses("cmd+a")?.map { .key($0) } }
-        if let match = text.wholeMatch(of: #/(?i)(?:go|navigate|switch|change)\s+to\s+(.+)|(?:visit|launch|start|activate|focus)\s+(.+)/#), let place = match.1 ?? match.2 { return [.open(plain(String(place)))] }
-        if let match = text.wholeMatch(of: #/(?i)set\s+(?:the\s+)?(\S.*)\s+to\s+(\S.*)/#) {
+        if text.wholeMatch(of: Pattern.selectAll) != nil { return Keys.presses("cmd+a")?.map { .key($0) } }
+        if let match = text.wholeMatch(of: Pattern.navigation), let place = match.1 ?? match.2 { return [.open(plain(String(place)))] }
+        if let match = text.wholeMatch(of: Pattern.setting) {
             let value = plain(String(match.2))
             return [.press(plain(String(match.1))), value.contains(where: \.isNumber) ? .type(value) : .press(value)]
         }
-        if let match = text.wholeMatch(of: #/(?is)enter\s+(.+)/#) { return parse("type \(match.1)") }
-        guard let match = text.wholeMatch(of: #/(?is)(open|press|click|select|choose|pick|push|hit|tick|check|tap|type|write|menu|key|hotkey)\s+(.+)/#) else { return nil }
+        if let match = text.wholeMatch(of: Pattern.enter) { return parse("type \(match.1)") }
+        guard let match = text.wholeMatch(of: Pattern.command) else { return nil }
         let isText = ["type", "write"].contains(match.1.lowercased())
         guard text.utf8.count <= (isText ? maxTextBytes : 2000) else { return nil }
         var rest = String(match.2).trimmingCharacters(in: .whitespaces)
         switch match.1.lowercased() {
-        case "open": return [.open(plain(rest.replacing(#/^(?i)(?:the\s+)?(?:file|folder|document)\s+(?=["“']?[~\/])/#, with: "")))]
+        case "open": return [.open(plain(rest.replacing(Pattern.filePrefix, with: "")))]
         case "type", "write":
             // Some models escape a line break twice. In code, which has quotes of its own, \n can be meant, but never in front of a formula.
             if !rest.contains("\n"), !plain(rest).contains("\"") || rest.contains("\\t=") { rest = rest.replacing("\\n", with: "\n").replacing("\\t", with: "\t") }
@@ -72,7 +94,7 @@ extension NamedStepsTool {
         case "key", "hotkey": return Keys.presses(plain(rest))?.map { .key($0) }
         default:
             // The number is from the list of controls, and the name says the same thing for longer.
-            if let numbered = rest.wholeMatch(of: #/\[?\d{1,5}\]?[:\s]\s*(\p{L}{2}.*)/#), rest.contains(#/^\[?\d+\]?:|^\[/#) { rest = String(numbered.1) }
+            if let numbered = rest.wholeMatch(of: Pattern.numberedControl), rest.contains(Pattern.numberPrefix) { rest = String(numbered.1) }
             if plain(rest).contains(shortcut), let keys = Keys.presses(plain(rest)) { return keys.map { .key($0) } }
             return [.press(plain(rest))]
         }
@@ -98,13 +120,13 @@ extension NamedStepsTool {
     }
 
     private static func unescaped(_ text: String) -> String? {
-        guard let match = text.wholeMatch(of: #/(?s)"((?:[^"\\]|\\.)*\\"(?:[^"\\]|\\.)*)"/#) else { return nil }
-        return String(match.1).replacing(#/\\(["\\])/#) { $0.1 }
+        guard let match = text.wholeMatch(of: Pattern.escapedText) else { return nil }
+        return String(match.1).replacing(Pattern.escapedCharacter) { $0.1 }
     }
 
     /// Words in quotes end where the quotes do, so what follows says where they go: "Ann" in Name.
     private static func afterQuoted(_ text: String) -> Range<String.Index>? {
-        text.wholeMatch(of: #/(?:"[^"]*"|“[^”]*”)( in )\S.*/#).map { $0.1.startIndex..<$0.1.endIndex }
+        text.wholeMatch(of: Pattern.quotedField).map { $0.1.startIndex..<$0.1.endIndex }
     }
 
     static func plain(_ text: String) -> String {
