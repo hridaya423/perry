@@ -277,14 +277,36 @@ struct Errand: Sendable {
         let now = done[judged...]
         // "Water every plant" may take the same step several times over, though not one that does nothing.
         let isForMany = asked.firstMatch(of: #/(?i)\b(?:times|copies|each|every|until|keep)\b/#) != nil && !now.allSatisfy { $0.contains(SpotRunner.unchanged) }
-        guard !isNew || now.contains(where: { Self.spot($0) != nil }) else { return false }
-        return now.allSatisfy { step in done[..<judged].count { Self.isSame($0, step) } > (isForMany ? 5 : 1) }
+        let required = isForMany ? 6 : 2
+        guard judged >= required else { return false }
+        var current = now.map { Receipt(step: $0) }
+        guard !isNew || current.indices.contains(where: { current[$0].point != nil }) else { return false }
+
+        var history = done[..<judged].map { Receipt(step: $0) }
+        return current.indices.allSatisfy { index in
+            var matches = 0
+            for prior in history.indices where history[prior].matches(&current[index]) {
+                matches += 1
+                if matches == required { return true }
+            }
+            return false
+        }
+    }
+
+    private struct Receipt {
+        let step: String
+        lazy var point = Errand.spot(step)
+        lazy var bare = step.prefixMatch(of: #/.*?(?=\ \((?:No\ name|It\ is\ now)|\ Perry\ can't|$)/#.dotMatchesNewlines())?.output ?? Substring(step)
+
+        mutating func matches(_ other: inout Receipt) -> Bool {
+            if let one = point, let two = other.point { return hypot(one.x - two.x, one.y - two.y) <= 8 }
+            return bare == other.bare
+        }
     }
 
     private static func isSame(_ one: String, _ other: String) -> Bool {
-        if let one = spot(one), let other = spot(other) { return hypot(one.x - other.x, one.y - other.y) <= 8 }
-        func bare(_ step: String) -> Substring { step.prefixMatch(of: #/.*?(?=\ \((?:No\ name|It\ is\ now)|\ Perry\ can't|$)/#.dotMatchesNewlines())?.output ?? Substring(step) }
-        return bare(one) == bare(other)
+        var first = Receipt(step: one), second = Receipt(step: other)
+        return first.matches(&second)
     }
 
     private static func spot(_ step: String) -> CGPoint? {
