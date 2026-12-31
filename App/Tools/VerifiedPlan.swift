@@ -122,9 +122,25 @@ struct VerifiedPlan: Sendable {
     static func runsWhenFilled(_ control: VerifiedControl) -> Bool { control.role == "AXTextField.AXSearchField" || isAddressBar(control) }
 
     /// "30" in a field that shows "100%", or "12" in one that shows "11 pt": the app puts the unit back.
-    static func isSameAmount(_ typed: String, _ shown: String?) -> Bool {
-        guard let shown, let typed = amount(typed), let shown = amount(shown) else { return false }
-        return typed == shown
+    static func isSameAmount(_ typed: String, _ shown: String?, original: String? = nil) -> Bool {
+        func parse(_ text: String) -> (number: String, unit: Substring)? {
+            guard let match = text.wholeMatch(of: #/(?:(\p{Sc})\h*)?([+−-]?)([0-9]*)(?:\.([0-9]+))?(?:\h*(%|°[CF]?|[A-Za-z]{1,3}))?/#),
+                  !match.3.isEmpty || match.4 != nil,
+                  match.1 == nil || match.5 == nil else { return nil }
+            let sign = match.2 == "−" ? "-" : String(match.2)
+            let whole = match.3.isEmpty ? "0" : match.3
+            var fraction = match.4 ?? ""
+            while fraction.last == "0" { fraction.removeLast() }
+            return ("\(sign)\(whole).\(fraction)", match.1 ?? match.5 ?? "")
+        }
+
+        guard let shown, let input = parse(typed), let output = parse(shown),
+              input.number == output.number else { return false }
+        if !input.unit.isEmpty { return input.unit == output.unit }
+        guard let prior = parse(original ?? "0") else { return false }
+        if prior.unit.isEmpty { return ["", "%", "pt", "°"].contains(output.unit) }
+        return prior.unit == output.unit && (prior.unit.wholeMatch(of: #/\p{Sc}/#) != nil
+            || ["%", "pt", "°", "°C", "°F", "kg", "g", "lb", "ms", "s", "px", "mm", "cm", "m", "MB", "Mb"].contains(prior.unit))
     }
 
     static func amount(_ text: String) -> Double? {
@@ -439,7 +455,7 @@ struct VerifiedPlan: Sendable {
                             guard matches.count <= 1 else { throw Abort(.labelAmbiguous) }
                             guard let control = matches.first, Self.isField(control.role),
                                   opensPage || control.value?.utf8.elementsEqual(value.utf8) == true
-                                    || (Self.amount(field.value ?? "") != nil && Self.isSameAmount(value, control.value)) else {
+                                    || (Self.amount(field.value ?? "") != nil && Self.isSameAmount(value, control.value, original: field.value)) else {
                                 // Some boxes take nothing but typing, and say so by not changing at all.
                                 guard matches.first?.value != field.value || timing.now() - filledAt < .seconds(1) else { throw Abort(.readbackMismatch) }
                                 return .pending(.readbackMismatch)
