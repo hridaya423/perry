@@ -24,26 +24,40 @@ struct Spot: Equatable, Sendable {
     var direction: String?
     var amount: Int?
 
+    private enum Pattern {
+        static let click = #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)(click|tap|press|double[- ]?click|triple[- ]?click|right[- ]?click|hover)\s+(?:at\s+|on\s+|over\s+)?(.+)/#
+        static let leadingPoint = #/(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)[\s,:;–—-]+(.*\p{L}.*)/#
+        static let trailingPoint = #/(.*?\p{L}.*?)[\s,:;–—-]+(?:at\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)/#
+        static let description = #/^(?i)(?:the|an?)\s+\S/#
+        static let repetition = #/\d\s+times$/#
+        static let scroll = #/(?i)scroll\s+(up|down|left|right)(?:\s+(?:by\s+)?(\d{1,5}(?:\.\d+)?)|(\s+(?:all the way|(?:all the way )?to the (?:top|bottom|end|very \w+)))|\s+a (?:bit|little))?(?:\s*(lines?|times|clicks?|ticks?|notches|px|pixels|pages?|screens?))?(?:\s+(?:at|in|over)\s+(.+))?/#
+        static let chasePoint = #/(?i)chase\s+(.*?\d\s*,\s*\d+(?:\.\d+)?.*?)(?:[\s,]+(\d{1,4})(?:\s+times)?)?/#
+        static let chaseControl = #/(?i)chase\s+(\D+?)(?:[\s,]+(\d{1,4})(?:\s+times)?)?/#
+        static let dragPoints = #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)\s*(?:to|->|→)\s*(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)/#
+        static let dragControls = #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(["“<].+?["”>]|.+?)\s+(?:onto|into|to)\s+(.+)/#
+        static let coordinates = #/\(?\s*(\d{1,5})(?:\.\d+)?\s*,\s*(\d{1,5})(?:\.\d+)?\s*\)?/#
+    }
+
     /// "click 412,310", "shift click 412,310", "doubleclick Report.pdf" and "scroll down 5 at 412,310" and "drag 412,310 to 600,480".
     init?(_ text: String) {
-        if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)(click|tap|press|double[- ]?click|triple[- ]?click|right[- ]?click|hover)\s+(?:at\s+|on\s+|over\s+)?(.+)/#) {
+        if let match = text.wholeMatch(of: Pattern.click) {
             let verb = match.2.lowercased().filter(\.isLetter), place = String(match.3).trimmingCharacters(in: .whitespaces)
             action = Action(rawValue: verb) ?? .click
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
             if let point = Self.point(place) {
                 self.point = point
-            } else if let match = place.wholeMatch(of: #/(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)[\s,:;–—-]+(.*\p{L}.*)/#), let point = Self.point(String(match.1)) {
+            } else if let match = place.wholeMatch(of: Pattern.leadingPoint), let point = Self.point(String(match.1)) {
                 self.point = point
                 what = NamedStepsTool.plain(String(match.2).trimmingCharacters(in: CharacterSet(charactersIn: " ()")))
-            } else if let match = place.wholeMatch(of: #/(.*?\p{L}.*?)[\s,:;–—-]+(?:at\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)/#), let point = Self.point(String(match.2)) {
+            } else if let match = place.wholeMatch(of: Pattern.trailingPoint), let point = Self.point(String(match.2)) {
                 self.point = point
                 what = NamedStepsTool.plain(String(match.1).trimmingCharacters(in: CharacterSet(charactersIn: " ()")))
             } else if action != .click || !held.isEmpty {
                 control = NamedStepsTool.plain(place)
-            } else if verb == "click", place.contains(#/^(?i)(?:the|an?)\s+\S/#), !place.contains(#/\d\s+times$/#) {
+            } else if verb == "click", place.contains(Pattern.description), !place.contains(Pattern.repetition) {
                 (control, isDescribed) = (place, true)
             } else { return nil }
-        } else if let match = text.wholeMatch(of: #/(?i)scroll\s+(up|down|left|right)(?:\s+(?:by\s+)?(\d{1,5}(?:\.\d+)?)|(\s+(?:all the way|(?:all the way )?to the (?:top|bottom|end|very \w+)))|\s+a (?:bit|little))?(?:\s*(lines?|times|clicks?|ticks?|notches|px|pixels|pages?|screens?))?(?:\s+(?:at|in|over)\s+(.+))?/#) {
+        } else if let match = text.wholeMatch(of: Pattern.scroll) {
             action = .scroll
             direction = match.1.lowercased()
             let perUnit = switch match.4?.lowercased().prefix(4) { case "page", "scre": 20.0; case "px", "pixe": 1 / 40.0; default: 1.0 }
@@ -51,18 +65,18 @@ struct Spot: Equatable, Sendable {
             if let place = match.5 {
                 if let point = Self.point(String(place)) { self.point = point } else { control = NamedStepsTool.plain(String(place)) }
             }
-        } else if let match = text.wholeMatch(of: #/(?i)chase\s+(.*?\d\s*,\s*\d+(?:\.\d+)?.*?)(?:[\s,]+(\d{1,4})(?:\s+times)?)?/#), let spot = Spot("doubleclick \(match.1)"), let point = spot.point {
+        } else if let match = text.wholeMatch(of: Pattern.chasePoint), let spot = Spot("doubleclick \(match.1)"), let point = spot.point {
             action = .chase
             (self.point, what) = (point, spot.what)
             amount = match.2.flatMap { Int($0) }
-        } else if let match = text.wholeMatch(of: #/(?i)chase\s+(\D+?)(?:[\s,]+(\d{1,4})(?:\s+times)?)?/#) {
+        } else if let match = text.wholeMatch(of: Pattern.chaseControl) {
             (action, control, amount) = (.chase, NamedStepsTool.plain(String(match.1)), match.2.flatMap { Int($0) })
-        } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)\s*(?:to|->|→)\s*(\(?\s*[\d.]+\s*,\s*[\d.]+\s*\)?)/#) {
+        } else if let match = text.wholeMatch(of: Pattern.dragPoints) {
             guard let start = Self.point(String(match.2)), let end = Self.point(String(match.3)), start != end else { return nil }
             action = .drag
             (point, self.end) = (start, end)
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
-        } else if let match = text.wholeMatch(of: #/(?i)((?:(?:cmd|command|shift|option|alt|ctrl|control)[+\- ])*)drag\s+(?:from\s+)?(["“<].+?["”>]|.+?)\s+(?:onto|into|to)\s+(.+)/#) {
+        } else if let match = text.wholeMatch(of: Pattern.dragControls) {
             action = .drag
             held = match.1.lowercased().split { !$0.isLetter }.map(String.init)
             let start = String(match.2).trimmingCharacters(in: .whitespaces), end = String(match.3).trimmingCharacters(in: .whitespaces)
@@ -76,7 +90,7 @@ struct Spot: Equatable, Sendable {
     }
 
     private static func point(_ text: String) -> CGPoint? {
-        guard let match = text.wholeMatch(of: #/\(?\s*(\d{1,5})(?:\.\d+)?\s*,\s*(\d{1,5})(?:\.\d+)?\s*\)?/#), let x = Double(match.1), let y = Double(match.2) else { return nil }
+        guard let match = text.wholeMatch(of: Pattern.coordinates), let x = Double(match.1), let y = Double(match.2) else { return nil }
         return CGPoint(x: x, y: y)
     }
 
